@@ -1,33 +1,21 @@
--- ChestMarks.lua — WoW Forever only: the places where chests have been found, handed to the
--- map addon FarmRoute.lua reaches (BBB._satelliteCall) to draw as marks on the world map and
--- the minimap. The places are BBB._chestData (ChestData_Camelot.lua), or the copy the desktop
--- app delivers where FarmDocuments.lua puts it in its place, taken and checked at
--- PLAYER_LOGIN, when the offer is read: a place in the data and that addon answering Marks
--- and MarksStop. Offered and switched on (Preferences.lua's "chests"), every zone's kinds
--- go over as one set a zone and kind under the kind's name, the kinds that take lockpicking
--- only with the second switch ("chests.locked"), and none while Farms is off (Farms.lua's
--- BBB:FarmsOn). A set not taken is handed again a few times, seconds apart, on one timer; a
--- switch that moves stops the source's sets and hands over what the two now ask for. A place
--- is where a chest has been found, never where one stands. A kind the player hid by itself
--- (the world map's chest menu, ChestMapButton.lua) is left out wherever it stands. With Farms
--- off at login nothing is read until it is switched on. The file draws and prints nothing,
--- and every call to that addon is under a pcall.
+-- Hands the places where chests have been found (WoW Forever only) to the map addon behind
+-- `BBB._satelliteCall`, which draws them on the world map and the minimap. A place is where a chest
+-- was once found, never where one stands now. Every call to that addon is under a pcall.
 local _, BBB = ...
 
 local floor = math.floor
 local type, rawget, pcall, ipairs, pairs = type, rawget, pcall, ipairs, pairs
 
 local SOURCE = "bbb-chests"
--- A set is handed over TRIES times at most, EVERY seconds apart. The map addon takes POINTS
--- numbers a set, SETS sets and MARKS marks a source, and a label of 1 to LABEL characters of
--- UTF-8, four bytes each at most, with no control byte and no "|".
+-- A set is handed over at most `TRIES` times, `EVERY` seconds apart. `POINTS` (numbers in a set),
+-- `SETS`, `MARKS` (in all) and `LABEL` (characters) are the map addon's own limits; a label may
+-- hold no control byte and no "|".
 local C = { FORMAT = 1, TRIES = 5, EVERY = 3, POINTS = 800, SETS = 200, MARKS = 4000, LABEL = 40,
     OPENS = { open = false, lockpicking = true } }
 BBB.CHEST_MARKS_SOURCE = SOURCE
 
--- The file's private state: the checked zones, the offer, the two calls, the sets not yet
--- taken and the tries made at them, whether any was handed since the last stop, the timer
--- and the turn a timer the client cannot cancel was armed in.
+-- `pending`: sets the map addon has not taken yet. `turn` rises with every timer, so that one the
+-- client cannot cancel finds itself out of date.
 local S = { zones = nil, offered = false, loggedIn = false, calls = nil, pending = nil,
     tries = 0, handed = false, timer = nil, turn = 0, frame = nil, listeners = {} }
 local F = {}
@@ -51,7 +39,7 @@ local function member(space, name)
     return callable(v) and v or nil
 end
 
--- Whether table `t` holds `n` values and no other.
+-- Whether `t` holds exactly `n` values.
 local function only(t, n)
     local count = 0
     for _ in pairs(t) do count = count + 1 end
@@ -60,8 +48,8 @@ end
 
 -- ── The data's format ───────────────────────────────────────────────────────
 
--- One kind as the data ships it, its places as the map fractions the map addon takes, or
--- nil: a kind that breaks the format is left out.
+-- One kind, its places turned from ten-thousandths into map fractions, or nil where it breaks the
+-- format.
 function F.kind(raw)
     raw = plain(raw)
     if type(raw) ~= "table" then return nil end
@@ -81,9 +69,8 @@ function F.kind(raw)
     return { name = name, locked = C.OPENS[opens], points = points, marks = count / 2 }
 end
 
--- The data's zones in ascending order of their map, each { uiMap, kinds } with its kinds in
--- the data's order and each name once; nil when nothing in it can be offered. A zone whose
--- list has a hole or a stray key is left out, and so is a kind past what one source may hold.
+-- The usable zones, by map id. A zone whose list has a hole or a stray key is left out, and so is a
+-- kind past the map addon's limits. Nil where nothing is left.
 function F.check(data)
     data = plain(data)
     if type(data) ~= "table" or plain(data.format) ~= C.FORMAT then return nil end
@@ -119,7 +106,7 @@ end
 
 -- ── The offer ───────────────────────────────────────────────────────────────
 
--- The map addon's two mark calls, read once at PLAYER_LOGIN; nil unless both are functions.
+-- Nil unless the map addon has both calls.
 function F.calls()
     local get = rawget(BBB, "_satelliteCall")
     if not callable(get) then return nil end
@@ -128,7 +115,6 @@ function F.calls()
     return { marks = marks, stop = stop }
 end
 
--- Past PLAYER_LOGIN the frame hears nothing, offered or not.
 function F.deaf()
     local frame = S.frame
     if frame == nil then return end
@@ -137,19 +123,16 @@ function F.deaf()
     S.frame = nil
 end
 
--- The page's own test (Farms.lua's BBB:FarmsOffered) as it answers now: a Hardcore reading after
--- login takes the marks down.
+-- Asked every time, because a realm can turn out to be Hardcore after login.
 function F.here()
     local ok, here = pcall(BBB.FarmsOffered, BBB)
     return ok and here == true
 end
 
---- Whether the chest marks are offered here: WoW Forever off its Hardcore ruleset as it reads
---- now, a place in the data and, at PLAYER_LOGIN, the map addon answering its two mark calls.
 function BBB:ChestMarksOffered() return S.offered == true and F.here() end
 
---- `fn(what)` hears "offered" once at PLAYER_LOGIN where the marks are offered (at once where
---- that has passed) and "changed" each time the switches are handed over again.
+--- `fn` hears "offered" once (at once if that has passed) and "changed" whenever the marks are
+--- handed over again.
 function BBB:ChestMarksListen(fn)
     if not callable(fn) then return false end
     S.listeners[#S.listeners + 1] = fn
@@ -161,8 +144,7 @@ function F.notify(what)
     for _, fn in ipairs(S.listeners) do pcall(fn, what) end
 end
 
---- Every kind the data holds, each once: { name, locked } (locked: it takes lockpicking),
---- the kinds anyone opens first, each family by name. An empty list while nothing is offered.
+--- Every kind once, those anyone can open first, then by name. `locked`: it takes lockpicking.
 function BBB:ChestMarkKinds()
     local out, seen = {}, {}
     if not BBB:ChestMarksOffered() then return out end
@@ -184,15 +166,14 @@ end
 
 -- ── The hand-over ───────────────────────────────────────────────────────────
 
--- A hidden kind's key: how it opens and its name, so a name that is both is two kinds.
+-- The same name can be an open kind and a locked one.
 function F.key(name, locked) return (locked and "locked:" or "open:") .. name end
 
--- The one test of a hidden kind: its key holding true. Any other value shows it.
+-- Only a stored true hides a kind.
 function F.hidden(hidden, name, locked) return hidden[F.key(name, locked == true)] == true end
 
--- The two switches as the profile holds them, the marks on until switched off, the locked
--- kinds off until switched on, and the kinds hidden one by one (F.key). A key of a bare name
--- is that name's kinds both ways, and is stored so. A profile that cannot be read shows
+-- The marks are on until switched off, the locked kinds off until switched on. A key without a
+-- prefix hides both kinds of that name and is stored again as two. An unreadable profile shows
 -- nothing.
 function F.switches()
     local ok, t = pcall(BBB.ProfileTable, BBB, "chests")
@@ -208,8 +189,7 @@ function F.switches()
     return t.marks ~= false, t.locked and true or false, hidden
 end
 
--- The sets the switches ask for now, each { uiMap, kind }; nil with the marks or Farms off,
--- where the farm off list takes the page down (BBB:FarmsWithheld) or the page's own test says no.
+-- The sets to show now; nil while the marks or Farms are off or withheld.
 function F.wanted()
     if not F.here() then return nil end
     local marks, locked, hidden = F.switches()
@@ -229,8 +209,7 @@ function F.wanted()
     return list
 end
 
---- The places of zone `uiMap` of the kinds the map shows now, as map fractions x1, y1, x2,
---- y2 and on; nil while the marks are off or not offered. A copy.
+--- Map fractions as x1, y1, x2, y2 and so on, in a new table; nil while the marks are off.
 function BBB:ChestPlacesShown(uiMap)
     if not S.offered then return nil end
     local wanted = F.wanted()
@@ -244,8 +223,7 @@ function BBB:ChestPlacesShown(uiMap)
     return out
 end
 
---- Whether kind `name` (`locked`: the one that takes lockpicking) is shown where its family
---- is: false once the player hid it by itself.
+--- False once the player hid this kind by itself.
 function BBB:ChestKindShown(name, locked)
     name = plain(name)
     if type(name) ~= "string" then return true end
@@ -253,8 +231,7 @@ function BBB:ChestKindShown(name, locked)
     return not F.hidden(hidden, name, locked)
 end
 
---- Whether any kind offered now is hidden by itself: a stored kind the data no longer holds,
---- or a stored value that is not true, leaves the switches at their defaults.
+--- Counts only kinds the data still holds.
 function BBB:ChestKindsHidden()
     for _, kind in ipairs(self:ChestMarkKinds()) do
         if not self:ChestKindShown(kind.name, kind.locked) then return true end
@@ -262,9 +239,7 @@ function BBB:ChestKindsHidden()
     return false
 end
 
---- Show or hide kind `name` (`locked` as above) by itself, in the profile's "chests" section
---- the Settings page's two switches share, and hand the marks over again at once. Answers
---- whether it was set.
+--- Hides or shows one kind and hands the marks over again. Answers whether it was set.
 function BBB:SetChestKindShown(name, shown, locked)
     if not BBB:ChestMarksOffered() or type(name) ~= "string" then return false end
     locked = locked == true
@@ -285,15 +260,14 @@ end
 
 function F.cancel(handle) handle:Cancel() end
 
--- Whatever timer stands is cancelled, and one the client cannot cancel finds its turn gone.
 function F.disarm()
     local handle = S.timer
     S.timer, S.turn = nil, S.turn + 1
     if handle ~= nil then pcall(F.cancel, handle) end
 end
 
--- One timer at most. A handle is a table or userdata; anything else armed nothing. Answers
--- whether a timer stands.
+-- Keeps one timer at most. Some clients answer no handle, so only a table or userdata counts as
+-- one.
 function F.arm(delay)
     F.disarm()
     local turn = S.turn
@@ -316,8 +290,7 @@ function F.arm(delay)
     return (pcall(after, delay, fire))
 end
 
--- One try at every set not yet taken: the map addon answers false before its own login,
--- so what it would not take is tried again EVERY seconds on, TRIES times in all, then left.
+-- The map addon answers false before its own login, so what it refuses is tried again.
 function F.round()
     S.tries = S.tries + 1
     local left = {}
@@ -329,9 +302,8 @@ function F.round()
     if #left == 0 or S.tries >= C.TRIES or not F.arm(C.EVERY) then S.pending = nil end
 end
 
---- The marks as the two switches stand now: the source's sets are stopped where any was
---- handed, and with the marks on every set asked for is handed over. Answers whether the
---- marks are offered (BBB:ChestMarksOffered).
+--- Stops the sets handed over earlier, then hands over those wanted now. Answers whether the marks
+--- are offered.
 function BBB:ChestMarksRefresh()
     if not S.offered then return false end
     F.disarm()
@@ -348,9 +320,8 @@ function BBB:ChestMarksRefresh()
     return BBB:ChestMarksOffered()
 end
 
--- The copy the desktop app delivered where it stands in the file's place, read only where that
--- addon takes marks, less the off list's kinds (FarmDocuments.lua); the file's as before where
--- that reader is absent, none where it fails. Then checked, and the offer made.
+-- Uses the desktop app's copy of the places where one is in use (FarmDocuments.lua), else the
+-- shipped file, and none where that reader fails.
 function F.take(data, calls)
     local docs = rawget(BBB, "FarmDocuments")
     if type(docs) == "table" and callable(docs.chestsInUse) then
@@ -364,8 +335,7 @@ function F.take(data, calls)
     S.offered = S.calls ~= nil
 end
 
--- Farms switched on after a login that found it off: what that login left unread is read now,
--- once. Answers whether it was.
+-- Farms was off at login, so the data is read now. Answers whether it was.
 function F.wake()
     local waiting = S.waiting
     local ok, on = pcall(BBB.FarmsOn, BBB)
@@ -381,7 +351,6 @@ function F.login()
     local data = rawget(BBB, "_chestData")
     BBB._chestData = nil
     local docs = rawget(BBB, "FarmDocuments")
-    -- The page's own test (Farms.lua's BBB:FarmsOffered): WoW Forever, not its Hardcore ruleset.
     local ok, here = pcall(BBB.FarmsOffered, BBB)
     if ok and here == true then
         local calls = F.calls()
@@ -393,16 +362,15 @@ function F.login()
             okPending, pending = pcall(docs.chestsPending, data)
         end
         if okPending and pending == true then
-            -- Farms off with a place that may stand: nothing is read until it is switched on, the
-            -- marks offered meanwhile, so the switch that brings them is offered.
+            -- Farms is off: leave the data unread until it is switched on, but keep the marks
+            -- offered, or their switch would be missing.
             S.waiting, S.offered = { data = data, calls = calls }, true
             pcall(docs.chestsWaiting)
         else
-            -- Nothing that could stand waits: what cannot is settled now, as with Farms on.
             F.take(data, calls)
         end
     elseif type(docs) == "table" and callable(docs.chestsInUse) then
-        -- Off the client that may use one: a delivered text is settled and let go.
+        -- Not a client that shows chests: let a delivered copy go.
         pcall(docs.chestsInUse, data, false)
     end
     F.deaf()
@@ -415,8 +383,8 @@ function F.event(_, event)
     if event == "PLAYER_LOGIN" then F.login() end
 end
 
--- Farms switched either way hands the marks over again: none while it is off; and so does the
--- page's own test answering otherwise at a ruleset reset: none on the Hardcore ruleset.
+-- Hands the marks over again when Farms is switched, and when a ruleset reset may have made the
+-- realm Hardcore.
 if callable(BBB.OnPreferenceChanged) then
     BBB:OnPreferenceChanged(function(id)
         if id ~= "farms" then return end

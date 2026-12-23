@@ -1,22 +1,22 @@
--- TrainerPress.lua — WoW Forever only: what the held leveling route needs of the trainer whose window
--- is open, and the press that learns the next such lesson. One press buys the one lesson it named,
--- checked against the live game inside the click; no timer and no event buys anything.
+-- WoW Forever only: which lessons of the open trainer the player's leveling route needs, and the
+-- button that learns the next one. One press buys the one lesson it named, checked again inside the
+-- click. No timer or event ever buys.
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
 
 local T = {
-    -- The purchase's own switch family (Actions.lua): no family of its own, so the website and
-    -- the desktop app can switch it off by a name they know.
+    -- Shares the vendor's switch, because the website and the desktop app can only turn off a name
+    -- they know.
     FAMILY = "vendor_buy", CALL = "BuyTrainerService",
-    -- How long a lesson bought may stand unanswered before the next may be: a client that never
-    -- answers does not hold the press for good.
+    -- After this long without an answer the next lesson may be bought, or a silent client would
+    -- block the button for good.
     ANSWER_SECONDS = 5,
     NAME_BYTES = 160,
     dirty = true, due = false, needs = nil, watchers = {}, flight = nil, refused = false,
-    -- The lesson offered now and its fee, since when, and whether its timer has ended its moment
-    -- (`turn` counts the lessons that stood, each with a timer of its own): it takes no click before
-    -- that, so the second click of a double click learns nothing.
+    -- The lesson offered now, since when, and whether it has been shown long enough to take a
+    -- click. Until then it takes none, so the second click of a double click buys nothing. `turn`
+    -- tells an old timer from the current one.
     standing = nil, since = nil, over = false, turn = 0,
 }
 
@@ -36,8 +36,7 @@ function T.whole(value, low)
     return value
 end
 
--- One client global's first two answers, read plainly: nil for one that raises, is absent or
--- hands back a secret.
+-- Nil when the function is missing, raises or returns a secret value.
 function T.client(name, ...)
     local fn = rawget(_G, name)
     if not callable(fn) then return nil end
@@ -53,11 +52,9 @@ end
 
 -- ── What the route needs ────────────────────────────────────────────────────
 
--- The lessons the route's steps still have to learn, in the order it comes to them: the recipes by
--- spell, `{ order, from, to }` (the points each is needed for; a later step that goes straight on from
--- them joins), what a step makes first in the same profession before its own; and the place of the
--- rank past the one trained: before the recipes of the step that owes it, no point being won without
--- it, or after them all where no step does.
+-- The recipes the route still has to learn, by spell, in the order it needs them, and the place of
+-- the next profession rank among them. The rank comes before the recipes of the step that needs it,
+-- since no points can be won without it, or after them all.
 function T.lessonsOf(vm)
     local out, order, rank = {}, 0, nil
     local function need(spell, step)
@@ -98,8 +95,8 @@ function T.compute()
         local place
         needs.state, needs.name = "route", vm.name
         needs.recipes, place = T.lessonsOf(vm)
-        -- The rank past the one trained: the route's where it goes on past that ceiling, named apart
-        -- where it ends right there and the profession goes on.
+        -- `rank` when the route goes on past the trained ceiling; `nextRank` when it ends there but
+        -- the profession goes on.
         local past = math.floor(vm.maxRank / 75) + 1
         if vm.maxRank < vm.target then
             needs.rank, needs.rankOrder, needs.ceiling = past, place, vm.maxRank
@@ -112,20 +109,16 @@ function T.compute()
     T.needs = needs
 end
 
---- What the route held for the open trainer's profession still needs, once worked out from what
---- that trainer showed: `{ line, state, name, recipes, rank, rankOrder, nextRank, ceiling }`. `state`
---- is "route", with `recipes` by spell id (`{ order, from, to }`, the points each is needed for) and
---- `rank` the rank to train to pass `ceiling` where the route goes on past it, at `rankOrder` among
---- the recipes, or `nextRank` that rank where the route ends at `ceiling` and the profession goes on;
---- "solving" while it is being worked out; or "none" where no route is held there. nil while no
---- trainer's window is open.
+--- What the route needs of the open trainer; nil while no trainer is open. `state` is "route",
+--- "solving" (still being worked out) or "none". `recipes` is by spell id, with `from` and `to` the
+--- skill points it is needed for. `rank` is the rank to train to get past `ceiling`, `rankOrder`
+--- its place among the recipes.
 function BBB:TrainerNeeds()
     if T.dirty then T.compute() end
     return T.needs
 end
 
---- `fn()` a frame after anything that moves what the route needs of the open trainer or the
---- lesson BBB:TrainerLearnOffer answers.
+--- Calls `fn` one frame after the needs or the offered lesson may have changed.
 function BBB:TrainerNeedsWatch(fn)
     if not callable(fn) then return false end
     T.watchers[#T.watchers + 1] = fn
@@ -134,7 +127,7 @@ end
 
 function T.tell()
     T.due = false
-    -- Asked here too, so what stands offered is right whoever draws it.
+    -- Asked here too, so that the offer is up to date even if nobody draws it.
     BBB:TrainerLearnOffer()
     for _, fn in ipairs(T.watchers) do pcall(fn) end
 end
@@ -148,8 +141,7 @@ end
 
 -- ── The next lesson ─────────────────────────────────────────────────────────
 
--- Why the press may not stand at all, as a refusal's code: the call absent or refused to us by
--- the game this session, its family switched off, or a fight; nil where it may.
+-- Why nothing can be bought now, as a refusal code, or nil.
 function T.shut(self)
     if T.refused or not callable(rawget(_G, T.CALL)) then return "refused" end
     if not callable(self.ActionFamilyEnabled) or self:ActionFamilyEnabled(T.FAMILY) ~= true then
@@ -158,8 +150,7 @@ function T.shut(self)
     return BBB.ActionKit.inCombat("closed") and "combat" or nil
 end
 
--- Where a listed service stands among what the route needs; nil for one it does not need. A new
--- profession is never one, whatever the route says.
+-- The service's place in what the route needs, or nil. A new profession is never offered.
 function T.orderOf(needs, service)
     if needs == nil or needs.state ~= "route" or service.line ~= needs.line or service.profession then
         return nil
@@ -173,7 +164,7 @@ end
 
 function T.spellOf(service) return service.spell or service.tip end
 
--- The service as an offer; nil until the client has named it.
+-- Nil until the client has loaded the name.
 function T.offerOf(service)
     local name = service.name
     if name ~= nil and callable(BBB.SafeEcho) then name = BBB.SafeEcho(name, T.NAME_BYTES) end
@@ -187,9 +178,8 @@ function T.settle()
     return type(BBB.UI) == "table" and tonumber(BBB.UI.CONFIRM_SETTLE_SECONDS) or 0.4
 end
 
--- Whether a lesson may not be pressed yet: it is not the one that stands (another does, or none, as
--- after an error the game showed over a purchase, until it is offered again), or that one has not stood
--- its moment, which ends by the clock or, where the client tells no time, by its timer.
+-- Whether the lesson has not been offered long enough to take a click. An error the game shows
+-- after a purchase starts that time again.
 function T.early(offer)
     if T.standing == nil or T.markOf(offer) ~= T.standing then return true end
     if T.over then return false end
@@ -197,8 +187,8 @@ function T.early(offer)
     return now == nil or T.since == nil or now < T.since or now - T.since < T.settle()
 end
 
--- Whether the lesson last bought still waits for the game's answer: its service no longer listed
--- as one to learn, its recipe known, or the time past.
+-- Whether the last purchase still waits for the game: over once the trainer no longer lists the
+-- lesson, the recipe is known, or the time is up.
 function T.waiting(self)
     local flight = T.flight
     if flight == nil then return false end
@@ -214,17 +204,14 @@ function T.waiting(self)
     return true
 end
 
---- The next lesson the held route needs that the open trainer teaches this character now:
---- `{ spellId, name, fee, rank, line }`, `rank` (2 to 4) where it is a rank's training. While the
---- game has not answered the lesson last bought, that lesson with `pending` true; and with `early`
---- true for the 0.4 s it takes no click yet, whose end the watchers hear. nil where there is none;
---- where that one costs more gold than the character carries or has no name yet, a later one never
---- offered in its place; while the route is being worked out; while purchases are switched off; and
---- in a fight.
+--- The next lesson to learn here: `{ spellId, name, fee, rank, line }`, with `pending` while the
+--- last purchase has no answer and `early` while it takes no click yet. Nil when there is none or
+--- nothing can be bought now. When the next one costs too much or has no name yet, no later one is
+--- offered instead.
 function BBB:TrainerLearnOffer()
     local needs = self:TrainerNeeds()
     if needs == nil or T.shut(self) ~= nil then
-        -- Back from a shut window or a fight, a lesson stands its moment again.
+        -- After this, a lesson must be shown for its time again.
         T.standing, T.since = nil, nil
         return nil
     end
@@ -245,7 +232,7 @@ function BBB:TrainerLearnOffer()
     local standing = offer and T.markOf(offer) or nil
     if standing ~= T.standing then
         T.standing, T.since, T.over, T.turn = standing, T.now(), false, T.turn + 1
-        -- Told again once its moment is over, so whoever draws it can show it ready then.
+        -- Tell the watchers when the time is over, so that the button can be drawn as ready.
         if standing ~= nil and callable(BBB.ClientAfter) then
             local turn = T.turn
             BBB.ClientAfter(T.settle(), function()
@@ -260,7 +247,7 @@ end
 
 -- ── The press ───────────────────────────────────────────────────────────────
 
--- A clause raised to a sentence of its own.
+-- Makes a clause start with a capital letter.
 function T.sentence(text)
     local raise = type(BBB.UI) == "table" and BBB.UI.OpenOnCapital or nil
     if type(text) ~= "string" or not callable(raise) then return text end
@@ -268,8 +255,7 @@ function T.sentence(text)
     return ok and type(raised) == "string" and raised or text
 end
 
--- What a press that learned nothing says; none for a click before the lesson had stood its
--- moment and for one while the last lesson waits for its answer.
+-- What a press that bought nothing says. "early" and "waiting" say nothing.
 T.REFUSALS = {
     combat = function() return T.sentence(label("VENDOR_REFUSAL_IN_COMBAT", "not while you are in combat.")) end,
     off = function() return T.ask("ActionFamilyReleaseOffText", T.FAMILY, true) end,
@@ -279,7 +265,7 @@ T.REFUSALS = {
         return BBB.FormatLabel("TRAINER_LEARN_FEE", "It costs %s now.", BBB:FormatMoneyIcons(fee) or "")
     end,
     gold = function() return T.sentence(label("VENDOR_REFUSAL_INSUFFICIENT_FUNDS", "you cannot afford that.")) end,
-    -- Its Train buys whatever is picked in the trainer's window, so the lesson to pick is named.
+    -- The trainer window's Train button buys whatever is picked there, so name the lesson to pick.
     refused = function(name)
         if type(name) ~= "string" or name == "" then return nil end
         local train = BBB.PlainValue(rawget(_G, "TRAIN"))
@@ -289,27 +275,21 @@ T.REFUSALS = {
     end,
 }
 
--- This character's skill as a trainer may count it: the profession's bonus (a Gnome's in
--- Engineering) with it.
+-- A racial bonus, such as a Gnome's in Engineering, counts toward a trainer's requirement.
 function T.skillFor(line)
     local rank, _, bonus = T.ask("LevelingSkill", line)
     if type(rank) ~= "number" then return nil end
     return rank + math.max(0, tonumber(bonus) or 0)
 end
 
--- `with`: what the words name, the fee or the lesson.
 function T.refuse(code, with)
     local words = T.REFUSALS[code]
     return nil, code, words and words(with) or nil
 end
 
---- Learn the lesson `offer` (BBB:TrainerLearnOffer's own), inside the player's click: found again
---- by its spell in the trainer's list as it stands now, and bought only while the trainer teaches
---- it to this character, the route still needs it, its fee is the one offered and the player's
---- gold covers it. Answers true, or `nil, code, sentence` with nothing bought: "gone", "route",
---- "fee", "gold", "combat", "off" or "refused" (the game blocks the call), and with no sentence
---- "early" (another lesson stands, or this one has not for 0.4 s) or "waiting" (the last lesson has
---- no answer yet).
+--- Buys the lesson in `offer` inside the player's click. It is looked up again by spell and bought
+--- only if the trainer still teaches it, the route still needs it, the fee is unchanged and the
+--- gold is enough. Answers true, or `nil, code, sentence` with nothing bought.
 function BBB:TrainerLearnPress(offer)
     local shut, asked = T.shut(self), type(offer) == "table" and offer or {}
     if shut ~= nil then return T.refuse(shut, asked.name) end
@@ -320,14 +300,14 @@ function BBB:TrainerLearnPress(offer)
     for _, service in ipairs(T.ask("LevelingTrainerServices", true) or {}) do
         if T.spellOf(service) == spellId then lesson = service end
     end
-    -- The row's own requirement, which "available" already claims: a client that says otherwise wins.
+    -- "available" should already mean this; if the skill says otherwise, do not buy.
     local skill = lesson and T.skillFor(lesson.line) or nil
     if lesson == nil or lesson.kind ~= "available" or lesson.rank ~= offer.rank or lesson.profession
         or skill == nil or skill < lesson.skill then
         T.moved()
         return T.refuse("gone")
     end
-    -- Worked out here again: the route's end and its pricing move on the page with nobody told.
+    -- Worked out again, because the route can change without telling us.
     T.dirty = true
     if T.orderOf(self:TrainerNeeds(), lesson) == nil then
         T.moved()
@@ -340,7 +320,7 @@ function BBB:TrainerLearnPress(offer)
     local gold = T.whole(T.client("GetMoney"), 0)
     if gold == nil or gold < lesson.fee then return T.refuse("gold") end
     if T.early(offer) then
-        -- Whoever drew a lesson that does not stand is told, and draws the one that does.
+        -- Whoever drew the old lesson has to draw the current one.
         if T.markOf(offer) ~= T.standing then T.moved() end
         return T.refuse("early")
     end
@@ -355,7 +335,7 @@ function BBB:TrainerLearnPress(offer)
         T.flight, T.refused = nil, true
         return T.refuse("refused", offer.name)
     end
-    -- Told once more where no answer came in its time: the lesson is free to press again.
+    -- If no answer came by then, the button is free again.
     local flight = T.flight
     if callable(BBB.ClientAfter) then
         BBB.ClientAfter(T.ANSWER_SECONDS, function() if T.flight == flight then T.moved() end end)
@@ -364,9 +344,9 @@ function BBB:TrainerLearnPress(offer)
 end
 
 -- ── Listening ───────────────────────────────────────────────────────────────
--- The trainer's own events reach this through the route's watchers (LevelingObserve.lua reads the
--- window and tells them), so its list is always the newer one here. The purse, a fight and an error
--- the game shows, which answers a lesson bought just before it, are heard while a window is open.
+--
+-- `LevelingObserve.lua` hears the trainer's own events and tells us through the route's watchers,
+-- so its list is always current here.
 
 T.EVENTS = { "PLAYER_MONEY", "UI_ERROR_MESSAGE", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }
 
@@ -376,14 +356,14 @@ function T.onEvent(_, event)
     if not T.atTrainer() then return end
     if event == "UI_ERROR_MESSAGE" then
         if T.flight == nil then return end
-        -- The error may be about something else, the lesson's own answer still on its way: it stands
-        -- its moment again, so the second click of a double click never asks for it twice.
+        -- The error may be about something else, with the answer still on its way. So the lesson
+        -- must be shown for its time again, or a double click could ask twice.
         T.flight, T.standing, T.since = nil, nil, nil
     end
     T.moved()
 end
 
--- What the model tells while a solve runs, and of the overview, moves nothing here.
+-- Neither of these changes what the route needs.
 function T.onRoute(reason)
     if reason == "solving" or reason == "overview" or not T.atTrainer() then return end
     T.moved()

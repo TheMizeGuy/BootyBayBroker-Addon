@@ -1,67 +1,58 @@
--- AHWatch.lua — Watch, WoW Forever only: after the player's Start press at an open auction
--- house, the items on Watch's own list are searched one at a time, and a listing at or
--- under an item's max price (any listing, for an item with none) opens on the Watch tab,
--- where only their own Buy next press acts on it. Four invariants:
---   (1) it searches, and never buys, posts, cancels or asks the house for more results;
---   (2) a frame paces a search and nothing else, and no timer or event reaches a press;
---   (3) never a scan: no result is banked, exported, uploaded, shared,
---       or logged with a figure;
---   (4) it yields to every other auction call, the addon's own lanes' and anyone else's.
--- Every search goes through AHSearch.lua's BBB:AHSearchWatch on the coordinator's band W,
--- read by the shipped reader and ranker; the hit is the buy lane's own read-only
--- revalidation, and the purchase is the shipped press on UI/Shopping.lua's bar.
+-- Watch (WoW Forever only): after the player's Start press it searches the items on their Watch
+-- list one at a time and shows a listing at or under the max price. Buying is always the player's
+-- own press. Watch never buys, posts, cancels or asks for more results, never saves or shares a
+-- result, and yields to every other auction call.
 local _, BBB = ...
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
 
--- Watch's compiled kill switch, beside the `buy` family's and the lanes'.
 BBB.AHW_ENABLED = BBB.AHW_ENABLED ~= false
 BBB.AHW_MAX_LINES = BBB.AHW_MAX_LINES or 10
--- The spacing at the full rate, and the rates the back-off steps through (sends a minute;
--- the spacing is 60 over the rate).
+-- Seconds between searches at the full rate, and the rates, in searches a minute, that the back-off
+-- steps through.
 BBB.AHW_SPACING = BBB.AHW_SPACING or 3.0
 BBB.AHW_RATES = BBB.AHW_RATES or { 20, 10 }
--- How long the client's gate must read open before a send goes through it.
+-- How long the client's gate must read open before a send.
 BBB.AHW_GATE_OPEN_GAP = BBB.AHW_GATE_OPEN_GAP or 0.1
--- The trailing window both counts are taken over, and the client-wide count of sent
--- messages (every sender's) under which Watch may send.
+-- The trailing window both counts use, and how many messages the whole client (every addon) may
+-- send in it before Watch holds back.
 BBB.AHW_WINDOW = BBB.AHW_WINDOW or 60
 BBB.AHW_CLIENT_SENT_CEILING = BBB.AHW_CLIENT_SENT_CEILING or 90
--- An unanswered search is passed over after this; one the client neither queued nor sent
--- this long after the call was never sent.
+-- An unanswered search is passed over after the first; one the client neither queued nor sent
+-- within the second was never sent.
 BBB.AHW_ANSWER_TIMEOUT = BBB.AHW_ANSWER_TIMEOUT or 3
 BBB.AHW_SENT_WAIT = BBB.AHW_SENT_WAIT or 0.5
--- The least time between two reads of the hold predicates.
+-- Seconds between two reads of the hold conditions.
 BBB.AHW_HOLD_READ_EVERY = BBB.AHW_HOLD_READ_EVERY or 0.1
--- After our own response on a clean cycle, how long a results event may still come before
--- the answer is read from the client's memory of the key.
+-- After the response to our own search, how long a results event may still come before the answer
+-- is read from the client's memory of the key.
 BBB.AHW_RESULTS_GRACE = BBB.AHW_RESULTS_GRACE or 0.25
 -- Seconds with no throttle sign that step the rate back up one level.
 BBB.AHW_CLEAN_MINUTE = BBB.AHW_CLEAN_MINUTE or 60
--- Refusals (a drop or a busy answer, clean cycles only) that stop Watch, and their window.
+-- This many refusals (a dropped message or a busy answer) within the window stop Watch.
 BBB.AHW_REFUSAL_STOP = BBB.AHW_REFUSAL_STOP or 3
 BBB.AHW_REFUSAL_WINDOW = BBB.AHW_REFUSAL_WINDOW or 300
--- A sign this long after the slowest rate was reached stops Watch.
+-- A throttle sign this long after the slowest rate was reached stops Watch.
 BBB.AHW_SLOWEST_GRACE = BBB.AHW_SLOWEST_GRACE or 120
--- The client's gate read shut this long while nothing else held Watch: stop.
+-- Watch stops when the client's gate stays shut this long with nothing else holding it.
 BBB.AHW_GATE_SHUT_STOP = BBB.AHW_GATE_SHUT_STOP or 60
--- No mouse or character movement this long: stop.
+-- Watch stops after this long with no mouse or character movement.
 BBB.AHW_IDLE_STOP = BBB.AHW_IDLE_STOP or 300
--- A listing on the pane with no press and no dismissal this long: stop.
+-- Watch stops when a found listing is neither pressed nor dismissed for this long.
 BBB.AHW_HIT_UNANSWERED_STOP = BBB.AHW_HIT_UNANSWERED_STOP or 60
--- What one Start may last and send.
+-- The most one Start may last and send.
 BBB.AHW_SESSION_SECONDS = BBB.AHW_SESSION_SECONDS or 1800
 BBB.AHW_SESSION_SEARCHES = BBB.AHW_SESSION_SEARCHES or 1800
 -- How long Watch waits after an auction call it did not send.
 BBB.AHW_FOREIGN_HOLD = BBB.AHW_FOREIGN_HOLD or 10
--- Searches in a row the client never sent that take a line out for the visit.
+-- This many searches in a row that the client never sent take a line out for the visit.
 BBB.AHW_NEVER_SENT_SKIP = BBB.AHW_NEVER_SENT_SKIP or 3
--- Auction bar key presses in a row with nothing to buy that stop Watch.
+-- This many presses of the auction bar key in a row with nothing to buy stop Watch.
 BBB.AHW_DEAD_PRESS_STOP = BBB.AHW_DEAD_PRESS_STOP or 3
--- Commodity purchases the house failed with no error code in one Start that stop Watch.
+-- This many commodity purchases in one Start that fail with no error code stop Watch.
 BBB.AHW_LOST_RACE_STOP = BBB.AHW_LOST_RACE_STOP or 3
--- Seconds a listing's press stands before it acts (UI/Confirm.lua), and the share of the
--- held market value at or under which a listing is far below it (UI/Shopping.lua).
+-- Seconds a found listing stands before its press acts. A listing at or under the market value
+-- divided by the second number counts as far below it.
 BBB.AHW_DWELL = BBB.AHW_DWELL or 1.0
 BBB.AHW_FAR_BELOW_DIVISOR = BBB.AHW_FAR_BELOW_DIVISOR or 3
 
@@ -69,11 +60,10 @@ local label = BBB.LocaleLabel
 
 local RESPONSE_EVENT = "AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED"
 local NEW_RESULTS_EVENT = "AUCTION_HOUSE_NEW_RESULTS_RECEIVED"
--- Heard from the house opening to its closing, so the first Start of a visit counts the
--- traffic before it.
+-- Heard while the auction house is open, so the first Start of a visit counts the traffic before
+-- it.
 local SENT_EVENT = "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT"
 
--- Registered at Start and let go at the stop; the visit's two edges stand all session.
 local SESSION_EVENTS = {
     "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED",
     RESPONSE_EVENT, "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
@@ -83,8 +73,8 @@ local SESSION_EVENTS = {
 }
 local STANDING_EVENTS = { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED" }
 
--- Every auction call another sender can make; a post-hook on each, ours told apart by
--- `W.issuing`, starts the foreign hold. Read as data by test_source_guards_watch.lua.
+-- Every auction call another addon or the player can make. A post-hook on each starts the foreign
+-- hold; `W.issuing` marks our own.
 local FOREIGN_CALLS = {
     "SendSearchQuery", "SendSellSearchQuery", "SendBrowseQuery",
     "RequestMoreItemSearchResults", "RequestMoreCommoditySearchResults",
@@ -97,10 +87,10 @@ local FOREIGN_CALLS = {
 
 -- ── State, one table ────────────────────────────────────────────────────────
 
--- The client-wide sent stamps are a ring of numbers, so hearing one allocates nothing.
+-- A fixed ring of numbers, so hearing a message allocates nothing.
 local SENT_RING = math.max(128, math.floor(tonumber(BBB.AHW_CLIENT_SENT_CEILING) or 90))
 
--- The visit's pacing: it outlives a Stop and a new Start, and the house closing clears it.
+-- Pacing lasts for the whole visit: a Stop and a new Start do not reset it.
 local function newPace()
     return { ledger = {}, ring = {}, ringHead = 0, ringSize = 0, lastSendAt = nil,
         rateLevel = 1, lastSignAt = nil, lastRelaxAt = nil, slowestSince = nil }
@@ -134,8 +124,8 @@ local function ask(self, name, a, b, c)
     return value, second, third
 end
 
--- One clock series inside this file: the precise clock where the client has one. Never
--- subtracted from UI/Confirm.lua's frame-clock stamps.
+-- Never subtract this from the confirm button's `GetTime` stamps: the client's precise clock is
+-- another series.
 local function clock()
     local precise = _G.GetTimePreciseSec
     if callable(precise) then
@@ -162,7 +152,7 @@ local function productSafe(a, b)
     return left <= ceiling / right
 end
 
--- The client's gate, as the coordinator reads it: absent or unreadable reads open.
+-- A gate that is absent or unreadable counts as open.
 local function gateOpen()
     local ns = _G.C_AuctionHouse
     if type(ns) ~= "table" or not callable(ns.IsThrottledMessageSystemReady) then
@@ -173,7 +163,7 @@ local function gateOpen()
     return ready ~= false
 end
 
--- How many stamps of `list` fall in the trailing window, the older ones dropped in place.
+-- Drops the stamps older than the trailing window and returns how many are left.
 local function trailing(list, now)
     local edge = now - number(BBB.AHW_WINDOW, 60)
     while list[1] ~= nil and list[1] <= edge do table.remove(list, 1) end
@@ -187,7 +177,6 @@ local function stampSent(pace, now)
     if pace.ringSize < SENT_RING then pace.ringSize = pace.ringSize + 1 end
 end
 
--- How many client-wide sent stamps fall in the trailing window, newest first.
 local function sentInWindow(pace, now)
     local edge = now - number(BBB.AHW_WINDOW, 60)
     local count, index = 0, pace.ringHead
@@ -327,7 +316,7 @@ local HOLD_TEXT = {
         return label("SHOP_WATCH_GATE", "Waiting for the auction house.")
     end,
 }
--- The hold words in the order holdReason asks them.
+-- In the order `holdReason` asks them.
 BBB.AHW_HOLD_WORDS = { "hidden", "selected", "press", "shopping", "typing", "ours", "buy",
     "post", "page", "scan", "owned", "foreign" }
 
@@ -363,6 +352,12 @@ local REFUSAL_TEXT = {
     version_unknown = function()
         return label("SHOP_WATCH_VARIANT_UNKNOWN", "This addon does not know that variant.")
     end,
+    phrase_needs_cap = function()
+        return label("SHOP_WATCH_PHRASE_NEEDS_CAP", "Type a max price to watch it.")
+    end,
+    pane = function()
+        return label("SHOP_WATCH_PHRASE_PANE", "Watch looks for it only inside the auction house's own window.")
+    end,
     versions_many = function()
         return label("SHOP_WATCH_VARIANTS_MANY", "That link names more than one variant.")
     end,
@@ -393,7 +388,6 @@ local REFUSAL_TEXT = {
     end,
 }
 
--- A line that left the session, as /bbb watch names it.
 local OUT_TEXT = {
     changed = function(name)
         return BBB.FormatLabel("CMD_WATCH_OUT_CHANGED", "No longer watched: %s. You changed it.",
@@ -413,7 +407,6 @@ local OUT_TEXT = {
     end,
 }
 
--- A line's name: a variant's (the game's own, else composed from the shipped suffix name).
 local function itemName(self, itemId, suffix)
     if suffix ~= nil then
         local full = ask(self, "ItemVersionName", itemId, suffix)
@@ -424,21 +417,34 @@ local function itemName(self, itemId, suffix)
     return "#" .. tostring(itemId)
 end
 
+-- The name of a line, a phrase in its quotes.
+local function lineName(self, line)
+    if line.phrase ~= nil then return ('"%s"'):format(tostring(line.phrase)) end
+    return itemName(self, line.itemId, line.suffix)
+end
+
 -- ── Lines ───────────────────────────────────────────────────────────────────
 
+-- The reader a phrase on the list needs (AHWatchDeals.lua), lent to the list's own session: nil where the
+-- house's own browse cannot be asked here.
+local function phraseMode(self)
+    local modes = BBB._watchModes
+    local mode = type(modes) == "table" and modes.phrases or nil
+    if type(mode) ~= "table" or ask(self, "WatchDealsOffered") ~= true then return nil end
+    return mode
+end
+
 -- What makes two lines one: the item alone for a line that names no variant, else the item
--- and its suffix. A saved phrase (a newer build's entry) is its own.
+-- and its suffix. A saved phrase is its own.
 local function identity(line)
     if line.phrase ~= nil then return "p:" .. string.lower(tostring(line.phrase)) end
     if line.suffix == nil then return line.itemId end
     return tostring(line.itemId) .. ":" .. tostring(line.suffix)
 end
 
--- Why the house cannot address `itemId` (and `suffix`, its variant) for Watch, or nil.
--- A piece of gear named by its id alone, or a green named as plain gear, needs a variant.
--- Gear the addon knows is decided before any house read: the key info of an id-only key
--- nobody listed may never arrive. Gear it does not know waits on the house's own refusal.
--- `known` reads only what the client already answered, for a verdict a repaint asks.
+-- Why the house cannot be searched for this item, or nil. Gear the addon knows is decided before
+-- any house read, because the key info of an id-only key nobody listed may never arrive. `known`
+-- reads only what the client has already answered, for a repaint.
 local function addressWord(self, itemId, suffix, known)
     local okId, addressable = pcall(self.AHSearchIdentityRefusal, self,
         { itemId = itemId, houseSuffix = suffix })
@@ -454,28 +460,30 @@ local function addressWord(self, itemId, suffix, known)
     return nil
 end
 
--- Whether a line of Watch's list may be watched: nil and true where it may, else the
--- word and whether a Start still takes it (`unconfirmed`: the line is skipped while its
--- last purchase is unconfirmed). A max price is the player's own or none at all: a line
--- with none is watched at any price.
+-- Returns the word (nil when the line is watched) and whether a Start still takes the line. A max
+-- price is the player's own or absent; a line without one is watched at any price.
 local function lineVerdict(self, line)
     if type(line) ~= "table" then return "changed", false end
     if tonumber(line.capCopper) ~= nil and line.capBasis ~= "manual" then
         return "needs_typed", false
     end
     if (tonumber(line.remaining) or 0) <= 0 then return "done", false end
-    -- A newer build's saved phrase is set aside: this build neither searches nor buys one.
-    if line.phrase ~= nil or line.itemId == nil then return "version_unknown", false end
-    -- A line's verdict is read on every repaint: a key the engine has not learned yet is
-    -- read in Watch's own send slot, never here.
+    -- A phrase finds many items: without a max price every one of them would be a hit.
+    if line.phrase ~= nil then
+        if tonumber(line.capCopper) == nil then return "phrase_needs_cap", false end
+        if phraseMode(self) == nil then return "pane", false end
+        return nil, true
+    end
+    if line.itemId == nil then return "version_unknown", false end
+    -- Asked on every repaint, so it reads only known keys. An unknown one is read in Watch's own
+    -- send slot.
     local word = addressWord(self, line.itemId, line.suffix, true)
     if word ~= nil then return word, false end
     if ask(self, "AHBuyRenderState", line.key) == "unconfirmed" then return "unconfirmed", true end
     return nil, true
 end
 
--- The lines of Watch's own list in the store's order, each a fresh public line. Before a
--- Start, a line carries what is typed in the editor for it, as Start's settle saves it.
+-- Before a Start, each line carries what is typed in its editor, as Start would save it.
 local function watchLines(self)
     local list = ask(self, "ShoppingLocalWatchList")
     if type(list) ~= "table" or type(list.lines) ~= "table" then return {} end
@@ -493,8 +501,8 @@ local function watchLines(self)
     return list.lines
 end
 
--- The units of every purchase still unconfirmed at this market, by line: each may have
--- gone through, so it counts in full against its line.
+-- Units of the purchases still unconfirmed, by line. Each may have gone through, so it counts in
+-- full.
 local function pendingUnits(self)
     local out = {}
     local rows = ask(self, "AHBuyPending", { market = true })
@@ -506,13 +514,11 @@ local function pendingUnits(self)
     return out
 end
 
--- The lines a Start would watch, the spend bound over those with a max price, whether it
--- overflowed, what each may still buy, by line key, and how many have no max price (the
--- bound says nothing of them).
+-- Returns the lines, the spend bound, whether the bound overflowed, the units each line may still
+-- buy, and how many lines have no max price (the bound leaves those out).
 local function eligibleLines(self)
     local lines, spend, overflow, wanted, open = {}, 0, false, {}, 0
     local pending = pendingUnits(self)
-    -- One line an item and variant: the first is the one watched.
     local seen = {}
     for _, line in ipairs(watchLines(self)) do
         local word, markable = lineVerdict(self, line)
@@ -524,7 +530,8 @@ local function eligibleLines(self)
             local cap = tonumber(line.capCopper)
             local left = math.max(0, (tonumber(line.remaining) or 0) - (pending[line.key] or 0))
             wanted[line.key] = left
-            if cap == nil then
+            -- A phrase is never bought out, so no bound over it would hold.
+            if cap == nil or line.phrase ~= nil then
                 open = open + 1
             elseif not productSafe(cap, left) then
                 overflow = true
@@ -541,8 +548,7 @@ local function forever(self)
     return ask(self, "GetGameVersion") == "forever"
 end
 
--- The mode Start runs: nil for Watch's list, else the mode's table (AHWatchDeals.lua
--- registers Deals in `BBB._watchModes`).
+-- Nil means Watch's own list. `AHWatchDeals.lua` registers Deals in `BBB._watchModes`.
 local function modeOf(self)
     if ask(self, "WatchMode") ~= "deals" then return nil end
     local modes = BBB._watchModes
@@ -551,8 +557,7 @@ local function modeOf(self)
     return mode
 end
 
--- Start's checks in order, without acting: the refusal word, or nil and the lines (for a
--- mode, what its own checks hand its start).
+-- Returns the refusal word, or nil and what the start needs: the lines, or the mode's own plan.
 local function startChecks(self, mode)
     if BBB.AHW_ENABLED == false or not forever(self) then return "adapter_disabled" end
     if W.sessionBarred ~= nil then return "barred" end
@@ -563,8 +568,8 @@ local function startChecks(self, mode)
         or BBB.AH_SEARCH_ENABLED ~= true then
         return "adapter_disabled"
     end
-    -- No buy mechanism is asked for: Watch only searches, and a hit on a client that has
-    -- not yet taken the addon's Buy next offers the same try the item's pane does.
+    -- Does not ask for a buy mechanism: Watch only searches, and on a client that has not yet taken
+    -- Buy next a found listing offers the same try as the item's pane.
     local ready, why = ask(self, "AHReady", "buy", true)
     if ready ~= true then return why or "adapter_disabled" end
     if mode ~= nil then
@@ -592,26 +597,14 @@ local function liveCount(s)
     return live
 end
 
--- A line leaves the session for the visit; a line never searched leaves the first round.
-local function leave(s, line, why)
+-- A line leaves the session for the visit.
+local function leave(line, why)
     if line.out ~= nil then return end
     line.out, line.status = why, why
-    if not line.counted then
-        line.counted = true
-        s.firstRoundLeft = math.max(0, s.firstRoundLeft - 1)
-    end
 end
 
--- A line passed over before its first search leaves the first round too; its own first
--- answer, when one comes, is still a first-round one.
-local function passOver(s, line)
-    if line.counted then return end
-    line.counted, line.firstOwed = true, true
-    s.firstRoundLeft = math.max(0, s.firstRoundLeft - 1)
-end
-
--- A throttle sign, taken only on a clean cycle: exactly one SENT between our call and its
--- answer or pass-over.
+-- A sign that the house is throttling us. Taken only when exactly one message was sent since our
+-- call; with more, it may be another sender's.
 local function sign(s, kind, record, now)
     if type(record) ~= "table" or record.cycleSent ~= 1 or record.signed then return false end
     record.signed = true
@@ -648,8 +641,8 @@ local function due(s, now)
         return false
     end
     local pace = W.pace
-    -- A message passed over unanswered is still in flight until its answer or the
-    -- coordinator's own deadline; given up there, it is a sign.
+    -- A message passed over unanswered is still in flight until its answer comes or the
+    -- coordinator's own timeout passes; then it counts as a throttle sign.
     local late = pace.late
     if late ~= nil then
         if now - late.at < number(BBB.AHC_RESPONSE_TIMEOUT, 8) then return false end
@@ -663,13 +656,10 @@ local function due(s, now)
     return true
 end
 
--- The one place the send clock moves: right before every message's client call.
 local function stamp(at)
     W.pace.lastSendAt = at
 end
 
--- A message the client took: one search against the ledger, the Start's bound and the
--- pace the readout measures.
 local function bookSent(s, now)
     s.searches = s.searches + 1
     s.stats.sent = s.stats.sent + 1
@@ -679,8 +669,8 @@ local function bookSent(s, now)
     s.lastIssuedAt = now
 end
 
--- A message of Watch's that is no search (an item-key read that answered nothing, an
--- item-data ask): one against the Start's bound and the trailing minute.
+-- A message that is no search (a key read, an item-data ask) counts against the limits but not
+-- toward the measured pace.
 local function bookMessage(s, stat, now)
     s.searches = s.searches + 1
     s.stats[stat] = s.stats[stat] + 1
@@ -688,8 +678,8 @@ local function bookMessage(s, stat, now)
     ledger[#ledger + 1] = now
 end
 
--- The money presses a message of Watch's would leave dead: the client's gate is shut for
--- every message's round trip, and a press needs it at the click. Unreadable holds.
+-- The client's gate is shut for a message's whole round trip, and a money press needs it open at
+-- the click, so Watch waits while one is on offer. An unreadable answer waits too.
 local PRESS_FAMILIES = { buy = true, post = true, cancel = true }
 
 local function pressOnOffer()
@@ -700,8 +690,7 @@ local function pressOnOffer()
     return not ok or offered == true
 end
 
--- One lane accessor: an absent one (a lane this client did not load) holds nothing, an
--- unreadable one holds.
+-- A lane this client did not load holds nothing; one that cannot be read holds Watch.
 local function laneState(self, name)
     local fn = self[name]
     if not callable(fn) then return false, nil end
@@ -710,9 +699,9 @@ local function laneState(self, name)
     return false, state
 end
 
--- Blizzard's listing pages, browse aside, act on any search's results while shown; a mode
--- that reads nil is a frame whose pages another tab hid. An unreadable frame holds, and so
--- does a secret mode, which raises at any comparison: `issecretvalue` is asked first.
+-- The client's listing pages, except browse, act on any search's results while shown; a nil mode
+-- means another tab hid them. A secret mode raises in a comparison, so `issecretvalue` is asked
+-- first. Whatever cannot be read holds Watch.
 local function displayModeHeld()
     local frame, modes = _G.AuctionHouseFrame, _G.AuctionHouseFrameDisplayMode
     if type(frame) ~= "table" or type(modes) ~= "table" or modes.Buy == nil
@@ -729,7 +718,8 @@ local function displayModeHeld()
     return mode ~= nil and mode ~= modes.Buy
 end
 
--- The one function that decides a hold, in its order; the first that applies is the word.
+-- The first reason that applies wins, so the order of these checks decides which word the player
+-- sees.
 local function holdReason(self, now)
     local fn = self.ShoppingWatchView
     if not callable(fn) then return "hidden" end
@@ -737,11 +727,11 @@ local function holdReason(self, now)
     if not okView or type(view) ~= "table" or view.shown ~= true then return "hidden" end
     if view.selected ~= nil then return "selected" end
     if pressOnOffer() then return "press" end
-    -- A Shopping item selected on a Shopping list on screen is the player's.
+    -- The player's own selection on a visible Shopping list.
     if view.shoppingSelected == true then return "shopping" end
     if view.typing == true then return "typing" end
     if view.running == true then return "ours" end
-    -- The Scan tab's page-by-page read, while a page of it is out or being read.
+    -- The Scan tab's page-by-page read.
     local broken, state = laneState(self, "BrowseWalkState")
     if broken or (type(state) == "table" and (state.phase == "asked" or state.phase == "reading")) then
         return "scan"
@@ -782,8 +772,7 @@ local function holdReason(self, now)
     return nil
 end
 
--- The stops that need a read of another module: asked on the hold cadence, only on a
--- frame where a send is due or the gate reads shut.
+-- These stops read other modules, so they are asked on the hold cadence and not every frame.
 local function slowStopWord(self, s)
     local ready, why = ask(self, "AHReady", "buy", true)
     if ready ~= true then
@@ -802,7 +791,7 @@ local function slowStopWord(self, s)
     return nil
 end
 
--- The one place for the state and time stops. Every frame reads scalars only.
+-- Runs every frame, so it reads plain values only.
 local function stopCheck(self, s, now)
     if BBB.AHW_ENABLED == false or BBB.AH_COORDINATOR_ENABLED ~= true
         or BBB.AH_SEARCH_ENABLED ~= true or BBB.ACTION_ADAPTERS_ENABLED ~= true
@@ -811,7 +800,8 @@ local function stopCheck(self, s, now)
     end
     local away = _G.UnitIsAFK
     if callable(away) then
-        -- A secret flag (chat-messaging lockdown) raises at a comparison: it reads as not away.
+        -- The flag can be secret (chat-messaging lockdown) and would raise in a comparison; it then
+        -- reads as not away.
         local ok, flagged = pcall(away, "player")
         if ok and BBB.PlainValue(flagged) == true then return stop(self, "afk") end
     end
@@ -828,25 +818,19 @@ local function stopCheck(self, s, now)
     return false
 end
 
--- A record of a mode's own hears how it ended, whatever ended it.
+-- A record of a mode's own, or of a phrase's, hears how it ended, whatever ended it.
 local function settleMode(self, s, record, ok, result, reason, now)
-    if record.deals and s.mode ~= nil and W.session == s then
-        return s.mode.answer(self, s, record, ok, result, reason, now)
+    local mode = s.mode or s.phrases
+    if record.deals and mode ~= nil and W.session == s then
+        return mode.answer(self, s, record, ok, result, reason, now)
     end
 end
 
--- Close a pending record once, by its token: the answer, the pass-over, or a refusal
--- after the call went out.
+-- Closes a pending record once: on an answer, the timeout, or a refusal after the call went out.
 local function close(self, s, record, ok, result, reason, now)
     if s.pending ~= record then return end
     s.pending = nil
     local stats, line = s.stats, record.line
-    local firstRound = s.firstRoundLeft > 0 or line.firstOwed == true
-    line.firstOwed = nil
-    if not line.counted then
-        line.counted = true
-        s.firstRoundLeft = math.max(0, s.firstRoundLeft - 1)
-    end
     local millis = math.floor((now - record.issuedAt) * 1000 + 0.5)
     if millis > stats.slowestMillis then stats.slowestMillis = millis end
     if reason == "timeout" then
@@ -863,8 +847,8 @@ local function close(self, s, record, ok, result, reason, now)
     end
     if not ok and reason == "adapter_disabled" then return stop(self, "kill") end
     if not ok and record.deals then return settleMode(self, s, record, false, nil, reason, now) end
-    if not ok and reason == "item_key_ambiguous" then return leave(s, line, "ambiguous") end
-    -- The coordinator ended it without an answer (the visit, combat, our own cancel).
+    if not ok and reason == "item_key_ambiguous" then return leave(line, "ambiguous") end
+    -- The coordinator ended it without an answer (the visit closed, combat, or our own cancel).
     if not ok then
         for _, word in ipairs(BBB.AHC_CANCEL_REASONS or {}) do
             if word == reason then return end
@@ -883,20 +867,19 @@ local function close(self, s, record, ok, result, reason, now)
         stats.byResults = stats.byResults + 1
     end
     if ok and type(result) == "table" then
-        return onAnswer(self, s, record, result, firstRound, now)
+        return onAnswer(self, s, record, result, now)
     end
     return settleMode(self, s, record, false, nil, reason, now)
 end
 
--- The client neither sent our search nor will: no sign, and three in a row take the line
--- out for the visit.
+-- The client never sent this search, so it is no throttle sign.
 local function neverSent(self, s, record)
     if s.pending ~= record then return end
     s.pending = nil
     s.stats.neverSent = s.stats.neverSent + 1
     local line = record.line
     line.neverSent = line.neverSent + 1
-    if line.neverSent >= number(BBB.AHW_NEVER_SENT_SKIP, 3) then leave(s, line, "not_sent") end
+    if line.neverSent >= number(BBB.AHW_NEVER_SENT_SKIP, 3) then leave(line, "not_sent") end
     if record.requestId ~= nil then pcall(self.AHCancel, self, record.requestId, "cancelled") end
 end
 
@@ -928,9 +911,8 @@ local function watchPending(self, s, now)
     end
 end
 
--- The search's own answer, matched to the pending record by its token: a token no longer
--- pending is a late answer and nobody's. `issued` false is a refusal before the client
--- call, which only clears the record.
+-- A token that is no longer pending belongs to a late answer, which is ignored. `issued` false
+-- means a refusal before the client call: nothing was sent.
 local function onDone(self, token, ok, result, reason, issued)
     local s = W.session
     if s == nil then return end
@@ -942,17 +924,12 @@ local function onDone(self, token, ok, result, reason, issued)
         record.refused = reason or "client_error"
         if reason == "adapter_disabled" then return stop(self, "kill") end
         if record.deals then return settleMode(self, s, record, false, nil, record.refused, clock()) end
-        -- Its turn came: a line the client cannot load keeps no session in its first round.
-        if not record.line.counted then
-            record.line.counted = true
-            s.firstRoundLeft = math.max(0, s.firstRoundLeft - 1)
-        end
         if reason == "item_key_ambiguous" then
-            leave(s, record.line, "ambiguous")
+            leave(record.line, "ambiguous")
         elseif reason == "search_shape_unverified" and record.line.suffix ~= nil then
-            -- The game would not make this variant's key: tried again it would take every
-            -- round's send slot from the other lines.
-            leave(s, record.line, "version_unknown")
+            -- The game cannot make this variant's key. Trying again would take a send slot from the
+            -- other lines every round.
+            leave(record.line, "version_unknown")
         elseif reason == "item_info_unavailable" then
             record.line.skipRound = s.round
         elseif reason == "adapter_disabled" then
@@ -963,27 +940,23 @@ local function onDone(self, token, ok, result, reason, issued)
     close(self, s, record, ok, result, reason, clock())
 end
 
--- The next line, round robin: one not out, not bought out, not passed this round, whose
--- revision is still the live line's, and not waiting on an unconfirmed purchase.
 local function pickLine(self, s)
     local count = #s.lines
     for step = 1, count do
         local index, round = s.cursor + step, s.round
         if index > count then index, round = index - count, round + 1 end
         local line = s.lines[index]
-        if line.out == nil and line.committed >= line.wanted then
-            passOver(s, line)
-        elseif line.out == nil and (line.skipRound == nil or line.skipRound < round) then
+        if line.out == nil and line.committed < line.wanted
+            and (line.skipRound == nil or line.skipRound < round) then
             local current = ask(self, "ShoppingLocalLine", line.key)
             if type(current) ~= "table" or current.rev ~= line.rev
                 or current.suffix ~= line.suffix then
-                leave(s, line, "changed")
+                leave(line, "changed")
             elseif (tonumber(current.remaining) or 0) <= 0 then
-                -- Bought out outside Watch: the line keeps its revision, and is done.
-                leave(s, line, "done")
+                -- Bought out outside Watch, which does not change the line's revision.
+                leave(line, "done")
             elseif ask(self, "AHBuyRenderState", line.key) == "unconfirmed" then
                 line.status = "unconfirmed"
-                passOver(s, line)
             else
                 line.status = "watching"
                 s.cursor, s.round = index, round
@@ -994,7 +967,7 @@ local function pickLine(self, s)
     return nil
 end
 
--- One item search for `line` (a line of Watch's list, or a mode's line-shaped record).
+-- `line` is a line of Watch's list, or a mode's record of the same shape.
 local function sendLine(self, s, line, now)
     -- Every attempt spends the send slot, refused or not.
     stamp(now)
@@ -1021,16 +994,11 @@ local function sendLine(self, s, line, now)
     if record.itemDataAsked then bookMessage(s, "itemAsks", now) end
     if not okCall or started ~= true then
         if s.pending == record then s.pending = nil end
-        -- A call that raised is the client's refusal: it counts toward the refusal stop
-        -- and the Start's searches, so it is never retried without limit.
+        -- A raised call counts toward the refusal stop, so it is never retried without limit.
         if not okCall or record.issued then
             s.searches = s.searches + 1
             s.stats.neverSent = s.stats.neverSent + 1
             s.refusalStamps[#s.refusalStamps + 1] = now
-            if not line.counted then
-                line.counted = true
-                s.firstRoundLeft = math.max(0, s.firstRoundLeft - 1)
-            end
         end
         return
     end
@@ -1041,9 +1009,8 @@ local function sendLine(self, s, line, now)
     end
 end
 
--- The key of a version a search went out without reading, read in a send slot of its own:
--- a read that answers nothing is that slot's message, one that answers sent nothing.
--- Answers whether the slot is spent.
+-- Reads the key a search went out without, in a send slot of its own. Returns whether the slot is
+-- spent: a read that is answered at once sent nothing.
 local function readOwedKey(self, s, now)
     local owed = s.keyOwed
     s.keyOwed = nil
@@ -1057,7 +1024,7 @@ local function readOwedKey(self, s, now)
         return true
     end
     if verdict == "refuse" and not line.deals then
-        leave(s, line, reason == "item_key_ambiguous" and "ambiguous" or "version_unknown")
+        leave(line, reason == "item_key_ambiguous" and "ambiguous" or "version_unknown")
     end
     return false
 end
@@ -1065,6 +1032,8 @@ end
 local function send(self, s, now)
     if s.keyOwed ~= nil and readOwedKey(self, s, now) then return end
     if s.mode ~= nil then return s.mode.next(self, s, now) end
+    -- What a phrase's page led to is confirmed before the next line's turn.
+    if s.phrases ~= nil and s.phrases.confirm(self, s, now) then return end
     local line = pickLine(self, s)
     if line == nil then
         if liveCount(s) > 0 then return end
@@ -1073,10 +1042,11 @@ local function send(self, s, now)
         end
         return stop(self, "nothing")
     end
+    if line.phrase ~= nil then return s.phrases.read(self, s, line, now) end
     return sendLine(self, s, line, now)
 end
 
--- What one unit of a ranked row costs: one auction of an item row, one unit of a tier.
+-- One auction's price for an item row, one unit's price for a commodity tier.
 local function unitOf(row)
     local each = tonumber(row.perAuctionCopper)
     if each ~= nil then return each end
@@ -1085,8 +1055,8 @@ local function unitOf(row)
     return math.floor((tonumber(row.buyoutCopper) or 0) / count)
 end
 
--- A listing of an item with no max price that the player let go says what is too dear
--- for them: for the visit, only a cheaper one is offered again.
+-- For an item with no max price, a listing the player let go was too dear: only a cheaper one is
+-- offered again this visit.
 local function letGo(hit)
     if hit.open ~= true or hit.unit == nil then return end
     local key = hit.floorKey or hit.line.key
@@ -1101,7 +1071,8 @@ local function endHit(self, s, how, deselect)
     if how ~= nil then W.visitMemory[hit.listingKey] = how end
     if how == "dismissed" then letGo(hit) end
     ask(self, "ShoppingWatchEnd", hit.line.key, not deselect)
-    if hit.deal and s.mode ~= nil then pcall(s.mode.hitEnded, self, s, hit, how) end
+    local mode = s.mode or s.phrases
+    if hit.deal and mode ~= nil then pcall(mode.hitEnded, self, s, hit, how) end
 end
 
 local function watchHit(self, s, now)
@@ -1123,14 +1094,22 @@ local function watchHit(self, s, now)
     end
     local since = math.max(hit.shownAt, hit.answeredAt or hit.shownAt)
     if now - since >= number(BBB.AHW_HIT_UNANSWERED_STOP, 60) then
-        W.visitMemory[hit.listingKey] = "ignored"
-        letGo(hit)
+        if hit.answeredAt ~= nil then
+            -- Pressed, and nothing came of it: its purchase may still be on its way.
+            W.visitMemory[hit.listingKey] = "ignored"
+            letGo(hit)
+        else
+            -- Nobody was there to answer: the next Start finds it as if for the first time.
+            W.visitMemory[hit.listingKey] = nil
+            local mode = s.mode or s.phrases
+            if hit.deal and mode ~= nil then pcall(mode.unanswered, hit) end
+        end
         return stop(self, "unanswered")
     end
 end
 
--- Watch waits with its tab out of sight, where the sentence that says so is not on screen:
--- said in chat instead, unless the player turned Watch's chat lines off.
+-- The pane that would explain the wait is out of sight, so it is said in chat, unless the player
+-- turned Watch's chat lines off.
 local function sayHidden(self)
     local chat = ask(self, "ProfileTable", "chat")
     if not (type(chat) == "table" and chat.watch == false) and callable(self.Print) then
@@ -1138,8 +1117,7 @@ local function sayHidden(self)
     end
 end
 
--- One frame of the session. Reads the gate in every phase, then the stops, then the
--- pending search or the hit, and sends at most once.
+-- One frame: the gate, the stops, then the pending search or the hit, then at most one send.
 local function step(self)
     local s = W.session
     if s == nil then return end
@@ -1175,8 +1153,8 @@ local function step(self)
         return watchHit(self, s, now)
     end
     relax(W.pace, now)
-    -- A mode's own work between messages (Deals judges a page a frame budget at a time),
-    -- during which it sends nothing.
+    -- A mode's own work between messages (Deals judges a page over several frames). Nothing is sent
+    -- meanwhile.
     if s.mode ~= nil and s.mode.work(self, s, now) then return end
     if not shut and not due(s, now) then return end
     if now - s.holdReadAt < number(BBB.AHW_HOLD_READ_EVERY, 0.1) then return end
@@ -1184,7 +1162,6 @@ local function step(self)
     local word = slowStopWord(self, s)
     if word ~= nil then return stop(self, word) end
     s.hold = holdReason(self, now)
-    -- Once a Start: the first time Watch waits out of sight.
     if s.hold == "hidden" and not s.saidHidden then
         s.saidHidden = true
         sayHidden(self)
@@ -1215,9 +1192,9 @@ local function alert(self, line)
     end
 end
 
--- A listing taken as the selected task on the Watch tab, and only then the player told.
--- Never under a Shopping item selected on screen or a money press on offer: the first is
--- the player's selection, and the hit's own press would stand beside the other.
+-- The player is told only once Shopping has taken the listing. Refused while the player has a
+-- Shopping item selected, or while a money press is on offer that the listing's own press would
+-- stand beside.
 local function takeHit(self, s, hit, result, quiet, now)
     local view = ask(self, "ShoppingWatchView")
     if type(view) == "table" and view.shoppingSelected == true then return false end
@@ -1238,15 +1215,13 @@ local function takeHit(self, s, hit, result, quiet, now)
     return true
 end
 
--- An answer with rows: the buy lane's own read-only test decides a hit, Shopping takes it
--- as the selected task, and only then is the player told. A cheapest listing that test
--- refuses is the line's `refusal` until an answer says otherwise, so the list can say why
--- nothing was offered.
-onAnswer = function(self, s, record, result, firstRound, now)
+-- The buy lane's read-only check decides a hit. When it refuses the cheapest listing, the line
+-- keeps the `refusal`, so the list can say why nothing was offered.
+onAnswer = function(self, s, record, result, now)
     if record.deals then return settleMode(self, s, record, true, result, nil, now) end
     local line = record.line
     local view = ask(self, "ShoppingWatchView")
-    -- The list run owns the pane while it runs; the line is searched again later.
+    -- The list run owns the pane while it runs; this line is searched again later.
     if type(view) ~= "table" or view.shown ~= true or view.running == true then return end
     local had = line.refusal
     line.refusal, line.refusalDetail = nil, nil
@@ -1288,14 +1263,14 @@ onAnswer = function(self, s, record, result, firstRound, now)
     if had ~= nil then refresh(self) end
     local left = line.wanted - line.committed
     if (tonumber(prepared.count) or 0) > left then return end
-    -- The press solves a commodity fill over the line's own remainder, so a line Watch
-    -- has less left on is never offered one.
+    -- A commodity press fills the line's whole remainder, so a line with less than that left in
+    -- Watch is not offered one.
     if winner.commodity == true then
         local current = ask(self, "ShoppingLocalLine", line.key)
         if type(current) ~= "table" or (tonumber(current.remaining) or 0) > left then return end
     end
     local memoryRead = record.via == "response"
-    local quiet = firstRound or memoryRead or memory == "alerted"
+    local quiet = memoryRead or memory == "alerted"
     if not takeHit(self, s, { line = line, listingKey = listingKey, unit = unit,
         open = line.capCopper == nil }, result, quiet, now) then
         return
@@ -1303,7 +1278,6 @@ onAnswer = function(self, s, record, result, firstRound, now)
     if memoryRead then s.stats.memoryHits = s.stats.memoryHits + 1 end
 end
 
--- Every end of a session comes through here.
 stop = function(self, word)
     local s = W.session
     if s == nil then return false end
@@ -1314,7 +1288,8 @@ stop = function(self, word)
         pcall(self.AHCancel, self, record.requestId, "cancelled")
     end
     endHit(self, s, nil, false)
-    if s.mode ~= nil then pcall(s.mode.stop, self, s) end
+    local mode = s.mode or s.phrases
+    if mode ~= nil then pcall(mode.stop, self, s) end
     local frame = W.frame
     if frame ~= nil then
         pcall(frame.SetScript, frame, "OnUpdate", nil)
@@ -1323,7 +1298,8 @@ stop = function(self, word)
     local out = {}
     for _, line in ipairs(s.lines) do
         if OUT_TEXT[line.out] then
-            out[#out + 1] = { itemId = line.itemId, suffix = line.suffix, out = line.out }
+            out[#out + 1] = { itemId = line.itemId, suffix = line.suffix, phrase = line.phrase,
+                out = line.out }
         end
     end
     W.lastOut = out
@@ -1334,7 +1310,6 @@ end
 
 -- ── Events ──────────────────────────────────────────────────────────────────
 
--- The visit's one standing listener: a client where Watch is off hears nothing.
 local function listenToVisit(self, on)
     local frame = W.frame
     if frame == nil then return end
@@ -1345,7 +1320,6 @@ local function listenToVisit(self, on)
     end
 end
 
--- The visit's edges: what Watch and its modes remember for a visit goes.
 local function newVisit()
     W.visitMemory, W.visitFloor = {}, {}
     local modes = BBB._watchModes
@@ -1367,7 +1341,7 @@ local function onEvent(self, event, first)
                 record.line.neverSent = 0
             end
         elseif s == nil then
-            -- Not ours: no session sent it.
+            -- No session runs, so another sender's.
             W.lastForeignAt = now
         end
         return
@@ -1398,7 +1372,7 @@ local function onEvent(self, event, first)
         if record ~= nil and record.sentSeen and record.cycleSent == 1 and record.responseAt == nil then
             record.responseAt = now
         end
-        -- The answer a passed-over message was still owed: nothing else of ours was out.
+        -- Nothing else of ours was out, so this answers the message that was passed over.
         if record == nil then W.pace.late = nil end
     elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
         s.stats.drops = s.stats.drops + 1
@@ -1406,7 +1380,7 @@ local function onEvent(self, event, first)
     elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
         s.stats.ready = s.stats.ready + 1
     elseif event == NEW_RESULTS_EVENT then
-        -- A variant's answer names its suffix too: another variant's late event is not it.
+        -- Another variant's late event names the same item, so the suffix must match too.
         if record ~= nil and record.requestId ~= nil and type(first) == "table"
             and tonumber(first.itemID) == record.line.itemId
             and (record.line.suffix == nil
@@ -1461,8 +1435,8 @@ local function ensureFrame(self)
     return frame
 end
 
--- What a mode is handed at its Start: the engine's own pacing, records and hit, so a
--- mode sends through the same clock, ledger and holds as Watch's list.
+-- What a mode gets at its Start, so that it sends through the same clock, ledger and holds as
+-- Watch's list.
 local SHARED = {
     clock = clock,
     stamp = stamp,
@@ -1483,7 +1457,7 @@ local SHARED = {
     visitMemory = function(key) return W.visitMemory[key] end,
     visitFloor = function(key) return W.visitFloor[key] end,
     forgetFloor = function(key) W.visitFloor[key] = nil end,
-    -- A message of the mode's own (a browse or a page): its record, pending.
+    -- For a message of the mode's own (a browse or a page).
     open = function(s, now, fields)
         local token = s.nextToken
         s.nextToken = token + 1
@@ -1497,9 +1471,9 @@ local SHARED = {
 
 -- ── Public ──────────────────────────────────────────────────────────────────
 
---- Start Watch on the player's press: true, or false and the refusal word.
+--- Returns true, or false and the refusal word.
 function BBB:WatchStart()
-    -- A figure typed and not yet saved is the line's before its revision is copied.
+    -- Saves the typed figures first, because that changes the line revision copied below.
     ask(self, "ShoppingSettleDrafts")
     local mode = modeOf(self)
     local refusal, lines, _, wanted = startChecks(self, mode)
@@ -1508,11 +1482,16 @@ function BBB:WatchStart()
     if frame == nil then return false, "adapter_disabled" end
     ask(self, "ShoppingSelect", nil)
     local now = clock()
-    local copies = {}
+    local copies, phrases = {}, nil
     for _, line in ipairs(mode == nil and lines or {}) do
-        local _, _, commodity = ask(self, "AHSearchKeyVerdict", line.itemId, line.suffix)
+        local commodity = nil
+        if line.phrase ~= nil then
+            phrases = phraseMode(self)
+        else
+            _, _, commodity = ask(self, "AHSearchKeyVerdict", line.itemId, line.suffix)
+        end
         copies[#copies + 1] = { key = line.key, itemId = line.itemId, suffix = line.suffix,
-            capCopper = line.capCopper, rev = line.rev, qty = line.qty,
+            phrase = line.phrase, capCopper = line.capCopper, rev = line.rev, qty = line.qty,
             wanted = wanted[line.key] or 0, committed = 0, commodity = commodity,
             status = "watching", neverSent = 0 }
     end
@@ -1524,7 +1503,7 @@ function BBB:WatchStart()
     end
     W.session = {
         startedAt = now, searches = 0, lines = copies, cursor = 0, round = 1, mode = mode,
-        firstRoundLeft = #copies, pending = nil, nextToken = 1, hit = nil, hold = nil,
+        pending = nil, nextToken = 1, hit = nil, hold = nil,
         holdReadAt = -math.huge, refusalStamps = {}, gateOpenSince = nil,
         gateShutSince = nil, lastInputAt = now, cursorX = cursorX, cursorY = cursorY,
         deadPresses = 0, lostRaces = 0, epoch = type(state) == "table" and state.epoch or nil,
@@ -1534,7 +1513,9 @@ function BBB:WatchStart()
             queued = 0, ready = 0, versionDropped = 0, versionUnread = 0, keyReads = 0,
             itemAsks = 0 },
     }
-    if mode ~= nil and not pcall(mode.start, self, W.session, lines, SHARED) then
+    W.session.phrases = phrases
+    if (mode ~= nil and not pcall(mode.start, self, W.session, lines, SHARED))
+        or (phrases ~= nil and not pcall(phrases.start, self, W.session, SHARED)) then
         W.session = nil
         return false, "client_error"
     end
@@ -1549,13 +1530,11 @@ function BBB:WatchStart()
     return true
 end
 
---- Whether a session runs, read without walking Watch's list.
 function BBB:WatchRunning()
     return W.session ~= nil
 end
 
---- End the running session with `word` (`player` for the player's own press): whether
---- one ran.
+--- `word` is a stop word (`player` for the player's own press). Returns whether a session ran.
 function BBB:WatchStop(word)
     if STOP_TEXT[word] == nil then word = "player" end
     return stop(self, word)
@@ -1575,7 +1554,7 @@ function BBB:WatchLineVerdict(key)
     return "changed"
 end
 
---- The same for every line of the list in one walk: { [key] = word or false }.
+--- Every line's verdict in one walk: `{ [key] = word or false }`.
 function BBB:WatchLineVerdicts()
     local out, earlier = {}, {}
     for _, line in ipairs(watchLines(self)) do
@@ -1588,9 +1567,9 @@ function BBB:WatchLineVerdicts()
     return out
 end
 
---- Whether an item, or with `suffix` one variant of it (0 for plain gear), can go on
---- Watch's list: nil where it can, else the word (and the line key for "listed"). Reads
---- the house's own key for it, so it is asked on the player's pick and nowhere else.
+--- Why an item cannot go on Watch's list, or nil (`listed` also returns the line key). `suffix`
+--- names a variant, 0 for plain gear. It reads the house's own key, so ask it only on the player's
+--- pick.
 function BBB:WatchItemVerdict(itemId, suffix)
     local id = tonumber(itemId)
     if id == nil or id <= 0 or id ~= math.floor(id) then return "invalid" end
@@ -1609,9 +1588,19 @@ function BBB:WatchItemVerdict(itemId, suffix)
     return nil
 end
 
---- The session's word for a line, or nil outside a session. `blocked` says its latest
---- search found a listing the buy lane's check refused, and comes with that refusal's word
---- and detail (BBB:AHBuyRefusalText's arguments).
+--- The same for a phrase ("of the bear"): nil where it can go on the list, else the word (and the line
+--- key for "listed"). A phrase takes one of the list's ten places.
+function BBB:WatchPhraseVerdict(text)
+    local phrase, held = ask(self, "ShoppingLocalWatchPhraseOf", text)
+    if phrase == nil then return "invalid" end
+    if held ~= nil then return "listed", held end
+    if W.session ~= nil then return "fixed" end
+    if #watchLines(self) >= number(BBB.AHW_MAX_LINES, 10) then return "full" end
+    return nil
+end
+
+--- The line's word in this session, or nil outside one. `blocked` also returns the buy lane's
+--- refusal and detail, for `BBB:AHBuyRefusalText`.
 function BBB:WatchLineStatus(key)
     local s = W.session
     if s == nil then return nil end
@@ -1628,8 +1617,7 @@ function BBB:WatchLineStatus(key)
     return nil
 end
 
---- What Start would watch, the spend bound over the items with a max price, how many
---- have none (`openLines`), and the first refusal Start would give.
+--- `spendCopper` covers only the items with a max price; `openLines` counts those without one.
 function BBB:WatchPreview()
     local lines, spend, _, _, open = eligibleLines(self)
     local mode = modeOf(self)
@@ -1638,7 +1626,6 @@ function BBB:WatchPreview()
         openLines = open, refusal = refusal, mode = mode ~= nil and "deals" or "list" }
 end
 
---- The listing on the pane is not wanted: remembered for the visit, and the pane let go.
 function BBB:WatchDismiss()
     local s = W.session
     if s == nil or s.hit == nil then return false end
@@ -1646,8 +1633,8 @@ function BBB:WatchDismiss()
     return true
 end
 
---- The pane on line `uid` arms no listing Watch found any more (it is gone, over the max
---- price, or the line changed): the hit ends and the line stays selected.
+--- The pane holds no found listing for this line any more (gone, over the max price, or the line
+--- changed). The line stays selected.
 function BBB:WatchHitGone(uid)
     local s = W.session
     if s == nil or s.hit == nil or s.hit.line.key ~= uid then return false end
@@ -1655,11 +1642,9 @@ function BBB:WatchHitGone(uid)
     return true
 end
 
---- The buy lane's verdict on a purchase made over a hit (UI/Shopping.lua's observeLane).
---- `overHit` true says the press was made over Watch's listing on `uid`: a listing let go
---- while its purchase was on its way (another tab's selection, the list run, a stop) is
---- still answered for, its purchase counted against the item and its refusal stopping
---- Watch, as it is under a listing that still stands.
+--- Takes the buy lane's result. `overHit` means the press was made over Watch's listing, which may
+--- have been let go since: the purchase still counts against the item, and a refusal still stops
+--- Watch.
 function BBB:WatchPurchaseSettled(uid, outcome, overHit)
     if type(outcome) ~= "table" then return false end
     local s = W.session
@@ -1673,16 +1658,16 @@ function BBB:WatchPurchaseSettled(uid, outcome, overHit)
     end
     local kind = outcome.outcome
     local count = math.max(0, tonumber(outcome.count) or 0)
-    -- A deal's line is the mode's: it answers for the line.
+    -- A deal's line belongs to the mode, which does its own counting.
     local modes = BBB._watchModes
     local deals = type(modes) == "table" and modes.deals or nil
     local dealt = type(deals) == "table" and callable(deals.settled)
         and deals.settled(self, uid, kind, count) == true
     if kind == "confirmed" or kind == "unknown" then
-        -- Bought: the next cheapest is wanted again, whatever was let go before.
+        -- After a purchase the next cheapest is wanted again, whatever was let go before.
         W.visitFloor[uid] = nil
-        -- An unknown purchase is counted in full and never given back: the spend bound
-        -- Start stated holds even over a purchase that really went through.
+        -- An unknown purchase may have gone through, so it counts in full and is never given back:
+        -- the spend bound stated at Start must hold either way.
         if line ~= nil and not dealt then
             line.committed = line.committed + count
             if kind == "unknown" then
@@ -1691,7 +1676,9 @@ function BBB:WatchPurchaseSettled(uid, outcome, overHit)
                 line.status = "done"
             end
         end
-        if standing then endHit(self, s, nil, kind == "confirmed") end
+        -- A line of the list waits for an unconfirmed purchase. A deal has none, so its auction, which may be bought,
+        -- is not offered again this visit.
+        if standing then endHit(self, s, dealt and kind == "unknown" and "ignored" or nil, kind == "confirmed") end
         return true
     end
     local enum = type(_G.Enum) == "table" and _G.Enum.AuctionHouseError or {}
@@ -1706,8 +1693,8 @@ function BBB:WatchPurchaseSettled(uid, outcome, overHit)
             return true
         end
     end
-    -- COMMODITY_PURCHASE_FAILED carries no code, and the game's own buy dialog reads it as
-    -- the price gone: a lost race, remembered for no price, unless it keeps coming.
+    -- `COMMODITY_PURCHASE_FAILED` carries no code, and the game's own dialog reads it as the price
+    -- being gone. It counts as a lost race unless it keeps coming.
     if outcome.failure == "purchase_failed" and outcome.commodity == true and code == nil then
         local lost = 1
         if s ~= nil then
@@ -1719,7 +1706,7 @@ function BBB:WatchPurchaseSettled(uid, outcome, overHit)
             return true
         end
     end
-    -- The game's own protection refused the addon's press, not the house: no bar, and the
+    -- The game's own protection refused the press, not the house, so Watch is not barred and the
     -- stop says where the player can still buy.
     if outcome.failure == "protection_refused" then
         stop(self, "refused_press")
@@ -1733,8 +1720,8 @@ function BBB:WatchPurchaseSettled(uid, outcome, overHit)
     return true
 end
 
---- AHSearch.lua's item-key read answered nothing inside Watch's own search: counted as a
---- message of that search's (`bookMessage`).
+--- `AHSearch.lua` calls this when a key read inside Watch's search got no answer, which cost a
+--- message.
 function BBB:WatchKeyInfoMissed()
     local s = W.session
     if s == nil or not W.issuing or s.pending == nil then return false end
@@ -1742,8 +1729,8 @@ function BBB:WatchKeyInfoMissed()
     return true
 end
 
---- AHSearch.lua asked the client for an item's data inside Watch's own search: counted as
---- a message of that search's (`bookMessage`).
+--- `AHSearch.lua` calls this when Watch's search asked the client for item data, which cost a
+--- message.
 function BBB:WatchItemDataAsked()
     local s = W.session
     if s == nil or not W.issuing or s.pending == nil then return false end
@@ -1751,7 +1738,7 @@ function BBB:WatchItemDataAsked()
     return true
 end
 
---- An auction bar key press with nothing to press, while a session runs with no hit.
+--- The auction bar key was pressed with nothing to press.
 function BBB:WatchDeadPress()
     local s = W.session
     if s == nil or s.hit ~= nil then return false end
@@ -1760,7 +1747,7 @@ function BBB:WatchDeadPress()
     return true
 end
 
---- The auction bar key's body heard a press. `acted` true when it pressed something.
+--- The auction bar key was pressed; `acted` says whether that pressed something.
 function BBB:WatchNoteInput(acted)
     local s = W.session
     if s == nil then return false end
@@ -1796,8 +1783,8 @@ local function lineCount(self, s, mode)
     return #(eligibleLines(self))
 end
 
--- Where the shipped gear table was made from another game build than this client's, the
--- line that says so: its proofs then set aside what the game retuned.
+-- The shipped gear table may come from another game build than this client's; its proofs then leave
+-- out what the game retuned.
 local function dataBuildLine(self)
     local made = ask(self, "ItemSuffixDataBuild")
     local read = _G.GetBuildInfo
@@ -1824,7 +1811,7 @@ local function phaseOf(self, mode)
     return "ready"
 end
 
---- What Watch is doing, as copies: no price, no copper, no item list.
+--- Carries no price and no item list.
 function BBB:WatchState()
     local s, now = W.session, clock()
     local stats = {}
@@ -1836,8 +1823,8 @@ function BBB:WatchState()
             stats.gateShutSeconds = stats.gateShutSeconds + (now - s.gateShutSince)
         end
     end
-    -- Measured between the searches the client took alone: a key read or an item-data ask
-    -- is a message against the bound and the rate, and moves neither end of the span.
+    -- Measured between searches only: a key read or an item-data ask counts against the limits, and
+    -- moves neither end of the span.
     local pace, sent = 0, s ~= nil and s.stats.sent or 0
     if sent > 1 and s.firstSendAt ~= nil and s.lastIssuedAt ~= nil then
         pace = math.floor((s.lastIssuedAt - s.firstSendAt) / (sent - 1) * 1000 + 0.5)
@@ -1865,7 +1852,7 @@ function BBB:WatchState()
     }
 end
 
---- The chat lines `/bbb watch` prints: counts and times, never a figure from a listing.
+--- Counts and times only, never a figure from a listing.
 function BBB:WatchReadout()
     local state = self:WatchState()
     local out = {}
@@ -1878,7 +1865,7 @@ function BBB:WatchReadout()
         end
         if W.sessionBarred ~= nil then out[#out + 1] = REFUSAL_TEXT.barred() end
         for _, line in ipairs(W.lastOut or {}) do
-            out[#out + 1] = OUT_TEXT[line.out](itemName(self, line.itemId, line.suffix))
+            out[#out + 1] = OUT_TEXT[line.out](lineName(self, line))
         end
         out[#out + 1] = dataBuildLine(self)
         return out
@@ -1918,7 +1905,7 @@ function BBB:WatchReadout()
     end
     for _, line in ipairs(s.lines) do
         if OUT_TEXT[line.out] then
-            out[#out + 1] = OUT_TEXT[line.out](itemName(self, line.itemId, line.suffix))
+            out[#out + 1] = OUT_TEXT[line.out](lineName(self, line))
         end
     end
     if state.hold ~= nil and s.pending == nil and s.hit == nil then

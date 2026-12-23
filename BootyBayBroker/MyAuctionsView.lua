@@ -1,9 +1,11 @@
 -- MyAuctionsView.lua — Retail and WoW Forever: the My auctions section, the character
 -- playing's listings as the addon last read them at the auction house, shown anywhere, with
 -- that read's age, what became of each since, how long it still runs, and the sale gold on its
--- way to the mailbox (SaleNotices.lua). Its rows are Undercuts.lua's (BBB:OwnAuctionRows): no
--- query, no price accessor, and no press of any kind, since a cancel or a post stays at the
--- house, one confirmed press at a time.
+-- way to the mailbox (SaleNotices.lua). Under them a line for each other character of the
+-- player's with auctions, which a click opens to them; no sum or count here takes them in. The
+-- rows are Undercuts.lua's (BBB:OwnAuctionRows, OtherAuctionRows): no query, no price accessor,
+-- and no press that acts on an auction, since a cancel or a post stays at the house, one
+-- confirmed press at a time.
 
 local _, BBB = ...
 local UI = BBB.UI
@@ -12,7 +14,10 @@ if type(UI) ~= "table" then return end
 local label = BBB.LocaleLabel
 local SECTION_ID = "myauctions"
 
-local V = { rows = {}, active = false }
+-- `rows` the player's own auctions, `others` a list for each other character, `open` those whose
+-- line stands open, by key, and `lines` what the list draws: an auction, or a character's line
+-- (`{ who = <its list> }`).
+local V = { rows = {}, others = {}, open = {}, lines = {}, bands = {}, active = false }
 
 local function callable(value) return type(value) == "function" end
 
@@ -35,6 +40,9 @@ local TEXT = {
     read = function(age) return BBB.FormatLabel("MYAUC_READ", "Read %s", age) end,
     partial = function() return label("UI_DASH_AUC_PARTIAL", "part of the list") end,
     goldIn = function(span) return BBB.FormatLabel("MYAUC_GOLD_IN", "gold in %s", span) end,
+    whoRead = function(age) return BBB.FormatLabel("UI_DASH_AUC_READ", "read %s", age) end,
+    whoUndercut = function(count) return BBB.FormatLabel("MYAUC_WHO_UNDERCUT", "%d undercut", count) end,
+    whoEnded = function(count) return BBB.FormatLabel("MYAUC_WHO_ENDED", "%d ended", count) end,
     undercut = function(count)
         if count == 1 then
             return BBB.FormatLabel("MYAUC_BADGE_ONE", "%d auction is undercut", count)
@@ -43,8 +51,7 @@ local TEXT = {
     end,
 }
 
--- What became of a listing, each { tone, word }, in the words the Auctioning tab and Undercuts
--- say; a row nothing judges draws a dash.
+-- What became of a listing, `{ tone, word }`, in the Auctioning tab's own words.
 V.STATUS = {
     undercut = { "warn", function() return label("AUC_OWNED_UNDERCUT", "Undercut") end },
     lowest = { "ok", function() return label("AUC_OWNED_LOWEST", "Lowest") end },
@@ -56,7 +63,7 @@ V.STATUS = {
 }
 V.NONE = { "muted", function() return "—" end }
 
--- The words for a listing's time left as the read found it: Auctioning's own.
+-- The client's four time bands, shortest first, in the Auctioning tab's own words.
 local function edgeHours()
     local fn = BBB.AuctionLongBandEdgeHours
     if not callable(fn) then return 12 end
@@ -71,16 +78,15 @@ V.TIME_LEFT = {
     function() return BBB.FormatLabel("AUC_TIME_VERY_LONG", "over %d h", edgeHours()) end,
 }
 
--- Where each band ends, in seconds: a listing read in it has at most that long left then.
+-- The most seconds a listing read in the band can have left.
 function V.bandEnd(band)
     if band == 1 then return 30 * 60 elseif band == 2 then return 2 * 3600
     elseif band == 3 then return edgeHours() * 3600 elseif band == 4 then return 48 * 3600 end
     return nil
 end
 
--- What a row's time says at `now`: how long it still runs, for a sold one when its gold is due
--- ("~" before an estimate), nothing for one that ended. A listing whose end the read did not
--- keep says its band (V.timeLeftText).
+-- A sold listing says when its gold is due, with "~" before an estimate. One whose end the read did
+-- not keep says its time band.
 function V.timeText(row, now)
     if row.status == "ended" then return "—" end
     if row.due ~= nil then
@@ -92,11 +98,10 @@ function V.timeText(row, now)
         return (now and callable(BBB.AuctionTimeLeftText) and BBB.AuctionTimeLeftText(row.endsAt, now))
             or "—"
     end
-    return V.timeLeftText(tonumber(row.band) or 0, V.elapsed)
+    return V.timeLeftText(tonumber(row.band) or 0, now and row.readAt and math.max(0, now - row.readAt))
 end
 
--- A listing's time left by its band alone: the band's words as read, and once the read is a
--- minute old the most it can have left now.
+-- A band gives only an upper bound, so once the read is a minute old this says "up to".
 function V.timeLeftText(band, elapsed)
     local word = V.TIME_LEFT[band]
     if word == nil then return "—" end
@@ -109,8 +114,7 @@ function V.timeLeftText(band, elapsed)
     return BBB.FormatLabel("MYAUC_TIME_UP_TO", "up to %s", span)
 end
 
--- The widest of the words the time column draws: the longest time left and the longest wait
--- for a sale's gold, in two units and in one.
+-- Sizes the time column: the longest time left and the longest wait for a sale's gold.
 local function widestTimeWord(measure)
     local best, widest = nil, -1
     local words = {}
@@ -134,8 +138,7 @@ local function widestStatus(measure)
     return best
 end
 
--- Item, count, each, total, time left and status; the item takes what the others leave, and the
--- price each, then the time left, go first on a narrow window.
+-- On a narrow window the unit price goes first, then the time left.
 V.COLUMNS = {
     { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 112, sortable = false },
     { key = "qty", cell = "num", titleId = "QTY", width = 40, priority = 2, justify = "RIGHT",
@@ -150,9 +153,8 @@ V.COLUMNS = {
       sortable = false, sample = widestStatus },
 }
 
--- The end of a name its cell keeps whole when the name is cut (the item cell's tail): its
--- words from the first space past its middle, where two names of one kind differ ("Lesser
--- Bracers| of the Bear", "Formula: Enchant Bracer| - Minor Stamina"). nil where it has none.
+-- The end that a cut name keeps, where two names of one kind differ: "Lesser Bracers| of the Bear",
+-- "Formula: Enchant Bracer| - Minor Stamina".
 function V.nameTail(name)
     if type(name) ~= "string" then return nil end
     local chars = 0
@@ -171,10 +173,10 @@ function V.nameTail(name)
     return nil
 end
 
--- The widest name the list draws, so its icon gives way before a listing's name is cut.
+-- The icon gives way to this width before a listing's name is cut.
 V.COLUMNS[1].want = function(measure)
     local best, widest = nil, -1
-    for _, row in ipairs(V.rows) do
+    for _, row in ipairs(V.lines) do
         if type(row.name) == "string" and measure(row.name) > widest then
             best, widest = row.name, measure(row.name)
         end
@@ -192,26 +194,136 @@ local function writeText(region, text)
     pcall(region.SetResolver, region, region._myAucFn)
 end
 
--- The rows in their own order (OwnAuctionRows), each under the version's whole name.
+-- A read's rows in their own order (Undercuts.lua), each under the version's whole name. The time
+-- bands of those whose end it did not keep join `V.bands`, but for another character's that has ended:
+-- that one stays listed, and its band has nothing more to say.
 local function rowsOf(reading)
     local rows = {}
-    V.bands = {}
     for _, row in ipairs(reading and reading.rows or {}) do
-        if row.endsAt == nil and row.due == nil then V.bands[tonumber(row.band) or 0] = true end
+        -- Its own list's: on WoW Forever each house has one.
+        local readAt = row.readAt or reading.at
+        if row.endsAt == nil and row.due == nil and not (reading.key and row.status == "ended") then
+            local band = tonumber(row.band) or 0
+            V.bands[band .. "@" .. tostring(readAt)] = { band, readAt }
+        end
         local name, _, tail = nil, nil, nil
-        if (tonumber(row.itemSuffix) or 0) > 0 and callable(BBB.ItemVersionName) then
+        local version = (tonumber(row.itemSuffix) or 0) > 0
+        if version and callable(BBB.ItemVersionName) then
             local ok, whole, _, ends = pcall(BBB.ItemVersionName, BBB, row.itemId, row.itemSuffix)
             if ok then name, tail = whole, ends end
         end
-        name = name or row.name or UI.ItemName(row.itemId)
+        -- A version's name waits for its item to load, and that paints the page: the cell alone would draw
+        -- the item's own name.
+        name = name or row.name or UI.ItemName(row.itemId, version and V.later or nil)
         rows[#rows + 1] = { itemId = row.itemId, qty = row.count, total = row.total,
             each = row.unitCopper, band = row.band, endsAt = row.endsAt, due = row.due,
             exact = row.exact, net = row.net, leaves = row.leaves, status = row.status, sold = row.sold,
-            say = row.say, name = name,
-            link = (tonumber(row.itemSuffix) or 0) > 0 and row.link or nil,
+            say = row.say, name = name, readAt = readAt,
+            link = version and row.link or nil,
             tail = tail or V.nameTail(name) }
     end
     return rows
+end
+
+-- ── The player's other characters ───────────────────────────────────────────
+
+-- When `row` next leaves the words it has: once it runs out, and once an ended one is listed no more.
+local function turnsAt(row)
+    return row.due or row.leaves or (row.status ~= "ended" and row.endsAt) or nil
+end
+
+-- Their lists, each with its rows as the page draws them and the first moment one of them turns.
+local function othersOf(own)
+    local out = {}
+    for _, list in ipairs(callable(BBB.OtherAuctionRows) and call(BBB, "OtherAuctionRows", own) or {}) do
+        local who = { key = list.key, name = BBB.SafeEcho(list.name, 128), at = list.at, partial = list.partial,
+            undercut = list.undercut, ended = list.ended, rows = rowsOf(list) }
+        for _, row in ipairs(who.rows) do
+            local at = turnsAt(row)
+            if at ~= nil then who.turns = math.min(who.turns or at, at) end
+        end
+        out[#out + 1] = who
+    end
+    return out
+end
+
+-- What the list draws: the player's own, then a line a character, its auctions under one that is open.
+local function layLines()
+    V.lines = {}
+    for _, row in ipairs(V.rows) do V.lines[#V.lines + 1] = row end
+    for _, who in ipairs(V.others) do
+        V.lines[#V.lines + 1] = { who = who }
+        for _, row in ipairs(V.open[who.key] and who.rows or {}) do V.lines[#V.lines + 1] = row end
+    end
+end
+
+-- What a character's line says after its name: "read 9 h ago · 4 undercut · 2 ended".
+local function whoWords(who, now)
+    local age = now and BBB.AgeAgoText(math.max(0, now - who.at)) or nil
+    local parts = { age and TEXT.whoRead(age) or nil }
+    if who.partial then parts[#parts + 1] = TEXT.partial() end
+    if who.undercut > 0 then parts[#parts + 1] = TEXT.whoUndercut(who.undercut) end
+    if who.ended > 0 then parts[#parts + 1] = TEXT.whoEnded(who.ended) end
+    return table.concat(parts, BBB.JoinSeparator())
+end
+
+-- How wide `region` draws its words, a face's slack past their measure included.
+local function drawnWidth(region)
+    local width = UI.TextWidth(region, 0)
+    return width + (callable(UI.SectionTextSlack) and UI.SectionTextSlack(width) or 0)
+end
+
+-- One pooled row as a character's line, or as an auction's again (`who` nil): the mark that opens it
+-- where an item has its icon, the name where an item has its own, and the rest of the line after it.
+-- The name gives way to that, down to WHO_NAME_MIN; the row's hover says what is cut (`who.cut` the
+-- name, `who.short` the rest).
+local WHO_MARK, WHO_GAP, WHO_NAME_MIN = 14, 4, 56
+
+local function paintWho(row, who)
+    if who == nil then
+        if row.whoName ~= nil then
+            call(row.whoMark, "Hide")
+            call(row.whoName, "Hide")
+            call(row.whoFacts, "Hide")
+        end
+        return
+    end
+    local item = row.cells.item
+    if row.whoName == nil then
+        row.whoMark = UI.Glyph(row, "chevronRight", { size = WHO_MARK, token = "text.mid",
+            point = { "LEFT", item, "LEFT", 0, 0 } })
+        row.whoName = UI.Label(row, { font = "body", color = "text.hi" })
+        row.whoFacts = UI.Label(row, { font = "body", color = "text.mid",
+            point = { { "LEFT", row.whoName, "RIGHT", WHO_GAP, 0 },
+                { "RIGHT", row, "RIGHT", -(UI.LIST_RIGHT_GUTTER or 8), 0 } } })
+    end
+    local name, facts = row.whoName, row.whoFacts
+    local inset = math.max(call(item, "NameInset") or 0, WHO_MARK + WHO_GAP)
+    call(name, "ClearAllPoints")
+    call(name, "SetPoint", "LEFT", item, "LEFT", inset, 0)
+    writeText(name, who.name)
+    writeText(facts, (BBB.JoinSeparator():gsub("^%s+", "")) .. whoWords(who, V.now))
+    UI.SetGlyph(row.whoMark, V.open[who.key] and "chevronDown" or "chevronRight")
+    local room = (call(V.list, "LaidWidth") or 0) - (UI.LIST_LEFT_GUTTER or 8) - (UI.LIST_RIGHT_GUTTER or 8)
+        - (UI.SCROLLBAR_WIDTH or 13) - inset - WHO_GAP
+    local whole, rest = drawnWidth(name), drawnWidth(facts)
+    local wide = math.min(whole, math.max(room - rest, WHO_NAME_MIN))
+    call(name, "SetWidth", math.max(1, wide))
+    who.cut, who.short = whole > wide or nil, rest > room - wide or nil
+    call(row.whoMark, "Show")
+    call(name, "Show")
+    call(facts, "Show")
+end
+
+-- An auction's cells say nothing on a character's line.
+local function emptyCells(cells)
+    if cells.item ~= nil then cells.item:SetItem(nil, nil, " ", true) end
+    for _, key in ipairs({ "qty", "each", "total", "timeLeft" }) do writeText(cells[key], "") end
+    if cells.status ~= nil then
+        call(cells.status, "SetState", "muted")
+        call(cells.status.glyph, "SetAlpha", 0)
+        call(cells.status.glyphMark, "SetAlpha", 0)
+    end
 end
 
 local function makeProvider()
@@ -224,17 +336,20 @@ local function makeProvider()
         self.cache:InvalidateAll()
         for i, row in ipairs(rows) do
             if row.name then self.cache:Set(i, "item", row.name) end
-            self.cache:Set(i, "qty", tostring(row.qty))
+            if row.qty then self.cache:Set(i, "qty", tostring(row.qty)) end
         end
     end
     function provider:bind(row, i)
         local record, cells = self.rows[i], row.cells
         if record == nil or cells == nil then return end
+        paintWho(row, record.who)
+        if record.who ~= nil then return emptyCells(cells) end
         local item, name = cells.item, self.cache:Get(i, "item")
         if item ~= nil and name ~= nil and callable(item.BindItem) then
             item:BindItem(record.itemId, name, nil, record.link, record.tail)
         elseif item ~= nil then
             item:SetItem(record.itemId, nil, name)
+            call(item, "SetExactLink", record.link)
         end
         if cells.qty then cells.qty:SetNumber(record.qty) end
         for _, key in ipairs({ "each", "total" }) do
@@ -251,7 +366,8 @@ local function makeProvider()
         if cells.status and callable(cells.status.SetState) then
             local status = V.STATUS[record.status]
             local shown = status or V.NONE
-            -- A Lowest by held prices is their word, not a check's: Auctioning's quiet tone for it.
+            -- "Lowest" by held prices was not checked at the auction house, so it takes the quiet
+            -- tone.
             local quiet = record.status == "lowest" and record.say ~= nil and record.say.held
             cells.status:SetState(quiet and "muted" or shown[1], shown[2])
             for _, mark in pairs({ a = cells.status.glyph, b = cells.status.glyphMark }) do
@@ -259,11 +375,26 @@ local function makeProvider()
             end
         end
     end
-    -- What the Status rests on: the figure under the name of where it is from, and its age, but for
-    -- a min buyout the item tooltip over the row already says; before them that some of an undercut
-    -- stack sold. For a sold one what it brings, in the Dashboard's own word: the row shows its price.
+    -- Where the Time left column is away, what its cell would say. Then what the Status rests on: the
+    -- figure under the name of where it is from, and its age, but for a min buyout the item tooltip over
+    -- the row already says; before them that some of an undercut stack sold. For a sold one what it
+    -- brings, in the Dashboard's own word: the row shows its price.
     function provider:hoverLines(_, i, write)
         local record = self.rows[i]
+        if record ~= nil and record.who ~= nil then
+            local who = record.who
+            if who.cut or who.short then write:Head(who.name) end
+            if who.short then write:Text(whoWords(who, V.now)) end
+            return
+        end
+        if record ~= nil and call(V.list, "ColumnShown", "timeLeft") == false then
+            local time = V.timeText(record, V.now)
+            if record.due ~= nil then
+                write:Text(UI.OpenOnCapital(time))
+            elseif time ~= "—" then
+                write:Pair(UI.ColumnLabel("TIME_LEFT"), time)
+            end
+        end
         if record ~= nil and record.net ~= nil and callable(BBB.FormatMoneyIcons) then
             write:Pair(label("UI_DASH_COMING_TOTAL", "After the cut"), BBB:FormatMoneyIcons(record.net))
         end
@@ -282,8 +413,7 @@ local function makeProvider()
     return provider
 end
 
--- Whether the item tooltip over a row says the held min buyout and its age itself: with the player's
--- prices and that row of them on, and the key he chose for them held (Tooltip.lua).
+-- Whether the item tooltip over a row already shows the held min buyout and its age.
 function V.tooltipSays()
     local ok, on = pcall(BBB.ProfileTable, BBB, "tooltip")
     if not ok or type(on) ~= "table" or not on.enabled or on.buyout == false then return false end
@@ -291,7 +421,6 @@ function V.tooltipSays()
     return not callable(BBB.TooltipKeyHeld) or call(BBB, "TooltipKeyHeld") == true
 end
 
--- The header's right-hand fact: when the list was read, and whether it was the whole list.
 local function metaText()
     local reading = V.reading
     if reading == nil then return nil end
@@ -303,7 +432,6 @@ local function metaText()
     return out
 end
 
--- The gold on its way, in the minimap button's own words.
 local function comingText()
     local coming = V.coming
     if type(coming) ~= "table" or not callable(BBB.FormatMoneyIcons) then return nil end
@@ -313,8 +441,12 @@ local function comingText()
     return BBB.FormatLabel("UI_LAUNCHER_COMING", "Gold on the way: %s, next %s", money, due)
 end
 
--- What every auction still up asks for together, by the Dashboard's own name for it.
+-- What every auction still up asks for together, by the Dashboard's own name for it; with none of
+-- the player's own over other characters' lines, the list's empty state in its own title.
 local function totalText()
+    if #V.rows == 0 and #V.others > 0 then
+        return V.reading ~= nil and TEXT.noneTitle() or TEXT.notReadTitle()
+    end
     local asked = 0
     for _, row in ipairs(V.rows) do
         if row.status ~= "sold" and row.status ~= "ended" then asked = asked + row.total end
@@ -324,15 +456,14 @@ local function totalText()
     return label("UI_DASH_AUCTIONS_ASKED", "Total buyout") .. " " .. sum
 end
 
--- How wide `text` draws in that line's face, a face's slack past its measure included.
+-- How wide `text` draws in that line's face.
 local function lineWidth(text)
     writeText(V.probe, text)
-    local width = UI.TextWidth(V.probe, 0)
-    return width + (callable(UI.SectionTextSlack) and UI.SectionTextSlack(width) or 0)
+    return drawnWidth(V.probe)
 end
 
--- THE LINE UNDER THE TITLE: the gold on its way and, at the row's free right end, that total. Where
--- one row does not hold both, the total takes the next one whole; with no gold it stands first.
+-- The gold on its way, with the total at the row's right end where both fit, else on the next line.
+-- Where the gold alone overfills the row, the total is left out.
 local function paintLine(width)
     local header = V.header
     if header == nil or header.hint == nil then return end
@@ -353,22 +484,23 @@ local function paintLine(width)
     end
 end
 
--- Whether a row the page still draws as up, a sale as on its way or an ended one, is over by `now`.
+-- Also true once a sale's gold is due, or an ended listing is to leave the page.
 local function listingEnded(now)
-    if not V.reading then return false end
     for _, row in ipairs(V.rows) do
-        local over = row.due or row.leaves or (row.status ~= "ended" and row.endsAt) or nil
+        local over = turnsAt(row)
         if over ~= nil and over <= now then return true end
     end
+    for _, who in ipairs(V.others) do
+        if who.turns ~= nil and who.turns <= now then return true end
+    end
     if not callable(BBB.OwnedAuctionEnded) then return false end
-    for band in pairs(V.bands) do
-        if BBB.OwnedAuctionEnded(band, V.reading.at, now) then return true end
+    for _, read in pairs(V.bands) do
+        if BBB.OwnedAuctionEnded(read[1], read[2], now) then return true end
     end
     return false
 end
 
--- The read's age, the upper bounds and the next delivery can all change without
--- a game event. Reuse the rows until a listing has certainly ended.
+-- These times change without a game event. The rows are kept until a listing has certainly ended.
 local function paintClock(now)
     V.now = now
     V.elapsed = (V.reading and V.reading.at and now) and math.max(0, now - V.reading.at) or nil
@@ -381,10 +513,19 @@ local function paintClock(now)
     end
     if not now or not V.active then return end
     local delay = V.elapsed and (60 - V.elapsed % 60) or nil
-    -- The next minute any row's own time turns.
-    for _, row in ipairs(V.rows) do
-        local ends = row.due or (row.status ~= "ended" and row.endsAt) or nil
-        if ends ~= nil and ends > now then delay = math.min(delay or 60, (ends - now - 1) % 60 + 1) end
+    local function wake(at)
+        if at ~= nil and at > now then delay = math.min(delay or at - now, at - now) end
+    end
+    for _, row in ipairs(V.lines) do
+        if row.who ~= nil then
+            -- A character's line turns with its age, and as one of its auctions ends.
+            wake(call(BBB, "ScanAgeChangesAt", row.who.at))
+            wake(row.who.turns)
+        else
+            -- The next minute the row's own time turns.
+            local ends = row.due or (row.status ~= "ended" and row.endsAt) or nil
+            if ends ~= nil and ends > now then delay = math.min(delay or 60, (ends - now - 1) % 60 + 1) end
+        end
     end
     local left = V.coming and V.coming.nextDue and V.coming.nextDue - now
     if left and left > 0 then delay = math.min(delay or 60, left, left % 60 + 1) end
@@ -407,8 +548,29 @@ end
 function V.tick(now)
     if listingEnded(now) then return V.paint() end
     paintClock(now)
-    if #V.rows > 0 then call(V.list, "Refresh") end
+    if #V.lines > 0 then call(V.list, "Refresh") end
     call(V.stack, "Reflow")
+end
+
+local function fillList()
+    if V.list == nil or V.provider == nil then return end
+    V.provider:Fill(V.lines)
+    pcall(V.list.SetProvider, V.list, V.provider)
+end
+
+-- A click on a character's line opens its auctions under it, scrolled into sight as far as the line
+-- itself stays there; a second one folds them.
+local function onRow(_, index)
+    local who = V.lines[index] and V.lines[index].who
+    if who == nil then return end
+    V.open[who.key] = not V.open[who.key] or nil
+    layLines()
+    paintClock(call(BBB, "ServerNow"))
+    fillList()
+    local whole = tonumber(call(V.list, "VisibleRows")) or 0
+    if V.open[who.key] and whole > 0 then
+        call(V.list, "RevealId", math.min(index + #who.rows, index + whole - 1))
+    end
 end
 
 function V.paint()
@@ -416,19 +578,17 @@ function V.paint()
     local ok, reading = false, nil
     if callable(BBB.OwnAuctionRows) then ok, reading = pcall(BBB.OwnAuctionRows, BBB) end
     V.reading = ok and type(reading) == "table" and reading or nil
-    V.rows = rowsOf(V.reading)
+    V.bands = {}
+    V.rows, V.others = rowsOf(V.reading), othersOf(V.reading)
+    layLines()
     paintClock(call(BBB, "ServerNow"))
-    if V.list ~= nil and V.provider ~= nil then
-        V.provider:Fill(V.rows)
-        pcall(V.list.SetProvider, V.list, V.provider)
-    end
+    fillList()
     call(V.stack, "Reflow")
     V.paints = (V.paints or 0) + 1
     return true
 end
 
--- A change under the open section, read on the next frame so the Dashboard's own reading of
--- the same answer lands first.
+-- On the next frame, so that the Dashboard reads the same answer first.
 function V.later()
     if not V.active or V.queued then return end
     V.queued = true
@@ -463,7 +623,8 @@ local function build(container)
         call(region, "SetWordWrap", false)
         call(region, "Hide")
     end
-    -- The stack hands the band its width before it measures it: the line is laid out for that width.
+    -- The stack hands the header its width before it measures it, so the line is laid out for that
+    -- width.
     local take = header.SetTextWidth
     function header:SetTextWidth(width)
         if width ~= V.room then paintLine(width) end
@@ -472,7 +633,7 @@ local function build(container)
     stack:Add(header, { measure = true })
     V.provider = makeProvider()
     local list = UI.List(host, {
-        stateFill = true,
+        stateFill = true, selectionMode = "none", onRowPress = onRow,
         emptyState = {
             titleResolver = function()
                 if V.reading ~= nil then return TEXT.noneTitle() end
@@ -502,7 +663,7 @@ entry.deactivate = function()
     V.active = false
     return true
 end
--- The sidebar's mark: how many Cancel next would take, by the count the Undercuts tab carries.
+-- How many auctions Cancel next would take, the count the Undercuts tab carries.
 entry.badge = function()
     local count = call(BBB, "UndercutHeldCount") or 0
     if count < 1 then return nil end
@@ -541,12 +702,19 @@ do
 end
 
 BBB._seams.MyAuctionsViewState = function()
-    local rows = {}
-    for i, row in ipairs(V.rows) do
-        rows[i] = { itemId = row.itemId, qty = row.qty, each = row.each, total = row.total,
-            band = row.band, name = row.name, status = row.status,
-            time = V.timeText(row, V.now) }
+    local function shown(from)
+        local rows = {}
+        for i, row in ipairs(from) do
+            rows[i] = { itemId = row.itemId, qty = row.qty, each = row.each, total = row.total,
+                band = row.band, name = row.name, status = row.status,
+                time = V.timeText(row, V.now) }
+        end
+        return rows
     end
-    return { active = V.active, paints = V.paints or 0, rows = rows,
+    local others = {}
+    for i, who in ipairs(V.others) do
+        others[i] = { key = who.key, name = who.name, open = V.open[who.key] == true, rows = shown(who.rows) }
+    end
+    return { active = V.active, paints = V.paints or 0, rows = shown(V.rows), others = others,
         readAt = V.reading and V.reading.at or nil, partial = V.reading and V.reading.partial or nil }
 end

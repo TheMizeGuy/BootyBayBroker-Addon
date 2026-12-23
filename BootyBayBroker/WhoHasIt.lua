@@ -1,15 +1,16 @@
 -- WhoHasIt.lua — Retail and WoW Forever (`_Mainline.toc` alone lists it): the item tooltip's line for
 -- who else of the player's characters of this side holds the item ("40 on Bankalt · 28 in your
 -- bank"), and a row for each in the long form, a held Shift. The game answers nothing about another
--- character, so a count is as old as its last login. Only what could be mailed counts, which leaves
--- out soulbound copies, gear that comes in versions and caged pets.
+-- character, so a count is as old as its last login. Soulbound copies, gear that comes in versions and
+-- caged pets are left out. Other surfaces ask for the same words through BBB:OthersHoldText, which
+-- counts what could be mailed: nothing that is up for auction.
 local _, BBB = ...
 
 local W = {
     DAY = 86400,
-    -- How many holders the line names, and how many rows the long form has.
+    -- Holders named on the line, and rows with Shift held.
     NAMED = 2, ROWS = 8,
-    -- One item's holders, refilled at each fill: a hover is filled five times a second.
+    -- Reused at each fill: a hover is filled five times a second.
     people = {}, order = {}, first = {},
 }
 
@@ -24,7 +25,6 @@ local PLACES = {
     auctions = function() return label("LOGISTICS_PLACE_AUCTIONS", "auctions") end,
 }
 
---- Whether this client can say it: Retail and WoW Forever, with the account's other characters.
 function BBB:TooltipWhoOffered()
     return callable(self.OwnHolders) and callable(self.RegisterTooltipRows)
         and callable(self.TooltipKeyOffered) and self:TooltipKeyOffered()
@@ -41,17 +41,15 @@ local function agoText(at)
     return BBB.AgeAgoText(now - at, { units = 1 }), now - at
 end
 
--- The name a player calls a character by: WoW Forever's carry a surname after it.
+-- WoW Forever's names carry a surname.
 local function firstOf(name) return name:match("^(%S+)%s") or name end
 
--- Whether one id of `itemId` is one thing everywhere, so counts of it add up: no gear that comes in
--- versions and no caged pet, on either client.
+-- False for gear that comes in versions and for caged pets, whose counts do not add up.
 local function oneThing(itemId)
     local deals = BBB.MarketDeals
     return type(deals) == "table" and callable(deals.versionsDiffer) and not deals.versionsDiffer(BBB, itemId)
 end
 
--- How many of the item lie in this character's bank, by the client's own count.
 local function ownBank(itemId)
     local items = rawget(_G, "C_Item")
     local read = type(items) == "table" and items.GetItemCount or nil
@@ -63,7 +61,7 @@ local function ownBank(itemId)
     return all - carried
 end
 
--- Whether (bag, slot) is one the character carries: over a stack in the bank its count is on it.
+-- Over a stack in the bank the tooltip already shows that count.
 local function inTheBank(bag)
     if bag == nil then return false end
     for _, carried in ipairs(BBB.Containers.carriedBags()) do
@@ -73,13 +71,16 @@ local function inTheBank(bag)
 end
 
 -- Who holds it, most first: each `{ name, count, at, places }`, `at` the oldest reading behind the
--- count, and this character's bank as one without a name.
-local function holders(itemId, bag)
+-- count, and this one's bank as one without a name. `others`: what the other characters alone could
+-- mail. Then OwnHolders' word on whether that is the answer.
+local function holders(itemId, bag, others)
     local people, order = W.people, W.order
     for key in pairs(people) do people[key] = nil end
     for i = #order, 1, -1 do order[i] = nil end
-    for _, row in ipairs((BBB:OwnHolders(itemId))) do
+    local rows, read = BBB:OwnHolders(itemId)
+    for _, row in ipairs(rows) do
         local free = row.count - (row.bound or 0)
+        if others and row.place == "auctions" then free = 0 end
         if free > 0 and type(row.character) == "string" and row.character ~= "" then
             local who = people[row.character]
             if who == nil then
@@ -92,30 +93,31 @@ local function holders(itemId, bag)
             if row.at and (who.at == nil or row.at < who.at) then who.at = row.at end
         end
     end
-    local banked = not inTheBank(bag) and ownBank(itemId) or 0
+    local banked = not others and not inTheBank(bag) and ownBank(itemId) or 0
     if banked > 0 then order[#order + 1] = { count = banked } end
     table.sort(order, function(a, b)
         if a.count ~= b.count then return a.count > b.count end
         return (a.name or "\255") < (b.name or "\255")
     end)
-    return order
+    return order, read
 end
 
 -- What each is called on a tooltip's line, set as `called`: a first name, or the whole name where
--- two of the list share one.
+-- two characters of the list share one. A character may stand on it more than once.
 local function nameThem(list)
     local seen = W.first
     for key in pairs(seen) do seen[key] = nil end
     for _, who in ipairs(list) do
         if who.name then
             local first = firstOf(who.name)
-            seen[first] = (seen[first] or 0) + 1
+            if seen[first] == nil then seen[first] = who.name end
+            if seen[first] ~= who.name then seen[first] = false end
         end
     end
     for _, who in ipairs(list) do
         if who.name then
             local first = firstOf(who.name)
-            who.called = seen[first] == 1 and first or who.name
+            who.called = seen[first] and first or who.name
         end
     end
 end
@@ -124,7 +126,7 @@ local function letter(byte)
     return byte ~= nil and (byte >= 128 or (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122))
 end
 
--- Whether `text` holds `name` as a word of its own: "Al" is not in "Alchemy".
+-- Matches a whole word: "Al" is not in "Alchemy".
 local function says(text, name)
     local from = 1
     while true do
@@ -135,12 +137,12 @@ local function says(text, name)
     end
 end
 
---- The same for any list of the player's characters, `{ { name } }`, on another line.
+--- For other lines that name the player's characters.
 function BBB:CallOwnCharacters(list) nameThem(list) end
 
 local function textOf(line) return line:GetText() end
 
--- Whether one of the tooltip's first `lines` lines, which are not ours, already names a holder.
+-- Whether another addon's line, above ours, already names a holder.
 local function namedAlready(tooltip, lines, list)
     if type(lines) ~= "number" then return false end
     local ok, name = pcall(tooltip.GetName, tooltip)
@@ -171,6 +173,28 @@ local function entryOf(who)
     return BBB.FormatLabel("TOOLTIP_WHO_HOLDS", "%s on %s", grouped(who.count), who.called)
 end
 
+-- The first `most` of `list` as the line names them, then how many units the others hold ("+12"): each
+-- entry counts items, so what stands for the rest does too.
+local function lineOf(list, most)
+    local parts, rest = {}, 0
+    for i, who in ipairs(list) do
+        if i <= most then parts[i] = entryOf(who) else rest = rest + who.count end
+    end
+    if rest > 0 then parts[#parts + 1] = "+" .. grouped(rest) end
+    return table.concat(parts, BBB.JoinSeparator())
+end
+
+--- The player's other characters of this side that could mail `itemId`, as the tooltip's line names them
+--- ("40 on Bankalt"), or nil for none. Second, OwnHolders' word on whether that is the answer: false
+--- only while the stores are being read.
+function BBB:OthersHoldText(itemId)
+    if not callable(self.OwnHolders) or not oneThing(itemId) then return nil end
+    local list, read = holders(itemId, nil, true)
+    if #list == 0 then return nil, read end
+    nameThem(list)
+    return lineOf(list, W.NAMED), read
+end
+
 local function rowOf(who)
     if who.name == nil then return entryOf(who) end
     local join, parts = BBB.JoinSeparator(), { who.called }
@@ -182,25 +206,30 @@ local function rowOf(who)
     return table.concat(parts, join)
 end
 
+--- The same with the one who holds the most alone by name ("40 on Bankalt · +17"), for a line that has no
+--- room for two.
+function BBB:OthersHoldShort(itemId)
+    if not callable(self.OwnHolders) or not oneThing(itemId) then return nil end
+    local list = holders(itemId, nil, true)
+    if #list == 0 then return nil end
+    nameThem(list)
+    return lineOf(list, 1)
+end
+
 local function whoRows(tooltip, itemId, write, fill)
     if not BBB:TooltipWhoOffered() or not BBB:TooltipNewLineOn("who") or not oneThing(itemId) then return end
     local list = holders(itemId, fill.bag)
     if #list == 0 or namedAlready(tooltip, fill.lines, list) then return end
     nameThem(list)
     write.foldsOut()
-    -- Each entry counts items, so what stands for the rest says how many they hold, not how many they are.
-    local most, rest = fill.long and W.ROWS or W.NAMED, 0
-    for i = most + 1, #list do rest = rest + list[i].count end
-    local more = rest > 0 and "+" .. grouped(rest) or nil
-    if fill.long then
-        for i = 1, math.min(#list, most) do write.note(rowOf(list[i]), true) end
-        if more then write.note(more, true) end
+    if not fill.long then
+        write.note(lineOf(list, W.NAMED), true)
         return
     end
-    local parts = {}
-    for i = 1, math.min(#list, most) do parts[i] = entryOf(list[i]) end
-    parts[#parts + 1] = more
-    write.note(table.concat(parts, BBB.JoinSeparator()), true)
+    local rest = 0
+    for i = W.ROWS + 1, #list do rest = rest + list[i].count end
+    for i = 1, math.min(#list, W.ROWS) do write.note(rowOf(list[i]), true) end
+    if rest > 0 then write.note("+" .. grouped(rest), true) end
 end
 
 if callable(BBB.RegisterTooltipRows) then

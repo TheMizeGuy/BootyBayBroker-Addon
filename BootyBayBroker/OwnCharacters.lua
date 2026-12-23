@@ -1,23 +1,5 @@
--- OwnCharacters.lua — Retail and WoW Forever only (no other manifest lists this file): which of
--- the account's stored characters stand on this one's side, what each knows and holds, and which
--- of them the player forgot. Every surface that counts or names another character asks here.
---
--- ONE SIDE is one region, ruleset and faction. On WoW Forever a house, its prices and its mail
--- belong to a side, while the client files one account's characters of one ruleset under several
--- inner realm names ("CAMWOW US1 Realm 10 RP", "CAMWOW US2 Realm 11 RP"). Those names are read
--- for the ruleset they declare, and never compared or shown. Any other realm name, Retail's
--- included, and a character whose faction no record names keep the older rule: one realm.
---
--- What a character knew of itself is the last field of its Dashboard roll-up (Dashboard.lua's
--- `facts`), written as it leaves the world from the readings held here. A roll-up written before
--- the field reads as unknown.
---
--- A character left out is one dated mark, `db.global.dashboard.forgotten[key]`, until a record
--- newer than the mark, or its own login, brings it back. The player's press on Forget sets one
--- and drops what only this addon reads of the character, its gear record included
--- (GearRecord.lua); the rows the desktop app reads stay, hidden by the mark. So does an older
--- record of a character the game has filed under another realm name since, of which nothing is
--- ever dropped.
+-- Which of the account's stored characters stand on this one's side, what each knows and holds, and
+-- which of them the player forgot. Retail and WoW Forever only.
 
 local _, BBB = ...
 
@@ -25,13 +7,12 @@ local _, BBB = ...
 local LOGIN_DELAY = 3
 -- GetProfessions' slots on WoW Forever, which has the most.
 local PROFESSION_SLOTS = 7
--- More than the stores hold characters between them, so no mark still in use ever goes.
+-- More than the stores hold characters between them, so no mark still in use is dropped.
 local FORGOTTEN_MAX = 300
 local PLACES = { "bags", "bank", "mail", "auctions" }
 
 local function callable(value) return type(value) == "function" end
 
--- The addon's own answer to `name`, or nothing where it has none or it raised.
 local function ask(name, ...)
     local fn = BBB[name]
     if not callable(fn) then return nil end
@@ -62,8 +43,11 @@ local function ownFaction() return text(ask("GetUploadFaction")) end
 
 -- ── The side ────────────────────────────────────────────────────────────────
 
--- The rulesets a world's name declares, `RP PvP` one of its own, each with its words before a
--- faction's. The region token already keeps Hardcore's characters to themselves.
+-- A side is one region, ruleset and faction: on WoW Forever a house, its prices and its mail belong
+-- to one. The client files one account's characters of one ruleset under several inner realm names
+-- ("CAMWOW US1 Realm 10 RP", "CAMWOW US2 Realm 11 RP"), so such a name is read for its ruleset and
+-- never compared or shown. Hardcore needs no word, since the region token keeps its characters
+-- apart.
 local RULESETS = {
     pve = function(faction) return BBB.FormatLabel("OWN_SIDE_PVE", "PvE %s", faction) end,
     pvp = function(faction) return BBB.FormatLabel("OWN_SIDE_PVP", "PvP %s", faction) end,
@@ -75,12 +59,12 @@ local FACTIONS = {
     Alliance = function() return BBB.LocaleLabel("FARMS_FACTION_ALLIANCE", "Alliance") end,
     Horde = function() return BBB.LocaleLabel("FARMS_FACTION_HORDE", "Horde") end,
 }
--- The region of each cluster the game has named: a world keyed under another one shares no house.
+-- A world keyed under a region other than its cluster's shares no house.
 local CLUSTER_REGION = { us = "US", au = "US", eu = "EU", tw = "TW", kr = "KR" }
 
--- Whether `realm` is a WoW Forever world's name, and the ruleset it declares, read off the whole
--- name as the website reads it (its foreverRealmName.ts): "CAMWOW US2 Realm 10 RP PvP" is
--- `rppvp`, never `rp` or `pvp`.
+-- Whether `realm` is a WoW Forever world, and the ruleset it declares. The whole name is matched,
+-- so "RP PvP" is `rppvp` and never `rp` or `pvp`. Must agree with the website's
+-- foreverRealmName.ts.
 local function worldOf(realm, region)
     local name = BBB.PlausibleRealmName(realm)
     if name == nil then return false end
@@ -97,8 +81,7 @@ local function realmKey(realm)
     return name and BBB.FoldCase((name:gsub("%p", ""))) or nil
 end
 
--- What a stored key's own spelling says, worked out once a key: `{ region, realm, name, world,
--- ruleset }`, `realm` as realmKey spells it; nil for no key.
+-- The parts of a stored key, worked out once a key; `realm` is as `realmKey` spells it.
 local places = {}
 
 local function placeOf(key)
@@ -114,8 +97,7 @@ local function placeOf(key)
     return place
 end
 
--- Whether two characters are on one side: true or false between two worlds of known rulesets and
--- factions, or of two rulesets or regions; nil where the older rule decides.
+-- nil where the ruleset or a faction is unknown; the caller then goes by one realm.
 local function sideBySide(mine, myFaction, theirs, faction)
     if mine.ruleset == nil or theirs.ruleset == nil then return nil end
     if mine.region ~= theirs.region or mine.ruleset ~= theirs.ruleset then return false end
@@ -123,10 +105,9 @@ local function sideBySide(mine, myFaction, theirs, faction)
     return myFaction == faction
 end
 
---- Where the character stored under `key` stands, `faction` its own where one is known: whether
---- its realm is a WoW Forever world, whose name is never shown; its side, equal for two
---- characters of one side; and the side's words ("RP Alliance"). The last two are nil where the
---- ruleset or the faction is not known.
+--- Whether the character's realm is a WoW Forever world, whose name is never shown; its side, equal
+--- for two characters of one side; and the side's words ("RP Alliance"). The last two are nil where
+--- the ruleset or the faction is unknown.
 function BBB:CharacterSide(key, faction)
     local place = placeOf(key)
     if place == nil or not place.world then return false end
@@ -135,9 +116,8 @@ function BBB:CharacterSide(key, faction)
     return true, place.region .. ":" .. place.ruleset .. ":" .. faction, RULESETS[place.ruleset](word())
 end
 
---- Whether the character stored under `key` is on the playing one's side: true or false between
---- two WoW Forever worlds, nil where the caller's older rule decides (any other realm name, or a
---- faction no record names). `faction` is looked up where the caller passes none.
+--- true or false between two WoW Forever worlds; nil for any other realm name, or a faction no
+--- record names, where the caller goes by one realm.
 function BBB:OnThisSide(key, faction)
     local me = ownKey()
     local mine, theirs = placeOf(me), placeOf(key)
@@ -150,8 +130,7 @@ function BBB:OnThisSide(key, faction)
     return sideBySide(mine, ownFaction(), theirs, faction)
 end
 
--- One side's rule whole: sideBySide, else one realm of one region whose factions are not known
--- to differ.
+-- `sideBySide`, else one realm of one region whose factions are not known to differ.
 local function isMine(head, mine, myFaction)
     local theirs = placeOf(head.key)
     if mine == nil or theirs == nil then return false end
@@ -163,12 +142,12 @@ end
 
 -- ── What this character knows of itself ─────────────────────────────────────
 
--- Read while the world is up and kept for the roll-up written as it is left, when the client
--- may no longer answer. `read` once this session has asked at all.
+-- Read while the world is up and kept, because the roll-up is written as the character leaves it,
+-- when the client may no longer answer. `read` is set once this session has asked.
 local held = {}
 
--- The held readings of the character playing, whatever its last roll-up said where this
--- session has not read yet. Readings taken before the game named it are its own.
+-- Readings taken before the game named the character are its own; gaps are filled from its last
+-- roll-up.
 local function claim()
     local me = ownKey()
     if me == nil or held.key == me then return me end
@@ -185,8 +164,8 @@ end
 
 local function pack(...) return { n = select("#", ...), ... } end
 
--- The professions the client lists, `{ [skill line] = { rank, max } }`, or nil where the calls
--- are absent or any slot it fills cannot be read.
+-- `{ [skill line] = { rank, max } }`, or nil where the calls are absent or a filled slot cannot be
+-- read.
 local function readSkills()
     local list, info = rawget(_G, "GetProfessions"), rawget(_G, "GetProfessionInfo")
     if not callable(list) or not callable(info) then return nil end
@@ -205,9 +184,8 @@ local function readSkills()
     return out
 end
 
--- Slots all read empty, or a spell not in the book, say "none" over an earlier yes only where
--- the client has just said its skill lines changed (`said`): until then they may be slots and a
--- book it has not filled yet.
+-- Empty slots, or a spell not in the book, may only mean that the client has not filled them yet.
+-- They overwrite an earlier yes only right after the client said its skill lines changed (`said`).
 local function refresh(said)
     claim()
     held.read = true
@@ -221,7 +199,6 @@ local function refresh(said)
     end
 end
 
--- The class token and level, which the client answers at any time.
 local function readSelf()
     local level = whole(BBB.ClientCall(rawget(_G, "UnitLevel"), "player"))
     if level ~= nil and level > 0 then held.level = level end
@@ -232,8 +209,8 @@ end
 
 local recall -- defined with the forgotten below
 
---- What the character playing knows of itself, for its roll-up: `{ class, level, faction,
---- disenchant, skills }`, each nil where nothing has said it.
+--- What the playing character knows of itself, for its roll-up; each field is nil where nothing has
+--- said it.
 function BBB:OwnCharacterFacts()
     if claim() == nil then return nil end
     recall()
@@ -252,8 +229,8 @@ local function mapOf(holder, name)
     return type(map) == "table" and map or NONE
 end
 
--- The account's stores, read raw: the account file, the Dashboard's section of it (nil where
--- there is none), its item snapshots and the roster.
+-- Read raw: the account file, the Dashboard's section of it (nil where there is none), its item
+-- snapshots and the roster.
 local function stores()
     local ok, global = pcall(function() return BBB.db.global end)
     if not ok or type(global) ~= "table" then return nil, nil, NONE, NONE end
@@ -269,8 +246,8 @@ local function forgottenMarks()
     return nil
 end
 
---- Whether the player forgot the character stored under `key` and nothing newer is on record of
---- it: `seenAt` when it was last seen, looked up where the caller passes none. Never the one playing.
+--- A mark in `db.global.dashboard.forgotten` holds until a record newer than it, or the character's
+--- own login. `seenAt` is when the character was last seen, looked up where the caller passes none.
 function BBB:CharacterForgotten(key, seenAt)
     local marks = forgottenMarks()
     local at = marks and key ~= nil and tonumber(marks[key]) or nil
@@ -282,7 +259,6 @@ function BBB:CharacterForgotten(key, seenAt)
     return (tonumber(seenAt) or 0) <= at
 end
 
--- The oldest marks past the cap go.
 local function capMarks(marks)
     local keys = {}
     for key in pairs(marks) do keys[#keys + 1] = key end
@@ -296,14 +272,12 @@ end
 
 -- ── The others of this side ─────────────────────────────────────────────────
 
--- The last seen first, and of two seen in one second the lower key.
 local function lastSeenFirst(a, b)
     if (a.at or 0) ~= (b.at or 0) then return (a.at or 0) > (b.at or 0) end
     return a.key < b.key
 end
 
--- What `map` held of anyone but the one playing, whose own records change all the time, and
--- whether it holds exactly that still.
+-- The playing character is left out, since its own records change all the time.
 local function copyOf(map, me)
     local seen = { n = 0, of = {} }
     for key, value in pairs(map) do
@@ -325,10 +299,9 @@ end
 
 local roll = {}
 
--- The other characters of this side, last seen first, and the side's keys by the name they carry,
--- folded. One answer, shared, for as long as the one playing, the game version (which a client may
--- name late) and every record it was read from stay as they were: a search asks after each seller
--- it lists.
+-- The other characters of this side, last seen first, and the side's keys by folded name. Cached
+-- until a record it was read from changes, because a search asks after each seller it lists. The
+-- client may name the game version late, so that counts too.
 local function others(me, faction)
     if me == nil then return NONE, NONE end
     local _, section, items, roster = stores()
@@ -362,11 +335,11 @@ end
 -- ── Who holds an item ───────────────────────────────────────────────────────
 
 -- The other characters' goods by item, a character a frame. `members` where the index stands:
--- each `{ key, name, places = { { place, at, counts, dated, bound, bands } } }`, `dated` when a letter
--- brought an item its mailbox reading does not hold (MailOnWay.lua), a listing's counts by
--- its time-left band so that one past its end leaves the answer on its own, and the roster row's
--- three readings; `list`, the answer of `others` it was read for. Either changing drops the
--- index. `building` the pass under way.
+-- each `{ key, name, places = { { place, at, counts, dated, bound, listed } }, kept }`, `dated` when a letter
+-- brought an item its mailbox reading does not hold (MailOnWay.lua), `listed` the listings of an item one
+-- by one, so that one past its end leaves the answer on its own, `kept` how many units of an item the
+-- character needs itself (OwnNeeds.lua), and the roster row's three readings; `list`, the answer of
+-- `others` it was read for. Either changing drops the index. `building` the pass under way.
 local index = {}
 
 local function add(counts, id, n) counts[id] = (counts[id] or 0) + n end
@@ -377,10 +350,10 @@ local function readPlace(place, reading)
         local id, n = tonumber(row[1]), tonumber(row[2])
         if id ~= nil and n ~= nil and n > 0 then
             if place == "auctions" then
-                local band = tonumber(row[4]) or 0
-                out.bands = out.bands or {}
-                out.bands[band] = out.bands[band] or {}
-                add(out.bands[band], id, n)
+                out.listed = out.listed or {}
+                out.listed[id] = out.listed[id] or {}
+                table.insert(out.listed[id], { count = n, band = tonumber(row[4]) or 0, ends = row[5],
+                    at = row.at or reading.at })
             else
                 -- The reading's own rows come first; of several letters the oldest dates the item.
                 if row.at ~= nil and (out.counts[id] == nil or out.dated[id] ~= nil) then
@@ -404,16 +377,18 @@ local function readMember(head)
     if type(entry) == "table" then
         member.inventory, member.auctions, member.mail = entry.inventory, entry.auctions, entry.mail
     end
-    local parts = ask("DashboardHeldParts", head.key) or {}
+    local parts, units = ask("DashboardHeldParts", head.key) or {}, {}
     for _, place in ipairs(PLACES) do
         if type(parts[place]) == "table" then
-            member.places[#member.places + 1] = readPlace(place, parts[place])
+            local read = readPlace(place, parts[place])
+            member.places[#member.places + 1] = read
+            for id, n in pairs(read.counts) do add(units, id, n) end
         end
     end
+    member.kept = ask("OwnKept", head.key, units, head.at) or NONE
     return member
 end
 
--- Whether the index still says what the stores do.
 local function stands()
     local me = ownKey()
     if me == nil or index.members == nil or index.list ~= others(me, ownFaction()) then return false end
@@ -428,8 +403,8 @@ local function stands()
     return true
 end
 
--- Read the others from `delay` seconds on, one a frame; at once where there is nobody to read, or
--- on a client with no timer. A pass begun for another character or faction gives way.
+-- Reads one character a frame from `delay` seconds on, or all at once on a client with no timer. A
+-- pass begun for another character or faction gives way.
 local function build(delay)
     local me, faction = ownKey(), ownFaction()
     local under = index.building
@@ -452,8 +427,10 @@ local function build(delay)
 end
 
 --- The other characters of this side that hold `itemId`, most first: `{ { character, count,
---- place, at, bound } }`, a row a character and place ("bags", "bank", "mail" or "auctions"),
---- `at` when that place was read and `bound` how many of the count are soulbound, nil for none.
+--- place, at, bound, kept } }`, a row a character and place ("bags", "bank", "mail" or "auctions"),
+--- `at` when that place was read, `bound` how many of the count are soulbound and `kept` how many of the
+--- others that character needs itself, both nil for none. Its soulbound copies meet its need first, then
+--- its bags, its bank and its mail, as its own list of what to send keeps them; no listing does.
 --- This call never reads the stores itself. Second, whether that is the answer: false only while
 --- they are being read, so a caller may wait on `== false`, and nil where the game names no
 --- character, which nothing will change by waiting.
@@ -469,17 +446,20 @@ function BBB:OwnHolders(itemId)
     end
     local now = ask("ServerNow")
     for _, m in ipairs(index.members) do
+        local needs = m.kept[id] or 0
+        for _, p in ipairs(m.places) do needs = needs - (p.bound and p.bound[id] or 0) end
         for _, p in ipairs(m.places) do
-            local count = p.counts[id] or 0
-            for band, counts in pairs(p.bands or {}) do
-                if counts[id] ~= nil then
-                    local ok, over = pcall(BBB.OwnedAuctionEnded, band, p.at, now)
-                    if not (ok and over == true) then count = count + counts[id] end
-                end
+            local count, bound = p.counts[id] or 0, p.bound and p.bound[id] or nil
+            local kept = math.max(0, math.min(needs, count - (bound or 0)))
+            needs = needs - kept
+            for _, listing in ipairs(p.listed and p.listed[id] or NONE) do
+                local ok, over = true, listing.ends ~= nil and now ~= nil and listing.ends <= now
+                if listing.ends == nil then ok, over = pcall(BBB.OwnedAuctionEnded, listing.band, listing.at, now) end
+                if not (ok and over == true) then count = count + listing.count end
             end
             if count > 0 then
                 out[#out + 1] = { character = m.name, count = count, place = p.place,
-                    at = p.dated[id] or p.at, bound = p.bound and p.bound[id] or nil }
+                    at = p.dated[id] or p.at, bound = bound, kept = kept > 0 and kept or nil }
             end
         end
     end
@@ -491,7 +471,7 @@ function BBB:OwnHolders(itemId)
     return out, true
 end
 
--- Mark what is on record of a character so far, last seen `at`, and drop the index it may be in.
+-- Marks everything on record of the character so far, last seen `at`, as forgotten.
 local function mark(key, at)
     local global, section = stores()
     if global == nil then return false end
@@ -510,19 +490,24 @@ local function mark(key, at)
     return true
 end
 
--- Whose record a key is where its name alone says so: on WoW Forever a name with its surname is
--- one character's in its region, whatever realm name of a ruleset it is filed under. nil for any
--- other key.
+-- On WoW Forever a name with its surname is one character's in its region and ruleset, whatever
+-- realm name it is filed under. nil for any other key.
 local function fullName(key)
     local place = placeOf(key)
     if place == nil or place.ruleset == nil or not place.name:find(" ", 1, true) then return nil end
     return place.region .. "/" .. place.ruleset .. "/" .. place.name
 end
 
---- The player's own press on the Dashboard: leave the character stored under `key` out of every
---- list, total and count until something newer is on record of it, and drop what only this addon
---- reads of it, so that a new character of its name starts with nothing of it. Never the character
---- playing, nor one no list shows. Answers whether it is forgotten.
+--- Whether two stored keys are one character's: the same key, or on WoW Forever, whose client may file a
+--- character under another realm name later, one whole name of one region and ruleset.
+function BBB:SameCharacter(a, b)
+    local who = fullName(a)
+    return a ~= nil and a == b or who ~= nil and who == fullName(b)
+end
+
+--- Leaves a character out of every list and total until something newer is on record of it, and
+--- drops what only this addon reads of it, so that a new character of its name starts clean. The
+--- rows the desktop app reads stay. Never the character playing. Returns whether it is forgotten.
 function BBB:ForgetCharacter(key)
     local me = ownKey()
     if me == nil or key == me then return false end
@@ -532,14 +517,15 @@ function BBB:ForgetCharacter(key)
     ask("DropKnownRecipes", key)
     ask("DropCooldowns", key)
     ask("ForgetGearRecord", key)
+    ask("ForgetHouseMarks", key)
     build(0)
     ask("MailLocalChanged")
     return self:CharacterForgotten(key)
 end
 
--- The character playing is no longer forgotten. Of one character's records under several realm
--- names the one playing stands, else the one last seen, and the others are marked: nothing but
--- the name says they are one, so none is dropped, and one seen later than that stands again.
+-- The playing character is no longer forgotten. Where one character is on record under several
+-- realm names, the playing one or the one last seen stands and the others are marked. Only the name
+-- says they are one, so none is dropped.
 recall = function()
     local me = ownKey()
     if me == nil then return end
@@ -563,10 +549,9 @@ end
 
 -- ── The player's characters ─────────────────────────────────────────────────
 
---- The player's characters on this side, the one playing first, then the last seen: `{ key,
---- name, class, level, self, seenAt, skills = { [skill line] = { rank, max } }, canDisenchant }`.
---- Empty while the game names no character. `skills` and `canDisenchant` are nil where no record
---- says, and `skills` is empty for a character known to have none. Shared: read only.
+--- The playing character first, then the last seen. `skills` (`{ [skill line] = { rank, max } }`)
+--- and `canDisenchant` are nil where no record says; `skills` is empty for a character known to
+--- have none. Shared: read only.
 function BBB:OwnCharacters()
     local out = {}
     local me = claim()
@@ -584,7 +569,7 @@ function BBB:OwnCharacters()
     return out
 end
 
--- Whether a name's realm suffix is the realm of `key`: a WoW Forever world by its ruleset.
+-- A WoW Forever world is matched by its ruleset, never by its name.
 local function realmNamed(suffix, key)
     local place = placeOf(key)
     local world, ruleset = worldOf(suffix, place.region)
@@ -592,8 +577,8 @@ local function realmNamed(suffix, key)
     return place.realm ~= nil and realmKey(suffix) == place.realm
 end
 
--- The key of the one character on this side that `name` means, typed or stored, alone or with its
--- realm after a hyphen; nil where none or two of them share it. A search asks after each seller.
+-- The key of the one character on this side that `name` means, alone or with its realm after a
+-- hyphen; nil where none or two share it.
 local function keyNamed(name)
     name = text(BBB.PlainValue(name))
     name = name and text((name:gsub("^%s+", ""):gsub("%s+$", "")))
@@ -608,8 +593,6 @@ local function keyNamed(name)
     return count == 1 and found or nil
 end
 
---- The one character of the player's on this side that `name` means, as OwnCharacters answers it,
---- or nil.
 function BBB:OwnCharacterNamed(name)
     local key = keyNamed(name)
     if key == nil then return nil end
@@ -619,14 +602,13 @@ function BBB:OwnCharacterNamed(name)
     return nil
 end
 
---- Whether `name` is exactly one of the player's characters on this side.
 function BBB:IsOwnCharacter(name)
     return keyNamed(name) ~= nil
 end
 
 -- ── Events ──────────────────────────────────────────────────────────────────
 
--- As a loading screen ends, and again where the game names the character's realm later.
+-- Runs as a loading screen ends, and again where the game names the character's realm later.
 local function atLogin()
     recall()
     if not stands() then build(LOGIN_DELAY) end

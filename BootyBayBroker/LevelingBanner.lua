@@ -1,19 +1,6 @@
--- LevelingBanner.lua — the Leveling route's current step on a small banner the player moves
--- by dragging, so the route can be followed with the window shut. WoW Forever only:
--- `_Mainline.toc` lists it under the camelot tag, after LevelingView.lua, whose seam it takes at load.
---
--- One profession's step at a time, the one the Leveling page showed last or the one picked
--- here: the recipe, its points, its crafts and one line of what it still asks, with the page's
--- own Craft press, the one that opens the profession's window, Shop missing and Directions, and
--- two arrows that only show the step before and after; at a trainer, the next lesson the route
--- needs, its fee and the press that learns it (TrainerPress.lua). It reads the route held through
--- BBB:LevelingBannerRoute, never a view model, and while the route's profession window is open
--- keeps the model its Craft press reads current through BBB:LevelingBannerRefresh, the page's
--- own build made quietly, so it starts no solve or walk; it names no price reader and draws no
--- money but that fee. The first press of Shop missing or Craft on a route brings it, beside the
--- game's quest list and never partly under our own window; it goes once the route is done, and its
--- close mark ends that for the character. The Settings switch, `/bbb step` and the page's check are
--- one switch, which shows it at any time.
+-- The current step of the Leveling route on a small banner the player can move, for when the window
+-- is shut. WoW Forever only. It takes its shared table from LevelingView.lua, which must load
+-- first. It starts no solve, reads no price and shows no money but a trainer's fee.
 
 local _, BBB = ...
 
@@ -22,16 +9,15 @@ BBB._levelingBannerShared = nil
 if type(shared) ~= "table" then return end
 
 local UI = BBB.UI
--- Captured as a function and resolved at call time: Locales\enUS.lua loads after this.
+-- Taken as a function and called later, because the locale files load after this one.
 local label = BBB.LocaleLabel
 local W = shared.words
 
--- The file's private functions and its state, in one table.
 local F = { PAD = 8, HEADER = 26, LINE = 18, GAP = 4, PRESS_GAP = 6, ARROW = 20, CLOSE = 24,
     PRESS_HEIGHT = 22, WIDTH_MIN = 240, WIDTH_MAX = 340, PLACE_MAX = 4096, LINE_MAX = 99999,
-    NAME_BYTES = 80,
-    HOME_X = -24, HOME_Y = -380, TALLEST = 160, PREF = "leveling.banner", LANE = "levelingBanner",
-    -- The game's quest list where it is laid out nowhere yet: its column under the minimap.
+    NAME_BYTES = 80, AHEAD = 3,
+    HOME_X = -24, HOME_Y = -380, TALLEST = 188, PREF = "leveling.banner", LANE = "levelingBanner",
+    -- Where the game's quest list usually stands, for when its frame has no place yet.
     QUESTS = { width = 260, top = 260 },
     view = 1, where = {}, gen = 0 }
 
@@ -60,7 +46,7 @@ end
 
 function F.shown() return F.isShown(F.frame) end
 
--- On someone's screen: shown, and the game's interface with it.
+-- Also false while the game's interface is hidden, unlike `F.isShown`.
 function F.visible()
     local ok, visible = F.call(F.frame, "IsVisible")
     return ok and BBB.PlainValue(visible) == true
@@ -85,7 +71,7 @@ function F.number(value)
     return value
 end
 
--- ── The store: whether it is shown and where, the loot frame's pattern ──────
+-- ── The store ───────────────────────────────────────────────────────────────
 
 function F.store(create)
     if not F.callable(BBB.CharacterDb) then return nil end
@@ -93,7 +79,7 @@ function F.store(create)
     if not ok or type(db) ~= "table" then return nil end
     local store = rawget(db, "levelingBanner")
     if store ~= nil then
-        -- One this build did not write is never written over.
+        -- A store another build wrote is never written over.
         if type(store) ~= "table" or rawget(store, "v") ~= 1 then return nil end
         return store
     end
@@ -120,8 +106,8 @@ function F.setOpen(on)
     return true
 end
 
--- Whether a press on a route may bring it: this character never shut it, or it went by itself
--- with a route done (`done`). Shut by the player it leaves its store behind and stays away.
+-- Whether a press on a route may show the banner: not once the player has closed it, but again
+-- after it went by itself at a route's end (`done`).
 function F.mayCome()
     if not F.callable(BBB.CharacterDb) then return false end
     local ok, db = pcall(BBB.CharacterDb, true)
@@ -139,8 +125,7 @@ function F.storedPlace()
     return x, y
 end
 
--- The profession whose route it follows, kept for the next session: only that route's end puts the
--- banner away.
+-- Kept across sessions, because only the end of this profession's route puts the banner away.
 function F.storedLine()
     local store = F.store(false)
     return store ~= nil and F.int(store.line, 1, F.LINE_MAX) or nil
@@ -163,7 +148,7 @@ function F.setPlace(x, y)
     return true
 end
 
--- A frame's left, right, top and bottom edges on the interface's own scale; nil where it has none.
+-- Left, right, top and bottom on `UIParent`'s scale; nil while the frame has no place.
 function F.edges(frame)
     local _, left = F.call(frame, "GetLeft")
     local _, right = F.call(frame, "GetRight")
@@ -178,9 +163,9 @@ function F.edges(frame)
     return left * k, right * k, top * k, (F.number(bottom) or 0) * k
 end
 
--- Its home: beside the game's quest list, level with its top, on the side toward the middle of
--- the screen, or past it where the list stands at the left. Answers the corner it hangs by, which
--- the list holds still as the banner's width moves, and that corner's place; nil for no room.
+-- Beside the game's quest list, on the side toward the middle of the screen, else on its other
+-- side. Returns the corner to hang by, which stays still as the banner's width changes, and its
+-- place; nil where there is no room.
 function F.besideQuests()
     local parent, frame = _G.UIParent, F.frame
     local _, pw = F.call(parent, "GetWidth")
@@ -196,7 +181,7 @@ function F.besideQuests()
     return nil
 end
 
--- Where the player left it, kept on a screen smaller than the one it was left on; else its home.
+-- Where the player left it, moved in when the screen is now smaller; else its home.
 function F.place()
     local frame, parent = F.frame, _G.UIParent
     F.call(frame, "ClearAllPoints")
@@ -221,10 +206,9 @@ function F.place()
     F.noteMoved()
 end
 
--- Whether the place it would take, at its widest, lies partly under our own open window.
-function F.underWindow(win)
-    local left, right, top, bottom = F.edges(win)
-    if left == nil or not F.isShown(win) then return false end
+-- The room it takes at its largest, where the player left it, else at its home: its left, right, top and
+-- bottom edges.
+function F.room()
     local x, y = F.storedPlace()
     if x == nil then
         local corner, at, level = F.besideQuests()
@@ -235,7 +219,15 @@ function F.underWindow(win)
         end
         x, y = corner == "TOPRIGHT" and at - F.WIDTH_MAX or at, level
     end
-    return x < right and x + F.WIDTH_MAX > left and y > bottom and y - F.TALLEST < top
+    return x, x + F.WIDTH_MAX, y, y - F.TALLEST
+end
+
+-- Whether that room lies partly under our own open window.
+function F.underWindow(win)
+    local left, right, top, bottom = F.edges(win)
+    if left == nil or not F.isShown(win) then return false end
+    local from, to, high, low = F.room()
+    return from < right and to > left and high > bottom and low < top
 end
 
 -- ── Words ───────────────────────────────────────────────────────────────────
@@ -243,6 +235,7 @@ end
 F.TEXT = {
     prev = function() return label("CRAFT_LEVEL_BANNER_PREV", "Previous step") end,
     next = function() return label("CRAFT_LEVEL_BANNER_NEXT", "Next step") end,
+    ahead = function() return label("CRAFT_LEVEL_BANNER_AHEAD", "Next steps") end,
     switch = function() return label("PREF_LEVELING_BANNER", "Leveling step banner") end,
     hint = function()
         return label("PREF_LEVELING_BANNER_HINT",
@@ -263,7 +256,6 @@ function F.safe(text, bytes)
     return text
 end
 
--- The step's two lines: what it crafts (or the gap's own words) and its points and crafts.
 function F.stepWords(route, step)
     if step.gap then
         local gap = { from = step.from, to = step.to, why = step.gapWhy, need = step.gapNeed }
@@ -274,16 +266,14 @@ function F.stepWords(route, step)
     return W.recipe(step), W.span(step.from, step.to) .. BBB.JoinSeparator() .. W.aboutCrafts(W.crafts(step))
 end
 
--- What this character carries, counted once a paint.
+-- Counted once for each paint.
 function F.carried()
     if F.bags == nil then F.bags = F.ask("CraftCarried") or { byId = {} } end
     return F.bags
 end
 
--- What the current step is short of most by the last plan, as the bags, the banks a craft draws on
--- and the mail stand now: "Linen Cloth  12 / 58"; or, where only the mail holds the rest, to collect
--- it. nil where nothing is missing, where no plan made at this skill stands, and while a batch runs,
--- whose every cast moves the count.
+-- What the current step lacks most ("Linen Cloth  12 / 58"), or that the rest is in the mail. Nil
+-- while a batch runs, because every cast changes the count.
 function F.shortWords(route, step)
     local vm = route.vm
     if F.batch or vm == nil or not step.current or vm.skill ~= route.skill then return nil end
@@ -293,10 +283,14 @@ function F.shortWords(route, step)
     return label("CRAFT_LEVEL_COLLECT_MAIL", "Collect your mail."), "info"
 end
 
--- The banner's words and their state, by what the player acts on first: what the step owes before
--- its craft, else what it is short of. The third answer is true where they say why nothing of the
--- current step can be crafted yet; the fourth is the better route waiting on the page, which stands
--- on a line of its own behind either.
+-- That a trainer would teach the next rank now, while the one trained still gives points.
+function F.rankWords(route, step)
+    return step.current and route.rankOpen and W.nextRank(route, route.maxRank) or nil
+end
+
+-- The line under the step and its state: what must be done before the craft, else what is missing.
+-- The third result is true when these words already say why nothing can be crafted; the fourth is
+-- the offer of a better route, which gets a line of its own.
 function F.clause(route, step)
     local ahead = step.current and not step.gap
     local offer = ahead and route.offer
@@ -308,10 +302,10 @@ function F.clause(route, step)
     return short, tone, short ~= nil, offer
 end
 
--- What the banner says with no route to follow, in the page's words.
+-- For a banner with no route to follow.
 function F.stateTitle(route)
     if route == nil then return label("CRAFT_LEVEL_NONE_TITLE", "Nothing to level by crafting") end
-    if route.state == "unread" or route.state == "at_cap" then
+    if route.state == "unread" or route.state == "none" or route.state == "at_cap" then
         return (W.state(route, route.state))
     end
     return label("CRAFT_LEVEL_NOTHING_TITLE", "No route yet")
@@ -319,7 +313,7 @@ end
 
 -- ── Which profession ────────────────────────────────────────────────────────
 
--- The character's crafting professions, and those with a route held.
+-- All crafting professions, and those with a route.
 function F.professions()
     local profs = F.ask("LevelingProfessions")
     if type(profs) ~= "table" then return {}, {} end
@@ -332,8 +326,8 @@ function F.professions()
     return profs, routed
 end
 
--- The profession the page showed last this session, else the one the banner followed when it was
--- last on screen, else the one the page remembers; else the first with a route held, else the first.
+-- In order: the one the page showed this session, the one the banner followed last, the one the
+-- page remembers, the first with a route, the first.
 function F.chooseLine(profs, routed)
     local now, before = shared.pageLine()
     for _, want in ipairs({ now or 0, F.storedLine() or 0, before or 0 }) do
@@ -345,7 +339,7 @@ function F.chooseLine(profs, routed)
     return profs[1] and profs[1].line or nil
 end
 
--- The banner's own pick is the page's: one profession across both.
+-- Picking here changes the page's profession too.
 function F.pick(line)
     F.view, F.said, F.saidShop = 1, nil, nil
     if F.callable(BBB.SelectLevelingProfession) then pcall(BBB.SelectLevelingProfession, BBB, line) end
@@ -385,9 +379,7 @@ function F.pressWidth(press)
     return fit
 end
 
--- The presses shown on the bottom row, left to right: Directions and Shop missing, then the
--- press in the Craft place at the right end (Craft, the one that opens the profession's window, a
--- trainer's lesson, or the one that opens the page).
+-- Without the press in the Craft place, which `F.craftShown` returns.
 function F.rowPresses()
     local frame, out = F.frame, {}
     for _, press in ipairs({ frame.directions, frame.shop }) do
@@ -405,7 +397,7 @@ function F.craftShown()
 end
 
 -- Every line measured, the banner as wide as its widest asks within its bounds; only the
--- recipe's name is ever cut, its whole name on its hover. The presses keep one row where it
+-- recipe's name is ever cut, its whole name on the step's hover. The presses keep one row where it
 -- holds them all, else each left press in turn takes a row above, Directions first.
 function F.layout()
     local frame = F.frame
@@ -425,12 +417,11 @@ function F.layout()
     F.call(frame, "SetWidth", width)
     local inner = width - 2 * F.PAD
     local y = F.HEADER
-    -- The step: its arrows at the ends, the recipe between them.
     F.call(frame.prev, "ClearAllPoints")
     F.call(frame.prev, "SetPoint", "TOPLEFT", frame, "TOPLEFT", F.PAD, -y)
     F.call(frame.next, "ClearAllPoints")
     F.call(frame.next, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -F.PAD, -y)
-    -- With no step to show, no arrows: the words take the line from its start.
+    -- Without a step there are no arrows, so the words start at the edge.
     local stepping = F.isShown(frame.prev)
     local indent = stepping and (F.ARROW + F.GAP) or 0
     F.call(frame.recipe, "ClearAllPoints")
@@ -447,7 +438,10 @@ function F.layout()
             y = y + math.max(F.LINE, h ~= nil and math.ceil(h) or F.LINE)
         end
     end
-    -- The presses: one row where they fit, else a left press at a time on a row of its own above.
+    F.call(frame.words, "ClearAllPoints")
+    F.call(frame.words, "SetPoint", "TOPLEFT", frame, "TOPLEFT", F.PAD + indent, -F.HEADER)
+    F.call(frame.words, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -(F.PAD + indent), -F.HEADER)
+    F.call(frame.words, "SetHeight", math.max(F.LINE, y - F.HEADER))
     local placed = {}
     for _, press in ipairs(presses) do placed[#placed + 1] = press end
     local need = craft ~= nil and F.pressWidth(craft) or 0
@@ -477,9 +471,9 @@ function F.layout()
     F.noteMoved()
 end
 
--- The press in the Craft place moved on screen (the banner's lines, its width, a drag): it
--- stands not ready for the dwell again where it now stands, as where it appeared. It hangs from
--- the banner's top right corner, F.craftY below it.
+-- When the Craft press moves on screen it must wait before it takes a click, as when it first
+-- appears, so that a click meant for something else never crafts. It hangs `F.craftY` below the
+-- banner's top right corner.
 function F.noteMoved()
     local press, frame, where = F.craftPlaced, F.frame, nil
     if press ~= nil and not F.craftAway and F.isShown(press) and F.craftY ~= nil then
@@ -496,20 +490,19 @@ function F.noteMoved()
 end
 
 -- ── The Craft place ─────────────────────────────────────────────────────────
--- The craft family's own press of a lane of its own, painted by the page's own painter: its
--- request, its refusals, its dwell and the press that opens the profession's window are the
--- page's, and either press is handed here to stand in the place.
+--
+-- The page's own Craft press in a lane of its own: its checks, its wait before a click and the
+-- press that opens the profession's window are all the page's.
 
--- Whether the game refused the craft to addons this session: the craft family then builds a bar's
--- row for its press, which has no place here.
+-- The game refused crafting to addons this session. The press is then built as a bar row, which has
+-- no place here.
 function F.refused(press)
     local ok, mechanism = F.call(press, "Mechanism")
     return ok and mechanism == "player-executes"
 end
 
--- A click that made nothing says why on the banner's line until the next press or step: the craft
--- family writes those words beside its press, a line this place does not show. One that crafts is
--- drawn in the click, which takes them off.
+-- The craft code writes why a click made nothing beside its press, where the banner shows no text,
+-- so it is copied to the banner's line.
 F.watched = setmetatable({}, { __mode = "k" })
 function F.watchStops(press)
     if F.watched[press] or not F.callable(press.Phase) then return end
@@ -521,7 +514,7 @@ function F.watchStops(press)
         local host = F.frame.craftHost
         local ok, words = F.call(host and host.craftLocalReason, "GetText")
         if not ok or type(words) ~= "string" or words == "" then return end
-        -- The step may have moved under the click: the words stand over the one it is now.
+        -- The click may have changed the step, so the words belong to the one it is now.
         local route = F.ask("LevelingBannerRoute", F.line)
         local first = type(route) == "table" and route.state == "route" and route.steps[1] or nil
         if first ~= nil then F.currentKey = first.key end
@@ -552,7 +545,7 @@ function F.placeCraft(press)
     if not F.painting then F.layout() end
 end
 
--- The step a batch under way crafts: the current step of the model its press was armed from.
+-- The step the running batch was started for.
 function F.batchStep()
     local vm = F.P ~= nil and F.P.vm or nil
     local first = type(vm) == "table" and type(vm.steps) == "table" and vm.steps[1] or nil
@@ -565,8 +558,8 @@ function F.phase()
     return ok and phase or nil
 end
 
--- The Craft place put away, and back. A press the game has keeps its batch: put away, it is
--- hidden and never disarmed.
+-- Hiding the place disarms its press, except while the game is running its batch: that press is
+-- only hidden.
 function F.showCraft(shown)
     if F.craftAway == not shown then return end
     F.craftAway = not shown
@@ -578,8 +571,8 @@ function F.showCraft(shown)
     F.setShown(F.craftPlaced, shown)
 end
 
--- A second place of the page's Craft press, under the page's own switch: off, the banner mounts
--- neither that press nor the one that opens the profession's window.
+-- With the page's Craft switch off, neither the Craft press nor the one that opens the profession's
+-- window is made.
 function F.mountCraft(frame)
     if BBB.LEVELING_CRAFT_PRESS_ENABLED ~= true then return end
     if not (F.callable(BBB.CraftMountLocalConfirm) and F.callable(UI.Frame)) then return end
@@ -593,7 +586,7 @@ function F.mountCraft(frame)
         repaint = function() F.requestPaint() end, soon = function() F.requestPaint() end,
         before = function() F.said, F.saidShop = nil, nil end }
     local hooks = shared.addPlace(F.P)
-    -- Its own batch settled: the next paint builds the model the next batch is made from.
+    -- After its own batch ends, paint again to build the model for the next one.
     local settled = hooks.settled
     hooks.settled = function(...)
         if F.callable(settled) then settled(...) end
@@ -609,8 +602,8 @@ end
 
 -- ── Painting ────────────────────────────────────────────────────────────────
 
--- Every press put away but `keep`, and with `craft` the Craft place, which stand on: hidden and shown
--- again they would lose a click under way.
+-- `keep`, and with `craft` the Craft place, stay shown: hiding and showing a press loses a click
+-- under way.
 function F.hidePresses(keep, craft)
     for _, key in ipairs({ "directions", "shop", "page", "learn" }) do
         local press = F.frame[key]
@@ -619,8 +612,7 @@ function F.hidePresses(keep, craft)
     if not craft then F.showCraft(false) end
 end
 
--- What the last press said, or the clause; `state` "warn" is amber. `whole` for words the label is
--- to draw as they are: a trainer's fee, whose coins are art, or two lines.
+-- `whole` draws the words as they are, for a fee with coin icons or for two lines.
 function F.setLine(words, state, whole)
     local line = F.frame.clause
     if whole and words ~= nil then
@@ -636,18 +628,20 @@ function F.paintDirections(route, step, line)
     local frame, held = F.frame, F.where
     local trains = shared.trainsAt(route, step)
     shared.holdWhere(held, line, route, trains and step or nil)
-    local offered = trains and held.place ~= nil and held.travel ~= nil
+    -- What the press left to say goes once it holds no more.
+    if F.saidWay ~= nil and held.refused == nil and held.told == nil then
+        F.said, F.saidWay = F.said ~= F.saidWay and F.said or nil, nil
+    end
+    local offered = trains and held.travel ~= nil
     if offered and frame.directions._caption ~= held.travel then
         frame.directions._caption = held.travel
-        local caption = shared.captions[held.travel] or shared.captions.trip
-        frame.directions:SetKey(caption.key, caption.fallback)
+        frame.directions:SetKey(BBB.WayCaption(held.travel))
     end
     F.setShown(frame.directions, offered)
     if offered then F.call(frame.directions, "FitWidth") end
 end
 
--- Offered wherever the banner shows a route: its click builds what the page's own call needs
--- first. A model still current says why it waits, as the page's bar does.
+-- Shown for every step, because its click builds whatever it needs first.
 function F.paintShop(route)
     local frame, vm = F.frame, route.vm
     F.setShown(frame.shop, true)
@@ -666,14 +660,16 @@ function F.paintShop(route)
     F.call(frame.shop, "FitWidth")
 end
 
--- `build`: the coalesced repaint, the one paint a frame that may build the model.
+-- Only `F.paintFrame`, once a frame, passes `build`, which allows this paint to build the model.
 function F.paint(build)
     local frame = F.frame
     if frame == nil or not F.visible() then return end
     F.painting, F.bags = true, nil
     local ok, err = pcall(F.paintShown, frame, build == true)
-    F.painting, F.bags = nil, nil
+    F.painting = nil
     F.layout()
+    F.tellAgain()
+    F.bags = nil
     if not ok then error(err, 0) end
 end
 
@@ -687,8 +683,8 @@ function F.paintShown(frame, build)
         F.unsay()
     end
     F.batch = F.batchRuns()
-    -- The model the Craft press reads kept current while the route's profession window is
-    -- open (BBB:LevelingBannerRefresh), never while a batch runs, and only for a press mounted.
+    -- Keeps the model the Craft press uses current. Never during a batch, and only where that press
+    -- exists.
     if build and line ~= nil and F.P ~= nil and not F.batch then
         F.ask("LevelingBannerRefresh", line)
     end
@@ -704,7 +700,7 @@ function F.paintShown(frame, build)
     local current = steps[1]
     if F.ends(route) then return F.finish() end
     if current ~= nil then F.follow(line) end
-    -- The view goes back to the current step when that step moves.
+    -- When the current step changes, show it again.
     local key = current and current.key or nil
     if key ~= F.currentKey then
         F.currentKey, F.view = key, 1
@@ -712,6 +708,7 @@ function F.paintShown(frame, build)
     end
     if F.view > #steps then F.view = math.max(1, #steps) end
     F.setShown(frame.recipe, true)
+    F.setShown(frame.words, lesson == nil and steps[F.view] ~= nil)
     if lesson ~= nil then
         shared.holdWhere(F.where, line, route or {}, nil)
         return F.paintLesson(frame, lesson)
@@ -749,44 +746,46 @@ function F.paintShown(frame, build)
     F.setShown(frame.next, true)
     frame.prev:SetUIEnabled(F.view > 1)
     frame.next:SetUIEnabled(F.view < #steps)
-    -- The one line: what the last press said while it stands, else the step's clause.
+    -- Shop missing's answer goes once what it counted has changed.
     local held, now = F.saidShop, F.shopCount(route)
     if held ~= nil and (held.short ~= now.short or held.buy ~= now.buy) then F.said, F.saidShop = nil, nil end
     local words, state, owes, offer = F.clause(route, step)
     F.paintDirections(route, step, line)
     F.paintShop(route)
-    -- Only the current step is ever crafted.
+    -- Only the current step can be crafted.
     F.pageStands = nil
     if F.view ~= 1 then
         F.showCraft(false)
     elseif F.paintCraftPlace(route, step, line, build, owes == true) == true then
-        -- What the bags cover is made in the game's window: that before what the rest is short of.
+        -- The game's own window must make it, so say that before what is still missing.
         words, state = UI.OpenOnCapital(W.byHand()), nil
     end
-    if offer ~= nil then words, state = words and words .. "\n" .. offer or offer, words and state or "info" end
+    -- What waits without holding the craft up: each on a line of its own behind the step's.
+    for _, more in ipairs({ F.rankWords(route, step) or false, offer or false }) do
+        if more then words, state = words and words .. "\n" .. more or more, words and state or "info" end
+    end
     F.setShown(frame.page, F.pageStands == true)
-    -- What the last press said stands before the step's own line.
+    -- The answer to the last press comes before the step's own line.
     local said = F.said or (F.P ~= nil and F.P.missed and W.openedNothing()) or nil
     if said ~= nil then words, state = said, nil end
     F.setLine(words, state, said == nil or said == F.saidLesson)
 end
 
--- What a route is short of and what that costs, by its last plan; empty where none stands.
+-- Empty without a plan.
 function F.shopCount(route)
     local vm = type(route) == "table" and route.vm or nil
     local shop = vm ~= nil and type(vm.shop) == "table" and vm.shop or {}
     return { short = tonumber(shop.short), buy = tonumber(shop.buy) }
 end
 
--- What the last press said, let go with what it was said over; what a trainer's press refused stands
--- on while his window does.
+-- Forget the last press's answer, but keep what a trainer refused until his window closes.
 function F.unsay()
     if F.said == nil or F.said ~= F.saidLesson then F.said, F.saidShop = nil, nil end
 end
 
 -- ── At a trainer ────────────────────────────────────────────────────────────
 
--- The next lesson a route held needs of the trainer whose window is open (TrainerPress.lua).
+-- The next lesson a route needs from the trainer whose window is open.
 function F.lesson()
     local offer = F.ask("TrainerLearnOffer")
     if type(offer) ~= "table" or offer.spellId == nil or F.safe(offer.name, F.NAME_BYTES) == nil then
@@ -795,7 +794,7 @@ function F.lesson()
     return offer
 end
 
--- Whether the lesson drawn has stood the settle time: the press takes no click before it has.
+-- The press takes no click until the lesson has stood long enough to be read.
 function F.lessonStood()
     local now = F.number(BBB.ClientCall(rawget(_G, "GetTime")))
     if now == nil then return false end
@@ -807,7 +806,6 @@ function F.lessonMark(lesson)
     return lesson ~= nil and tostring(lesson.spellId) .. ":" .. tostring(lesson.fee) or nil
 end
 
--- The lesson in the step's place: its name, its fee and the one press that learns it.
 function F.paintLesson(frame, lesson)
     local key = F.lessonMark(lesson)
     if F.lessonKey ~= key then
@@ -824,8 +822,8 @@ function F.paintLesson(frame, lesson)
     F.hidePresses(frame.learn)
     F.setShown(frame.learn, true)
     F.call(frame.learn, "FitWidth")
-    -- `pending`: the game has not answered the lesson last bought; `early`: the trainer's press
-    -- takes no click yet either.
+    -- `pending`: the game has not answered the last purchase yet. `early`: the trainer page's own
+    -- press is not ready either.
     local stood = F.lessonStood()
     if lesson.pending or lesson.early or not stood then
         frame.learn:SetReason("UI_CONFIRM_NOT_READY", UI.NotReadyText())
@@ -838,7 +836,7 @@ function F.paintLesson(frame, lesson)
     F.setLine(F.said, nil, true)
 end
 
--- The purchase is the trainer press's own: it reads the lesson, its fee and the gold again.
+-- `BBB:TrainerLearnPress` checks the lesson, its fee and the player's gold again before it buys.
 function F.onLearn()
     local lesson = F.offered
     if lesson == nil or F.lessonKey == nil or not F.lessonStood() then return end
@@ -854,18 +852,14 @@ function F.showPage()
     F.call(F.frame.page, "FitWidth")
 end
 
--- The Craft place on the current step: the craft family's press over a current model, as the
--- page paints it; with none, the press that opens the profession's window where it is shut and
--- the bags cover a craft, and the Craft press not ready while a fight or a batch holds the build
--- back. Nothing stands there while the step's own line says what it owes (`owes`), nor once the
--- game refused the craft to addons, and then it answers true: the player crafts the step in the
--- game's window. The press that opens the page stands there only where no model can be built for
--- the route held.
+-- Shows the Craft press for a current model, else the press that opens the profession's window when
+-- the bags cover a craft, else a Craft press that is not ready. Shows nothing while the step's line
+-- says what is owed (`owes`). Returns true when the game refuses crafting to addons and the bags
+-- cover the step, so the player must craft in the game's window.
 function F.paintCraftPlace(route, step, line, build, owes)
-    -- No Craft place mounted: nothing stands there.
     if F.P == nil then return end
-    -- A press the game has keeps what it has, wherever the model stands, and stands only under
-    -- the step its batch crafts while that is its own profession's current step.
+    -- While the game runs a batch its press stays, but only under the step and profession the batch
+    -- was started for.
     local press = F.ask("CraftLocalConfirmButton", F.LANE)
     local ok, phase = F.call(press, "Phase")
     if ok and (phase == "pending" or phase == "blizzard_confirm") then
@@ -883,7 +877,8 @@ function F.paintCraftPlace(route, step, line, build, owes)
     local toLearn = step.gap or step.learn ~= nil or step.rank ~= nil
         or (type(step.tools) == "table" and step.tools[1] ~= nil)
     if toLearn then return F.showCraft(false) end
-    -- What the press would make, by the bags as they are: another profession may make it.
+    -- Another profession may make what the press would craft, so ask the plan which window it
+    -- needs.
     local plan = F.planOf(route, step, line)
     local name, craftLine = plan and plan.line or route.name, plan and plan.craftLine or line
     local open, child = F.ask("CraftOpenLineNames")
@@ -892,16 +887,16 @@ function F.paintCraftPlace(route, step, line, build, owes)
     F.showCraft(true)
     if shut then
         if shared.offerOpen(F.P, name, craftLine) then return end
-        -- No press opens it here: the Craft press says why it waits, as the page's does.
+        -- No press can open the window, so the Craft press says why it waits.
         return F.greyCraft(press, F.ask("CraftRefusalText", "house_closed"))
     end
-    -- The window open and no model built yet: a paint that may not build asks for one that may.
+    -- This paint may not build the model, so ask for one that may.
     if not build then F.requestPaint() end
     F.greyCraft(press, F.heldWhy())
 end
 
--- The press that opens the window of a profession never opened here, in the Craft place, where no batch
--- the game has keeps it: whether it stands.
+-- The press that opens a profession's window for the first time; returns whether it is shown. A
+-- running batch keeps the place.
 function F.offerUnread(route, line)
     if F.P == nil or route == nil or route.state ~= "unread"
         or F.ask("ProfessionCanOpen", route.name, line) ~= true then
@@ -915,7 +910,7 @@ function F.offerUnread(route, line)
     return false
 end
 
--- What the Craft press makes of the step drawn, while the last model built still stands for it.
+-- Nil once the last model no longer matches the step shown.
 function F.planOf(route, step, line)
     local first = route.vm ~= nil and type(route.vm.steps) == "table" and route.vm.steps[1] or nil
     if type(first) ~= "table" or first.key ~= step.key then return nil end
@@ -935,9 +930,8 @@ function F.greyCraft(press, why)
     shared.greyCraft(F.P, press, why)
 end
 
--- Whether a batch from either Craft place, or any the craft family watches, is under way. A
--- press whose batch has ended is settled first, so the next batch's model need not wait for
--- that press's own look.
+-- A press whose batch has ended is settled first, or the next model would wait until that press
+-- notices.
 function F.batchRuns()
     for _, lane in ipairs({ F.LANE, shared.pageLane }) do
         F.ask("CraftSettleLocalPress", lane)
@@ -954,13 +948,12 @@ function F.inFight()
     return ok and BBB.PlainValue(on) == true
 end
 
--- Why the Craft press waits for its model: a fight, else a batch under way.
 function F.heldWhy()
     local why = F.inFight() and F.ask("CraftRefusalText", "in_combat") or nil
     return why or F.ask("CraftRefusalText", "throttled")
 end
 
--- One repaint a frame for whatever asked, and none while hidden, the game's interface with it.
+-- At most one repaint a frame, and none while hidden.
 function F.requestPaint()
     if F.paintDue or F.frame == nil or not F.visible() then return end
     F.paintDue = true
@@ -978,20 +971,19 @@ end
 function F.onShop()
     local route = F.route
     if route == nil or route.state ~= "route" then return end
-    -- The page's own call over a current model, never the page's build: one quiet build first,
-    -- whatever the window. With none current it writes nothing and says why.
+    -- Build a current model first; without one the press writes nothing and says why.
     F.ask("LevelingBannerRefresh", route.line, true)
     local listId, code, said = shared.shopMissing(route, shared.listName(route), true)
     if listId == nil and code == "no_route" and (F.inFight() or F.batchRuns()) then said = F.heldWhy() end
-    -- What it says stands while the shopping count and total it was said over do, and until the
-    -- first goods come (F.onModel).
+    -- Kept until what is missing or its cost changes, or the first goods arrive (`F.onModel`).
     F.said, F.saidShop = said, F.shopCount(F.ask("LevelingBannerRoute", route.line))
     F.paint()
 end
 
 function F.onDirections()
     shared.travel(F.where)
-    F.said, F.saidShop = F.where.refused, nil
+    F.said, F.saidShop = F.where.refused or F.where.told, nil
+    F.saidWay = F.said
     F.paint()
 end
 
@@ -1004,13 +996,94 @@ function F.onPage()
     shared.openPage(F.line)
 end
 
--- The close mark is the Settings row's switch.
+-- Closing turns off the switch in Settings.
 function F.onClose()
     if F.callable(BBB.SetPreference) then
         local ok, done = pcall(BBB.SetPreference, BBB, F.PREF, false)
         if ok and done == true then return end
     end
     F.hide()
+end
+
+-- ── The step's hover ────────────────────────────────────────────────────────
+
+-- The materials of a step, `{ item, have, need }` each, as the page counts them: the current step's as the
+-- bags, the banks and the mail stand now, a later one's as the last plan leaves them for it. nil where no
+-- plan stands at this skill, and of the current step while a batch runs, whose every cast moves the count.
+function F.materials(route, step)
+    local vm = route.vm
+    if vm == nil or vm.skill ~= route.skill then return nil end
+    if not step.current then return step.materials end
+    return not F.batch and F.ask("LevelingStepMaterials", route.line, F.carried()) or nil
+end
+
+-- Beside the banner, toward the middle of the screen, over neither the step nor its presses: the step's
+-- whole name, its materials at hand over needed, those it is short of in amber, and the steps after it.
+function F.tell(route, at)
+    local tip, frame = rawget(_G, "GameTooltip"), F.frame
+    local step = type(route) == "table" and route.steps[at] or nil
+    if step == nil or type(tip) ~= "table" or not F.callable(UI.TooltipLine)
+        or not F.call(tip, "SetOwner", frame.words, "ANCHOR_NONE") then
+        return
+    end
+    local left, right = F.edges(frame)
+    local _, width = F.call(_G.UIParent, "GetWidth")
+    width = F.number(width)
+    local far = left ~= nil and width ~= nil and left + right > width
+    F.call(tip, "ClearAllPoints")
+    F.call(tip, "SetPoint", far and "TOPRIGHT" or "TOPLEFT", frame, far and "TOPLEFT" or "TOPRIGHT",
+        far and -F.GAP or F.GAP, 0)
+    UI.TooltipLine(tip, "title", (F.stepWords(route, step)))
+    for _, m in ipairs(F.materials(route, step) or {}) do
+        UI.TooltipLine(tip, m.have < m.need and "reason" or "pair", shared.itemName(m.item),
+            BBB.FormatLabel("CRAFT_LEVEL_HAVE_NEED", "%s / %s", shared.count(m.have), shared.count(m.need)))
+    end
+    local last = math.min(#route.steps, at + F.AHEAD)
+    if last > at then UI.TooltipLine(tip, "line", last == at + 1 and F.TEXT.next() or F.TEXT.ahead()) end
+    for i = at + 1, last do
+        local ahead = route.steps[i]
+        UI.TooltipLine(tip, "pair", (F.stepWords(route, ahead)),
+            not ahead.gap and W.span(ahead.from, ahead.to) or nil, true)
+    end
+    F.call(tip, "Show")
+end
+
+-- Pointed at, it counts by a plan made for the bags and prices as they are now: one quiet build where the
+-- last is older, as Shop missing's press makes, never in a fight or while a batch runs. The banner's own
+-- words stand as they were drawn, so the route is read again for the step they name.
+function F.onWords()
+    local route, at = F.route, F.view
+    local step = type(route) == "table" and route.steps[at] or nil
+    if step == nil then return end
+    F.ask("LevelingBannerRefresh", route.line, true, true)
+    local now = F.ask("LevelingBannerRoute", route.line)
+    for i, each in ipairs(type(now) == "table" and now.steps or {}) do
+        if each.key == step.key then route, at = now, i end
+    end
+    F.bags = nil
+    F.tell(route, at)
+    F.bags = nil
+end
+
+-- Our own hover, while it is the one on screen.
+function F.telling()
+    local tip = rawget(_G, "GameTooltip")
+    if F.frame == nil or not F.isShown(tip) then return nil end
+    local ok, owner = F.call(tip, "GetOwner")
+    return ok and BBB.PlainValue(owner) == F.frame.words and tip or nil
+end
+
+-- A paint under the pointer: the same lines counted again, or none where no step is drawn now.
+function F.tellAgain()
+    local tip = F.telling()
+    if tip == nil then return end
+    if F.isShown(F.frame.words) then return F.tell(F.route, F.view) end
+    F.call(tip, "Hide")
+end
+
+function F.hush()
+    local tip = F.telling()
+    if tip ~= nil then F.call(tip, "Hide") end
 end
 
 -- ── Building ────────────────────────────────────────────────────────────────
@@ -1082,9 +1155,18 @@ function F.build()
     F.call(frame.recipe, "SetHeight", F.ARROW)
     F.call(frame.recipe, "SetWordWrap", false)
     frame.meta = UI.Label(frame, { font = "small", color = "text.mid" })
-    frame.clause = UI.Label(frame, { font = "small", color = "text.mid", wrap = true, maxLines = 4 })
+    frame.clause = UI.Label(frame, { font = "small", color = "text.mid", wrap = true, maxLines = 6 })
+    -- The pointer over those words, never a click of the banner's.
+    frame.words = UI.Frame(frame)
+    if not F.call(frame.words, "SetMouseMotionEnabled", true) then F.call(frame.words, "EnableMouse", true) end
+    F.call(frame.words, "SetMouseClickEnabled", false)
+    F.call(frame.words, "SetScript", "OnEnter", F.onWords)
+    F.call(frame.words, "SetScript", "OnLeave", F.hush)
     frame.directions = UI.Button(frame, { kind = "ghost", size = "sm", font = "small", fit = true,
         key = "TRAVEL_GO", fallback = "Directions", onClick = F.onDirections })
+    if frame.directions ~= nil then
+        frame.directions._hintFn = function() return BBB.WayHint(F.where.travel) end
+    end
     frame.shop = UI.Button(frame, { kind = "secondary", fit = true,
         key = "CRAFT_NEEDS_SHOP", fallback = "Shop missing", onClick = F.onShop })
     if frame.shop ~= nil then frame.shop._hintFn = function() return F.shopHint end end
@@ -1106,15 +1188,13 @@ function F.build()
         elseif event == "TRAINER_CLOSED" and F.saidLesson ~= nil then
             F.said, F.saidLesson = F.said ~= F.saidLesson and F.said or nil, nil
         end
-        -- The screen's size or scale moved the banner on it: placed again at once, so its press
-        -- stands the settle time where it now stands before the next paint.
+        -- A new screen size or scale moves the banner. Place it at once, so its press waits again
+        -- before it takes a click.
         if F.SCREEN[event] then F.place() end
         F.requestPaint()
     end)
     F.call(frame, "SetScript", "OnHide", F.onHide)
     F.call(frame, "SetScript", "OnShow", F.onShow)
-    -- A point gained, a route held or solved, an option changed, the bags: the model's own
-    -- listeners, heard only while shown.
     if F.callable(BBB.LevelingWatch) then pcall(BBB.LevelingWatch, BBB, F.onModel) end
     if F.callable(BBB.TrainerNeedsWatch) then pcall(BBB.TrainerNeedsWatch, BBB, F.requestPaint) end
     shared.onPaint(F.requestPaint)
@@ -1123,13 +1203,12 @@ end
 
 -- ── Showing and hiding ──────────────────────────────────────────────────────
 
--- The client ends every craft batch, whole or cut short, with UPDATE_TRADESKILL_CAST_STOPPED: a
--- batch from any press brings the Craft press it held back.
+-- The client sends `UPDATE_TRADESKILL_CAST_STOPPED` at the end of every batch, finished or cut
+-- short; the Craft press can then return.
 F.EVENTS = { "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "TRADE_SKILL_SHOW",
     "TRADE_SKILL_CLOSE", "UPDATE_TRADESKILL_CAST_STOPPED", "TRAINER_SHOW", "TRAINER_UPDATE",
     "TRAINER_CLOSED", "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED" }
--- A client without one of these refuses its registration, which F.listen's protected call
--- passes over.
+-- A client without these events refuses to register them, which `F.listen` tolerates.
 F.SCREEN = { DISPLAY_SIZE_CHANGED = true, UI_SCALE_CHANGED = true }
 
 function F.listen(on)
@@ -1153,6 +1232,8 @@ function F.show()
     shared.forgetRows()
     F.paint()
     F.place()
+    -- The loot window has its home at the same corner (UI/LootSessionFrame.lua).
+    F.ask("LootSessionMakeRoom")
     return true
 end
 
@@ -1163,8 +1244,8 @@ function F.hide()
     return true
 end
 
--- What a press of Shop missing or Craft on a route calls, on the page and here. Where our own window
--- would cover part of it, it comes once that window closes.
+-- Called when Shop missing or Craft is pressed on a route. If our own window would cover part of
+-- the banner, it waits for that window to close.
 function F.bring()
     if F.shown() or not F.mayCome() then return false end
     local win = F.callable(UI.WindowFrame) and UI.WindowFrame() or nil
@@ -1172,7 +1253,8 @@ function F.bring()
     F.awaits = win
     if F.hooked ~= win then
         F.hooked = win
-        -- Hidden with the game's interface it is still open.
+        -- `OnHide` also fires when the player hides the game's interface; the window is then still
+        -- open.
         F.call(win, "HookScript", "OnHide", function()
             if F.awaits ~= win or F.isShown(win) then return end
             F.awaits = nil
@@ -1182,20 +1264,19 @@ function F.bring()
     return false
 end
 
--- Whether the route it followed is done: it goes, until a press on another brings it. One that waits
--- on nothing but the next rank stays until that is trained.
+-- The route it followed is done. One that waits only for the next rank is not.
 function F.ends(route)
     return type(route) == "table" and route.done and not route.rankNext and F.followed == route.line
 end
 
--- The route it followed is done: it goes by itself, and the next press on a route brings it back.
+-- `done` lets the next press on a route bring the banner back.
 function F.finish()
     F.hide()
     local store = F.store(false)
     if store ~= nil then store.done = true end
 end
 
--- Shown again with its parent (the interface hidden and shown): drawn afresh.
+-- Also runs when the player shows the game's interface again.
 function F.onShow()
     if F.showing then return end
     F.listen(true)
@@ -1203,19 +1284,19 @@ function F.onShow()
     F.paint()
 end
 
--- Something the route reads changed. The recipe rows the Craft press reads go with the bags and
--- the recipes, whether or not the page was ever built to forget them; goods in the bags or the mail
--- end what Shop missing said, and the count of what is still short has the line back.
+-- Forget the recipe rows here too: the page does it only once it was built. Goods arriving end what
+-- Shop missing said.
 function F.onModel(reason)
     if reason == "bags" or reason == "recipes" then shared.forgetRows() end
     if F.saidShop ~= nil and (reason == "bags" or reason == "coming") then F.said, F.saidShop = nil, nil end
     F.requestPaint()
 end
 
--- Hidden, it holds no press armed and hears nothing.
+-- Hidden, it keeps no press ready and listens to nothing.
 function F.onHide()
     F.paintDue, F.said, F.saidShop, F.saidLesson = nil, nil, nil, nil
     F.listen(false)
+    F.hush()
     if F.menu then F.menu:Close() end
     F.showCraft(false)
     shared.holdWhere(F.where, nil, {}, nil)
@@ -1226,9 +1307,8 @@ end
 if F.callable(BBB.RegisterPreference) then
     local bank = F.callable(BBB.PreferenceInfo) and BBB:PreferenceInfo("panel.bank") or nil
     BBB:RegisterPreference({
-        -- On the bank panel's line and page, offered with it: the loot frame's line has no room
-        -- for a third switch at the shipped window, and a line whose words run past the tab's
-        -- second column would move every switch standing in it.
+        -- On the bank panel's line, because the loot frame's line has no room for a third switch:
+        -- words that run past the column would move every switch in it.
         id = F.PREF, page = type(bank) == "table" and bank.page or "game", group = "panels",
         kind = "toggle", default = false,
         beside = "panel.bank", command = "/bbb step",
@@ -1254,13 +1334,13 @@ shared.menuEntry(function()
         end }
 end)
 
--- Left shown, it comes back with the world: after a reload, a zone change or a login.
+-- Shown again after a login, a reload or a zone change, if it was left open.
 do
     local okFrame, watcher = pcall(_G.CreateFrame, "Frame")
     if okFrame and type(watcher) == "table" then
         F.call(watcher, "SetScript", "OnEvent", function()
             if not F.isOpen() or F.shown() then return end
-            -- Left on a route that is done, it goes as it would have then.
+            -- So that a route that has ended since puts the banner away.
             F.followed = F.storedLine()
             F.show()
         end)
@@ -1268,21 +1348,27 @@ do
     end
 end
 
---- The banner once it was first shown, else nil: for a picture or a test to read.
+--- Nil until the banner was first shown.
 function UI.LevelingBannerFrame()
     return F.frame
 end
 
---- The profession and the key of the current step the banner shows on screen now, or nil: its route
---- done, it goes at its next paint and says no more of it.
+--- The room the banner takes at its largest while it is switched on, drawn yet or not: its left, right,
+--- top and bottom edges on the interface's scale; nil while it is off.
+function UI.LevelingBannerRoom()
+    if not F.isOpen() then return nil end
+    return F.room()
+end
+
+--- The profession and the key of the current step on screen now, or nil. A finished route counts as
+--- nil before the banner has gone.
 function UI.LevelingBannerShows()
     if F.frame == nil or not F.visible() or F.view ~= 1 then return nil end
     if F.ends(F.ask("LevelingBannerRoute", F.line)) then return nil end
     return F.line, F.currentKey
 end
 
---- `/bbb step`: the banner shown, or hidden where it stands, through its Settings switch.
---- Answers whether it moved.
+--- For `/bbb step`; returns whether the switch moved.
 function BBB.LevelingBannerToggle()
     if not F.callable(BBB.SetPreference) then return false end
     local ok, done = pcall(BBB.SetPreference, BBB, F.PREF, not F.shown())

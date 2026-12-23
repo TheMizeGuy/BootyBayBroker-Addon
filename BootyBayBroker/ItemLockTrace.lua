@@ -1,21 +1,14 @@
--- ItemLockTrace.lua — what the item lock met in the client, Retail and WoW Forever
--- (`_Mainline.toc` alone lists it). The lock files' decisions (T.note), a sort's events
--- frame by frame, the pickups of a held stack, the loading screens and, at logout, where each
--- lock stood are written to the character's own saved file, so the lock's first sessions in a
--- real client answer what no double can. Kept on the computer: no upload, export, peer
--- message or strip reads it, and it draws nothing. tests/tools/lock_trace/read.lua reads it.
---
--- A row is one string: "<session>:<frame> <ms> <kind> <field>...", the frame counted only
--- while a capture or a put-back window needs frames told apart ("-" otherwise), the ms from
--- the session's first row. A field is "-" for nil, "y"/"n", a number, a string cut to
--- TRACE_FIELD_BYTES with no link and a GUID only as its last eight characters, or "?" for
--- a secret or a read that raised.
+-- Records what the item lock met in the client (Retail and WoW Forever) in the character's saved
+-- file, for tests/tools/lock_trace/read.lua. It never leaves the computer and draws nothing. A row
+-- is "<session>:<frame> <ms> <kind> <field>...": the frame is "-" unless frames are being counted,
+-- and the ms run from the session's first row. In a field, "-" is nil and "?" is a secret value or
+-- a read that raised.
 
 local ADDON_NAME, BBB = ...
 
 local Containers = BBB.Containers
 
--- Bounds: file-locals, so nothing off-disk can widen them.
+-- Caps on what the saved file can hold.
 local TRACE_VERSION = 1
 local TRACE_RING_ROWS = 300
 local TRACE_SORT_AREA_ROWS = 600
@@ -54,10 +47,9 @@ local P = {
     headDone = false, clickAt = nil, lastFound = nil, internal = 0, uierrs = 0, unlocks = 0,
     buybacks = 0, pickAt = nil, buy = nil,
 }
--- A client error message is kept only this many seconds after a recorded pickup, by its type.
+-- Seconds after a recorded pickup during which a client error message is kept.
 P.NEAR_PICKUP = 0.25
 
--- The kinds the lock files write through T.note.
 P.NOTE_KINDS = {}
 for kind in ("arm pair pair2 busy skip close stand resume end make away back home grace toggle"
     .. " look0 mode pick cover spring place junk delete target"):gmatch("%S+") do
@@ -85,7 +77,7 @@ function P.now()
     return nil
 end
 
--- A client answer, plain: nil for none, "?" for a secret or a raise.
+-- A client answer made plain: nil for none, "?" for a secret value or a raise.
 function P.ask(fn, ...)
     if type(fn) ~= "function" then return nil end
     local ok, value = pcall(fn, ...)
@@ -97,7 +89,6 @@ end
 
 function P.index(t, k) return t[k] end
 
--- A method of a widget, read without trusting its metatable.
 function P.method(object, name)
     if type(object) ~= "table" then return nil end
     local ok, fn = pcall(P.index, object, name)
@@ -105,7 +96,8 @@ function P.method(object, name)
     return nil
 end
 
--- A string as the trace keeps it: no link, a GUID as its tail, no space, cut to `limit`.
+-- Text as the trace keeps it: a link is only noted as "link", a GUID keeps its tail, and spaces
+-- become underscores.
 function P.text(value, limit)
     if value:find("|H", 1, true) or value:find("|c", 1, true) or value:find("|h", 1, true) then
         return "link"
@@ -160,7 +152,6 @@ function P.returning()
     return ok and answer == true
 end
 
--- The trace records: shipped on, the lock switched on, and the character's own switch on.
 function P.live()
     if BBB.ITEM_LOCK_TRACE_ENABLED == false or not P.lockOn() then return false end
     local db = rawget(_G, "BootyBayBrokerCharDB")
@@ -170,8 +161,7 @@ end
 
 function P.changed() P.rev = P.rev + 1 end
 
--- Every lock by GUID, and how many, re-read once the locks or the bags changed. With no lock the
--- lock's own count answers, and nothing is built.
+-- Every lock by GUID, and how many. Re-read only after the locks or the bags changed.
 P.EMPTY = {}
 
 function P.locks()
@@ -218,7 +208,6 @@ function P.fresh()
         rows = {}, sorts = {}, fails = {}, rects = {} }
 end
 
--- A list of strings no longer than `cap`, its newest kept.
 function P.trimmed(list, cap)
     if type(list) ~= "table" then return {} end
     local strings = {}
@@ -258,7 +247,8 @@ function P.repair(store)
     if type(store.snap) ~= "table" or type(store.snap.rows) ~= "table" then store.snap = nil end
 end
 
--- The trace's saved table, made where `create` asks; nil while a newer version's stands.
+-- The saved table, made where `create` asks; nil while a newer version's table stands, which is
+-- left alone.
 function P.open(create)
     local db = rawget(_G, "BootyBayBrokerCharDB")
     if type(db) ~= "table" then
@@ -301,7 +291,6 @@ function P.prefix(body)
     return row
 end
 
--- The session's first write into a store: its number, its header, what waited.
 function P.begin(store)
     store.session = P.whole(store.session) + 1
     P.session, P.opened, P.headDone = store.session, store, false
@@ -320,8 +309,8 @@ function P.begin(store)
     if P.inWorld then P.head(store) end
 end
 
--- The store a row may be written to now, or nil: it is made only for a character with a lock,
--- or where `force` asks.
+-- The store to write to, or nil. It is made only for a character with a lock, or where `force`
+-- asks.
 function P.reach(force)
     local store = P.open(false)
     if store == nil then
@@ -489,7 +478,7 @@ function P.guidAt(bag, slot)
     return P.guidOf(location)
 end
 
--- Whether the client says an item stands in (bag, slot): true, false, or "?".
+-- true, false, or "?" where the client will not say.
 function P.exists(bag, slot)
     local location = P.location()
     local exists = P.method(rawget(_G, "C_Item"), "DoesItemExist")
@@ -498,9 +487,9 @@ function P.exists(bag, slot)
     return P.ask(exists, location)
 end
 
--- The carried bags' slots, those holding a stack and those in use; and, with a lock set,
--- where each lock's stack stands ("bag:slotxcount"), the keyring too where `ring` asks.
--- With `bases` (the base item ids a lock holds), also every carried stack of those items by key.
+-- Counts the carried slots, those filled and those in use. With `set`, also where each lock's stack
+-- stands ("bag:slotxcount"), in the keyring too where `ring` asks. With `bases`, also every carried
+-- stack of those item ids, by key.
 function P.walk(set, ring, bases)
     local out = { slots = 0, used = 0, inUse = 0, found = {}, n = 0, busy = {}, stacks = {} }
     local api = Containers.readApi()
@@ -603,7 +592,6 @@ function P.head(store)
     store.head = h
 end
 
--- The bag layout the client publishes (the design record's § 9 owes these).
 function P.layout(h)
     local constants = rawget(_G, "Constants")
     local inventory = type(constants) == "table" and constants.InventoryConstants or nil
@@ -646,9 +634,9 @@ function P.bucket(cap)
     return b
 end
 
--- This frame's lock events while no capture is open, for a character with a lock: the client
--- sends a sort's own storm inside the call, ahead of the hook that opens the capture, which
--- takes this frame's counts as its first row.
+-- This frame's lock events while no capture is open. The client sends a sort's lock events inside
+-- the `SortBags` call, before the hook that opens the capture, so the capture takes these as its
+-- first row.
 function P.early()
     local _, n = P.locks()
     if n == 0 then return nil end
@@ -665,7 +653,8 @@ function P.early()
     return b
 end
 
--- One row a frame: the lock events of carried, worn and other slots, and the bags reported.
+-- One row a frame: locked, unlocked and changed counts, each for carried, worn and other slots,
+-- then the bags reported.
 function P.flush(cap)
     local b = cap.bucket
     if b == nil then return end
@@ -675,7 +664,7 @@ function P.flush(cap)
         b.C[1], b.C[2], b.C[3], bags)
 end
 
--- 1 a carried slot, 2 a worn one (no slot argument), 3 any other container.
+-- 1 a carried slot, 2 a worn one (the event has no slot argument), 3 any other container.
 function P.classOf(carried, bag, slot)
     bag, slot = BBB.PlainValue(bag), BBB.PlainValue(slot)
     if slot == nil then return 2 end
@@ -689,8 +678,7 @@ function P.frameBucket()
     return P.early()
 end
 
--- The carried slots a capture holds in use follow ITEM_LOCKED and ITEM_UNLOCKED between the
--- walks it makes at the call and each settle, so no frame walks the bags.
+-- A capture follows its slots in use through these events, so no frame has to walk the bags.
 function P.lockEvent(column, bag, slot)
     local b = P.frameBucket()
     if b == nil then return end
@@ -706,8 +694,8 @@ function P.lockEvent(column, bag, slot)
     end
 end
 
--- The window a stack can be released from with no bag change: the auction house's Sell slot,
--- mail, trade; or the put-back's own window. Nil for none.
+-- The open window that can release a stack without a bag change, or nil: the auction house's Sell
+-- slot, mail, trade, or the put-back's own window.
 P.CONTEXTS = { { "AuctionHouseFrame", "ah" }, { "SendMailFrame", "mail" }, { "MailFrame", "mail" },
     { "TradeFrame", "trade" } }
 
@@ -721,8 +709,7 @@ function P.context()
     return nil
 end
 
--- A frame outside a capture that freed a carried slot and reported no bag, while one of those
--- windows was open (an unlock that reaches Lua alone): one row, a few a session.
+-- Notes a slot freed with no bag reported while one of those windows was open.
 function P.closeEarly(b)
     if b == nil or b.unlocked == nil or b.where == nil or #b.bags > 0 then return end
     if P.unlocks >= TRACE_UNLOCK_ROWS or not P.live() then return end
@@ -761,7 +748,8 @@ function P.onSort()
     local store = P.reach(true)
     if store == nil then return end
     local now = P.now()
-    -- The call's own storm: this frame's counts, kept apart from a capture this sort ends.
+    -- Taken before `endCapture`, which would write this sort's lock events into the capture it
+    -- ends.
     local early = P.pre
     P.pre = nil
     if P.cap ~= nil then
@@ -793,7 +781,6 @@ function P.onSort()
     end
 end
 
--- Each held stack that moved: `kind` names the span (since the last settle, or the whole sort).
 function P.moves(prev, now, kind)
     local keys = {}
     for guid, at in pairs(now) do
@@ -806,7 +793,6 @@ function P.moves(prev, now, kind)
     for _, guid in ipairs(keys) do P.sortRow(kind, T.short(guid), prev[guid], now[guid]) end
 end
 
--- The base item ids the locks hold, or nil for none.
 function P.lockBases(set)
     local out, any = {}, false
     for _, entry in pairs(set) do
@@ -817,8 +803,8 @@ function P.lockBases(set)
     return nil
 end
 
--- The stacks of `keys` as row cells ("<guid>@<bag>:<slot>x<count>") in slot order, and one string
--- that changes with any of them.
+-- The stacks of `keys` as cells "<guid>@<bag>:<slot>x<count>" in slot order, and one string that
+-- changes with any of them.
 function P.keyCells(stacks, keys)
     local out, parts = {}, {}
     for _, key in ipairs(keys) do
@@ -838,8 +824,7 @@ function P.keyCells(stacks, keys)
     return out, table.concat(parts, ";")
 end
 
--- One row of up to TRACE_KEY_ROW_CELLS stacks a key, TRACE_KEY_STACKS stacks a snapshot, the rest
--- counted ("+N").
+-- Stacks past the snapshot's limit are only counted ("+N").
 function P.keyRows(kind, groups)
     local left = TRACE_KEY_STACKS
     for _, group in ipairs(groups) do
@@ -857,8 +842,8 @@ function P.keyRows(kind, groups)
     end
 end
 
--- Every stack of a locked item that stood in two or more stacks as the sort was called: before it
--- (kb), and after each settle that changed them (ka), so a merge's surviving GUID can be read.
+-- Records the stacks of a locked item that had two or more, before the sort ("kb") and after each
+-- settle that changed them ("ka"), to show which GUID survives a merge.
 function P.keysBefore(cap, walk)
     local keys = {}
     for key, list in pairs(walk.stacks) do
@@ -906,7 +891,7 @@ end
 
 -- ── Pickups of a held stack ─────────────────────────────────────────────────
 
--- What the cursor holds: its kind, the slot it came from, that stack's GUID and count.
+-- What the cursor holds: its kind, the bag and slot it came from, that stack's GUID and its count.
 function P.cursor()
     local kind = P.ask(rawget(_G, "GetCursorInfo"))
     local cursor = rawget(_G, "C_Cursor")
@@ -963,7 +948,7 @@ function P.slotInUse(bag, slot)
     return record.locked
 end
 
--- One frame after a pickup, and the three frames after the cursor let a held stack go.
+-- One frame after a pickup, and three frames after the cursor let a held stack go.
 function P.samples()
     local sample = P.sample
     if sample ~= nil then
@@ -1016,8 +1001,7 @@ function P.worldEvent(code, count, a, b)
     end
 end
 
--- Where each lock last stood, by the short GUID: this session's last reading, else the
--- logout snapshot of the last one.
+-- Where each lock last stood, by short GUID: from this session, else from the last logout.
 function P.lastSeen()
     local out = {}
     if P.lastFound ~= nil then
@@ -1035,7 +1019,8 @@ function P.lastSeen()
     return out
 end
 
--- Each lock carried before the world was left and not found now: what stands in its slot.
+-- For each lock carried before the loading screen and not found now, records what stands in its
+-- slot.
 function P.misses(set, walk)
     local world = P.world
     local seen = P.lastSeen()
@@ -1083,7 +1068,6 @@ function P.worldLook()
     if walk.n < n then P.misses(set, walk) end
 end
 
--- Each lock where it stands, at logout and as the world is left.
 function P.snapshot(why)
     if not P.live() then return end
     P.changed()
@@ -1184,8 +1168,7 @@ function P.ON.UNIT_INVENTORY_CHANGED(unit)
     if P.cap ~= nil then P.sortRow("uic", unit) end
 end
 
--- The client's error, by its type alone (its words may name an item or a player): inside a
--- capture, or just after a recorded pickup, a few a session.
+-- Keeps only the error's type: its words may name an item or a player.
 function P.ON.UI_ERROR_MESSAGE(errorType)
     local code = BBB.PlainValue(errorType)
     if type(code) ~= "number" then code = "?" end
@@ -1199,8 +1182,8 @@ function P.ON.UI_ERROR_MESSAGE(errorType)
     P.ring("uierr", code)
 end
 
--- A held stack on the cursor: what the cursor says as it changes, and once it lets the stack
--- go, the three frames after. The pickup call that follows, if any, ends the carry.
+-- While a held stack is on the cursor, records what the cursor says at each change. Once the cursor
+-- lets the stack go, the slot it came from is read for three more frames.
 function P.ON.CURSOR_CHANGED(isDefault, newType, oldType, oldVirtual)
     local carrying = P.carrying
     if carrying == nil or carrying.gone or not P.live() then return end
@@ -1239,15 +1222,14 @@ end
 function P.ON.ADDON_ACTION_BLOCKED(addon, action) P.blocked("ADDON_ACTION_BLOCKED", addon, action) end
 function P.ON.ADDON_ACTION_FORBIDDEN(addon, action) P.blocked("ADDON_ACTION_FORBIDDEN", addon, action) end
 
--- What the trace still hears while the put-back issues its own pair: counts and the client's
--- words, never a read of the bags.
+-- What is still recorded while the put-back makes its own two pickups: nothing that reads the bags.
 P.DURING_PAIR = { ADDON_ACTION_BLOCKED = true, ADDON_ACTION_FORBIDDEN = true, UI_ERROR_MESSAGE = true,
     ITEM_LOCKED = true, ITEM_UNLOCKED = true, ITEM_LOCK_CHANGED = true, BAG_UPDATE = true }
 
 function P.onEvent(_, event, ...)
     local handler = P.ON[event]
     if handler == nil or (not P.DURING_PAIR[event] and P.returning()) then return end
-    -- The lock switched off: the trace hears nothing but the world's return (its button hook).
+    -- With the lock off only this event is heard, because it hooks the Clean Up button.
     if event ~= "PLAYER_ENTERING_WORLD" and not P.lockOn() then return end
     local ok = pcall(handler, ...)
     if not ok then P.internal = P.internal + 1 end
@@ -1262,7 +1244,7 @@ function P.onClick()
     P.ring("click")
 end
 
--- The bags' Clean Up button, hooked once it exists.
+-- The client may make the Clean Up button late, so this is tried again until it exists.
 function P.hookButton()
     if P.button ~= nil then return end
     local button = rawget(_G, "BagItemAutoSortButton")
@@ -1271,7 +1253,6 @@ function P.hookButton()
     if pcall(hook, button, "PreClick", function() pcall(P.onClick) end) then P.button = button end
 end
 
--- Every carried stack by GUID: its slot, count and key.
 function P.inventory()
     local out = {}
     local api = Containers.readApi()
@@ -1290,8 +1271,7 @@ function P.inventory()
     return out
 end
 
--- A buyback, and at the next settle the stacks it made: a GUID the bags did not hold, or a
--- stack that grew.
+-- Records a buyback, and at the next settle the stacks it made: a new GUID, or a stack that grew.
 function P.onBuyback(index)
     if P.buybacks >= TRACE_BUYBACK_ROWS or not P.live() then return end
     local set, n = P.locks()
@@ -1329,7 +1309,8 @@ end
 
 -- ── The public calls ────────────────────────────────────────────────────────
 
---- The last eight characters of a GUID, the only part the trace keeps; "-" for none.
+--- The last eight characters of a GUID, the only part the trace keeps; "-" for none, "?" for a
+--- secret value.
 function T.short(guid)
     if type(guid) == "nil" then return "-" end
     local ok, text = pcall(function()
@@ -1364,7 +1345,7 @@ function P.note(kind, a, b, c, d, e)
         P.pickAt = P.now()
     end
     if kind == "toggle" or kind == "make" then P.changed() end
-    -- No second pickup: the cursor's kind after it would read as an empty cursor.
+    -- Says that no second pickup was made; a nil here would read as an empty cursor.
     if kind == "pair2" and type(b) == "nil" then b = "miss" end
     local n = 5
     while n > 0 and type((select(n, a, b, c, d, e))) == "nil" do n = n - 1 end
@@ -1372,7 +1353,7 @@ function P.note(kind, a, b, c, d, e)
     P.ringAs(force, kind, unpack({ a, b, c, d, e }, 1, n))
 end
 
---- One decision of the lock files: `kind` from the fixed list, plain fields. Never raises.
+--- Records one decision of the lock files; `kind` must be in `P.NOTE_KINDS`. Never raises.
 function T.note(kind, a, b, c, d, e)
     if not pcall(P.note, kind, a, b, c, d, e) then P.internal = P.internal + 1 end
 end
@@ -1384,7 +1365,7 @@ function P.failInto(store, where, err, count)
             return
         end
     end
-    -- Full, a new error takes the place of the one last seen longest ago.
+    -- When full, a new error replaces the one last seen longest ago.
     if #store.fails >= TRACE_FAIL_ROWS then
         store.failsDropped = P.whole(store.failsDropped) + 1
         local oldest = 1
@@ -1396,7 +1377,7 @@ function P.failInto(store, where, err, count)
     store.fails[#store.fails + 1] = { w = where, e = err, n = count or 1, s = P.session }
 end
 
--- An error's words without the path the client puts before the file's name.
+-- Drops the path the client puts before the file's name.
 function P.failText(err)
     local plain = BBB.PlainValue(err)
     if plain == nil then return P.field(err) end
@@ -1421,7 +1402,7 @@ function P.fail(where, err)
     P.pendingFails[#P.pendingFails + 1] = { w = where, e = err, n = 1 }
 end
 
---- An error a call site of the lock files swallowed in a pcall. Never raises.
+--- Records an error that a pcall in the lock files swallowed. Never raises.
 function T.fail(where, err)
     if not pcall(P.fail, where, err) then P.internal = P.internal + 1 end
 end
@@ -1468,8 +1449,8 @@ function P.rect(tag, name, frame)
     if P.pendingRects[key] ~= nil or count < TRACE_RECT_ROWS then P.pendingRects[key] = value end
 end
 
---- One frame's rectangle, scale, level, strata and shown state, the latest kept under
---- `tag`/`name`. Never raises.
+--- Records a frame's rectangle, scale, level, strata and shown state; only the latest is kept.
+--- Never raises.
 function T.rect(tag, name, frame)
     if not pcall(P.rect, tag, name, frame) then P.internal = P.internal + 1 end
 end
@@ -1491,15 +1472,14 @@ function P.say(store, word)
     if type(BBB.Print) == "function" then pcall(BBB.Print, BBB, line) end
 end
 
---- Whether the trace records now: shipped on, the lock and the character's trace switched on.
---- A caller asks it before work done only for the trace.
+--- Ask this before doing work that only the trace needs.
 function T.recording()
     local ok, live = pcall(P.live)
     return ok and live == true
 end
 
---- `/bbb lock trace` and `... on` (arm five more sort captures), `... off`, as the slash
---- handler hands the words: lower case, spaces removed. False for anything else.
+--- `/bbb lock trace`, with `on` or `off`. `arg` comes lower case with its spaces removed. Without
+--- `off` it also arms the next few sort captures. False for anything else.
 function T.command(arg)
     if BBB.ITEM_LOCK_TRACE_ENABLED == false or P.lock() == nil then return false end
     local word = type(arg) == "string" and arg:match("^trace(%a*)$") or nil
@@ -1540,8 +1520,8 @@ do
         if ok and P.method(frame, "SetScript") ~= nil and P.method(frame, "RegisterEvent") ~= nil then
             P.events = frame
             pcall(frame.SetScript, frame, "OnEvent", P.onEvent)
-            -- Only an event the client does not deny (C_EventUtils.IsEventValid where it exists);
-            -- an event it lacks only leaves its rows out.
+            -- Skip only an event the client says it does not have; `C_EventUtils` is not on every
+            -- client.
             local function valid(event)
                 local utils = rawget(_G, "C_EventUtils")
                 local check = P.method(utils, "IsEventValid")

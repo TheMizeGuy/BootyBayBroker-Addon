@@ -1,15 +1,8 @@
--- AHSellSlot.lua — WoW Forever: the price the game's own Sell slot fills in for a piece of
--- gear is the cheapest listing of ANY of its variants (the sell search clears the key's
--- suffix and level, and the frame takes the cheapest row it loaded). Here that figure is
--- replaced by the min buyout of the variant in the slot, with one line of ours under the
--- box naming where the figure came from and how old it is. For any item in the Sell tab's
--- item or commodity frame, that line also warns while the price in the box would net less
--- after the house's cut than a vendor pays: ahead of our words where the box holds our
--- figure, in place of any other words. docs/addon-design.md decision 60.
--- Read-only toward Blizzard: only `hooksecurefunc` and `HookScript`, no field written on
--- any Blizzard table, no auction-house search of our own. The one write is
--- `PriceInput:SetAmount`, and only over a figure nobody typed or picked and never over a
--- stack the player locked; the warning writes nothing.
+-- WoW Forever: the game's Sell slot fills in the cheapest listing of any variant of a piece of
+-- gear. This puts in the price of the variant in the slot, and a line under the box gives its
+-- source and age or warns that a vendor pays more. Only post-hooks and `HookScript`, and no field
+-- on a Blizzard table. The one write is `PriceInput:SetAmount`, never over a price the player set
+-- or a stack they locked.
 
 local _, BBB = ...
 
@@ -21,17 +14,14 @@ local BPS = 10000
 local WARN_INK = "E0A33E"
 local BOXES = { "GoldBox", "SilverBox", "CopperBox" }
 
--- The line's place, from Blizzard_AuctionHouseSellFrame.xml: PriceInput is a 200x30 row
--- of a VerticalLayoutFrame (spacing 15) whose MoneyInputFrame (33 tall, centred 2 below
--- the row's middle) hangs 3.5 under the row, and the Duration row starts 15 under it. The
--- line's top sits just under the box, its 10-point face inside the band; its width is the
--- sell frame's 363 less the layout's padding (11 and 10).
+-- From Blizzard_AuctionHouseSellFrame.xml: the line stands in the 15 units between the price box
+-- and the Duration row, as wide as the sell frame's 363 less its padding of 11 and 10.
 local LINE = { DROP = -4, HEIGHT = 10, WIDTH = 342, FONT = "GameFontDisableSmall",
     LEVEL = 10 }
 
 local function callable(value) return type(value) == "function" end
 
--- A method call on an object we do not own, contained: `ok, result`.
+-- A contained call on an object that is not ours: `ok, result`.
 local function call(object, method, ...)
     if type(object) ~= "table" then return false end
     local ok, fn = pcall(function() return object[method] end)
@@ -52,7 +42,6 @@ local function answer(object, method, ...)
     return nil
 end
 
--- A whole number of copper above zero, else nil.
 local function copper(value)
     value = tonumber(value)
     if not value or value ~= value or value < 1 or value >= 2 ^ 53
@@ -68,8 +57,7 @@ local function amountOf(input)
     return value
 end
 
--- True or false, or nil where the client answered a secret: a slot that cannot be read is
--- never written.
+-- Nil where the client answered a secret: a slot that cannot be read is never written.
 local function shown(object)
     local value = answer(object, "IsShown")
     if value ~= nil and BBB.PlainValue(value) == nil then return nil end
@@ -107,43 +95,38 @@ end
 
 local state = {
     installed = false,
-    -- A hook that would not go in: the file stays inert.
+    -- A hook could not be installed, so the file does nothing.
     broken = false,
     host = nil,
     frame = nil,
-    -- Blizzard's commodity sell frame, where the house has one: the warning alone.
+    -- Blizzard's commodity sell frame, which gets the vendor warning and the lock's words only.
     commodities = nil,
     watcher = nil,
     line = nil,
-    -- The sell frame whose box the line stands under, nil while none is drawn.
+    -- The sell frame the line stands under, nil while no line is drawn.
     lineOn = nil,
-    -- The line's whole words while it is cut or says a short form, for its hover; whether
-    -- that hover is up.
+    -- The full text for the hover while the line is cut or shortened, and whether that hover is up.
     full = nil,
     tipShown = false,
-    -- Decision 60's words for the item sell frame's line, nil for none, and whether they
-    -- name a figure this file put in the box: the warning leads those as a clause, and
-    -- stands in place of any other words while it holds.
+    -- The price line's words for the item sell frame, and whether they name a figure this file put
+    -- in the box.
     source = nil,
     sourceOurs = false,
-    -- Our words' form after the warning's clause: the age first, without the brand.
+    -- The same words as they follow a warning: the age first and no brand.
     sourceWarned = nil,
-    -- Inside our own SetAmount: its OnTextChanged is ours.
+    -- Our own `SetAmount` is running, so its OnTextChanged is ours.
     writing = false,
-    -- A look at the slot is due on the next frame.
+    -- A look is due on the next frame.
     pending = false,
-    -- Inside one of Blizzard's pricing passes (from its ClearSearchResultPrice to the
-    -- pass's end): a change to the box or a row selected outside one is not Blizzard's.
+    -- Blizzard's pricing pass is running. A change to the box outside it is not Blizzard's.
     inPass = false,
-    -- The slot this file looks after, one item put in it: `location` (its ItemLocation),
-    -- `box` (what the box holds as far as this file knows: Blizzard's figure or ours),
-    -- `prior` (the last figure Blizzard put there itself) and `priorPick` (that it was its
-    -- pick of a row), `kind` and `quote` (ours: "live" or "held", and what dates it), and
-    -- `player` (the player set the box: never touched again).
+    -- One item put in the slot: `location`, `box` (the figure this file last saw there), `prior`
+    -- (the last one Blizzard set), `priorPick` (Blizzard took it from a row), `kind` and `quote`
+    -- (our figure, "live" or "held", and what dates it) and `player` (the player set the box, so it
+    -- is never written again).
     slot = nil,
-    -- Each sell-list key's rows as last read: `{ print, at }`, `at` when they arrived, nil
-    -- where no results event has been heard for them. Kept across visits: the client keeps
-    -- its rows too.
+    -- Per item key: a fingerprint of its rows and when they arrived (nil where no results event was
+    -- heard). Kept across visits, because the client keeps its rows too.
     seen = {},
     seenCount = 0,
 }
@@ -167,8 +150,7 @@ local function linkOf(location)
     return nil
 end
 
--- The price variant a link names (Containers.PriceVariantOf), with the link's own id;
--- nil, nil for a link that names none.
+-- Returns the variant and the link's own item id, or nil, nil.
 local function variantOf(link)
     local C = BBB.Containers
     local read = type(C) == "table" and C.PriceVariantOf or nil
@@ -184,8 +166,8 @@ local function itemLocation()
     return nil
 end
 
--- The slot's item as one variant of gear that rolls them: `{ link, itemId, variant,
--- suffix, location }` (`suffix` the house's, nil where the shipped table cannot say).
+-- Nil unless the item is gear that comes in variants. `suffix` is the auction house's own number,
+-- nil where the shipped table does not have it.
 local function slotVersion(frame)
     local ok, location = call(frame, "GetItem")
     if not ok or type(location) ~= "table" or answer(location, "IsValid") ~= true then
@@ -204,8 +186,7 @@ end
 
 -- ── The rows Blizzard loaded ────────────────────────────────────────────────
 
--- Whether one of the rows Blizzard loaded is the slot's variant: its link names it and
--- its key's suffix is none or the variant's own. A row with no link is not counted.
+-- A row without a link does not count.
 local function sameVersion(info, version)
     if type(info) ~= "table" or type(info.itemLink) ~= "string" then return false end
     local variant, id = variantOf(info.itemLink)
@@ -216,7 +197,6 @@ local function sameVersion(info, version)
     return suffix == 0 or (version.suffix ~= nil and suffix == version.suffix)
 end
 
--- One key's cells as one string.
 local function keyIdentity(key)
     if type(key) ~= "table" then return nil end
     return ("%s:%s:%s:%s"):format(tonumber(key.itemID) or 0, tonumber(key.itemLevel) or 0,
@@ -230,8 +210,7 @@ local function fullSet(key)
     return ok and all == true
 end
 
--- Whether the context's first sort is by buyout, cheapest first, which loads the cheapest
--- rows first.
+-- Whether the list is sorted by buyout, cheapest first, so its first page holds the cheapest rows.
 local function cheapestFirst(frame)
     local okContext, context = call(frame, "GetSearchContext")
     if not okContext or context == nil then return false end
@@ -244,8 +223,7 @@ local function cheapestFirst(frame)
         and field(first, "reverseSort") ~= true
 end
 
--- The rows under the sell list's own key, each read once: `fn(info)` per row. Answers the
--- key, or nil where the list shows no key.
+-- Returns the list's key, or nil where the list shows none.
 local function eachRow(frame, fn)
     local key = field(frame, "listDisplayedItemKey")
     if type(key) ~= "table" then return nil end
@@ -261,9 +239,8 @@ local function eachRow(frame, fn)
     return key
 end
 
--- When the rows under `identity`, reading `print` now, arrived: the stamp they were seen
--- with while they read the same; rows that read otherwise arrived with a results event
--- (`heard`), and stay undated until one is heard. `fresh`: an answer under this very key.
+-- When these rows arrived. Rows that read the same keep their time; changed rows get one only with
+-- a results event (`heard`). `fresh`: the event named this very key.
 local function dateRows(identity, print, heard, fresh)
     local rec = state.seen[identity]
     if rec == nil or rec.print ~= print then
@@ -279,10 +256,8 @@ local function dateRows(identity, print, heard, fresh)
     return rec.at
 end
 
--- What the rows Blizzard loaded say now, for the slot's variant where `version` is given:
--- `count`, `own` (the cheapest buyout of the variant's rows), `dearest` (the dearest
--- buyout of any row), `full`, `cheapestFirst`, `at` (when they arrived). nil where the
--- list shows no key. `heard`/`fresh` as dateRows takes them.
+-- `own` is the cheapest buyout of the slot's variant, `dearest` the dearest of any row. Nil where
+-- the list shows no key.
 local function rowsReading(frame, version, heard, fresh)
     local reading, ids, sum, first, last = { count = 0 }, 0, 0, 0, 0
     local key = eachRow(frame, function(row)
@@ -301,8 +276,8 @@ local function rowsReading(frame, version, heard, fresh)
     if key == nil then return nil end
     if version ~= nil and tonumber(key.itemID) ~= version.itemId then return nil end
     local identity = keyIdentity(key)
-    -- `%.0f`, never `%d`: the client refuses an integer conversion at or past 2^31, and
-    -- a few dozen auction ids add up past it.
+    -- `%.0f`, never `%d`: the client refuses an integer conversion from 2^31 up, and a few dozen
+    -- auction ids add up to more.
     local print = ("%.0f:%.0f:%.0f:%.0f:%.0f"):format(reading.count, ids, sum, first, last)
     reading.at = dateRows(identity, print, heard, fresh)
     reading.identity = identity
@@ -311,8 +286,7 @@ local function rowsReading(frame, version, heard, fresh)
     return reading
 end
 
--- Whether Blizzard's figure `prior` is a row naming another variant of the slot's item and
--- no row of this variant at that price.
+-- Whether Blizzard's figure comes from a row of another variant and from none of this one.
 local function priorIsAnotherVariant(frame, version, prior)
     local other, own = false, false
     eachRow(frame, function(row)
@@ -331,16 +305,14 @@ end
 
 -- ── The held figure ─────────────────────────────────────────────────────────
 
--- Whether the open house is a WoW Forever goblin house, which the delivered figures (the
--- player's faction house's) do not describe.
+-- Our stored prices describe the player's faction house, not a goblin house.
 local function goblinHouse()
     return ask("IsNeutralAuctionHouse") == true
 end
 
--- The held figure: the min buyout of exactly this variant by the player's own sources
--- (another player's figure never prices a post, nor does one seller's price,
--- BBB:QuoteOfOneSeller), supported by its row, read within HELD_VERDICT_MAX_AGE_SECONDS.
--- Answers `copper, quote` with the quote led by it.
+-- The stored min buyout of exactly this variant, from the player's own sources: neither another
+-- player's figure nor one seller's price may set a post. Nil when it is older than
+-- `HELD_VERDICT_MAX_AGE_SECONDS`.
 local function heldFigure(version)
     if goblinHouse() then return nil end
     local quote = ask("OwnItemPriceQuote", version.itemId, version.variant)
@@ -360,13 +332,11 @@ end
 
 -- ── The decision ────────────────────────────────────────────────────────────
 
--- THE ONE RULE, a pure function of what is loaded now: `figure, kind`, or nil where the
--- box should hold Blizzard's own figure. Rows that hold the cheapest listing there is
--- (every row loaded, or cheapest first) price the variant from its own rows; where they
--- do not, the held figure does, only once the house has answered and only where nothing
--- loaded contradicts it: not above a loaded row of the variant, and, where a cheapest-
--- first part holds none of it, not under its dearest row (every listing left costs at
--- least that).
+-- Nil keeps Blizzard's figure, also while the house has not answered. Loaded rows price the variant
+-- when they surely hold its cheapest listing: all are loaded, or they are sorted cheapest first.
+-- Otherwise the stored price does, unless a loaded row contradicts it. It may not be above a row of
+-- this variant. In a list sorted cheapest first that shows none of this variant, it may not be
+-- below the dearest loaded row, because every listing not loaded costs at least that.
 local function decide(rows, held)
     if rows == nil or (rows.count == 0 and not rows.full) then return nil end
     local trusted = rows.full or rows.cheapestFirst
@@ -379,7 +349,7 @@ local function decide(rows, held)
     return held, "held"
 end
 
--- The figure as this house takes it: whole silver, at least one, where copper is not.
+-- Where the house takes no copper, round down to whole silver, at least one.
 local function grain(value)
     local supports = api("C_AuctionHouse", "SupportsCopperValues")
     local ok, copperValues = false, false
@@ -392,7 +362,6 @@ end
 
 local function tooltip() return ns("GameTooltip") end
 
--- A cut line says itself whole on hover.
 local function onLineEnter(holder)
     local tip = tooltip()
     if tip == nil or type(state.full) ~= "string" then return end
@@ -441,21 +410,28 @@ local function hideLine()
     end
 end
 
--- Whether the line's text runs past its band: the client's own answer, else its whole
--- width against the band's.
+-- Whether the line's text runs past its band: its whole width against the band's, else the
+-- client's own answer.
 local function lineCut(text)
-    local cut = BBB.PlainValue(answer(text, "IsTruncated"))
-    if cut ~= nil then return cut == true end
     local whole = tonumber(BBB.PlainValue(answer(text, "GetUnboundedStringWidth")))
-    return whole ~= nil and whole == whole and whole > LINE.WIDTH
+    if whole ~= nil and whole == whole then return whole > LINE.WIDTH end
+    return BBB.PlainValue(answer(text, "IsTruncated")) == true
 end
 
--- Draw the line under `frame`'s price box, on the house's own strata above the box:
--- `warning` in the warning ink, then `words` in the line's own ink, either alone. The
+-- `warning` in the warning ink, then `words` in the line's own, either alone.
+local function lineText(warning, words)
+    if warning == nil then return words end
+    local drawn = BBB.PaletteText("state", "warn", WARN_INK, warning)
+    if words == nil then return drawn end
+    return BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", drawn, words)
+end
+
+-- Draw the line under `frame`'s price box, on the house's own strata above the box. The
 -- warning leads so that a band too narrow for both cuts the words, never the warning.
 -- `whole`, where the words after a warning are a short form of other words, is what the
--- hover says after the warning, cut or not.
-local function showLine(frame, words, warning, wholeWords)
+-- hover says after the warning, cut or not. `short`, the warning in fewer words, stands in
+-- its place where the band cuts the line, and the hover keeps the longer.
+local function showLine(frame, words, warning, wholeWords, short)
     local parts = lineParts()
     local input = field(frame, "PriceInput")
     if not parts or type(input) ~= "table"
@@ -463,10 +439,8 @@ local function showLine(frame, words, warning, wholeWords)
         hideLine()
         return
     end
-    local drawn = warning and BBB.PaletteText("state", "warn", WARN_INK, warning) or words
     local whole = warning or words
     if words and warning then
-        drawn = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", drawn, words)
         whole = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", warning, wholeWords or words)
     end
     local holder = parts.frame
@@ -476,11 +450,12 @@ local function showLine(frame, words, warning, wholeWords)
     if type(strata) == "string" then call(holder, "SetFrameStrata", strata) end
     local level = tonumber(BBB.PlainValue(answer(input, "GetFrameLevel")))
     if level then call(holder, "SetFrameLevel", level + LINE.LEVEL) end
-    call(parts.text, "SetText", drawn)
+    call(parts.text, "SetText", lineText(warning, words))
     call(holder, "Show")
     state.lineOn = frame
     local hover = lineCut(parts.text)
         or (warning ~= nil and wholeWords ~= nil and wholeWords ~= words)
+    if short ~= nil and lineCut(parts.text) then call(parts.text, "SetText", lineText(short, words)) end
     state.full = hover and whole or nil
     call(holder, "EnableMouse", hover)
     if not hover then
@@ -490,9 +465,8 @@ local function showLine(frame, words, warning, wholeWords)
     end
 end
 
--- The line for a figure whose quote dates it, its age read now, and the words that follow
--- the vendor warning's clause: the age first, so a band too narrow for the clause and the
--- whole line cuts the source's tail and never the age. nil where none can be said.
+-- Returns the line and its short form for after a warning, which puts the age first so that it is
+-- never the part cut off. Nil where no age can be told.
 local function lineFor(quote)
     local age = ask("PriceAgeText", quote, nil, true, true)
     if type(age) ~= "string" or age == "" then return nil end
@@ -510,8 +484,8 @@ end
 
 -- ── The vendor warning ──────────────────────────────────────────────────────
 
--- GetItemInfo's eleventh return for `arg`, read plain: whole copper, 0 where no vendor
--- buys it, nil where the client cannot say.
+-- The eleventh return of `GetItemInfo`: whole copper, 0 where no vendor buys the item, nil where
+-- the client cannot say.
 local function sellPriceOf(get, arg)
     local ok, name, _, _, _, _, _, _, _, _, _, price = pcall(get, arg)
     if not ok or BBB.PlainValue(name) == nil then return nil end
@@ -520,8 +494,7 @@ local function sellPriceOf(get, arg)
     return math.floor(price)
 end
 
--- What a vendor pays for one of the item at `location`: its link's figure, else its id's; 0
--- for a good no merchant buys (BBB:MerchantRefuses).
+-- 0 for goods every merchant refuses (`BBB:MerchantRefuses`), whatever price the client gives.
 local function vendorPays(location)
     local get = api("C_Item", "GetItemInfo")
     if not get and callable(rawget(_G, "GetItemInfo")) then get = rawget(_G, "GetItemInfo") end
@@ -538,7 +511,8 @@ end
 -- The warning for the unit price in `frame`'s box, or nil: a price under the floor the
 -- poster keeps for what a vendor pays (AHPost.lua's AHPostVendorFloor), with what it nets
 -- after the cut that floor assumes; then the same said without figures, naming the cut
--- where only the cut puts the price under the vendor's. Never with the bid row shown.
+-- where only the cut puts the price under the vendor's; then that without the cut, for a band
+-- too narrow. Never with the bid row shown.
 local function warningFor(frame)
     if shown(field(frame, "SecondaryPriceInput")) ~= false then return nil end
     local okItem, location = call(frame, "GetItem")
@@ -554,25 +528,24 @@ local function warningFor(frame)
     if not floor or not bps or bps ~= bps or bps < 0 or bps >= BPS or price >= floor then
         return nil
     end
-    -- Rounded down: the house cuts a whole sale, not each unit.
+    -- Rounded down, because the house takes its cut from the whole sale and not from each unit.
     local net = math.floor(price * (BPS - bps) / BPS)
     local netText, vendorText = ask("FormatChatMoney", net), ask("FormatChatMoney", vendor)
     if type(netText) ~= "string" or type(vendorText) ~= "string" then return nil end
+    local short = BBB.LocaleLabel("AUC_SOURCE_VENDOR_MORE", "a vendor pays more")
     local clause = price >= vendor
-        and BBB.LocaleLabel("AUC_SOURCE_VENDOR_MORE_CUT", "vendor pays more after cut")
-        or BBB.LocaleLabel("AUC_SOURCE_VENDOR_MORE", "vendor pays more")
+        and BBB.LocaleLabel("AUC_SOURCE_VENDOR_MORE_CUT", "a vendor pays more after the cut") or short
     return BBB.FormatLabel("SELL_SLOT_UNDER_VENDOR", "Nets %s after the cut · a vendor pays %s",
-        netText, vendorText), clause
+        netText, vendorText), clause, short
 end
 
 -- ── The item lock ───────────────────────────────────────────────────────────
 
--- The most slots one carried bag may claim before the walk below reads it as empty.
+-- More slots than this in one bag is read as an empty bag.
 local HELD_SLOTS = 200
 
--- Whether another carried stack of the version `record` (bag, slot) holds is locked, where
--- its key cannot name the version: told apart by the one bonus list each link names, and
--- a version either link leaves unread counted as the same.
+-- Another carried stack of the same variant, compared by link because the item key cannot name the
+-- variant. A variant that cannot be read counts as the same.
 local function heldVersion(C, read, bag, slot, record)
     local _, version = C.LinkVersionOf(record.link)
     local scratch = {}
@@ -590,7 +563,6 @@ local function heldVersion(C, read, bag, slot, record)
     return false
 end
 
--- Whether `frame`'s slot holds a stack the player locked.
 local function ownHeld(frame)
     local C = BBB.Containers
     if type(C) ~= "table" then return false end
@@ -604,8 +576,8 @@ local function ownHeld(frame)
     return ok and type(bag) == "number" and type(slot) == "number" and C.playerHeld(bag, slot)
 end
 
--- The lock's clause for `frame`'s slot: its stack locked (and true), or another carried
--- stack of its item; nil for neither. Not a price, so it stands with prices off.
+-- Returns the lock's words, and true where it is this very stack. Not a price, so it shows with
+-- prices off.
 local function heldWords(frame)
     local C = BBB.Containers
     if BBB.PlainValue(answer(frame, "IsVisible")) ~= true or type(C) ~= "table" then return nil end
@@ -640,23 +612,20 @@ end
 
 -- ── The line drawn ──────────────────────────────────────────────────────────
 
--- The one line under `frame`'s box: decision 60's words for the item sell frame, else
--- none. While the warning or the lock's clause holds, a figure this file put in the box keeps
--- its age and source after the clause, the age first, its whole words on hover; any other
--- price shows the warning's figures in place of any words. Over a locked stack the clause is
--- the line, alone. A line under another frame's box is left alone.
+-- A locked stack's words stand alone. A warning or the lock goes before a figure of ours; a warning
+-- replaces any other words. A line under another frame's box is left alone.
 local function redraw(frame)
     if frame == nil then return end
     local held, own = heldWords(frame)
     if own then return showLine(frame, nil, held) end
-    local words, warning, whole, ours = nil, nil, nil, false
+    local words, warning, whole, ours, short = nil, nil, nil, false, nil
     if enabled() and BBB.PlainValue(answer(frame, "IsVisible")) == true then
         local item = rawequal(frame, state.frame)
         words = item and state.source or nil
         ours = item and state.sourceOurs and words ~= nil
-        local figures, clause = warningFor(frame)
+        local figures, clause, brief = warningFor(frame)
         if figures ~= nil and ours then
-            warning, whole = clause, words
+            warning, whole, short = clause, words, brief
             words = state.sourceWarned or words
         elseif figures ~= nil then
             words, warning = nil, figures
@@ -668,17 +637,15 @@ local function redraw(frame)
             if ours then words = state.sourceWarned or words end
         end
         warning = warning and BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", held, warning) or held
+        short = short and BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", held, short) or nil
     end
     if words ~= nil or warning ~= nil then
-        showLine(frame, words, warning, whole)
+        showLine(frame, words, warning, whole, short)
     elseif state.lineOn == nil or rawequal(state.lineOn, frame) then
         hideLine()
     end
 end
 
--- Decision 60's words for the item sell frame (nil for none), `ours` where they name the
--- figure this file put in the box, with their form after the vendor warning's clause, and
--- the line drawn again.
 local function setSource(frame, words, ours, warned)
     state.source, state.sourceOurs = words, ours == true and words ~= nil
     state.sourceWarned = state.sourceOurs and warned or nil
@@ -691,7 +658,7 @@ local function paint(frame, slot, version)
         setSource(frame, words, true, warned)
         return
     end
-    -- With no key on the list there are no rows to ask, and the last answer stands.
+    -- With no key on the list there are no rows to ask, so the last answer stands.
     if field(frame, "listDisplayedItemKey") ~= nil then
         slot.priorOther = slot.priorPick and priorIsAnotherVariant(frame, version, slot.prior)
             or false
@@ -717,8 +684,8 @@ local function write(input, value)
     state.writing = false
 end
 
--- The player (or anything but Blizzard's pass and this file) set the box of the slot in
--- `location`: that slot is never touched again.
+-- Someone other than Blizzard's pass and this file set the box, so this slot is never written
+-- again.
 local function playerOwns(location)
     local slot = state.slot
     if slot == nil or slot.location ~= location then
@@ -729,9 +696,8 @@ local function playerOwns(location)
     setSource(state.frame, nil)
 end
 
--- One look at the slot (`pass`: inside Blizzard's UpdatePriceSelection, so
--- GetSearchResultPrice is that pass's own pick). The box holds Blizzard's figure or ours;
--- the rule decides which, and the box is set to it where they differ.
+-- `pass`: called inside Blizzard's `UpdatePriceSelection`, so `GetSearchResultPrice` is that pass's
+-- own pick.
 local function evaluate(frame, pass)
     local input = field(frame, "PriceInput")
     local version = BBB.PlainValue(answer(frame, "IsVisible")) == true and slotVersion(frame)
@@ -751,7 +717,7 @@ local function evaluate(frame, pass)
         setSource(frame, nil)
         return
     end
-    -- Who set the box since the last look, kept whether or not this file may write.
+    -- Who set the box since the last look, noted even while this file may not write.
     if amount ~= slot.box then
         local pick = pass and copper(answer(frame, "GetSearchResultPrice")) or nil
         local default = tonumber(answer(frame, "GetDefaultPrice"))
@@ -762,7 +728,7 @@ local function evaluate(frame, pass)
         slot.box, slot.prior, slot.priorPick = amount, amount, amount ~= default
         slot.kind, slot.quote, slot.priorOther = nil, nil, nil
     end
-    -- A locked stack takes no price of ours: the box keeps the game's.
+    -- The box keeps the game's price for a locked stack.
     if ownHeld(frame) then
         setSource(frame, nil)
         return
@@ -772,8 +738,8 @@ local function evaluate(frame, pass)
         setSource(frame, nil)
         return
     end
-    -- No key on the list (Blizzard's OnHide clears it, and the Sell tab taken again searches
-    -- nothing): no reading to decide by, so the box stays as it is and its line comes back.
+    -- Blizzard clears the key when the frame hides and does not search again when the tab returns,
+    -- so there is nothing to decide by: the box stays and its line comes back.
     if field(frame, "listDisplayedItemKey") == nil then
         paint(frame, slot, version)
         return
@@ -794,14 +760,13 @@ end
 
 -- ── The hooks ───────────────────────────────────────────────────────────────
 
--- `fn(...)` contained: one that raises takes the line away.
+-- A look that raises takes the line away.
 local function contained(fn, ...)
     if not pcall(fn, ...) then pcall(hideLine) end
 end
 
--- A change to the box that is neither ours nor inside Blizzard's pass: the item put in
--- anew (SetItem writes its default with the new location already set), else the player.
--- Either way the line is drawn again for what the box holds now.
+-- A change that is neither ours nor Blizzard's: a new item, whose location is already set when
+-- `SetItem` writes the default, or else the player.
 local function boxChanged()
     local slot = state.slot
     if slot ~= nil then
@@ -817,7 +782,7 @@ local function onBoxChanged()
     contained(boxChanged)
 end
 
--- Blizzard's pricing pass starts with ClearSearchResultPrice.
+-- Blizzard's pricing pass starts with this call.
 local function onPassStart() state.inPass = true end
 
 local function onPriceSelection(frame)
@@ -826,8 +791,8 @@ local function onPriceSelection(frame)
     if not ok then pcall(hideLine) end
 end
 
--- A row selected outside a pass is the player's pick, where the list really took it (a
--- linking click is refused by Blizzard's own callback and selects nothing).
+-- A row chosen outside a pass is the player's pick, if the list really selected it: a click that
+-- links the item selects nothing.
 local function onRowSelected(list, row)
     if state.inPass or row == nil or not rawequal(answer(list, "GetSelectedEntry"), row) then
         return
@@ -847,12 +812,10 @@ local function lookLater()
     lookNow()
 end
 
--- Rows arrived: those under the sell list's own key are dated, and a slot this file looks
--- after is looked at again, whatever key the event names. Blizzard prices on its own
--- UPDATED, before or after this frame hears it, so an UPDATED is looked at on the next
--- frame, after both; a page added is looked at now.
+-- Blizzard prices on the same UPDATED event, before or after this frame hears it, so look on the
+-- next frame. An added page is looked at now.
 local function onResults(event, payload)
-    -- No pass is running between events; a pass that raised left its marker behind.
+    -- A pass that raised can leave `inPass` set.
     state.inPass = false
     local frame = state.frame
     if frame == nil or state.broken then return end
@@ -867,26 +830,24 @@ local function onResults(event, payload)
     state.pending = pcall(after, 0, lookLater)
 end
 
--- The house closed: the slot goes with it (the rows' dates stay, as the client's rows do).
+-- The rows' times stay, as the client's rows do.
 local function onHouseHidden()
     state.slot, state.inPass, state.source, state.sourceOurs = nil, false, nil, false
     state.sourceWarned = nil
     hideLine()
 end
 
--- The commodity frame's box moved, its item changed or it came into view.
 local function onCommodityChanged()
     contained(redraw, state.commodities)
 end
 
--- A sell frame hidden takes the line with it, where the line is under its box.
 local function onSellFrameHidden(frame)
     if rawequal(state.lineOn, frame) then hideLine() end
 end
 
 local function onBidRowShown() onSellFrameHidden(state.frame) end
 
--- The bid row hidden again leaves the price box as it was: the line is drawn for it.
+-- The price box did not change while the bid row stood, so only the line is drawn again.
 local function onBidRowHidden() contained(redraw, state.frame) end
 
 local function hookScript(object, script, fn)
@@ -894,10 +855,8 @@ local function hookScript(object, script, fn)
     call(object, "HookScript", script, fn)
 end
 
--- The hooks, once, on the loaded frames: Blizzard's pricing pass and where it starts, the
--- sell list's selection, the box's three edit boxes, the bid row and the sell frame each
--- coming and going (the Buy tab and back keeps the slot) and the house closing; and, for
--- the warning, the commodity frame's three edit boxes, its item and its coming and going.
+-- Blizzard's pricing pass, the list's selection, the price boxes, and the frames and bid row
+-- showing and hiding. Installed once. The commodity frame is hooked for its line only.
 local function install()
     if state.installed then return true end
     local host = ns("AuctionHouseFrame")
@@ -952,8 +911,7 @@ local function onWatcherEvent(_, event, payload)
     end
 end
 
--- The switch or the kill switch moved: off, the line goes at once and the box and the
--- slot stay as they are; on again, the slot is looked at.
+-- Switched off, the line goes and the price in the box stays.
 local function onSwitched(id)
     if id ~= nil and id ~= PREFERENCE then return end
     if not enabled() then
@@ -965,8 +923,7 @@ local function onSwitched(id)
     onCommodityChanged()
 end
 
---- Watch for Blizzard_AuctionHouseUI (load-on-demand) and hook it once it is loaded,
---- now where it already is.
+--- Blizzard_AuctionHouseUI loads on demand, so wait for it unless it is already there.
 function BBB:InitAHSellSlot()
     if state.watcher == nil then
         state.watcher = false
@@ -980,8 +937,7 @@ function BBB:InitAHSellSlot()
         end
         ask("OnPreferenceChanged", onSwitched)
         ask("RegisterPriceSourcesListener", onSwitched)
-        -- A lock pressed or released with a sell frame open: the slot is looked at again and
-        -- its clause drawn again.
+        -- No price or item event follows a change of a lock.
         local C = BBB.Containers
         if type(C) == "table" and callable(C.onLockChange) then
             C.onLockChange(function()
@@ -995,7 +951,6 @@ function BBB:InitAHSellSlot()
     return state.installed
 end
 
---- Whether this client offers the Sell slot's price: WoW Forever, where the file loads.
 function BBB:AHSellSlotOffered()
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
     local ok, version = pcall(self.GetGameVersion, self)

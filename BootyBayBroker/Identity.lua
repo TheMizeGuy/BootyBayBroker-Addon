@@ -1,12 +1,5 @@
--- Identity.lua — the realm rule, on Retail and WoW Forever (no other manifest lists this
--- file): docs/superpowers/specs/2026-11-20-identity-resilience.md § 3 and § 4. Two origins
--- name this character's realm, and only as read live: the client's two name calls, whose
--- word is an agreeing pair, and the realm id in the player's own GUID, which names a realm
--- only where a row names the id (WoW Forever). The character file's record (`home`) keeps the
--- realm last established, the origins that named it and the last dispute; it upholds,
--- withholds or is recalled, and never names a realm the session's readings did not.
--- Constants.lua's realm accessors answer through the resolution below: the upload realm,
--- which fails closed, and the known realm, which keys local lookups.
+-- Which realm this character is on (Retail and WoW Forever). Only live readings name it; the saved
+-- record (`home`) can uphold or withhold a realm, never name one by itself.
 local _, BBB = ...
 
 local shared = rawget(BBB, "_identityShared")
@@ -18,13 +11,11 @@ local SHIPPED_ROWS = type(shared.rows) == "table" and shared.rows or {}
 
 local CHARACTER_GLOBAL = "BootyBayBrokerCharDB"
 local RECORD_SHAPE = 4
--- The longest name or realm spelling the record keeps; a realm name is held to it anyway.
 local RECORD_TEXT_MAX_BYTES = 64
--- Both 24-hour tests: the day after a contradiction, and a word said live across a day.
 local DAY_SECONDS = 86400
 
--- The wire flavour each of this manifest's two game versions stores in the older stores
--- (Ledger.lua's market, the professions identity), for their stand-in.
+-- What each game version is called in the older stores (`Ledger.lua`'s market, the professions
+-- identity).
 local WIRE_FLAVOR = { retail = "mainline", forever = "forever" }
 local DISPUTE_ORIGINS = { client = true, guid = true, both = true }
 local EMPTY = {}
@@ -33,7 +24,6 @@ local function plausible(v)
     return BBB.PlausibleRealmName(v)
 end
 
--- Two names are one realm when they are equal without case and punctuation.
 local function realmKey(v)
     local name = plausible(v)
     if not name then return nil end
@@ -45,7 +35,7 @@ local function nonEmpty(v)
     return nil
 end
 
--- The base code of an upload region key: "US", or the code after a mode prefix ("HC-US").
+-- "US" from an upload region key, with or without a mode prefix ("HC-US").
 local function baseRegion(region)
     if type(region) ~= "string" then return nil end
     return region:match("^(%u%u)$") or region:match("^%a+%-(%u%u)$")
@@ -61,14 +51,14 @@ local function finite(n)
 end
 
 -- ── The readings ────────────────────────────────────────────────────────────
+-- Two origins name a realm: the client's two name calls where they agree, and the realm id in the
+-- player's GUID where a row names that id (WoW Forever).
 
 local read = {}
 
--- The client's two calls: an agreeing pair is its word, spelled for upload as Retail's
--- normalized call answers it (as the client's names were always uploaded there) and
--- normalized on WoW Forever, whose keys carry a faction after a hyphen. One call alone is
--- no word, only a realm known where nothing else names one; a pair that disagrees is
--- neither.
+-- The client's word is a pair of names that agree; one name alone is only a hint, and a pair that
+-- disagrees is nothing. Retail uploads the normalized call's spelling as it is. WoW Forever's is
+-- normalized again, since its keys carry a faction after a hyphen.
 function read.client(n, d, version)
     local nKey, dKey = realmKey(n), realmKey(d)
     local nName = nKey and (version == "retail" and n or plausible(n)) or nil
@@ -86,10 +76,9 @@ function read.guidId(guid)
     return wholeId(tonumber(guid:match("^Player%-(%d+)%-")))
 end
 
--- The id this session read, held for the region it was read in while the client hides
--- the GUID again (one Lua session is one character); a GUID that reads always replaces it,
--- and the switch forgets it on WoW Forever, whose rows it silences. Answers the id and
--- whether it is that held one.
+-- The client may hide the GUID again after it was read, so the id is held for the session and the
+-- region it was read in. The website's switch that silences the rows forgets it on WoW Forever. The
+-- second answer says it is the held one.
 local heard = {}
 
 function read.liveId(live, guid)
@@ -110,7 +99,7 @@ end
 
 local rows = {}
 
--- The row naming `id`'s realm in `region`, a carried row winning for its id.
+-- A carried row wins over the shipped one.
 function rows.at(self, region, id)
     local ok, carried = BBB.ClientCallAll(self.HelperRealmRow, self, region, id)
     if ok and carried ~= nil then return carried end
@@ -118,7 +107,6 @@ function rows.at(self, region, id)
     return type(shipped) == "table" and shipped[id] or nil
 end
 
--- A rowed id's candidate on WoW Forever: the realm its row names, in the row's spelling.
 function rows.candidate(self, live, id)
     if live.version ~= "forever" or live.rowsOff or not (id and live.region) then return nil end
     local display = rows.at(self, live.region, id)
@@ -127,9 +115,8 @@ function rows.candidate(self, live, id)
     return { key = key, name = plausible(display), display = display }
 end
 
--- Whether a row of `region` for an id other than `except` names the realm `key`. A
--- shipped row counts even where a carried row re-spells its id: a carried row adds or
--- re-spells, and never makes a realm the table knew unknown.
+-- A shipped row counts even where a carried row spells its id differently: a carried row never
+-- makes a known realm unknown.
 function rows.name(self, region, key, except)
     if not (region and key) then return false end
     local carried = clientCall(self.HelperRealmRowsOf, self, region)
@@ -156,7 +143,6 @@ function record.file()
     return nil
 end
 
--- A stored display spelling, where it is a realm name naming the realm `key` names.
 function record.display(v, key)
     v = nonEmpty(v)
     if v and #v <= RECORD_TEXT_MAX_BYTES and realmKey(v) == key then return v end
@@ -179,8 +165,7 @@ local function parseDispute(d)
     return { origin = d.origin, key = key, name = d.key, id = d.id, since = d.since, at = d.at }, true
 end
 
--- `home` read as a record of this shape: nil where it is none, a field has the wrong type
--- or a realm field names no realm.
+-- Nil unless every field is sound.
 function record.parse(home)
     if type(home) ~= "table" or home.v ~= RECORD_SHAPE then return nil end
     if type(home.region) ~= "string" or type(home.gameVersion) ~= "string"
@@ -212,16 +197,14 @@ function record.parse(home)
     return parsed
 end
 
--- Whether a parsed record is this live character's: its region, game version and full
--- name (where the name reads), and a live level not below the recorded one.
+-- A live level below the recorded one means a new character under the old name.
 function record.holds(parsed, live)
     if parsed.region ~= live.region or parsed.version ~= live.version then return false end
     if live.name ~= nil and parsed.name ~= live.name then return false end
     return not (parsed.level and live.level and live.level < parsed.level)
 end
 
--- The name the older stores were written under, for a session that cannot read its own:
--- the professions identity's, else the one gold series key's.
+-- The character name the older stores were written under, for a session that cannot read its own.
 function record.storedName(db)
     local professions = type(db.professions) == "table" and db.professions.identity or nil
     if type(professions) == "table" and nonEmpty(professions.name) then return professions.name end
@@ -236,24 +219,21 @@ function record.storedName(db)
     return only
 end
 
--- Before this moment only the client's own names keyed the older stores on WoW Forever:
--- every release since the client build that blanked them keys them from the id's row.
+-- The moment WoW Forever's client stopped naming realms. Before it the older stores were keyed by
+-- the client's own names, after it by the id's row.
 record.CLIENT_NAMED_BEFORE = 1795198920
 
--- The gold series' two scales as GoldSeries.lua stores them, each with the most cells its
--- window holds; a local day ends in UTC up to 14 hours past its own boundary, the widest
--- offset that file files a day by.
+-- Must match `GoldSeries.lua`'s scales. `slack`: a local day may end up to 14 hours after its
+-- boundary in UTC.
 record.SERIES_SCALES = {
     { values = "hourly", last = "lastHour", seconds = 3600, slack = 0, cells = 168 },
     { values = "daily", last = "lastDay", seconds = DAY_SECONDS, slack = 14 * 3600, cells = 90 },
 }
--- No build filed a gold series bucket before this moment: an earlier last bucket is corrupt.
+-- No bucket was ever filed before this moment, so an earlier one is corrupt.
 record.SERIES_FIRST = 1735689600
 
--- Whether a gold series entry holds a balance read before CLIENT_NAMED_BEFORE: an observed
--- cell whose bucket had ended by then. A cell's bucket is the scale's last one less its
--- distance from the end; a scale that is no window the store writes (a cell that is not a
--- number, more cells than it holds, a last bucket before any it filed) is no evidence.
+-- Whether the entry holds a balance read before `CLIENT_NAMED_BEFORE`. A scale the store could not
+-- have written is no evidence.
 function record.clientEra(entry)
     if type(entry) ~= "table" then return false end
     for _, scale in ipairs(record.SERIES_SCALES) do
@@ -276,12 +256,10 @@ function record.clientEra(entry)
     return false
 end
 
--- The older stores, for a file that holds no record: the realm they name, and whether they
--- stand in as a realm the client established. At least two must name a plausible realm,
--- and every one that does must agree with the others and with the live name, region and
--- game version; a store under the placeholder is skipped. Retail's were only ever written
--- from the client's names; WoW Forever's only where the gold series keeps a balance read
--- under that realm's own key before the client stopped naming it.
+-- For a file with no record: the realm the older stores name, and whether they are good enough to
+-- establish it. At least two must name one, and every one that does must agree with the others and
+-- with the live name, region and version. On WoW Forever the gold series must also hold a balance
+-- from before `CLIENT_NAMED_BEFORE`.
 function record.legacy(db, live)
     local flavor = WIRE_FLAVOR[live.version]
     local name = live.name or record.storedName(db)
@@ -336,7 +314,9 @@ function record.legacy(db, live)
         byC = true, byG = false }, live.version ~= "forever" or dated
 end
 
--- ── The resolution (§ 3) ────────────────────────────────────────────────────
+-- ── The resolution ──────────────────────────────────────────────────────────
+-- Below, E is the established realm, D the open dispute, C and G the client's and the GUID's
+-- candidates, I the GUID's realm id. `byC` and `byG` say which origin named E.
 
 local rule = {}
 
@@ -346,10 +326,9 @@ local function copyOf(t)
     return out
 end
 
--- The day after a contradiction: for 24 hours after one was last live nothing keys an upload
--- where E rests on one origin or there is no E. A realm both origins established is never
--- withheld this way, nor by a dispute the id took part in while the switch has the id
--- silenced. An unreadable clock has not seen the day pass.
+-- For a day after a contradiction no upload is keyed, unless both origins had named E. A dispute
+-- the id took part in does not count while its rows are switched off. With no clock, the day has
+-- not passed.
 function rule.withheld(E, D, now, rowsOff)
     if D == nil or (E and E.byC and E.byG) then return false end
     if rowsOff and D.origin ~= "client" then return false end
@@ -360,8 +339,7 @@ function rule.established(X, byC, byG, id)
     return { key = X.key, name = X.name, display = X.display, id = id, byC = byC, byG = byG }
 end
 
--- The dispute a contradiction live now leaves, or the standing one where the clock
--- cannot stamp it.
+-- Without a clock the new dispute cannot be dated, so the old one stands.
 function rule.dispute(D, now, origin, X, id, since)
     if now == nil then return D end
     return { origin = origin, key = X and X.key, name = X and X.name, id = id, since = since,
@@ -373,9 +351,8 @@ function rule.firstHand(out, E)
     return out
 end
 
--- A session the day after a contradiction withholds writes nothing, save that a candidate
--- from the origin other than the disputer ends the disputer's running day toward
--- prevailing: since is cleared, and at is not refreshed (the disputer did not speak).
+-- A withheld session writes nothing, except that the other origin speaking ends the disputer's run
+-- toward winning (`since`).
 function rule.withhold(out, state, o, D)
     if o and D and D.origin ~= o and D.since ~= nil then
         local over = copyOf(D)
@@ -387,7 +364,7 @@ function rule.withhold(out, state, o, D)
     return out
 end
 
--- A candidate from the other origin starts the disputer's day over.
+-- The other origin spoke, so the disputer's day starts over.
 local function dayOver(D)
     if not D then return nil end
     local over = copyOf(D)
@@ -395,9 +372,8 @@ local function dayOver(D)
     return over
 end
 
--- The other origin named E and `o` names X against it: a conflict, until `o` has given X
--- live across a day with the other giving no candidate in between, when X prevails. Tested
--- before the day after a contradiction, which never withholds it.
+-- Origin `o` names X against an E the other origin named. X wins once `o` has named it live across
+-- a whole day with no word from the other origin.
 function rule.contest(out, o, X, I, D, now)
     if D and D.origin == o and D.key == X.key and D.since ~= nil then
         if now and now - D.since >= DAY_SECONDS then
@@ -413,8 +389,7 @@ function rule.contest(out, o, X, I, D, now)
     return out
 end
 
--- X, E's realm, named by `o`: E is upheld and `o` joins by first; the disputer giving it
--- ends its dispute, and only an origin that had already named E alone can be withheld.
+-- `o` names E itself. That ends a dispute `o` raised and records `o` as a second witness.
 function rule.uphold(out, o, X, I, E, D, now, rowsOff)
     local own = o == "client" and "byC" or "byG"
     local upheld = copyOf(E)
@@ -433,10 +408,8 @@ function rule.uphold(out, o, X, I, E, D, now, rowsOff)
     return rule.firstHand(out, upheld)
 end
 
--- The three numbered lines. C and G are the client's and the id's candidates, I the live
--- id, E and D the established realm and the dispute the session began from. Answers the
--- state, the upload realm, and the E and D the record is to hold after the session; a
--- conflict leaves E as it found it, and a withheld session (`still`) changes nothing.
+-- Decides the state, the upload realm, and the E and D to save. `still` means the record stays as
+-- it is.
 function rule.lines(self, region, C, G, I, E, D, now, rowsOff)
     local out = { E = E, D = D }
     if C and G then
@@ -468,12 +441,11 @@ function rule.lines(self, region, C, G, I, E, D, now, rowsOff)
             return rule.firstHand(out, rule.established(X, true, true, I))
         end
         if o == "guid" and E.id ~= nil and I == E.id and not rows.name(self, region, X.key, I) then
-            -- The id's own row was re-spelled: E takes the new spelling, by stands and gains
-            -- the id.
+            -- The id's own row was spelled anew: the same realm under a new name.
             local respelled = copyOf(E)
             respelled.key, respelled.name, respelled.display = X.key, X.name, X.display
             respelled.byG = true
-            -- The live id now gives E's realm: a dispute the id raised is over.
+            -- The id now names E, so a dispute the id raised is over.
             if D and D.origin == "guid" then
                 out.D = nil
                 return rule.firstHand(out, respelled)
@@ -506,11 +478,9 @@ function rule.lines(self, region, C, G, I, E, D, now, rowsOff)
     return out
 end
 
--- The scan key on WoW Forever, the realm part of the own scan's local key where no upload
--- realm is named: the known realm where it is established and this session does not
--- contradict it (a pair's candidate, the id's row or another id than the one it was last
--- seen with), else the id key, "#" and the session's id, which no realm parser accepts.
--- Answers its `id` key wherever the session read one.
+-- WoW Forever: what keys the player's own scan where no upload realm is named. The known realm,
+-- unless a reading of this session speaks against it; else "#" and the realm id, which no realm
+-- parser accepts.
 function rule.scan(live, known, established, C, id, idG)
     if live.version ~= "forever" then return nil end
     local out = { id = id and ("#%.0f"):format(id) or nil }
@@ -526,8 +496,7 @@ function rule.scan(live, known, established, C, id, idG)
     return out
 end
 
--- The realm established when the session began, for `moved`: read at the first resolution
--- once the record writer is armed, so after the character file has loaded.
+-- The realm at the start of the session, read only once the character file has loaded.
 local began = { set = false, armed = false }
 
 local function sourceOf(known, C, G, single, standIn)
@@ -540,8 +509,6 @@ local function sourceOf(known, C, G, single, standIn)
     return "witness"
 end
 
--- The display spelling of the known realm: the row's as written, else the pair's display
--- name, else the stored one; one call alone spells only a realm it alone names.
 local function displayOf(known, C, G)
     if not known then return nil end
     if G and G.key == known.key then return G.display end
@@ -557,8 +524,7 @@ function clock.server(self)
     return nil
 end
 
--- The next moment one of the 24-hour tests could change this answer: the end of a
--- dispute's day and the end of its day toward prevailing.
+-- The next moment a day's test could change the answer.
 function clock.due(due, D, now)
     if not D or not now then return due end
     for _, at in ipairs({ D.at, D.since }) do
@@ -569,8 +535,7 @@ function clock.due(due, D, now)
     return due
 end
 
--- One resolution from the raw inputs: the answer, and the plan of what the record is to
--- hold where it should change.
+-- Answers the resolution, with a `plan` of what the record should hold where it must change.
 local function decide(self, inputs)
     local live = { region = baseRegion(inputs.regionKey), regionKey = inputs.regionKey,
         version = inputs.version, name = inputs.name, level = inputs.level,
@@ -578,7 +543,7 @@ local function decide(self, inputs)
     local pair, single = read.client(inputs.n, inputs.d, live.version)
     local res = { clientNamed = false }
     if not (live.region and WIRE_FLAVOR[live.version]) then
-        -- No row can be read and no record checked: the client's own name is the known realm.
+        -- No row can be read and no record checked, so the client's own name is the known realm.
         local known = pair or single
         res.realm, res.known = "unresolved", known
         res.source = known and "client" or nil
@@ -587,7 +552,7 @@ local function decide(self, inputs)
     end
     local I, heldId = read.liveId(live, inputs.guid)
     local G = rows.candidate(self, live, I)
-    -- The scan key reads the session's id before a held id is narrowed to upholding.
+    -- Taken before a held id is discarded below.
     local sessionId, sessionG = I, G
     local okParse, parsed = pcall(record.parse, inputs.home)
     if not okParse then parsed = nil end
@@ -595,8 +560,8 @@ local function decide(self, inputs)
     local E, D, standIn, stores = nil, nil, false, nil
     if mine then E, D = parsed.E, parsed.D end
     if not E and inputs.file then
-        -- They stand in only where no record is this character's; otherwise, and where they
-        -- are no attestation, they establish nothing and name only the known realm.
+        -- The older stores establish a realm only where no record is this character's; otherwise
+        -- they only suggest the known realm.
         local okLegacy, legacy, attested = pcall(record.legacy, inputs.file, live)
         if okLegacy and legacy and attested and not mine then
             E, standIn = legacy, true
@@ -604,8 +569,7 @@ local function decide(self, inputs)
             stores = legacy
         end
     end
-    -- A held id only upholds: it reads as live where its row names E's realm, or where it
-    -- is unrowed and E was last seen with it, and is no reading anywhere else.
+    -- A held id may uphold E but is no reading against it.
     if heldId and not (E and ((G and G.key == E.key) or (not G and I == E.id))) then
         I, G = nil, nil
     end
@@ -627,9 +591,8 @@ local function decide(self, inputs)
     end
     res.realm = out.state
     if live.name == nil then
-        -- The record cannot be held to a name: nothing keys an upload and nothing is
-        -- written; the known realm is the one both origins name live where they agree, else
-        -- the record's, else the one speaking origin's candidate.
+        -- Without the character's name the record cannot be shown to be its own: key no upload and
+        -- write nothing.
         upload = nil
         if res.realm == "first-hand" then res.realm = "unresolved" end
         if not (C and G and C.key == G.key) then known = E or known end
@@ -643,8 +606,7 @@ local function decide(self, inputs)
     end
     res.scan = rule.scan(live, known, known ~= nil and known ~= unestablished, C, sessionId,
         sessionG)
-    -- The id key to move into the upload realm's: the session's id where it agrees with that
-    -- realm, its row naming it or, unrowed, the id the realm is established with now.
+    -- A scan stored under the id key moves to the upload realm only where the id names that realm.
     if res.scan and res.scan.id and upload then
         local agrees
         if sessionG then
@@ -668,18 +630,17 @@ local function decide(self, inputs)
             res.plan = { E = out.E, D = out.D, full = out.state == "first-hand", from = inputs.home,
                 kept = mine and parsed or nil }
         elseif standIn then
-            -- The first resolution of any kind keeps the realm the older stores stood in for.
+            -- Save the realm the older stores gave, whatever the outcome.
             res.plan = { E = E, from = inputs.home }
         end
     end
     return res, live
 end
 
--- ── The record writer (§ 4) ─────────────────────────────────────────────────
+-- ── The record writer ───────────────────────────────────────────────────────
 
--- Armed by Bridge.lua's RecordRealm; then every resolution whose inputs changed writes
--- what it calls for where it differs from the record, and a first-hand session's stamp
--- once a session. Never uploaded, never consent-gated.
+-- Armed by `Bridge.lua`'s `RecordRealm`. Writes only what differs, and a first-hand session's time
+-- once a session. The record is never uploaded.
 local writer = { armed = false, stamped = false, busy = false, writes = 0 }
 
 function writer.build()
@@ -709,7 +670,6 @@ function writer.compose(live, plan)
     return out
 end
 
--- A record's fields besides `by` and `dispute`.
 writer.FIELDS = { "v", "region", "gameVersion", "name", "level", "build", "at", "realm",
     "normalizedRealm", "realmId" }
 
@@ -729,14 +689,13 @@ function writer.same(a, b)
         and sameDispute(a.dispute, b.dispute)
 end
 
--- Writes what `res` calls for; answers the record written, or nil.
 function writer.persist(self, res, live)
     local plan = res and res.plan
     if not (writer.armed and plan) or writer.busy then return nil end
     local file = record.file()
     local raw = file and rawget(file, "home")
     local stored = type(raw) == "table" and raw or nil
-    -- A record written since this answer was computed is a newer input than the plan's.
+    -- The record changed since the plan was made from it.
     if stored ~= plan.from then return nil end
     clientCall(self.GetGameVersion, self)
     if BBB.INTERFACE == nil then return nil end
@@ -744,11 +703,10 @@ function writer.persist(self, res, live)
     if type(makeDb) ~= "function" then return nil end
     local out = writer.compose(live, plan)
     if writer.same(stored, out) and not (plan.full and not writer.stamped) then return nil end
-    -- A record naming nothing is written only over something that is no record.
+    -- Do not create a record that would name nothing.
     if raw == nil and not (out.normalizedRealm or out.dispute) then return nil end
     if stored and plan.kept and not plan.full then
-        -- A conflict or an unresolved session changes this character's record in its
-        -- dispute alone.
+        -- A conflict or an unresolved session may change only the dispute.
         local dispute = out.dispute
         out = {}
         for _, field in ipairs(writer.FIELDS) do out[field] = stored[field] end
@@ -770,13 +728,9 @@ end
 
 -- ── The hold ────────────────────────────────────────────────────────────────
 
--- A resolution is held beside the raw inputs it was computed from, the clock moment one of
--- the 24-hour tests would change it, and whether the clock read; a held answer asks the
--- client only for those inputs and allocates nothing. An answer the older stores stood in
--- for is not held: those stores move without a field here changing. A miss is held,
--- inputs unread, for MISS_HOLD_SECONDS of the client's frame clock and not at all where
--- that clock cannot be read: a hover over an unresolved session must not ask a dozen
--- client calls a frame.
+-- Surfaces ask for the realm every frame, so an answer is held until an input or the clock changes
+-- it. One that rests on the older stores is not held, since those change with no input here moving.
+-- A miss is held for `MISS_HOLD_SECONDS` without reading the inputs.
 local MISS_HOLD_SECONDS = 1
 local INPUTS = { "regionKey", "version", "name", "level", "rowsOff", "carried", "n", "d", "guid",
     "file", "home" }
@@ -784,8 +738,8 @@ local hold = { inputs = {} }
 local missHold = {}
 local inputPool = {}
 local depth = 0
--- `lastUpload` is false once a computation found no upload realm, and `lastNamed` the realm
--- last named: either arms the realm edge.
+-- `lastUpload` is false once no upload realm was found; `lastNamed` is the last one named. A realm
+-- that appears or changes is announced.
 local edge = {}
 
 function hold.frameClock()
@@ -823,8 +777,6 @@ function hold.same(a, b)
     return true
 end
 
--- Whether the clock still stands where an answer was computed: short of the moment one of
--- the 24-hour tests would change it, and as unreadable as it was where it was.
 function clock.holds(self, due, blind)
     if not (due or blind) then return true end
     local now = clock.server(self)
@@ -841,7 +793,6 @@ function hold.keep(res, live, inputs, written)
     for i = 1, #INPUTS do hold.inputs[INPUTS[i]] = inputs[INPUTS[i]] end
 end
 
--- Resolved from the inputs, or answered from the hold where none of them changed.
 function hold.resolveFrom(self, inputs)
     hold.read(self, inputs)
     if hold.res and hold.same(inputs, hold.inputs) and clock.holds(self, hold.due, hold.blind) then
@@ -852,8 +803,7 @@ function hold.resolveFrom(self, inputs)
     return res, live, true
 end
 
--- After a write the record is the answer's own output: the answer is held beside it, and
--- the older stores it may have stood in for are not read again.
+-- The answer now rests on the record just written, not on the older stores.
 function hold.wrote(res, written, live, inputs)
     if not written then return end
     if inputs then
@@ -868,9 +818,7 @@ local function resolve(self, fresh)
     local now = hold.frameClock()
     if not fresh and missHold.res and now and now >= missHold.at
         and now - missHold.at < MISS_HOLD_SECONDS then
-        -- Never past a change in the upload region's reading: a build or a ruleset that
-        -- answers again ends most misses, and the heal it starts reads the identity at once.
-        -- Nor past the website's switch or carried rows changing, which are answered at once.
+        -- These end most misses, so a held miss gives way at once when one changes.
         local regionKey = clientCall(self.GetUploadRegionKey, self)
         if type(regionKey) ~= "string" then regionKey = nil end
         if regionKey == missHold.live.regionKey and clock.holds(self, missHold.res.due)
@@ -902,15 +850,16 @@ local function resolve(self, fresh)
     edge.lastUpload = upload or false
     if upload ~= nil then edge.lastNamed = upload end
     if upload ~= nil and (before == false or (named ~= nil and named ~= upload)) then
-        -- Core.lua settles once more for a realm named late, or named anew; told whether no
-        -- upload realm was named just before.
+        -- `Core.lua` settles again for a realm named late or anew; the argument says whether there
+        -- was none before.
         local announce = BBB.OnRealmEdge
         if type(announce) == "function" then pcall(announce, BBB, before == false) end
     end
     return res, live, false
 end
 
--- ── The accessors Constants.lua answers through ─────────────────────────────
+-- ── What `Constants.lua`'s accessors call ───────────────────────────────────
+-- The upload realm fails closed; the known realm only keys local lookups.
 
 local ladder = {}
 
@@ -930,10 +879,9 @@ function ladder.display(self)
     return res.display
 end
 
--- The own scan's realm, which reading named it and the id key to move, for this client's
--- own region only: the upload realm wherever one is named; else, only on a market where the
--- player's own sweep alone prices (LocalSweepOnlyMarket), the scan key. The id key to move
--- is answered on such a market alone, beside the upload realm.
+-- The realm that keys the player's own scan, which reading named it, and an id key to move under
+-- it. Without an upload realm it answers only where the player's own sweep is the only source of
+-- prices.
 function ladder.scan(self, region)
     local res, live = resolve(self)
     if region ~= nil and region ~= live.regionKey then return nil end
@@ -944,8 +892,6 @@ function ladder.scan(self, region)
     return scan.name, scan.kind, nil
 end
 
--- Which of realm, region, faction and name cannot key an upload, from the readings the
--- answer was resolved from.
 local function missingParts(self, res, live)
     local missing = {}
     if res.upload == nil then missing[#missing + 1] = "realm" end
@@ -955,9 +901,8 @@ local function missingParts(self, res, live)
     return missing
 end
 
--- A surface may ask this every frame: on a miss held by the clock the parts missing are
--- held with it, so the question costs what the held resolution costs. `fresh` resolves
--- past a held miss.
+-- May be asked every frame, so the parts missing are held with a held miss. `fresh` resolves past
+-- one.
 function ladder.state(self, fresh)
     local res, live, timed = resolve(self, fresh == true)
     local missing = timed and missHold.missing or nil
@@ -1000,9 +945,8 @@ local function surnameKnown(self, first, separator)
     return false
 end
 
--- Whether this file's record or the account roster knows a WoW Forever character in this
--- region whose full name is `first`, the separator and a surname: then `first` alone is a
--- surname the client lost. Reads no realm and no name, so GetPlayerName may ask it.
+-- Whether a known character's full name is `first` plus a surname, which means the client dropped
+-- the surname. Must not read the realm or the name, since `GetPlayerName` calls it.
 function ladder.surnameKnown(self, first, separator)
     local ok, known = pcall(surnameKnown, self, first, separator)
     return ok and known == true
@@ -1010,14 +954,12 @@ end
 
 shared.install(ladder)
 
---- Arms the record writer and writes this character file's record where a resolution
---- past any held miss calls for it (§ 4). From then on every resolution whose inputs
---- changed writes what it calls for, at login or later. Bridge.lua's RecordRealm calls it
---- at every identity settle.
+--- Arms the record writer and saves what this character's identity now calls for.
 function BBB:RecordIdentityWitness()
     writer.armed = true
     if not began.armed then
-        -- The session begins here: an answer held from before the file loaded is not it.
+        -- An answer held from before the character file loaded does not count as the session's
+        -- start.
         began.armed, hold.res = true, nil
     end
     local before = writer.writes
@@ -1028,18 +970,15 @@ function BBB:RecordIdentityWitness()
     return writer.writes ~= before
 end
 
---- The realm the own scan's local store is keyed by (the spec's § 3, the scan key), which
---- reading named it ("upload", "known" or "id") and the id key to move into the upload
---- realm's, or nil; nothing for a region that is not this client's. Never a realm for a
---- sentence, an upload or any other store.
+--- Keys the own scan's local store only: never a sentence, an upload or another store. `kind` is
+--- "upload", "known" or "id"; `idKey` is an id key to move under the realm.
 function BBB:OwnScanRealm(region)
     local ok, realm, kind, idKey = pcall(ladder.scan, self, region)
     if not ok then return nil end
     return realm, kind, idKey
 end
 
---- Clears this character's record on the player's word (`/bbb realm forget`), then resolves
---- once from the live readings and the older stores. Answers whether a record was cleared.
+--- For `/bbb realm forget`. Answers whether there was a record to clear.
 function BBB:ForgetIdentityRecord()
     local db = record.file()
     local cleared = db ~= nil and rawget(db, "home") ~= nil

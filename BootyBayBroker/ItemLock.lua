@@ -1,12 +1,6 @@
--- ItemLock.lua — the item lock, Retail and WoW Forever (`_Mainline.toc` alone lists it).
--- A carried stack the player locks is held: no press of the addon sells, posts, mails,
--- destroys, deletes or moves it away. The lock is keyed by the stack's GUID and followed
--- through merges, splits and sorts by count per item key; every lane asks one predicate,
--- BBB.Containers.playerHeld or playerHeldKey. The put-back after the game's sort is
--- ItemLockSort.lua's, handed this file's private table at load.
---
--- "Locked" is the client's word for a slot in use on every bag reader, so the code says
--- "held" and never uses that word.
+-- The item lock, on Retail and WoW Forever only. A stack the player locks is called "held" here,
+-- because "locked" is the client's word for a slot in use. How a lock follows its stack, and why,
+-- is in docs/addon/bags-and-item-lock.md.
 
 local ADDON_NAME, BBB = ...
 
@@ -22,28 +16,27 @@ L.SLOT_CEILING = 200
 L.EQUIPMENT_SLOTS = 19
 L.EQUIPMENT_CEILING = 30
 
--- Per session and never saved.
 L.state = { db = false, raw = false, records = {}, readOnly = false, unreadable = false,
     seq = 0, said = false, first = true }
 -- Per item key, the key's stacks at its last settled look: { stacks, exit }.
 L.s0 = {}
--- GUIDs a container pickup the put-back did not issue named, each with the slot it was
--- picked up from: re-homed at the next look if the stack left that slot.
+-- GUIDs of stacks picked up by anything but the put-back, each with the slot it was picked up from.
+-- Such a stack gets a new home where it lands.
 L.rehome = {}
--- GUIDs whose lock went away while a merchant was open, by the visit it went away in.
+-- GUIDs whose lock went away at an open merchant, by visit: a buyback in the same visit takes the
+-- lock back.
 L.awayVisit = {}
--- GUIDs of carried locks whose stack held more units at a look its key sat out than at its
--- last settled look, with the most it held: units that joined a held stack are followed out.
--- A peak is its lock's alone: it goes when the lock goes or its key settles.
+-- The most units a held stack was seen with since its key last settled, by GUID. Units that joined
+-- a held stack are followed out of it too.
 L.peak = {}
--- GUIDs of the locks reconciliation made this session, and of those the ones standing in
--- a home an older lock still claims.
+-- GUIDs of the locks that reconciliation made, not the player. Those in `young` still stand in a
+-- home that an older lock claims.
 L.made, L.young = {}, {}
--- GUIDs of the locks a loading screen's span made while it is still in doubt, undone where
--- every lock of its base comes back whole.
+-- GUIDs of locks made during a loading screen and still in doubt. They are undone if every lock
+-- from before it comes back whole.
 L.spanMade = {}
--- GUIDs of the saved locks whose key has had no settled look this session: only these
--- may re-bind to the stack in their last slot once the key has a snapshot.
+-- GUIDs of saved locks whose key has not settled yet this session. Once the key has, only these may
+-- re-bind to the stack in their last slot.
 L.fresh = {}
 -- Where the predicate last found a lock's stack: believed only after a read proves it.
 L.spot = {}
@@ -52,24 +45,25 @@ L.rev, L.serial = 0, 0
 L.lookSeq, L.lookAsked = 0, 0
 L.listeners = {}
 L.returning = false
--- `closed`: a window closed since the last look, which still counts as one at that look.
+-- `closed`: a window closed since the last look. The next look still counts it as open.
 L.exit = { count = 0, visit = 0, open = {}, closed = false, lingering = {} }
--- GUIDs of the locks that went away this session, each with how recently.
+-- GUIDs of the locks that went away this session, each with a stamp that is higher the later it
+-- went.
 L.awayAt, L.awayStamp = {}, 0
 -- Each carried bag's slot count at the last look.
 L.bagSlots = {}
--- A loading screen takes the carried items away with no bag event and gives them back in
--- bursts after it: from its first signal until the grace after its last, every look counts
--- as one with a window open. `inside`: between leaving and entering; every session begins
--- inside one, since the addon loads during the loading screen.
+-- A loading screen takes the carried items away with no bag event and gives them back in bursts. So
+-- from its first signal until a grace after its last, every look counts as one with a window open.
+-- `inside` starts true because the addon loads during a loading screen.
 L.world = { seen = true, inside = true, at = nil }
--- Seconds a loading screen's start holds every look while no end is heard (`left`, from
--- `since`): the session's own start, which always ends with PLAYER_ENTERING_WORLD, has none.
+-- Seconds after which a loading screen whose end was never heard stops holding the looks. The
+-- session's own start has no such limit, because PLAYER_ENTERING_WORLD always ends it.
 L.WORLD_CEILING = 120
 L.WORLD_EVENTS = { LOADING_SCREEN_ENABLED = true, PLAYER_LEAVING_WORLD = true,
     PLAYER_ENTERING_WORLD = false, LOADING_SCREEN_DISABLED = false }
 L.seen = { looked = false }
--- The windows a stack can leave the bags through by hand.
+-- Every window a stack can leave the bags through. If one is missing here, in L.EXIT_FRAMES or in
+-- L.INTERACTIONS, a deposit there ends the lock.
 L.EXIT_EVENTS = {
     MERCHANT_SHOW = { "merchant", true }, MERCHANT_CLOSED = { "merchant", false },
     BANKFRAME_OPENED = { "bank", true }, BANKFRAME_CLOSED = { "bank", false },
@@ -82,9 +76,9 @@ L.EXIT_EVENTS = {
 L.EXIT_FRAMES = { "MerchantFrame", "BankFrame", "MailFrame", "TradeFrame",
     "AuctionHouseFrame", "AuctionFrame", "GuildBankFrame", "VoidStorageFrame",
     "ProfessionsCustomerOrdersFrame" }
--- The same windows as the interaction manager names them (Enum.PlayerInteractionType); a
--- crafting order takes the reagents the player hands it. Blizzard's own code also names the
--- order window ProfessionsCustomerOrders, which the generated documentation does not list.
+-- Names in Enum.PlayerInteractionType. A crafting order takes the reagents the player hands it.
+-- Blizzard's own code also uses ProfessionsCustomerOrders, which its generated documentation does
+-- not list.
 L.INTERACTIONS = { Merchant = "merchant", Banker = "bank", CharacterBanker = "bank",
     AccountBanker = "bank", MailInfo = "mail", TradePartner = "trade", Auctioneer = "auction",
     GuildBanker = "guild", VoidStorageBanker = "void", ProfessionsCustomerOrder = "order",
@@ -94,8 +88,7 @@ L.INTERACTION_EVENTS = { PLAYER_INTERACTION_MANAGER_FRAME_SHOW = true,
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
--- The lock trace (ItemLockTrace.lua), resolved at call time: nothing where it is absent, and
--- nothing it does reaches the lock.
+-- The trace (ItemLockTrace.lua) may be absent, and no fault in it may reach the lock.
 function L.trace(kind, ...)
     local t = BBB.ItemLockTrace
     if type(t) == "table" and type(t.note) == "function" then pcall(t.note, kind, ...) end
@@ -108,7 +101,6 @@ function L.short(guid)
     return ok and short or nil
 end
 
--- Whether the trace is writing rows: the look's own trace work runs only then.
 function L.recording()
     local t = BBB.ItemLockTrace
     if type(t) ~= "table" or type(t.recording) ~= "function" then return false end
@@ -138,10 +130,8 @@ end
 
 function L.slotKey(bag, slot) return tostring(bag) .. ":" .. tostring(slot) end
 
--- Whether the lock has any effect (Preferences.lua `bags.lockEnabled`): the player's own
--- choice, BBB.ITEM_LOCK_DEFAULT where they never made one, and, where the profile cannot be
--- read, on only while a lock is stored or the default is on. Off, every lock is kept and
--- still followed.
+-- Where the profile cannot be read, the lock is on while any lock is stored. Switched off, every
+-- lock is kept and still followed.
 function L.enabled()
     local ok, bags = false, nil
     if L.callable(BBB.ProfileTable) then ok, bags = pcall(BBB.ProfileTable, BBB, "bags") end
@@ -153,8 +143,7 @@ function L.enabled()
     return BBB.ITEM_LOCK_DEFAULT == true
 end
 
--- Whether the saved store standing now is the one L.sync last read, so a read now writes
--- nothing.
+-- Whether L.sync has already read the store that stands now, so that a read would write nothing.
 function L.storeRead()
     local st = L.state
     local db = rawget(_G, "BootyBayBrokerCharDB")
@@ -182,8 +171,7 @@ end
 
 -- ── Identity: keys and GUIDs ────────────────────────────────────────────────
 
--- A slot's item key and whether it is the base id standing in for a variant the key
--- grammar cannot name.
+-- The slot's item key, and true where it is only the base id because no key can spell this version.
 function L.keyOf(record)
     if record.key ~= nil then return record.key, false end
     local id = tonumber(record.itemId)
@@ -195,8 +183,8 @@ function L.baseOf(key)
     return type(key) == "string" and tonumber(key:match("^i:(%d+)")) or nil
 end
 
--- Two keys name one stack's item: equal, or one of them the base id marked loose (a link
--- with no representable key) and the ids agree.
+-- Equal keys match. So does a loose key, a base id standing in for a version no key can spell, with
+-- any key of the same item.
 function L.keysMatch(a, aLoose, b, bLoose)
     if type(a) ~= "string" or type(b) ~= "string" then return false end
     if a == b then return true end
@@ -205,15 +193,13 @@ function L.keysMatch(a, aLoose, b, bLoose)
     return id ~= nil and id == L.baseOf(b)
 end
 
--- The key-wide guards' match, erring toward held: a base id, loose or asked for alone,
--- names every version of its item.
+-- Errs toward held: a base id matches every version of its item.
 function L.keysNear(a, aLoose, b, bLoose)
     if type(a) ~= "string" or type(b) ~= "string" then return false end
     return L.keysMatch(a, aLoose or not a:find(":", 3, true), b, bLoose or not b:find(":", 3, true))
 end
 
--- Whether two links can name one version of their item: by the version each names where both
--- read one, else by the links themselves; a missing link says nothing.
+-- Whether two links can name one version of an item. A missing link is not a difference.
 function L.sameVersion(a, b)
     if type(a) ~= "string" or type(b) ~= "string" then return true end
     local read = BBB.Containers and BBB.Containers.LinkVersionOf
@@ -225,7 +211,6 @@ function L.sameVersion(a, b)
     return a == b
 end
 
--- One ItemLocation, reused for every read.
 function L.location()
     local api = rawget(_G, "ItemLocation")
     if L.loc ~= nil and L.locApi == api then return L.loc end
@@ -252,7 +237,6 @@ function L.guidOf(location)
     return nil
 end
 
--- The GUID of the stack in (bag, slot), or nil for none or one that cannot be read.
 function L.guidAt(bag, slot)
     local location = L.location()
     if location == nil or not pcall(location.SetBagAndSlot, location, bag, slot) then
@@ -268,7 +252,6 @@ function L.isCarried(bag)
     return false
 end
 
--- The keyring's container where the client has one, else nil.
 function L.keyring()
     local enum = rawget(_G, "Enum")
     local index = type(enum) == "table" and enum.BagIndex or nil
@@ -278,8 +261,8 @@ function L.keyring()
     return id
 end
 
--- The last equipment slot: every inventory slot before the first bag's, which on Retail
--- includes the profession tools and accessories.
+-- Every inventory slot before the first bag's. On Retail that includes the profession tools and
+-- accessories.
 function L.wornSlots()
     local ns = rawget(_G, "C_Container")
     local slotOf = type(ns) == "table" and ns.ContainerIDToInventoryID or nil
@@ -297,8 +280,8 @@ function L.wornSlots()
     return L.EQUIPMENT_SLOTS
 end
 
--- The GUIDs on the character and in no carried slot: what it wears, the bags in its bag
--- slots and the keys in its keyring. An empty set where they cannot be read.
+-- What the character has outside its carried slots: worn items, the bags themselves and the
+-- keyring.
 function L.equippedGuids()
     local out = {}
     local location = L.location()
@@ -342,7 +325,7 @@ end
 
 -- ── The snapshot of the carried bags ────────────────────────────────────────
 
--- A carried bag's family (0 takes any item), or nil where it cannot be read.
+-- 0 takes any item; nil where the client does not say.
 function L.bagFamily(bag)
     if bag == 0 then return 0 end
     local ns = rawget(_G, "C_Container")
@@ -353,8 +336,7 @@ function L.bagFamily(bag)
     return L.whole(family) and family or nil
 end
 
--- One slot as the lock reads it, or nil for an empty slot. A slot the client would not answer
--- for is a stack of no item, in use, marked `unknown`.
+-- nil for an empty slot. A slot the client would not answer for comes back in use and `unknown`.
 function L.stackOf(api, bag, slot)
     local record, unreadable = Containers.readSlot(api, bag, slot, nil, true)
     if record == nil then
@@ -385,9 +367,8 @@ function L.addStack(snap, stack)
     if stack.guid == nil then snap.blind[key] = true end
 end
 
--- Every carried stack: { stacks, at, byGuid, byKey, totals, busy, blind, unknown, bags,
--- order }. `busy` and `blind` name the keys with a stack in use or with an unreadable GUID,
--- `unknown` the bags with a stack that names no item.
+-- `busy` and `blind` name the keys with a stack in use or with an unreadable GUID, `unknown` the
+-- bags with a stack that names no item.
 function L.snapshot()
     local api = Containers.readApi()
     if api == nil then return nil end
@@ -415,7 +396,6 @@ function L.valid(entry)
         and type(entry.key) == "string"
 end
 
--- A clean copy of a record: the shape the pure functions read and answer.
 function L.copy(r)
     local function num(v) return L.whole(v) and v or nil end
     return { guid = r.guid, key = r.key, loose = r.loose == true or nil,
@@ -424,7 +404,6 @@ function L.copy(r)
         away = r.away == true or nil, seq = num(r.seq) or 0 }
 end
 
--- A saved store's entries in order, and whether they stand at 1..n with no hole.
 function L.entriesOf(entries)
     local keys = {}
     for key in pairs(entries) do
@@ -439,9 +418,8 @@ function L.entriesOf(entries)
     return list, dense
 end
 
--- The records as the store holds them, re-read whenever the saved table changed. A newer
--- version's store is read-only whatever its shape; this version's own is closed up over
--- a hole, which every later write counts across.
+-- A newer version's store is read-only, whatever its shape. This version's own is closed up over a
+-- hole, because later writes count its entries with `#`.
 function L.sync()
     local st = L.state
     local db = rawget(_G, "BootyBayBrokerCharDB")
@@ -478,8 +456,8 @@ function L.sync()
     for _, r in ipairs(st.records) do
         if r.seq == nil then r.seq = L.nextSeq() end
     end
-    -- An earlier build could save locks of two items on one GUID: the first keeps it. Two
-    -- of one item are one stack's, which rule 6 merges at its key's look.
+    -- A saved store can hold locks of two items on one GUID: the first keeps it. Two locks of one
+    -- item are merged at their key's next look.
     if not newer then
         local named = {}
         for _, r in ipairs(st.records) do
@@ -500,8 +478,7 @@ end
 
 L.NUMBERS = { "homeBag", "homeSlot", "lastBag", "lastSlot", "count", "seq" }
 
--- This version's own entry, read in place: a number field that is not a finite whole
--- number reads as absent, so no corrupt cell can raise in a comparison.
+-- A corrupt number reads as absent, so that no comparison can raise on it.
 function L.normalise(entry)
     for _, field in ipairs(L.NUMBERS) do
         if entry[field] ~= nil and not L.whole(entry[field]) then entry[field] = nil end
@@ -510,8 +487,8 @@ end
 
 function L.records() return L.sync().records end
 
--- The saved table the lock press writes, made where none can be read; nil while a newer
--- version's store is in force.
+-- The saved table that a press writes, made anew where it cannot be read. nil under a newer
+-- version's store.
 function L.writable()
     local st = L.sync()
     if st.readOnly then return nil end
@@ -536,8 +513,7 @@ function L.nextSeq()
     return st.seq
 end
 
--- Replace `olds` with `news` wherever the records live: the saved entries, or the
--- session's copies under a newer version's store.
+-- Under a newer version's store only the session's copies change, never the saved entries.
 function L.replace(olds, news)
     local st = L.sync()
     local target = st.readOnly and st.records or nil
@@ -564,7 +540,6 @@ end
 L.FIELDS = { "guid", "key", "loose", "link", "homeBag", "homeSlot", "lastBag", "lastSlot",
     "count", "away", "seq" }
 
--- Whether two lists hold the same locks, field for field.
 function L.same(a, b)
     if #a ~= #b then return false end
     local byGuid = {}
@@ -579,8 +554,7 @@ function L.same(a, b)
     return true
 end
 
--- The lock on each GUID, and the locks by base item id (a key of another grammar by
--- itself), rebuilt when the records change.
+-- `byBase` is keyed by the base item id, or by the whole key where it names none.
 function L.index()
     local st = L.sync()
     local index = L.indexed
@@ -604,10 +578,9 @@ function L.notify()
     end
 end
 
--- Unlock `list`; each one's peak goes with it, and every peak with the last lock.
 function L.drop(list)
-    -- The player's own release inside a loading screen's span leaves its key to the ordinary
-    -- rules until it next settles.
+    -- After the player's own release during a loading screen, the ordinary rules follow the key
+    -- until it next settles.
     for _, r in ipairs(list) do
         local prev = L.s0[r.key]
         if prev and (prev.span ~= nil or L.worldGrace()) then prev.span = false end
@@ -622,12 +595,9 @@ function L.drop(list)
     L.notify()
 end
 
--- A lock whose GUID a carried stack of another item reads gives that GUID up for one of its
--- own that no stack can read, made from its age, so one GUID names one lock. Its place in its
--- key's last snapshot and what the session holds by GUID go with it, so its key's next
--- settled look counts it missing, or re-binds a saved lock not yet looked at; a hand pickup
--- that named the GUID named the other item's stack. `kept`: another lock keeps the GUID, and
--- all of that stays with it.
+-- A stack of another item now reads this lock's GUID, so the lock takes a made-up one that no stack
+-- can have. One GUID then names one lock, and this one counts as missing at its key's next look.
+-- With `kept`, another lock keeps the GUID and all that the session remembers under it.
 function L.yield(r, kept)
     local taken = {}
     for _, other in ipairs(L.records()) do taken[other.guid] = true end
@@ -650,7 +620,6 @@ function L.yield(r, kept)
     end
 end
 
--- Every lock whose GUID `snap` finds on a stack of another item gives it up.
 function L.yieldAll(snap)
     local changed = false
     for _, r in ipairs(L.records()) do
@@ -664,7 +633,7 @@ function L.yieldAll(snap)
     return changed
 end
 
--- ── D4: following held units by count per item key ──────────────────────────
+-- ── Following held units by count per item key ────────────────────────────────
 
 function L.found(r, stack)
     r.lastBag, r.lastSlot, r.count, r.away = stack.bag, stack.slot, stack.count, nil
@@ -707,10 +676,9 @@ function L.mergeByGuid(records, ended)
     return out
 end
 
--- From a lock standing out of its home, the first slot no home claims along the chain of
--- locks each standing in the next one's home; nil where the chain loops, and nil and true
--- where it stops at a claim held by a lock of a key not read at this look (`stale`), which
--- only seems to stand in its home.
+-- Follows the locks that stand in each other's homes, from `r` to the first slot no home claims.
+-- nil where the chain loops; nil and true where it reaches a lock whose key this look did not read
+-- (`stale`), which only seems to stand in its home.
 function L.chainEnd(records, r, unclaimed, stale)
     local seen = {}
     for _ = 1, #records do
@@ -734,18 +702,12 @@ function L.chainEnd(records, r, unclaimed, stale)
     return nil
 end
 
--- One home has one stack: of the live locks claiming one home, the one standing in it
--- keeps it, else the oldest; every other is homed where it stands. A lock reconciliation
--- made (`made`, a set of GUIDs) never keeps a home an older lock claims, which only the
--- press or the hand moves: it takes the home of a lock of its key that ended in this look
--- (`ended`), else the end of the older lock's chain (L.chainEnd). An older lock whose key
--- was not read at this look (`stale`, a set of keys) only seems to stand where it was
--- last seen, so a claim neither of those settles waits for the look that reads it. Where
--- the bags are read (`snap`), a made lock is homed only in a bag that takes its item (the
--- put-back's L.takes), else in a free slot of one, else nowhere until it stands alone.
--- Settled to a fixed point, since a lock homed where it stands can stand in a home another
--- lock claims; each pass that changes anything homes at least one lock for good.
--- Mutates `records`.
+-- One home has one stack. The lock standing in it keeps it, else the oldest; every other is homed
+-- where it stands. A lock that reconciliation made (`made`) never keeps a home an older lock
+-- claims: it takes the home of a lock of its key that ended in this look, else the end of the older
+-- lock's chain. If the older lock's key was not read (`stale`), the claim waits for the look that
+-- reads it. Runs until nothing changes, because a lock homed where it stands can stand in another
+-- lock's home.
 function L.settleHomes(records, made, ended, stale, snap)
     local changed = false
     for _ = 1, #records + 1 do
@@ -755,9 +717,8 @@ function L.settleHomes(records, made, ended, stale, snap)
     return changed
 end
 
--- Whether `bag` takes the lock's item for certain, as the put-back asks before a stack steps
--- into it (L.takes, ItemLockSort.lua); yes where the bags were not read or the put-back did not
--- load.
+-- Whether `bag` takes the lock's item for certain. Yes where the bags were not read or the put-back
+-- did not load.
 function L.takesAt(snap, r, bag)
     local info = snap and snap.bags[bag]
     local stack = snap and snap.byGuid[r.guid]
@@ -766,8 +727,8 @@ function L.takesAt(snap, r, bag)
     return not ok or yes == true
 end
 
--- A free slot of a bag that takes the lock's item (ItemLockSort.lua's L.freeOrdinary, then
--- L.freeFitting), one no live lock calls home where there is one.
+-- A free slot in a bag that takes the lock's item, one that no carried lock calls home if there is
+-- one.
 function L.freeFor(snap, records, r)
     local stack = snap and snap.byGuid[r.guid]
     if stack == nil or not L.callable(L.freeOrdinary) then return nil end
@@ -865,21 +826,11 @@ function L.settleOnce(records, made, ended, stale, snap)
     return changed
 end
 
--- D4, pure. `records` are one item key's locks, `s0` and `s1` the key's carried stacks at
--- its last settled look and now (`s0` nil at the session's first look of the key), `ctx`
--- { exit (a merchant, bank, mail, trade or auction window open at or between the two
--- looks), equipped (set of GUIDs on the character), buyback (set of GUIDs sold in this
--- merchant visit, the merchant still open), rehome (GUIDs a hand pickup named, each with
--- the slot it was picked up from), rebind (set of GUIDs of saved locks not yet looked at
--- this session), young (set of GUIDs of locks reconciliation made still standing in an older
--- lock's home), peak (GUIDs with the most units their stack held since `s0`), seq (the next
--- lock's age), late (`s0` is a settled look's, and this look is not held), returning (a held
--- look that sees a stack it kept unseen come back), span (inside a loading screen's span and at
--- the look that ends it: { stacks, held, left }, the key's stacks at its last settled look,
--- the units its locks held then by GUID, and whether a window has opened since) }. Answers
--- { records, added, ended, away, byHand (a lock a hand pickup named lost units), why (each
--- lock rule 5 ended: "accounted" or "used"), sold (the GUIDs of `away` that may have left with
--- units the bags lost, `L.markSold`) }; the inputs are not changed.
+-- Follows one key's locks from its last look (`s0`) to now (`s1`), and changes no input. In `ctx`,
+-- `exit`: a window that takes items was open; `hold`: a loading screen or bag swap may hide stacks
+-- now; `late`: this look is not such a one, and `s0` is a look's, not a press's; `returning`: a
+-- hidden stack came back; `rebind`: saved locks not looked at yet; `span`: the key before the
+-- loading screen. `sold` in the answer names locks that may have left with units the bags lost.
 function L.reconcile(records, s0, s1, ctx)
     ctx = ctx or {}
     local out, added, ended, away = {}, {}, {}, {}
@@ -889,18 +840,15 @@ function L.reconcile(records, s0, s1, ctx)
     for _, stack in ipairs(s0 or {}) do if stack.guid then before[stack.guid] = stack end end
     for _, r in ipairs(out) do if now[r.guid] then claimed[r.guid] = true end end
 
-    -- A lock carried when last seen whose GUID is gone takes the stack of its key in its
-    -- last seen slot, so a client that re-issues GUIDs loses no lock: every lock where
-    -- there is no S0, else only a saved lock this session has not looked at yet (a lock
-    -- pressed since has an S0 that follows its units instead).
-    -- A saved lock still not found since the session began may be away by then: it takes
-    -- the stack only where its count is the lock's too.
+    -- The client may re-issue GUIDs, so a lock whose GUID is gone takes the stack of its key in its
+    -- last slot. Once the key has settled, only a saved lock not yet looked at may do so: for any
+    -- other, `s0` follows the units. A lock that was away takes only a stack of its own count.
     for _, r in ipairs(out) do
         local fresh = ctx.rebind and ctx.rebind[r.guid]
         if now[r.guid] == nil and (not r.away or fresh) and (s0 == nil or fresh) then
             local there = L.stackAt(s1, r.lastBag, r.lastSlot)
-            -- Past its key's first settled look, outside a held look, only a stack that look
-            -- saw: one new since came in through a window or as loot, not as a late delivery.
+            -- Only a stack that the last settled look saw: a newer one came in through a window or
+            -- as loot.
             if there and there.guid and not claimed[there.guid]
                 and (not r.away or there.count == r.count)
                 and not (ctx.late and before[there.guid] == nil) then
@@ -929,8 +877,7 @@ function L.reconcile(records, s0, s1, ctx)
         return { records = out, added = added, ended = ended, away = away, why = {}, sold = sold }
     end
 
-    -- Rules 1 to 3. `handLoss`: a lock a hand pickup named lost units in this look; `losers`,
-    -- every lock that lost units.
+    -- `losers`: every lock that lost units. `handLoss`: one of them was picked up by hand.
     local loss, missing, handLoss, shrank, lost, losers = 0, {}, false, false, false, {}
     for _, r in ipairs(out) do
         local stack, was = now[r.guid], before[r.guid]
@@ -957,10 +904,9 @@ function L.reconcile(records, s0, s1, ctx)
         end
     end
 
-    -- A stack sold in this merchant visit and bought back under a new GUID: the new
-    -- stack of its key and count, else the stack of its key that grew by its count (the
-    -- client stacked it onto a twin). Only units the bags gained are bought back: a merge,
-    -- of free stacks or of a held one, adds none.
+    -- A stack bought back in the visit that sold it has a new GUID. It is the new stack of the same
+    -- count, else the one that grew by that count, because the client may stack it onto a twin.
+    -- Only units the bags gained can be bought back; a merge adds none.
     local reclaimed = {}
     if ctx.buyback then
         local gained = 0
@@ -1005,8 +951,8 @@ function L.reconcile(records, s0, s1, ctx)
             end
         end
     end
-    -- The units of free stacks of S0 that are gone: what a merge under a new GUID takes.
-    -- `gave` adds the units free stacks of S0 that still stand lost (a partial merge).
+    -- `vanished`: the units of free stacks that are gone, which a merge under a new GUID takes.
+    -- `gave` adds what the free stacks still there have lost.
     local named, vanished, gave = {}, 0, 0
     for _, r in ipairs(records) do named[r.guid] = true end
     for _, r in ipairs(out) do named[r.guid] = true end
@@ -1021,21 +967,17 @@ function L.reconcile(records, s0, s1, ctx)
         end
     end
     gave = gave + vanished
-    -- With a window open a stack new to S0 may have come in through it (a bank swap of two
-    -- versions of one item): it pays for a missing lock only up to the units of free stacks
-    -- of S0 that went with it.
+    -- With a window open, a new stack may have come in through it. It accounts for a missing lock
+    -- only up to the units of free stacks that went at the same time.
     local cover = ctx.exit and grewKept + math.min(grewNew, vanished) or growth
 
-    -- Rule 4: every stack that took units in a look that lost held units is held. Inside a
-    -- held look where only locks unseen since an earlier held look are missing (the bags not
-    -- yet delivered, or gone through a window), only a stack that was unseen too and came
-    -- back with more units took theirs, or, at a look the bags are delivered at, one new to
-    -- S0 where a free stack of S0 went with it, or where free stacks of S0 gave units and the
-    -- new stacks hold more than they gave.
+    -- Rule 4: in a look that lost held units, every stack that took units is held. In a held look
+    -- where all the missing locks were already unseen, only a stack that was unseen too can have
+    -- taken theirs or, once the bags come back, a new one where free stacks are gone or gave less
+    -- than the new ones hold.
     local every = not ctx.hold or shrank or lost
     local fromNew = ctx.returning and (vanished > 0 or (gave > 0 and grewNew > gave))
-    -- Units keep their version: a stack took none from a lock where either names its version
-    -- only by its link and the two links name different versions.
+    -- Units keep their version, so a stack whose link names another version took none of them.
     local function mayTake(stack)
         for _, r in ipairs(losers) do
             if not (r.loose or stack.loose) or r.link == nil or stack.link == nil
@@ -1045,9 +987,9 @@ function L.reconcile(records, s0, s1, ctx)
         end
         return #losers == 0
     end
-    -- Inside a loading screen's span, a hold for units of the span's base locks not seen at any
-    -- look since, with no lock seen losing units, is held in doubt as the span rule's own are. A
-    -- lock whose bag reads no slot now is unread, not seen losing units.
+    -- During a loading screen, a hold is in doubt while the units behind it may only be late: no
+    -- lock from before it has been seen since, or seen losing units. A bag that reads no slots is
+    -- unread, not empty.
     local span, spanMade = ctx.span, {}
     local doubted = span ~= nil and not span.left
     for _, r in ipairs(losers) do
@@ -1070,12 +1012,10 @@ function L.reconcile(records, s0, s1, ctx)
         end
     end
 
-    -- Across a loading screen's span, units the key's locks held at its last settled look that
-    -- no lock holds now are held in the stacks of the key that look did not see or that grew
-    -- since, those that grew first, up to the units short: unless a window has opened since,
-    -- through which they may have left. Units of the key the bags no longer carry may be the
-    -- missing ones, still to come or gone, so only the rest of the shortfall can stand in
-    -- those stacks.
+    -- Units that locks held before the loading screen and hold no longer are now in stacks that
+    -- grew or are new since. Those are held, grown ones first, up to the units short. Not once a
+    -- window has opened, since the units may have left through it. Units the bags no longer carry
+    -- may be the missing ones, so they come off the shortfall first.
     if span ~= nil and not span.left then
         local base, short, absent = {}, 0, 0
         for _, stack in ipairs(span.stacks or {}) do
@@ -1084,8 +1024,8 @@ function L.reconcile(records, s0, s1, ctx)
         end
         for _, stack in ipairs(s1 or {}) do absent = absent - stack.count end
         if absent > 0 then short = short - absent end
-        -- A lock of the span's base covers up to its own units at that look; one made since,
-        -- what its stack gained since; one that was away covers none.
+        -- A lock from before the loading screen covers up to its units then, one made since only
+        -- what its stack gained, and one that was away none.
         local held = span.held or {}
         for _, count in pairs(held) do short = short + count end
         for i, r in ipairs(out) do
@@ -1113,14 +1053,13 @@ function L.reconcile(records, s0, s1, ctx)
             end
         end
     end
-    -- Locked units the bags show moving while the span is in doubt, or a window opened in it (an
-    -- away lock's units may come through): every hold of the key made in doubt stands.
+    -- Held units were seen moving, or a window opened: the holds made in doubt stand.
     local sure = (loss > 0 and not doubted) or (span ~= nil and span.left)
 
-    -- Rule 5: a missing lock ends once its units are accounted for: by the growth that covers
-    -- the loss, or, with no window open, by what the key's locks gained over the units the
-    -- missing and shrunk locks held at S0, since a peak a poured stack reached on its way into
-    -- another held stack counts those units twice.
+    -- Rule 5: a missing lock ends once its units are accounted for, by growth that covers the loss
+    -- or, with no window open, by what the key's locks gained. That second sum leaves peaks out,
+    -- because units poured from one held stack into another would count twice. A lock also ends as
+    -- used up when nothing grew and no window was open.
     local lostAtS0, gainedByLocks = 0, 0
     for _, r in ipairs(out) do
         local stack, was = now[r.guid], before[r.guid]
@@ -1143,7 +1082,7 @@ function L.reconcile(records, s0, s1, ctx)
         end
     end
 
-    -- Rule 6: the one stack that grew absorbs the ended locks' homes and age.
+    -- Rule 6: if exactly one stack grew, its lock takes the oldest home and age of the ended ones.
     if #grown == 1 and #ended > 0 then
         local heir
         for _, r in ipairs(out) do
@@ -1155,7 +1094,8 @@ function L.reconcile(records, s0, s1, ctx)
                 if (r.seq or 0) < (oldest.seq or 0) then oldest = r end
                 byHand = byHand or (ctx.rehome ~= nil and ctx.rehome[r.guid] ~= nil)
             end
-            -- The game's sort decides a merge's home; only a lock this look made is the hand's.
+            -- The hand decides the home only for a lock this look made, and never while the game's
+            -- sort runs.
             local made = false
             for _, r in ipairs(added) do made = made or r == heir end
             byHand = byHand and made and not ctx.sorting
@@ -1180,10 +1120,9 @@ function L.reconcile(records, s0, s1, ctx)
     for guid in pairs(ctx.young or {}) do made[guid] = true end
     for _, r in ipairs(added) do made[r.guid] = true end
     L.settleHomes(out, made, ended, nil, ctx.snap)
-    -- A lock that went away at this look left with units the bags lost, or it was not sold: a
-    -- merge pours its units into another stack. A stack kept unseen that is back gives back
-    -- what it holds, up to what it held, since its units did not leave at this look; what the
-    -- stacks S0 held gained is all a merge can have poured.
+    -- `spent`: units the bags lost at this look; a stack still unseen since an earlier look is no
+    -- loss here. `stayed`: units that the stacks of `s0` gained, the most a merge can have taken
+    -- in.
     local sold, spent, stayed = {}, 0, 0
     for _, stack in ipairs(s0) do
         local still = stack.guid and now[stack.guid]
@@ -1202,11 +1141,9 @@ function L.reconcile(records, s0, s1, ctx)
         why = why, spanMade = spanMade, sure = sure, sold = sold }
 end
 
--- Of `away`'s locks, the ones that may have left with units the bags lost, into `sold`. Each
--- went whole: out of the bags (the worn among them), at most `spent` units in all, or poured into
--- a stack S0 held, at most `stayed`. A lock is sold where some such split has it out, whatever
--- order the locks were made in; where none fits, or past L.SOLD_SPLIT_MAX locks, something else
--- moved the key at this look and every one may be.
+-- Marks the locks of `away` that may have been sold. Each stack went whole: out of the bags,
+-- `spent` units in all, or into another stack, at most `stayed`. A lock is marked if any such split
+-- has it leave the bags. Where none fits, or past L.SOLD_SPLIT_MAX locks, every lock is marked.
 L.SOLD_SPLIT_MAX = 8
 function L.markSold(sold, away, before, equipped, spent, stayed)
     local guids, counts, worn, total = {}, {}, 0, 0
@@ -1266,7 +1203,7 @@ function L.exitOpen()
     return false
 end
 
--- A window of the exit table opened or closed; a show of one already open counts once.
+-- Two events can announce one window, so a window already open is not counted again.
 function L.openExit(kind, open)
     if open and not L.exit.open[kind] then
         L.exit.count = L.exit.count + 1
@@ -1283,7 +1220,6 @@ function L.interactionTypes()
     return type(kinds) == "table" and kinds or nil
 end
 
--- The exit kind of an interaction manager notice's type, read through the secret predicate.
 function L.interaction(kind)
     kind = BBB.PlainValue(kind)
     local kinds = L.interactionTypes()
@@ -1308,8 +1244,8 @@ function L.worldGrace(snap)
     if not world.seen then return false end
     local now = L.now()
     if world.inside then
-        -- A loading screen whose end is never heard stops holding past its ceiling, at the
-        -- first look that finds the bags delivered; the grace then runs as after an end.
+        -- The loading screen's end was never heard: past the ceiling, the first look that finds the
+        -- bags delivered ends it, and the grace runs from there.
         if world.left and now ~= nil then
             world.since = world.since or now
             if now - world.since > L.WORLD_CEILING and snap ~= nil and #snap.stacks > 0 then
@@ -1324,9 +1260,8 @@ function L.worldGrace(snap)
     return now - world.at <= (tonumber(BBB.ITEM_LOCK_WORLD_GRACE_SECONDS) or 15)
 end
 
--- While the put-back's window is open the sort is still moving stacks: a lock made then
--- takes no home of its own (an ended lock's home it took stays), and is homed by
--- L.homeAll where it stands once the window is over.
+-- While the put-back is at work the sort is still moving stacks, so a new lock gets no home until
+-- L.homeAll gives it one afterwards. A home taken over from an ended lock stays.
 function L.unhome(result)
     local vacated = {}
     for _, r in ipairs(result.ended) do
@@ -1339,7 +1274,6 @@ function L.unhome(result)
     end
 end
 
--- Each carried lock with no home is homed where it stands, as a lock reconciliation made.
 function L.homeAll()
     local changed = false
     for _, r in ipairs(L.records()) do
@@ -1353,11 +1287,9 @@ function L.homeAll()
     return changed
 end
 
--- A stack whose key reads differently than its lock's (a link that resolved) takes the
--- lock, and its own place in S0, to the key it reads under now; found by GUID, so a lock
--- is never reconciled against a key its stack no longer answers to. Only where the keys
--- match (one a loose key of the same item): a GUID that names another item or another
--- explicit variant now was re-issued, and its lock is missing.
+-- A link that resolves late changes its stack's key, so the lock and the stack's place in the last
+-- look move to the new key. A GUID that now names another item was re-issued, and its lock counts
+-- as missing.
 function L.rekey(snap)
     local changed = false
     for _, r in ipairs(L.records()) do
@@ -1399,8 +1331,8 @@ function L.rekey(snap)
     return changed
 end
 
--- The store's ceiling is the press's cap plus the carried slots. Past it away locks end:
--- those reconciliation made first, oldest first, then the newest.
+-- Past the store's ceiling only locks whose stack is away may end: first those reconciliation made,
+-- oldest first, then the player's newest.
 function L.trim(snap)
     local records = L.records()
     local room = tonumber(BBB.ITEM_LOCK_MAX) or 200
@@ -1424,8 +1356,8 @@ function L.trim(snap)
     return #drop > 0
 end
 
--- A made lock whose home no older lock claims is a lock like any other; an away lock still
--- claims its home, which waits for it. What the session remembers by GUID goes with its lock.
+-- A made lock becomes an ordinary one once no other lock claims its home. An away lock still claims
+-- its own.
 function L.prune()
     local claims, live = {}, {}
     for _, r in ipairs(L.records()) do
@@ -1449,8 +1381,6 @@ function L.prune()
     end
 end
 
--- At a look its key sits out, a carried lock's own stack that holds more units than ever
--- since the key's last settled look raises its peak.
 function L.raise(key, snap)
     for _, r in ipairs(L.records()) do
         local stack = r.key == key and not r.away and snap.byGuid[r.guid] or nil
@@ -1460,10 +1390,9 @@ function L.raise(key, snap)
     end
 end
 
--- The keys a look cannot settle because a stack it walked names no item: every key with a
--- stack in that stack's bag now or at its last look, with a lock last seen there or whose GUID
--- that stack reads, and, where its GUID is no lock's or cannot be read, every key with a carried
--- lock (a split or a move of any of them may stand in it).
+-- The keys that cannot settle because some stack names no item: those with a stack or a lock in its
+-- bag, now or at the last look. If its GUID is no lock's, also every key with a carried lock, since
+-- it may be any of them.
 function L.unsure(snap)
     local out = {}
     if next(snap.unknown) == nil then return out end
@@ -1489,8 +1418,8 @@ function L.unsure(snap)
     return out
 end
 
--- A held look keeps in its key's S0 the stacks the key's last look saw that it cannot see
--- anywhere, so a later held look that sees the bags come back counts what they lost.
+-- A held look remembers the stacks it cannot see, so that the look that sees them come back can
+-- count what they lost.
 function L.keepUnseen(stacks, prev, snap)
     local out
     for _, was in ipairs(prev and prev.stacks or {}) do
@@ -1510,8 +1439,8 @@ function L.keepUnseen(stacks, prev, snap)
     return out or stacks
 end
 
--- Past the held looks, a stack kept unseen that is still unseen is no loss of that look's:
--- its lock stays away, as a lock does that went away inside the grace.
+-- After the held looks, a stack that has not come back is no loss of this look: its lock stays
+-- away.
 function L.dropKept(stacks, snap)
     local out
     for i, was in ipairs(stacks) do
@@ -1526,8 +1455,8 @@ function L.dropKept(stacks, snap)
     return out or stacks
 end
 
--- Whether a carried bag reads another slot count than at the last look, or reads none where
--- a lock was last seen: a bag swapped, replaced or attached, read mid-change.
+-- Whether a bag was read in the middle of a swap: its slot count changed, or it reads none where a
+-- lock was last seen.
 function L.bagsMoved(snap)
     local was, now, moved = L.bagSlots, {}, false
     for _, bag in ipairs(snap.order) do
@@ -1544,15 +1473,15 @@ function L.bagsMoved(snap)
     return moved
 end
 
--- Each key with no stack in use and every GUID readable is reconciled against its last
--- settled look, then the put-back looks.
+-- Reconciles each key whose stacks are all readable and not in use. The others wait for a later
+-- look.
 function L.look()
     if L.returning then return end
     L.lookSeq = L.lookSeq + 1
     local st = L.sync()
     local seen = L.seen
     if #st.records == 0 then
-        -- Emptied only where they hold something: with no lock a bag event builds nothing.
+        -- With no lock stored, a bag event must build nothing.
         if next(L.s0) ~= nil then L.s0 = {} end
         if next(L.peak) ~= nil then L.peak = {} end
         if next(L.exit.lingering) ~= nil then L.exit.lingering = {} end
@@ -1577,15 +1506,15 @@ function L.look()
     for key in pairs(keys) do order[#order + 1] = key end
     table.sort(order)
     local world = L.worldGrace(snap)
-    -- A carried bag read mid-change holds the look as a loading screen's grace does.
+    -- A bag read in the middle of a swap holds the look as a loading screen does.
     local hold = L.bagsMoved(snap) or world
     local homes = L.recording() and L.traceLook(snap, world) or nil
     local exitNow, atMerchant = L.exitOpen() or L.exit.closed or hold, L.merchantOpen()
-    -- Inside a held look no buyback is told from a delivery, though a sale is still the visit's.
+    -- In a held look a buyback cannot be told from a delivery. A sale still counts for the visit.
     local merchant = atMerchant and not hold
     local settled = not (L.callable(L.sortWindowOpen) and L.sortWindowOpen())
     local unsure = L.unsure(snap)
-    -- A held look that sees a stack it kept unseen come back is one the bags are delivered at.
+    -- A hidden stack that is back means that the bags are being delivered at this look.
     local returning = false
     if hold then
         for _, prev in pairs(L.s0) do
@@ -1605,9 +1534,9 @@ function L.look()
             local stacks = snap.byKey[key] or {}
             local mine = byKey[key] or {}
             local prev = L.s0[key]
-            -- A loading screen's span: the key's last settled look (not a held, nor a press's
-            -- seed), carried through the grace to the look that ends it; false where the
-            -- player pressed or released a lock of the key since that look.
+            -- `span`: the key's last settled look before the loading screen, carried to the look
+            -- that ends the grace. false once the player has locked or unlocked a stack of the key
+            -- since.
             local span = prev and prev.span
             if span == nil and world and prev ~= nil and not prev.held and not prev.seeded then
                 local at, held = {}, {}
@@ -1617,8 +1546,8 @@ function L.look()
                 end
                 span = { stacks = prev.stacks, exit = prev.exit, held = held, seen = {} }
             end
-            -- A base lock seen at a look of the span and gone at a later one lost units the bags
-            -- showed: no hold for them is held in doubt.
+            -- A lock seen during the span and gone later did lose its units, so a hold for them is
+            -- not in doubt.
             if span then
                 for guid in pairs(span.held) do
                     local stack = snap.byGuid[guid]
@@ -1626,7 +1555,6 @@ function L.look()
                 end
             end
             if #mine > 0 then
-                -- What is on the character is read only for a lock that is not in the bags.
                 for _, r in ipairs(mine) do
                     if snap.byGuid[r.guid] == nil then
                         equipped = equipped or L.equippedGuids()
@@ -1654,8 +1582,8 @@ function L.look()
                     span = since,
                     equipped = equipped, buyback = buyback, rehome = L.rehome,
                     rebind = L.fresh, young = L.young, peak = L.peak, seq = L.nextSeq, snap = snap })
-                -- A half the player split off a held stack by hand is the hand's: it is homed
-                -- where it lands.
+                -- A stack the player split off by hand is homed where it lands, even while the sort
+                -- runs.
                 if not settled and not result.byHand then L.unhome(result) end
                 if #result.added > 0 or #result.ended > 0 or not L.same(mine, result.records) then
                     L.replace(mine, result.records)
@@ -1679,7 +1607,7 @@ function L.look()
                     end
                     L.trace("away", L.short(guid), L.exitKind(guid, equipped, hold))
                 end
-                -- A lock this look finds carries no sale from a look that missed its stack.
+                -- A lock whose stack is in the bags was not sold after all.
                 for _, r in ipairs(result.records) do
                     if not r.away then L.awayVisit[r.guid] = nil end
                 end
@@ -1692,8 +1620,8 @@ function L.look()
                         end
                     end
                 end
-                -- A saved lock not found at its key's first look, or at a held look, may still
-                -- re-bind once the bags are delivered.
+                -- A saved lock not found at its key's first look, or in a held one, may still
+                -- re-bind later.
                 local stillAway = {}
                 for _, r in ipairs(result.records) do
                     if r.away then stillAway[r.guid] = true end
@@ -1706,9 +1634,9 @@ function L.look()
                 for _, stack in ipairs(stacks) do
                     if stack.guid then L.rehome[stack.guid] = nil end
                 end
-                -- Once the screen is over and every lock of the span's base is back with all its
-                -- units, the ordinary rules follow the key for the rest of the grace, and what
-                -- the span held while in doubt is free again. Past the span its holds stand.
+                -- Once the loading screen is over and every lock from before it is back with all
+                -- its units, the ordinary rules take over and what was held in doubt is free again.
+                -- If that has not happened by the end of the grace, those holds stand.
                 for _, r in ipairs(result.spanMade or {}) do L.spanMade[r.guid] = true end
                 if result.sure then
                     for _, r in ipairs(result.records) do L.spanMade[r.guid] = nil end
@@ -1737,7 +1665,6 @@ function L.look()
                     for _, r in ipairs(result.records) do L.spanMade[r.guid] = nil end
                 end
             end
-            -- An item no lock names and none of whose stacks is carried is forgotten.
             if #mine == 0 and snap.byKey[key] == nil then
                 L.s0[key] = nil
             else
@@ -1747,12 +1674,13 @@ function L.look()
             L.exit.lingering[key] = nil
         end
     end
-    -- A close counts for each key in use at this look until that key's own look.
+    -- A window's close still counts for a key in use now, until that key's own look.
     if L.exit.closed then
         for key in pairs(stale) do L.exit.lingering[key] = true end
     end
     L.exit.closed = false
-    -- After every key's re-bind, so a lock whose own stack stands where it was gives nothing up.
+    -- After every key has re-bound, so that a lock whose stack stands where it was gives nothing
+    -- up.
     if L.yieldAll(snap) then changed = true end
     for _, r in ipairs(made) do L.made[r.guid], L.young[r.guid] = true, true end
     if settled and L.homeAll() then changed = true end
@@ -1781,9 +1709,7 @@ function L.look()
     end
 end
 
--- For the trace: the grace's state where it changed, and the look's counts where it found
--- fewer stacks or locks than the look before it or is the first after a world event.
--- Answers each lock's home before the look.
+-- For the trace alone. Answers each lock's home before the look.
 function L.traceLook(snap, world)
     local w = L.world
     local state = w.inside and "inside" or (world and "grace" or "over")
@@ -1806,7 +1732,6 @@ function L.traceLook(snap, world)
     return L.homes()
 end
 
--- For the trace: each lock's home, and the way a lock went away.
 function L.homes()
     local out = {}
     for _, r in ipairs(L.records()) do out[r.guid] = L.slotKey(r.homeBag, r.homeSlot) end
@@ -1820,9 +1745,8 @@ function L.exitKind(guid, equipped, hold)
     return L.exit.closed and "closed" or "none"
 end
 
--- The one scheduler of a full look: one on the next frame, however many ask in this one, and
--- none where a look ran after the last ask; nothing while no lock is stored. The put-back's
--- own asks for a full look come here too.
+-- One look on the next frame, however many ask for it, and none if a look has run since the last
+-- ask.
 function L.lookSoon()
     if #L.records() == 0 then return end
     L.lookAsked = L.lookSeq
@@ -1841,9 +1765,8 @@ end
 
 L.scratch = {}
 
--- Whether the lock's stack stands in (bag, slot) with no fewer units than at its last
--- settled look, or than its peak since; nil where no stack reads its GUID there, false
--- where the one that does reads another item.
+-- Whether the lock's stack stands in (bag, slot) with all its units: nil where its GUID is not
+-- there, false where that stack is another item or has fewer units.
 function L.wholeAt(r, api, bag, slot)
     if bag == nil or slot == nil or L.guidAt(bag, slot) ~= r.guid then return nil end
     local record = Containers.readSlot(api, bag, slot, L.scratch, true)
@@ -1854,8 +1777,8 @@ function L.wholeAt(r, api, bag, slot)
     return need == nil or record.count >= need
 end
 
--- The locks a walk of the bags did not find, for as long as the client's clock and the
--- events this file hears stand still. A stale entry only holds a stack it need not.
+-- Locks that a walk of the bags did not find, remembered until the clock moves or an event comes. A
+-- stale entry only holds a stack it need not.
 function L.missed()
     local now, memo = L.now(), L.memo
     if memo == nil or now == nil or memo.at ~= now or memo.serial ~= L.serial then
@@ -1871,9 +1794,7 @@ function L.note(r, bag, slot)
     if hint == nil or hint[1] ~= bag or hint[2] ~= slot then L.spot[r.guid] = { bag, slot } end
 end
 
--- Whether a lock carried at the last settled look still holds every unit it held then:
--- read where it was last seen, else found by one walk of the bags. An unreadable GUID on
--- the way answers no.
+-- Whether a carried lock's stack still has all its units. A GUID that cannot be read answers no.
 function L.intact(r, api)
     local answer = L.wholeAt(r, api, r.lastBag, r.lastSlot)
     local hint = L.spot[r.guid]
@@ -1893,10 +1814,9 @@ function L.intact(r, api)
     return false
 end
 
--- D3: a stack is held by its own GUID, where the lock's key matches the stack's; one whose
--- GUID cannot be read is held while a lock carried at the last settled look names its key;
--- and a lock found at that look that is missing now, or stands with fewer units, holds every
--- carried stack of its key until the key's next settled look.
+-- A stack is held by its own GUID. One whose GUID cannot be read is held while a carried lock names
+-- its key. While a carried lock's stack is missing or has lost units, every stack of its key is
+-- held until the next settled look, because any of them may have the units.
 function L.guards(stack, api)
     local index = L.index()
     local own = stack.guid and index.byGuid[stack.guid] or nil
@@ -1919,14 +1839,12 @@ function L.guards(stack, api)
     return false
 end
 
--- Whether any lock's stack was carried when last seen.
 function L.carried()
     for _, r in ipairs(L.records()) do if not r.away then return true end end
     return false
 end
 
--- Whether the client says an item stands in (bag, slot): a slot read that failed while one
--- does is not an empty slot.
+-- A slot read can fail while the client still says that an item stands there: not an empty slot.
 function L.occupied(bag, slot)
     local location, item = L.location(), rawget(_G, "C_Item")
     if location == nil or type(item) ~= "table" or not L.callable(item.DoesItemExist)
@@ -1962,7 +1880,7 @@ function L.heldKey(itemKey)
     if not named then return false end
     local api = Containers.readApi()
     if api == nil then return true end
-    -- A slot that names no item may be this one's.
+    -- A slot that names no item may hold this one.
     local function answers(bag, slot)
         local stack = L.stackOf(api, bag, slot)
         if stack == nil then return false end
@@ -1979,8 +1897,7 @@ function L.heldKey(itemKey)
         if atHint and answers(hint[1], hint[2]) then return true end
         moved = moved or not (r.away or atLast or atHint)
     end
-    -- A carried lock that left its slot since may stand anywhere: every slot is read. Else
-    -- only the item's own slots, from the map of the bags.
+    -- A carried lock that has left its slot may stand anywhere, so every slot is read.
     if moved then
         for _, bag in ipairs(Containers.carriedBags()) do
             for slot = 1, Containers.slotCountOf(api, bag, L.SLOT_CEILING, true) do
@@ -1999,7 +1916,7 @@ function L.heldKey(itemKey)
     return false
 end
 
--- Each carried bag's free slots, the map's check that no stack came or went unheard.
+-- Compared with the map's, so that a stack that came or went without an event is noticed.
 function L.freeSlots()
     local ns = rawget(_G, "C_Container")
     local fn = type(ns) == "table" and ns.GetContainerNumFreeSlots or nil
@@ -2013,9 +1930,8 @@ function L.freeSlots()
     return out
 end
 
--- Where each carried stack stands by its item's base id, and the slots that name no item
--- (`blind`): built at a look, or by one walk of the bags, and kept while the client's clock,
--- the events this file hears and every bag's free slots stand still.
+-- Slots by base item id, and those that name no item (`blind`). Good while the clock, the events
+-- heard here and every bag's free slots stand still.
 function L.bagMap(api, snap)
     local now, map, free = L.now(), L.map, L.freeSlots()
     if snap == nil and map ~= nil and now ~= nil and map.at == now and map.serial == L.serial then
@@ -2053,7 +1969,6 @@ function L.entry(r)
         count = r.count, home = { bag = r.homeBag, slot = r.homeSlot } }
 end
 
--- Whether the stack in (bag, slot) is a lock's own: its GUID a stored lock's, of its item.
 function L.own(bag, slot)
     if #L.records() == 0 or not L.whole(bag) or not L.whole(slot) or not L.isCarried(bag) then
         return false
@@ -2081,8 +1996,8 @@ function L.toggle(bag, slot)
     if not L.whole(bag) or not L.whole(slot) or not L.isCarried(bag) then
         return nil, "not_carried"
     end
-    -- The session's first look comes before a press seeds anything, so a saved lock whose
-    -- GUID the client re-issued is bound to its stack before this press reads it.
+    -- The session's first look comes before any press, so that a saved lock whose GUID was
+    -- re-issued is bound to its stack first.
     if not L.seen.looked then L.look() end
     st = L.sync()
     local api = Containers.readApi()
@@ -2107,16 +2022,15 @@ function L.toggle(bag, slot)
         return nil, "cap"
     end
     if L.writable() == nil then return nil, "readonly" end
-    -- The first lock after none starts from the bags as they are now, as a look with no lock
-    -- would have left the session (one skipped while switched off left the last lock's view).
+    -- The first lock after none starts from the bags as they are now, not from what the last lock
+    -- left.
     if #st.records == 0 then
         L.s0, L.peak, L.exit.lingering, L.bagSlots = {}, {}, {}, {}
         L.exit.closed, L.doubt = false, false
     end
-    -- The key's S0 always holds the pressed stack as it reads now, so units it pours into
-    -- a twin before the key next settles are a loss rule 4 follows, whatever the key's
-    -- last look saw of it. Where the key is in use or blind, every other stack of it reads
-    -- as new: it is held if it took units.
+    -- The last look gets the pressed stack as it reads now, so that units leaving it before the key
+    -- next settles count as a loss. Where the key is in use or blind, its other stacks read as new,
+    -- and are held if they took units.
     local prev = L.s0[stack.key]
     if prev == nil then
         local snap = L.snapshot()
@@ -2131,18 +2045,18 @@ function L.toggle(bag, slot)
     end
     if not known then stacks[#stacks + 1] = stack end
     prev.stacks = stacks
-    -- The player's own press inside a loading screen's span leaves its key to the ordinary
-    -- rules until it next settles.
+    -- After the player's own press during a loading screen, the ordinary rules follow the key until
+    -- it next settles.
     if prev.span ~= nil or L.worldGrace() then prev.span = false end
     L.peak[stack.guid] = nil
-    -- The slot pressed is the new lock's home: another lock claiming it takes the slot it
-    -- stands in, or, not in the bags, a home where it is next found.
+    -- The pressed slot is the new lock's home. Another lock that claims it is homed where it
+    -- stands, or, if it is not in the bags, where it is next found.
     for _, r in ipairs(L.sync().records) do
         if r.homeBag == stack.bag and r.homeSlot == stack.slot then
             local there = not r.away and not (r.lastBag == stack.bag and r.lastSlot == stack.slot)
             r.homeBag = there and r.lastBag or nil
             r.homeSlot = there and r.lastSlot or nil
-            -- As a lock reconciliation made: it never keeps a home an older lock claims.
+            -- So that it never keeps a home an older lock claims.
             if there then L.young[r.guid] = true end
             L.trace("home", L.short(r.guid), r.homeBag, r.homeSlot, "press")
         end
@@ -2154,8 +2068,7 @@ end
 
 -- ── The public half ─────────────────────────────────────────────────────────
 
---- Whether the carried stack in (bag, slot) is held: never while the lock is switched off.
---- A read that raised answers held.
+--- Never while the lock is switched off. A read that raises answers held.
 function IL.held(bag, slot)
     if not L.enabled() then return false end
     local ok, held = pcall(L.held, bag, slot)
@@ -2163,20 +2076,16 @@ function IL.held(bag, slot)
     return not ok or held == true
 end
 
---- Whether the carried stack in (bag, slot) is held, as another addon is answered
---- (Containers.playerHeldAsked): `held`'s answer once the lock itself has read this
---- session's store, false before that, and nothing written on the way, a read that raises
---- included.
+--- What another addon is told. False until the lock has read this session's store, because an
+--- outside question must write nothing.
 function IL.heldAsked(bag, slot)
     if not L.storeRead() or not L.enabled() then return false end
     local ok, held = pcall(L.held, bag, slot)
     return not ok or held == true
 end
 
--- Whether (bag, slot) holds no item, or an item whose id no lock's key names, read with no
--- table built: the client's id for the slot, else whether an item stands there. False where
--- either reading is not plain, so L.held decides; where the id and the slot's own read agree,
--- L.held answers false for every slot this answers true for.
+-- True where the slot is surely empty or its item id is in no lock, found without building a table.
+-- Every doubt answers false, and L.held decides.
 function L.namesNoLock(bag, slot)
     local ns = rawget(_G, "C_Container")
     if type(ns) ~= "table" or not L.callable(ns.GetContainerItemID)
@@ -2198,19 +2107,15 @@ function L.namesNoLock(bag, slot)
     return L.index().byBase[id] == nil
 end
 
---- Whether heldAsked answers false for (bag, slot), found with no table built: the lock not
---- read yet this session or switched off, no lock stored, or a slot L.namesNoLock clears.
---- False where it cannot tell, and heldAsked decides.
+--- Whether heldAsked would surely answer false, found without building a table. On false, ask it.
 function IL.surelyFree(bag, slot)
     if not L.storeRead() or not L.enabled() or #L.records() == 0 then return true end
     local ok, free = pcall(L.namesNoLock, bag, slot)
     return ok and free == true
 end
 
---- Whether the carried stack in (bag, slot) is a lock's own stack (its GUID is a stored
---- lock's), where `held` also answers for a twin held while a lock's units are in doubt:
---- the padlock is drawn from this, the guards from `held`. Never while the lock is switched
---- off. A read that raised answers no: this only draws, and `held` answers held for it.
+--- True for the locked stack alone, for drawing the padlock. Never guard with it: `held` also
+--- covers stacks held in doubt, and a read that raises answers no here.
 function IL.own(bag, slot)
     if not L.enabled() then return false end
     local ok, own = pcall(L.own, bag, slot)
@@ -2218,7 +2123,7 @@ function IL.own(bag, slot)
     return ok and own == true
 end
 
---- Whether any carried stack of `itemKey` ("i:<id>[:<variant>]", or a bare id) is held.
+--- `itemKey` is "i:<id>[:<variant>]" or a bare id.
 function IL.heldKey(itemKey)
     if not L.enabled() then return false end
     local ok, held = pcall(L.heldKey, itemKey)
@@ -2226,9 +2131,8 @@ function IL.heldKey(itemKey)
     return not ok or held == true
 end
 
---- Lock or unlock the carried stack in (bag, slot): "held" or "released", else nil and
---- why ("off", "cap", "readonly", "empty", "not_carried"). Says the cap and the read-only
---- store in chat itself.
+--- Answers "held" or "released", else nil and why: "off", "cap", "readonly", "empty" or
+--- "not_carried". It says the cap and the read-only store in chat itself.
 function IL.toggle(bag, slot)
     local ok, done, why = pcall(L.toggle, bag, slot)
     if not ok then
@@ -2239,7 +2143,6 @@ function IL.toggle(bag, slot)
     return done, why
 end
 
---- Unlock the lock on `guid`; whether one was there.
 function IL.release(guid)
     local st = L.sync()
     if st.readOnly or type(guid) ~= "string" then return false end
@@ -2249,7 +2152,6 @@ function IL.release(guid)
     return true
 end
 
---- Unlock every lock not in the bags; how many.
 function IL.releaseAway()
     local st = L.sync()
     if st.readOnly then return 0 end
@@ -2260,7 +2162,6 @@ function IL.releaseAway()
     return #mine
 end
 
---- Unlock every lock; how many. One change notice.
 function IL.releaseAll()
     local st = L.sync()
     if st.readOnly then return 0 end
@@ -2271,11 +2172,9 @@ function IL.releaseAll()
     return #all
 end
 
---- How many locks the store holds, as IL.entries() counts them, with no list built.
 function IL.count() return #L.records() end
 
---- Every lock, oldest first: { guid, key, link, away, count, home = { bag, slot } }, `count`
---- the units its stack held when last seen.
+--- Oldest first. `count` is the units the stack held when last seen.
 function IL.entries()
     local list = {}
     for _, r in ipairs(L.records()) do list[#list + 1] = r end
@@ -2285,8 +2184,7 @@ function IL.entries()
     return out
 end
 
---- The lock last seen in (bag, slot), carried or not, for a lane that hears of a sale
---- after the slot emptied; nil for none, and while the lock is switched off.
+--- For a lane that hears of a sale after the slot has emptied, so the lock may be away by now.
 function IL.lastHeldAt(bag, slot)
     if not L.enabled() then return nil end
     local best
@@ -2298,23 +2196,20 @@ function IL.lastHeldAt(bag, slot)
     return best and L.entry(best) or nil
 end
 
---- Whether the lock is switched on. Off, nothing is held and no press locks; the locks stand.
 function IL.enabled() return L.enabled() end
 
---- Whether the store was written by a newer version: it guards, and nothing changes it.
+--- A newer version's store still guards, and nothing changes it.
 function IL.readOnly() return L.sync().readOnly == true end
 
---- Call `fn()` after any change to the locks, where they stand or their homes.
+--- Calls `fn()` after any change to the locks, to where they stand or to their homes.
 function IL.onChange(fn)
     if L.callable(fn) then L.listeners[#L.listeners + 1] = fn end
 end
 
---- Whether the put-back is issuing its own pickups right now.
+--- Whether the put-back is making its own pickups right now.
 function IL.returning() return L.returning == true end
 
---- The held stack in (bag, slot) was sprung back off the cursor where it was picked up: that
---- pickup moved nothing, so it re-homes nothing. Nothing while the lock is off or where the
---- slot's GUID cannot be read.
+--- The stack went back from the cursor to its slot, so that pickup must not give it a new home.
 function IL.sprungBack(bag, slot)
     pcall(function()
         if not L.enabled() or not L.callable(L.onSprungBack) then return end
@@ -2337,9 +2232,8 @@ end
 
 -- ── Events ──────────────────────────────────────────────────────────────────
 
--- BAG_UPDATE only marks the bags changed for what this file remembers within a frame;
--- ITEM_UNLOCKED frees a slot with no bag event (the sort's last unlocks, the auction Sell
--- slot letting its stack go), and is kept registered.
+-- BAG_UPDATE only marks the bags as changed. ITEM_UNLOCKED can free a slot with no bag event after
+-- it: the sort's last unlocks, and the auction Sell slot letting its stack go.
 L.EVENTS = { "BAG_UPDATE", "ITEM_UNLOCKED", "BAG_UPDATE_DELAYED", "PLAYER_ENTERING_WORLD",
     "PLAYER_EQUIPMENT_CHANGED",
     "PLAYER_REGEN_ENABLED", "PLAYER_ALIVE", "PLAYER_UNGHOST", "CURSOR_CHANGED",
@@ -2357,7 +2251,7 @@ function L.onEvent(event, ...)
         local kind = L.interaction(...)
         if kind then L.openExit(kind, L.INTERACTION_EVENTS[event]) end
     end
-    -- A window cannot stay open across a loading screen; the live reads still answer.
+    -- No window stays open across a loading screen. L.exitOpen still asks the live ones.
     if event == "PLAYER_LEAVING_WORLD" or event == "PLAYER_ENTERING_WORLD" then L.exit.open = {} end
     local leaving = L.WORLD_EVENTS[event]
     if leaving ~= nil then
@@ -2365,12 +2259,12 @@ function L.onEvent(event, ...)
         L.world.left, L.world.since = leaving or nil, leaving and L.now() or nil
         L.worldSeen = true
     elseif not L.world.inside and L.world.at == nil then
-        -- A world event heard with no clock: its grace starts at the next event that has one.
+        -- The loading screen's event found no clock to read, so the grace starts at the first event
+        -- that does.
         L.world.at = L.now()
     end
-    -- Switched off with no lock stored there is nothing to look at. What is open and where the
-    -- world is (the few fields above) are still followed, so a lock made the moment the switch
-    -- goes on, in the middle of a visit, is judged against the windows that visit opened.
+    -- The windows and loading screens above are followed even while the lock is off, so that a lock
+    -- made in the middle of a visit is judged by the windows already open.
     if #L.records() == 0 and not L.enabled() then return end
     if event == "PLAYER_ENTERING_WORLD" or event == "BAG_UPDATE_DELAYED" then
         local st = L.sync()
@@ -2380,7 +2274,7 @@ function L.onEvent(event, ...)
                 "Locked items could not be read. Lock them again."))
         end
     end
-    -- A /reload changes no bag: the session's first look is taken as the world comes back.
+    -- A /reload changes no bag, so the session's first look comes as the world does.
     if event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD" then L.look() end
     if event == "ITEM_UNLOCKED" then
         -- An equipment slot's comes as (inventory slot, nil).
@@ -2403,8 +2297,8 @@ do
                 local done, err = pcall(L.onEvent, event, ...)
                 if not done then L.fail("event", err) end
             end)
-            -- Only an event the client does not deny (C_EventUtils.IsEventValid where it
-            -- exists); the registration's own pcall is the check elsewhere.
+            -- Not every client has C_EventUtils.IsEventValid. Elsewhere the pcall around
+            -- RegisterEvent is the check.
             local function register(event)
                 local utils = rawget(_G, "C_EventUtils")
                 local valid = type(utils) == "table" and utils.IsEventValid or nil
@@ -2422,7 +2316,7 @@ do
     end
 end
 
--- A container pickup can move a stack before any bag event: the key question's map goes.
+-- A pickup moves a stack before any bag event, so the map is dropped at once.
 do
     local ns, hook = rawget(_G, "C_Container"), rawget(_G, "hooksecurefunc")
     if type(ns) == "table" and L.callable(hook) then
@@ -2432,8 +2326,6 @@ do
     end
 end
 
--- The switch turned: the put-back's window ends where it may not run, and every surface
--- that draws a lock hears it.
 if L.callable(BBB.OnPreferenceChanged) then
     pcall(BBB.OnPreferenceChanged, BBB, function(id)
         -- A notice naming no setting may have changed any of them.

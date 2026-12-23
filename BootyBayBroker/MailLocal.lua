@@ -7,15 +7,29 @@
 -- the stacks this list showed. A mail goes to one of the player's characters on this side or to a
 -- name the player allowed (`/bbb logistics allow`), never to another. Left out: a stack the player
 -- locked or the game has in use, a soulbound, quest or refundable one, a tool, goods with a use
--- (enchanting's join and split on theirs, and stay), what crafts, routes and quests still need or a
--- Warehouse rule keeps in the bags, and what the player skips in every task. Goods on the Keep list
--- stand in their kind unticked.
+-- (enchanting's join and split on theirs and raw fish can be eaten, and both are listed), what crafts,
+-- routes and quests still need or a Warehouse rule keeps in the bags, and what the player skips in every
+-- task. Goods on the Keep list stand in their kind unticked.
+--
+-- WHAT ANOTHER CHARACTER LACKS for its craft queue and routes (OwnNeeds.lua) comes first, one row for each
+-- good and character: the fewest whole stacks that cover it, and none where all there is neither covers it
+-- nor fills a stack. Where the bags have none that goes and this character's bank does, the row says so and no
+-- press sends it. The player's own pick for a good takes its row away.
 --
 -- WHO A KIND GOES TO is the player's pick, kept for the side (`db.global.mailTo`), so every character
 -- of it sends by the same picks. Before one it is the last of the player's own characters to get goods
--- of that kind in a letter the player wrote by hand; an allowed name is never more than offered. One
--- item may have a pick of its own. What goes to this very character stays (`here`). A tick is this
--- character's: goods without one stay here until it is set again (the character file's `mailTicks`).
+-- of that kind in a letter the player wrote by hand; an allowed name is never more than offered. One item
+-- may have a pick of its own. What goes to this very character stays (`here`). A tick is this character's:
+-- goods without one stay here until it is set again (the character file's `mailTicks`).
+--
+-- BEFORE ANY SUCH LETTER a kind starts with the one character whose professions use it. That is a guess: goods
+-- to auction are still the picked seller's, and it sends nothing of a kind another character lacks goods of, so
+-- that the press sends what is lacked and the rest waits for a pick until the next mailbox. A good too few to send
+-- to the one who lacks it stays here.
+--
+-- HOW MANY STACKS of a good go is all that may, or what the player typed on its row: as many units as
+-- stayed then are kept back at every later visit (`mailTicks` too), save where a Warehouse rule says
+-- what stays.
 --
 -- FOR AUCTION, once the player picked who sells: the carried stacks BBB:StackSellAdvice would list,
 -- less what the kinds above already send or keep.
@@ -31,17 +45,25 @@
 local _, BBB = ...
 
 local L = {
-    TRADE_GOODS = 7, GEM = 3, ENCHANTING = 12, AUCTION = "a", DISENCHANT = "d", UNCOMMON = 2,
+    TRADE_GOODS = 7, GEM = 3, AUCTION = "a", DISENCHANT = "d", LACKED = "n", UNCOMMON = 2,
+    -- The kinds whose goods are listed though they have a use: Cooking and Enchanting.
+    USED = { ["7:8"] = true, ["7:12"] = true },
+    -- The bind types of goods the game mails: none, and once equipped or used.
+    FREE = { [0] = true, [2] = true, [3] = true },
+    -- Stacks that hold twice what is lacked and more units than this beside it wait for the player's own tick.
+    SPARE = 100,
     -- A tick given to goods while they stood on the Keep list.
     KEPT = "k",
     VERSION = "1",
-    -- Past these a choice is refused: what the player chose is never dropped to make room.
+    -- Past these a new choice is refused: what the player chose is never dropped to make room.
     MAX_PICKS = 200, MAX_TICKS = 400, MAX_SIDES = 12, MAX_BYTES = 8192,
     MAX_SLOTS = 400,
     reading = nil, watchers = {}, settled = {}, refused = {}, sent = nil,
-    -- Whom the game refused a mail at this visit, by folded name: `{ n, at, words }`, `n` counting the
-    -- refusals up, `words` the game's own. `last` the newest of them, `line` and `lineAt` the last red
-    -- line the game put up and when.
+    -- The kinds another character lacked goods of at this visit.
+    asked = {},
+    -- The characters the game refused a mail at this visit, by folded name: `{ n, at, words }`, the
+    -- refusal's number, its time and the game's own words. `last` is the newest of them; `line` and
+    -- `lineAt` are the last red line the game showed and when.
     turned = {}, turns = 0, last = nil, line = nil, lineAt = nil,
 }
 BBB.MailLocal = L
@@ -74,8 +96,9 @@ local function fold(name) return BBB.FoldCase(name) end
 
 -- ── What the player chose ───────────────────────────────────────────────────
 -- Both stores are one text each, `<key>=<value>` joined by ";": a pick's key is `k<kind>`, `i<item>`,
--- `a` (who sells) or `d` (who disenchants) and its value a name; a tick's key is `k<kind>`, `ka`, `kd`
--- or `i<item>` and its value "1" for ticked, "0" for not, or L.KEPT.
+-- `a` (who sells) or `d` (who disenchants) and its value a name; a tick's key is `k<kind>`, `ka`, `kd`,
+-- `i<item>` or `n<item>/<name>` (what that character lacks) and its value "1" for ticked, "0" for not, or
+-- L.KEPT; beside the ticks `b<item>` holds the units of a good kept back.
 
 local function escape(text)
     return (text:gsub("[%%;=~]", function(c) return ("%%%02X"):format(c:byte()) end))
@@ -103,8 +126,8 @@ function L.format(map)
     return L.VERSION .. "~" .. table.concat(cells, ";")
 end
 
--- The side this character's mail reaches, as its picks are filed: the region, ruleset and faction on
--- WoW Forever, whose realm names the game changes, else the realm and faction.
+-- Picks are filed by the side this character's mail reaches. WoW Forever goes by region, ruleset
+-- and faction, because the game changes its realm names.
 function L.side()
     local key, faction = ask("GetCharacterKey"), ask("GetUploadFaction")
     if type(key) ~= "string" then return nil end
@@ -144,7 +167,7 @@ function L.ticks()
     return L.parse(db and db.mailTicks)
 end
 
--- Write a side's picks (`change(map)`), or false past a cap or where the side cannot be named.
+-- False past a cap, or where the side cannot be named.
 function L.writePicks(change)
     local side, store = L.side(), account(true)
     if side == nil or store == nil then return false end
@@ -178,9 +201,9 @@ end
 -- ── Who a mail may go to ────────────────────────────────────────────────────
 
 --- The characters a mail of the list may go to: the player's others of this side, the last seen
---- first, then the names the player allowed: `{ { name, class, own, disenchants } }`, the same by
---- folded name, and this character, `{ name, class, disenchants }`. A name two of the player's
---- characters share is none of them, allowed or not.
+--- first, then the names the player allowed: `{ { name, called, class, own, disenchants } }`, `called` the
+--- short name of one of the player's, the same by folded name, and this character, `{ name, called, class,
+--- disenchants }`. A name two of the player's characters share is none of them, allowed or not.
 function L.targets()
     local out, byName, shared = {}, {}, {}
     local mine, me = ask("OwnCharacters") or {}, { name = ask("GetPlayerName") }
@@ -195,6 +218,9 @@ function L.targets()
             byName[fold(c.name)] = out[#out]
         end
     end
+    local own = { me.name ~= nil and me or nil }
+    for _, target in ipairs(out) do own[#own + 1] = target end
+    ask("CallOwnCharacters", own)
     for _, name in ipairs(ask("MailRecipientAllowlist", true) or {}) do
         if type(name) == "string" and byName[fold(name)] == nil and shared[fold(name)] == nil
             and ask("OwnCharacterNamed", name) == nil then
@@ -205,15 +231,13 @@ function L.targets()
     return out, byName, me
 end
 
---- Whether the page has anyone to send to.
 function BBB:MailLocalOffered()
     return #(L.targets()) > 0
 end
 
 -- ── The kinds ───────────────────────────────────────────────────────────────
 
--- The kind the game files an item under where the list takes it: `{ id, name, classId, subclassId }`,
--- one table a kind, or nil.
+-- The game's own class for an item the list takes, or nil. One table for each kind.
 function L.kindOf(itemId, memo)
     local held = memo.kinds[itemId]
     if held ~= nil then return held or nil end
@@ -238,9 +262,8 @@ function L.kindOf(itemId, memo)
     return kind or nil
 end
 
--- Whom the letters with goods of a kind went to that the player wrote in the game's own window, newest
--- first, by kind: read once, and again after each letter sent. A letter one of the addon's lists made
--- says nothing of whom other goods are meant for.
+-- Who got goods of each kind in letters the player wrote by hand, newest first. A letter one of the
+-- addon's lists made (`row.made`) says nothing about whom other goods are for.
 function L.sentTo(memo)
     if L.sent ~= nil then return L.sent end
     local out = {}
@@ -261,8 +284,7 @@ function L.sentTo(memo)
     return out
 end
 
--- The first of `parties`, addresses as the letters bore them, that is one of the player's own
--- characters the list may send to.
+-- `parties` are addresses as the letters bore them.
 function L.lastOwn(parties, who, memo)
     for _, party in ipairs(parties or {}) do
         local own = memo.own[party]
@@ -277,9 +299,20 @@ function L.lastOwn(parties, who, memo)
     return nil
 end
 
+-- Whose professions use the kind (OwnNeeds.lua), as `whose` answers a pick: true for the one playing.
+function L.userOf(kindId, who, memo)
+    local c = ask("OwnKindUser", kindId, function(itemId)
+        local kind = L.kindOf(itemId, memo)
+        return kind and kind.id or nil
+    end)
+    if type(c) ~= "table" then return nil end
+    local target = c.self or who.byName[fold(c.name)]
+    return target == true and true or type(target) == "table" and target.own and target or nil
+end
+
 -- ── One stack ───────────────────────────────────────────────────────────────
 
--- The name a link bears, without the quality mark a crafted reagent's draws in it on Retail.
+-- Retail puts a quality mark inside a crafted reagent's name; strip it.
 local function nameOf(link)
     local name = type(link) == "string" and link:match("|h%[(.-)%]|h") or nil
     if name == nil then return nil end
@@ -287,9 +320,8 @@ local function nameOf(link)
     return name ~= "" and name or nil
 end
 
--- What the player or the game holds the stack back by, as a word of `reading.out`, or nil: the game has a
--- stack in use while it is attached, and one this page attached is still its own to send. A read that
--- answers nothing it should have is a no.
+-- Why the stack may not go, or nil. The game locks a stack while it is attached to a letter, and
+-- one this page attached may still be sent. An unreadable answer holds the stack back.
 local function heldBack(record, memo)
     local bound = plain(record.bound)
     if bound ~= false then return bound == true and "bound" or "unreadable" end
@@ -305,26 +337,23 @@ local function heldBack(record, memo)
     return L.refused[record.stackKey] and "refused" or nil
 end
 
--- A stack stays, for the reason `why`: a material is counted, other goods never stood to go.
+-- Only a material's reason is counted; other goods never stood to go.
 local function leave(kind, why, memo)
     if kind ~= nil then memo.out[why] = (memo.out[why] or 0) + 1 end
     return nil
 end
 
--- Which item and version the slot's link names, for the list and the send lane alike: `version` nil
--- for the plain item, `whole` where all of the link was read, `stackKey` the two as one key.
+-- The list and the send must name a stack the same way. `version` is nil for the plain item,
+-- `whole` is false where part of the link could not be read.
 local function nameVersion(record)
     local id, version, readable = BBB.Containers.LinkVersionText(record.link)
     record.version, record.whole = version, readable and id == record.itemId
     record.stackKey = "i:" .. record.itemId .. (version and ":" .. version or "")
 end
 
--- Whether the stack is one to auction, by the one answer for it, asked only once a seller is picked.
-function L.sells(itemId, bag, slot, memo)
-    return memo.seller and ask("StackSellAdvice", itemId, bag, slot) == "auction"
-end
+-- Whether the stack is one to auction, by the one answer for it: asked only once a seller is picked.
+local function sells(itemId, bag, slot) return ask("StackSellAdvice", itemId, bag, slot) == "auction" end
 
--- A slot's record as a stack of the list.
 local function stackOf(record, more)
     local stack = { bag = record.bag, slot = record.slot, itemId = record.itemId, version = record.version,
         link = record.link, key = record.stackKey, count = record.count, quality = record.quality,
@@ -333,9 +362,8 @@ local function stackOf(record, more)
     return stack
 end
 
--- The carried stack at (bag, slot) as the list takes it: `{ bag, slot, itemId, version, link, key,
--- count, quality, name, kind, use, kept }`; nil for an empty slot and a stack it leaves out. `kind` is
--- nil for goods of no kind listed, which only the auction's row may take.
+-- The carried stack as the list takes it, or nil where it stays. `kind` is nil for goods only the
+-- auction row may take.
 function L.stack(api, bag, slot, memo)
     -- Quietly: a slot the game hides something of is left out alone.
     local record = BBB.Containers.readSlot(api, bag, slot, nil, true)
@@ -344,7 +372,7 @@ function L.stack(api, bag, slot, memo)
     nameVersion(record)
     if memo.greens ~= nil and plain(record.quality) == L.UNCOMMON then memo.greens[#memo.greens + 1] = record end
     local kind = L.kindOf(record.itemId, memo)
-    if kind == nil and not L.sells(record.itemId, bag, slot, memo) then return nil end
+    if kind == nil and not (memo.seller and sells(record.itemId, bag, slot)) then return nil end
     local why = heldBack(record, memo)
     if why ~= nil then return leave(kind, why, memo) end
     local piece = BBB.BoundGear.piece(record, memo.gear)
@@ -357,16 +385,15 @@ function L.stack(api, bag, slot, memo)
     if type(destroy) == "table" then refund = destroy.refundOpen(bag, slot) end
     if refund ~= false then return leave(kind, refund and "refundable" or "unreadable", memo) end
     local use = piece.use ~= false
-    if use and kind ~= nil and kind.subclassId ~= L.ENCHANTING then
-        if not L.sells(record.itemId, bag, slot, memo) then return leave(kind, "use", memo) end
+    if use and kind ~= nil and not L.USED[kind.id] then
+        if not (memo.seller and sells(record.itemId, bag, slot)) then return leave(kind, "use", memo) end
         kind = nil
     end
     return stackOf(record, { kind = kind, use = use, kept = piece.kept ~= false })
 end
 
--- The stacks that may go once the player's Warehouse rules have what they keep in the bags (`memo.rules`):
--- of such an item the largest stay, as few as cover it with what stays for another reason, as needed
--- ones do (Needs.lua). Asked once over all that may go, whichever row it stands in.
+-- What the player's Warehouse rules keep in the bags stays: the largest stacks first, as few as
+-- cover it. Asked once over all rows, because they share the items.
 function L.pastRules(stacks, memo)
     local rules, left, ruled = memo.rules, {}, {}
     for i, stack in ipairs(stacks) do
@@ -392,6 +419,115 @@ function L.pastRules(stacks, memo)
     return out
 end
 
+-- The stacks by size, the largest first, equal ones as they lie in the bags.
+local function largestFirst(stacks)
+    local out = {}
+    for i, stack in ipairs(stacks) do out[i] = stack end
+    table.sort(out, function(a, b)
+        if a.count ~= b.count then return a.count > b.count end
+        if a.bag ~= b.bag then return a.bag < b.bag end
+        return a.slot < b.slot
+    end)
+    return out
+end
+
+-- The units of the good `key` the player keeps back (BBB:MailLocalAmount), 0 where a Warehouse rule of the
+-- player's says what stays.
+local function keptBack(key, itemId, memo)
+    return memo.rules[itemId] == nil and number(memo.ticks["b" .. key]) or 0
+end
+
+-- The stacks of `item` that stay for what the player keeps back taken off those that go (`back`, `stays`
+-- their units): the smallest that cover it, none of them for nothing, so the fullest go. `all` how many
+-- stacks it has either way, nil for a good a Warehouse rule holds.
+local function holdBack(item, memo)
+    if memo.rules[item.itemId] ~= nil then return end
+    local units, sorted, stays, kept = keptBack(item.key, item.itemId, memo), largestFirst(item.stacks), {}, 0
+    item.all, item.stays, item.back = #sorted, 0, {}
+    if units < 1 then return end
+    for i = #sorted, 1, -1 do
+        if kept < units then stays[sorted[i]], kept = true, kept + sorted[i].count end
+    end
+    for i = #sorted, 1, -1 do
+        local stack = sorted[i]
+        if stays[stack] and kept - stack.count >= units then stays[stack], kept = nil, kept - stack.count end
+    end
+    local goes = {}
+    for _, stack in ipairs(item.stacks) do
+        local into = stays[stack] and item.back or goes
+        into[#into + 1] = stack
+    end
+    item.stacks, item.stays, item.count = goes, kept, item.count - kept
+end
+
+-- ── What another character lacks ────────────────────────────────────────────
+
+-- The fewest of the stacks `free` that cover `units`, taking `most` units at most: the largest first, and in
+-- the last one's place the smallest that still covers them. All that may go where they do not. And their units.
+local function cover(free, units, most)
+    local out, sum, sorted = {}, 0, largestFirst(free)
+    for _, stack in ipairs(sorted) do
+        if sum < units and sum + stack.count <= most then out[#out + 1], sum = stack, sum + stack.count end
+    end
+    local last = out[#out]
+    for i = #sorted, 1, -1 do
+        local rest = last and sum - last.count + sorted[i].count or 0
+        if rest >= units and sorted[i].count < last.count then
+            out[#out], sum = sorted[i], rest
+            break
+        end
+    end
+    return out, sum
+end
+
+-- An item's name, quality and bind type, nothing before the client has loaded it.
+local function infoOf(itemId)
+    local read = { pcall(fn("C_Item", "GetItemInfo") or error, itemId) }
+    local name = read[1] and plain(read[2]) or nil
+    if type(name) ~= "string" then return nil end
+    return name, number(read[4]), number(read[15])
+end
+
+-- How many units of an item in this character's bank would go once they lie in the bags, by the client's own
+-- count: none of goods L.stack leaves out for what they are or the player skips, and less what would then stay
+-- for its own needs, a Warehouse rule or a number typed. `of`: the carried ones that may go.
+local function spareInBank(itemId, of, memo)
+    local name, _, bind = infoOf(itemId)
+    if name == nil then memo.loading[itemId] = true end
+    local used = BBB.BoundGear.piece({ itemId = itemId }, memo.gear).use ~= false
+    if not L.FREE[bind] or (used and not L.USED[L.kindOf(itemId, memo).id])
+        or ask("LogisticsIgnored", "i:" .. itemId) == true then
+        return 0
+    end
+    local read = fn("C_Item", "GetItemCount") or error
+    local okAll, all = pcall(read, itemId, true, false, true)
+    local okBags, bags = pcall(read, itemId)
+    all, bags = okAll and number(all) or 0, okBags and number(bags) or 0
+    local stays = math.max(ask("NeedCount", itemId) or 0, memo.rules[itemId] or 0) - (memo.carried[itemId] or 0)
+    local free = of and of.units or -keptBack(itemId, itemId, memo)
+    return math.max(0, all - bags) - math.max(0, stays) + math.min(0, free)
+end
+
+-- How many units fill a stack of an item; no number does where the client does not say.
+local function fullStack(itemId)
+    local ok, full = pcall(fn("C_Item", "GetItemMaxStackSizeByID") or error, itemId)
+    return ok and number(full) or math.huge
+end
+
+-- The stacks out of those that may go (`of`, which gives them up) for one who lacks `units`, and their units:
+-- none where they neither cover that nor fill a stack.
+local function stacksFor(units, full, of)
+    local stacks, sum = cover(of.stacks, units, of.units)
+    if sum < math.min(units, full) then return {}, 0 end
+    local taken, left = {}, {}
+    for _, stack in ipairs(stacks) do taken[stack] = true end
+    for _, stack in ipairs(of.stacks) do
+        if not taken[stack] then left[#left + 1] = stack end
+    end
+    of.stacks, of.units = left, of.units - sum
+    return stacks, sum
+end
+
 -- ── The reading ─────────────────────────────────────────────────────────────
 
 local function byName(a, b)
@@ -399,15 +535,18 @@ local function byName(a, b)
     return tostring(a.id) < tostring(b.id)
 end
 
--- `key` what tells an item of a group from the others: its id, and for goods of no kind the version
--- beside it.
+-- What tells an item of a group from the others: its id, and for goods of no kind the version beside it.
+local function keyOf(stack)
+    if stack.kind == nil and stack.version ~= nil then return stack.itemId .. ":" .. stack.version end
+    return stack.itemId
+end
+
 local function fileItem(group, stack)
-    local key = stack.itemId
-    if stack.kind == nil and stack.version ~= nil then key = key .. ":" .. stack.version end
+    local key = keyOf(stack)
     local item = group.byItem[key]
     if item == nil then
-        -- `aside`: goods the player's own press alone ticks, the Keep list's and, for auction, what has
-        -- a use (potions, food).
+        -- `aside`: only the player's own press ticks these: kept goods and, for auction, usable
+        -- ones such as potions.
         item = { key = key, id = "i" .. key, rowId = group.id .. "/i" .. key, itemId = stack.itemId,
             version = stack.version, name = stack.name, link = stack.link, quality = stack.quality,
             count = 0, stacks = {}, kept = stack.kept,
@@ -419,36 +558,63 @@ local function fileItem(group, stack)
     item.stacks[#item.stacks + 1] = stack
 end
 
--- Whom `pick` names: one of the characters offered, or true for this one.
+-- The character `pick` names, true for this one, nil where it names nobody offered.
 local function whose(pick, who)
     local key = pick and fold(pick) or nil
     return key and (who.byName[key] or (key == who.me and true)) or nil
 end
 
+-- Whether a sale would take some of the item.
+local function toSell(item)
+    for _, stack in ipairs(item.stacks) do
+        if not stack.kept and sells(stack.itemId, stack.bag, stack.slot) then return true end
+    end
+    return false
+end
+
+-- Whether another of the player's characters lacks the good and `own`, one of them too, does not.
+local function lackedByOther(itemId, own, memo)
+    local by = memo.lackers[itemId]
+    return by ~= nil and own ~= true and not by[own]
+end
+
 -- Each item's tick and character, and the group's own words for both, by the goods that may go:
 -- `ticked` "all", "some" or "none", an unticked `aside` item not counted (`part` says that one stays
--- beside goods that go); `count` the stacks that go, or all of them where none does; `waits` where none
--- is ticked and the player did not say so; `to` the one character its ticked goods go to, `several`
--- where they go to more than one; `here` where all of it is this character's own.
-local function settle(group, own, ticks, picks, who)
-    local on, off, aside, waits = 0, 0, 0, false
+-- beside goods that go); `count` the stacks that go, or all of them where none is ticked; `waits` where
+-- none is and the player did not say so; `to` the one character its ticked goods go to, `several`
+-- where they go to more than one; `here` where all of it is this character's own. A good wholly kept
+-- back neither goes nor waits for a word.
+local function settle(group, own, picks, who, memo)
+    local on, off, aside, idle, waits = 0, 0, 0, 0, false
+    local ticks = memo.ticks
     local chosen = ticks["k" .. group.key]
     local groupOff = chosen == "0" or (group.key == L.DISENCHANT and chosen ~= "1")
     local target, several, staying = nil, false, 0
     group.count = 0
     for _, item in ipairs(group.items) do
-        -- Only a tick given while it was kept sends a kept item.
+        -- A kept item goes only on a tick given while it was kept.
         local mark = ticks[item.id]
         item.mark = mark
         item.ticked = mark == L.KEPT or (mark == "1" and not item.kept)
             or (mark == nil and not groupOff and not item.aside)
-        -- An item picked for somebody who is gone waits for a pick of its own, not the kind's.
+        -- An item picked for somebody who is gone waits for a pick of its own, not the kind's; and who uses
+        -- the kind (`guessed`) is a guess, which takes nothing from the one picked to sell, nor from one who
+        -- lacks it: for that one it stays here.
         local pick, to = picks[item.id], own
-        if pick ~= nil then to = whose(pick, who) end
+        if pick ~= nil then
+            to = whose(pick, who)
+        elseif group.guessed and memo.anySeller and toSell(item) then
+            to = nil
+        elseif group.guessed and lackedByOther(item.itemId, own, memo) then
+            to = true
+        end
         item.here = to == true
         item.to = to ~= true and to or nil
+        if not item.here then holdBack(item, memo) end
         if item.here then
             staying = staying + 1
+        elseif #item.stacks == 0 then
+            idle = idle + (item.ticked and 1 or 0)
         elseif item.ticked then
             if on > 0 and item.to ~= target then several = true end
             on, target = on + 1, item.to
@@ -459,11 +625,11 @@ local function settle(group, own, ticks, picks, who)
         end
         group.stacks = group.stacks + #item.stacks
     end
-    if on == 0 then group.count = group.stacks end
+    if on + idle == 0 then group.count = group.stacks end
     group.part, group.waits = on > 0 and aside > 0, on == 0 and waits
     several = several or (on > 0 and staying > 0)
     group.here = staying == #group.items
-    group.ticked = on == 0 and "none" or off > 0 and "some" or "all"
+    group.ticked = on + idle == 0 and "none" or off > 0 and "some" or "all"
     if on > 0 and not several then
         group.to = target
     else
@@ -476,25 +642,118 @@ local function newGroup(key, name)
     return { key = key, id = name and "k" .. key or key, name = name, items = {}, byItem = {}, stacks = 0 }
 end
 
--- The stacks a sale would take, by the one answer for a stack (BBB:StackSellAdvice), less the goods
--- the kinds send or keep here. A material with no character is among them, unticked by its own box too,
--- but not where its whole kind is.
+-- What the player's other characters lack, by the character last seen and then by name, or nil; and `loose`
+-- without the stacks in those rows. Goods with a pick of their own and those on the Keep list are in none, no
+-- stack is in two, and no good is in two rows for one character: the bags come first, and the bank's row stands
+-- once their stacks are away. What goes to a character, or lies in the bank for it, it need not make, nor get in
+-- another quality. Who lacks a good, in a row or not, is in `memo.lackers[itemId]`, by L.targets' entry.
+local function lackedOf(loose, memo, picks, who)
+    local group, free, kept, banks, gone = newGroup(L.LACKED, nil), {}, {}, {}, {}
+    memo.lackers = {}
+    local list, unread = ask("BagSpaceKept")
+    -- A Keep list that cannot be read may name any good.
+    if unread then return nil, loose end
+    for _, id in ipairs(list or {}) do kept[id] = true end
+    for _, stack in ipairs(loose) do
+        if stack.kind ~= nil then
+            local of = free[stack.itemId] or { stacks = {}, units = -keptBack(stack.itemId, stack.itemId, memo) }
+            free[stack.itemId] = of
+            of.stacks[#of.stacks + 1], of.units = stack, of.units + stack.count
+        end
+    end
+    local function add(itemId, item, name)
+        local head = item.stacks[1]
+        if head ~= nil then
+            item.name, item.link, item.quality = head.name, head.link, head.quality
+        else
+            item.name, item.quality = infoOf(itemId)
+        end
+        item.itemId, item.kind = itemId, L.kindOf(itemId, memo)
+        item.aside = item.count > 2 * item.need and item.count - item.need > L.SPARE
+        item.key = itemId .. "/" .. fold(name) .. (item.banked and "/bank" or "")
+        item.id, item.rowId = L.LACKED .. item.key, group.id .. "/" .. item.key
+        group.items[#group.items + 1], group.byItem[item.key] = item, item
+        for _, stack in ipairs(item.stacks) do gone[stack] = true end
+    end
+    for at, one in ipairs(ask("OwnShortages") or {}) do
+        local to, short, order, rowed = who.byName[fold(one.name)], {}, {}, {}
+        for id, units in pairs(one.short) do
+            short[id], memo.lackers[id] = units, memo.lackers[id] or {}
+            memo.lackers[id][to or one.key] = true
+        end
+        for _, id in ipairs(to ~= nil and to.own and one.order or {}) do
+            if picks["i" .. id] == nil and not kept[id] and L.kindOf(id, memo) ~= nil then order[#order + 1] = id end
+        end
+        for _, id in ipairs(order) do
+            local units, of = short[id], free[id]
+            if units ~= nil and of ~= nil then
+                local stacks, sum = stacksFor(units, fullStack(id), of)
+                if sum > 0 then
+                    rowed[id] = true
+                    add(id, { to = to, at = at, need = units, stacks = stacks, count = sum }, one.name)
+                    ask("OwnShortLess", one.key, short, id, sum)
+                end
+            end
+        end
+        for _, id in ipairs(order) do
+            local units = short[id]
+            if units ~= nil then banks[id] = banks[id] or spareInBank(id, free[id], memo) end
+            if units ~= nil and banks[id] >= math.min(units, fullStack(id)) then
+                if not rowed[id] then
+                    add(id, { to = to, at = at, need = units, stacks = {}, count = 0, banked = true }, one.name)
+                end
+                local covers = math.min(units, banks[id])
+                banks[id] = banks[id] - covers
+                ask("OwnShortLess", one.key, short, id, covers)
+            end
+        end
+    end
+    if #group.items == 0 then return nil, loose end
+    table.sort(group.items, function(a, b)
+        if a.at ~= b.at then return a.at < b.at end
+        return byName(a, b)
+    end)
+    local rest = {}
+    for _, stack in ipairs(loose) do
+        if not gone[stack] then rest[#rest + 1] = stack end
+    end
+    return group, rest
+end
+
+-- The ticks of those rows: each by its own box, and before that by what the player said of the good, or of
+-- its kind, in the list below. One with far more than is lacked in its stacks (`aside`) goes by its own box alone,
+-- and a row with nothing to send has none.
+local function settleLacked(group, ticks)
+    local on, waits = 0, false
+    group.count, group.several = 0, true
+    for _, item in ipairs(group.items) do
+        local own = ticks[item.id]
+        local mark = own or ticks["i" .. item.itemId] or ticks["k" .. item.kind.id]
+        item.ticked = #item.stacks > 0 and mark ~= "0" and (own ~= nil or not item.aside)
+        waits = waits or (item.aside and mark == nil)
+        if item.ticked then on, group.count = on + 1, group.count + #item.stacks end
+        group.stacks = group.stacks + #item.stacks
+    end
+    group.ticked, group.waits = on > 0 and "all" or "none", on == 0 and waits
+end
+
+-- What `StackSellAdvice` would auction, less what the kinds already send or keep. A material counts
+-- only where nobody is picked for it, and not where its whole kind is unticked.
 local function forAuction(loose, kinds)
     local group = newGroup(L.AUCTION, nil)
     for _, stack in ipairs(loose) do
         local kind = stack.kind and kinds[stack.kind.id] or nil
         local item = kind and kind.byItem[stack.itemId] or nil
         if not stack.breaks and not stack.kept and (item == nil or (item.to == nil and not item.here
-            and (item.ticked or item.mark == "0")
-            and L.sells(stack.itemId, stack.bag, stack.slot, { seller = true }))) then
+            and (item.ticked or item.mark == "0") and sells(stack.itemId, stack.bag, stack.slot))) then
             fileItem(group, stack)
         end
     end
     return #group.items > 0 and group or nil
 end
 
--- Who breaks the player's greens down: the one picked, else the last seen who can; nil while nobody
--- else is known to, or this character is not known to be unable to.
+-- The character picked to disenchant, else the last seen who can; nil unless this character is
+-- known to be unable to.
 local function breaker(targets, byTarget, me, picks)
     if me.disenchants ~= false or type(BBB.DestroyLocal) ~= "table" then return nil end
     local picked = picks[L.DISENCHANT] and byTarget[fold(picks[L.DISENCHANT])] or nil
@@ -505,7 +764,7 @@ local function breaker(targets, byTarget, me, picks)
     return nil
 end
 
--- The greens for it, by the Destroy page's own rule for a character that can, as stacks of the list.
+-- By the Destroy page's own rule, less what is better sold at auction.
 local function toBreak(api, memo)
     local out, D = {}, BBB.DestroyLocal
     local judging = D.newMemo({ D.METHODS[1] })
@@ -523,10 +782,10 @@ local function toBreak(api, memo)
     return out
 end
 
--- One group's stacks into the mails they make, in the list's order.
+-- One group's stacks into the mails they make, in the list's order; a good wholly kept back makes none.
 local function gather(out, group)
     for _, item in ipairs(group.items) do
-        if item.ticked and item.to ~= nil then
+        if item.ticked and item.to ~= nil and #item.stacks > 0 then
             local mail = out.byTo[item.to]
             if mail == nil then
                 mail = { to = item.to, stacks = {} }
@@ -545,8 +804,8 @@ local function attachmentCap()
     return type(state) == "table" and tonumber(state.attachmentCap) or 12
 end
 
--- Whom the game refused at this visit comes after the others, the one refused last at the end: a refused
--- mail holds up none of the rest, and is asked again once only such are left.
+-- Characters the game refused a mail at this visit come after the others, the latest refusal last.
+-- So a refused mail holds up none of the rest and is offered again once only such mails are left.
 local function refusedLast(order)
     for i, mail in ipairs(order) do
         mail.place = i + #order * (mail.to.turned and mail.to.turned.n or 0)
@@ -554,9 +813,8 @@ local function refusedLast(order)
     table.sort(order, function(a, b) return a.place < b.place end)
 end
 
--- The next mail: the first character the list names, and the first stacks for it up to a mail's
--- twelve, its subject the first stack's name as the game's own window writes one. `lit` the rows it
--- takes something from.
+-- The next mail: the first character in the list and as many stacks as one mail holds, with the
+-- subject the game's own window would write. `lit` names the rows it takes from.
 local function nextOf(order, cap)
     local first = order[1]
     if first == nil then return nil end
@@ -571,14 +829,12 @@ local function nextOf(order, cap)
     return mail
 end
 
---- The list as the bags hold it now: `{ groups = { group }, next, mails, targets, me, seller, out, priced,
---- loading }`. A group is a kind of material, by name, then the goods for auction (`key` "a", `name` nil)
---- and those to disenchant ("d"): `{ id, key, name, items = { { id, key, rowId, itemId, version, name,
---- link, quality, count, stacks, ticked, to, here, aside } }, stacks, count, ticked, part, waits, to, here,
---- several }`. `next` is the mail Send next makes, `mails` how many are ready, `me` this character, `seller`
---- who sells (true for this one, nil where the pick names nobody any more), `out` the stacks of materials
---- that stay, by reason, `priced` true while a row rests on prices, `loading` true while the client still
---- owes an item.
+--- The whole list as the bags stand now: first what the player's other characters lack (key "n"),
+--- then each kind of material by name, the goods for auction ("a") and those to disenchant ("d").
+--- `next` is the mail Send next makes and `mails` how many are ready. `seller` is true for this
+--- character, nil where the pick names nobody. `out` counts the materials that stay, by reason, and
+--- an item's `stays` the units kept back. `priced` says a row rests on prices; `loading` that the
+--- client still owes an item.
 function L.walk()
     local C, targets, byTarget, me = BBB.Containers, L.targets()
     for _, target in ipairs(targets) do target.turned = L.turned[fold(target.name)] end
@@ -592,8 +848,8 @@ function L.walk()
     local picks, ticks = L.picks(), L.ticks()
     out.seller = whose(picks[L.AUCTION], who)
     local seller = out.seller ~= true and out.seller or nil
-    -- With what crafts and quests need unread, or what the player's rules keep, nothing may go. Where
-    -- nothing is needed Needs.lua answers nil; where no rule keeps anything the rules are an empty map.
+    -- While what crafts, quests or Warehouse rules need cannot be read, nothing may go.
+    -- `NeededStacks` answers nil where nothing is needed; the rules answer an empty table.
     local known, needs, rules = true, nil, {}
     if callable(BBB.NeededStacks) then known, needs = pcall(BBB.NeededStacks, BBB) end
     if callable(BBB.WarehouseKeepsInBags) then rules = ask("WarehouseKeepsInBags") end
@@ -602,10 +858,10 @@ function L.walk()
         return out
     end
     local breaks = breaker(targets, byTarget, me, picks)
-    out.priced = seller ~= nil or breaks ~= nil
+    out.priced = out.seller ~= nil or breaks ~= nil
     local memo = { greens = breaks and {} or nil, gear = BBB.BoundGear.newMemo(), kinds = {}, byKind = {},
-        own = {}, loading = {}, carried = {}, out = out.out, seller = seller ~= nil, rules = rules,
-        attached = ask("MailLocalAttached") or {},
+        own = {}, loading = {}, carried = {}, out = out.out, seller = seller ~= nil,
+        anySeller = out.seller ~= nil, rules = rules, ticks = ticks, attached = ask("MailLocalAttached") or {},
         needed = type(needs) == "table" and type(needs.kept) == "table" and needs.kept or {} }
     local kinds, loose = {}, {}
     for _, bag in ipairs(C.carriedBags()) do
@@ -614,7 +870,9 @@ function L.walk()
         end
     end
     for _, stack in ipairs(breaks and toBreak(api, memo) or {}) do loose[#loose + 1] = stack end
-    loose = L.pastRules(loose, memo)
+    local lacked
+    lacked, loose = lackedOf(L.pastRules(loose, memo), memo, picks, who)
+    for _, item in ipairs(lacked and lacked.items or {}) do L.asked[item.kind.id] = true end
     local breaking = newGroup(L.DISENCHANT, nil)
     for _, stack in ipairs(loose) do
         if stack.breaks then
@@ -634,19 +892,31 @@ function L.walk()
         table.sort(group.items, byName)
         local pick = picks[group.id]
         local own = whose(pick, who)
-        if pick == nil then own = L.lastOwn(sent[group.key], who, memo) end
-        settle(group, own, ticks, picks, who)
+        if pick == nil then
+            own = L.lastOwn(sent[group.key], who, memo)
+            if own == nil then
+                own = L.userOf(group.key, who, memo)
+                -- With the one playing the rest stays, so nothing is sent that nobody lacks.
+                if L.asked[group.key] and own ~= true then own = nil end
+                group.guessed = own ~= nil
+            end
+        end
+        settle(group, own, picks, who, memo)
     end
     table.sort(out.groups, byName)
+    if lacked ~= nil then
+        settleLacked(lacked, ticks)
+        table.insert(out.groups, 1, lacked)
+    end
     local selling = seller ~= nil and forAuction(loose, kinds) or nil
     if selling ~= nil then
         table.sort(selling.items, byName)
-        settle(selling, seller, ticks, {}, who)
+        settle(selling, seller, {}, who, memo)
         out.groups[#out.groups + 1] = selling
     end
     if #breaking.items > 0 then
         table.sort(breaking.items, byName)
-        settle(breaking, breaks, ticks, {}, who)
+        settle(breaking, breaks, {}, who, memo)
         out.groups[#out.groups + 1] = breaking
     end
     local mails = { byTo = {}, order = {} }
@@ -663,7 +933,6 @@ function L.walk()
     return out
 end
 
---- The list, read once until something it rests on changes.
 function BBB:MailLocalReading()
     if L.reading == nil then
         local ok, reading = pcall(L.walk)
@@ -672,11 +941,11 @@ function BBB:MailLocalReading()
     return L.reading
 end
 
--- What stands in every mail's way until the player or an update changes it, where all else passes.
+-- Reasons no mail can go at all until the player or an update changes them.
 L.OFF = { adapter_disabled = true, adapter_unsupported = true }
 
---- How many mails of the list one press each would send now, for the sidebar's count and the page the
---- window opens on: 0 away from a mailbox, and where a press could only refuse.
+--- How many mails stand ready, for the sidebar's count: 0 away from a mailbox, and where a press
+--- could only refuse.
 function BBB:MailLocalReady()
     if ask("MailboxOpen") ~= true or not self:MailLocalOffered() or L.OFF[ask("MailLocalHeld") or ""] then
         return 0
@@ -684,7 +953,7 @@ function BBB:MailLocalReady()
     return self:MailLocalReading().mails
 end
 
---- The next mail read from the bags this moment, for the click that sends it.
+--- Read again for the click that sends, never from the last reading.
 function BBB:MailLocalNext()
     L.reading = nil
     return self:MailLocalReading().next
@@ -701,14 +970,15 @@ end
 
 --- Pick who the kind `id` goes to, or its item `itemId` alone: a name the menu offers, the character
 --- playing's own for goods that stay with it, nil to take the auction's row away. A group's pick is for
---- all of it, its items' own picks included. `empty` gives the name to every other kind without one
---- too, `sells` to the goods for auction. Answers whether it was kept.
+--- all of it, and takes away its items' own picks of anybody else. `empty` gives the name to every other
+--- kind without one too, `sells` to the goods for auction. Answers whether it was kept.
 function BBB:MailLocalPick(id, itemId, name, opts)
     local _, byTarget, me = L.targets()
     local group = L.groupOf(id)
     if group == nil then return false end
+    local stays = group.name ~= nil or (group.key == L.LACKED and itemId ~= nil)
     if name ~= nil and byTarget[fold(name)] == nil
-        and not (group.name ~= nil and me.name ~= nil and fold(me.name) == fold(name)) then
+        and not (stays and me.name ~= nil and fold(me.name) == fold(name)) then
         return false
     end
     opts = type(opts) == "table" and opts or {}
@@ -719,8 +989,9 @@ function BBB:MailLocalPick(id, itemId, name, opts)
             return
         end
         map[id] = name
-        if id ~= L.AUCTION then
-            for _, item in ipairs(group.items) do map[item.id] = nil end
+        for _, item in ipairs(id ~= L.AUCTION and group.items or {}) do
+            -- One of the same name still says what the kind's does not: that nobody who lacks the good gets it.
+            if map[item.id] ~= name then map[item.id] = nil end
         end
         for _, other in ipairs(opts.empty and reading.groups or {}) do
             if other.id ~= id and other.name ~= nil and other.to == nil and not other.here
@@ -734,12 +1005,12 @@ function BBB:MailLocalPick(id, itemId, name, opts)
     return kept
 end
 
---- Press the tick of the group `id`, or of its item `key` alone. A group that is not wholly ticked
---- is ticked, its `aside` goods left as they are unless it holds nothing else; one that is, unticked.
---- Answers whether it was kept.
+--- Toggle the group `id`, or its item `key` alone. Ticking a group leaves its `aside` goods as they
+--- are, unless it holds nothing else. Answers whether it was stored.
 function BBB:MailLocalTick(id, key)
     local group = L.groupOf(id)
-    if group == nil then return false end
+    local lone = group ~= nil and group.key == L.LACKED and group.byItem[key or ""] or nil
+    if group == nil or (group.key == L.LACKED and (lone == nil or #lone.stacks == 0)) then return false end
     local kept = L.writeTicks(function(map)
         if key ~= nil then
             local item = group.byItem[key]
@@ -762,7 +1033,35 @@ function BBB:MailLocalTick(id, key)
     return kept
 end
 
---- The stacks the game would not attach, by their keys: they leave the list until the next mailbox.
+--- Send `n` stacks of the item `key` of the group `id`, the fullest, more than it has for all of them: the
+--- others stay, and as many units of the good are kept back from now on, on this character. A good the player
+--- asks some of for is ticked. Answers whether it was kept, never for a good a Warehouse rule of the player's
+--- holds, and what puts back what stood before.
+function BBB:MailLocalAmount(id, key, n)
+    local group = L.groupOf(id)
+    local item = group and group.byItem[key] or nil
+    n = number(n)
+    if item == nil or item.all == nil or item.here or n == nil or n < 0 or n ~= math.floor(n) then return false end
+    local stacks, units = {}, 0
+    for _, list in ipairs({ item.stacks, item.back }) do
+        for _, stack in ipairs(list) do stacks[#stacks + 1] = stack end
+    end
+    stacks = largestFirst(stacks)
+    for i = n + 1, #stacks do units = units + stacks[i].count end
+    local back, mark
+    local kept = L.writeTicks(function(map)
+        back, mark = map["b" .. key], map[item.id]
+        map["b" .. key] = units > 0 and ("%.0f"):format(units) or nil
+        if n > 0 and not item.ticked then map[item.id] = item.kept and L.KEPT or "1" end
+    end)
+    if kept then self:MailLocalChanged() end
+    return kept, function()
+        L.writeTicks(function(map) map["b" .. key], map[item.id] = back, mark end)
+        self:MailLocalChanged()
+    end
+end
+
+--- Stacks the game would not attach leave the list until the next mailbox.
 function BBB:MailLocalNoteRefused(keys)
     for _, key in ipairs(type(keys) == "table" and keys or {}) do L.refused[key] = true end
     self:MailLocalChanged()
@@ -770,28 +1069,28 @@ end
 
 -- ── What moves the list ─────────────────────────────────────────────────────
 
---- `fn()` on the frame after something the list rests on changed.
+--- Calls back on the frame after a change, so that a burst of them makes one call.
 function L.watch(callback)
     if callable(callback) then L.watchers[#L.watchers + 1] = callback end
 end
 
---- `fn(outcome)` once the game answered the mail the list last sent, or was given up on; an answer
---- after that comes as one more "confirmed" or "failed".
+--- Calls back once the mail last sent was answered or given up on. An answer after that comes as
+--- one more "confirmed" or "failed".
 function L.onSettled(callback)
     if callable(callback) then L.settled[#L.settled + 1] = callback end
 end
 
 local function now() return number(BBB.ClientCall(rawget(_G, "GetTime"))) end
 
--- The game's own words for a refusal: the red line it put up in the frame of its answer, before that or
--- after. Its moment says which line that is, never its wording.
+-- The game's own words for a refusal: the red line it showed in the same frame as its answer,
+-- before or after it. Only the time tells which line that is, never the wording.
 local function explain()
     local last = L.last
     if last ~= nil and last.words == nil and last.at ~= nil and last.at == L.lineAt then last.words = L.line end
 end
 
---- What became of that mail, from the send lane (MailAdapter.lua): a word of BBB.MAIL_SEND_OUTCOMES, and
---- whom it was for.
+--- What became of the mail to `name`, from MailAdapter.lua: `outcome` is a word of
+--- BBB.MAIL_SEND_OUTCOMES.
 function BBB:MailLocalSettled(outcome, name)
     local key = type(name) == "string" and fold(name) or nil
     if key ~= nil and outcome == "failed" then
@@ -811,7 +1110,6 @@ function L.tell()
     for i = 1, #L.watchers do pcall(L.watchers[i]) end
 end
 
---- Something the list rests on changed: it is read anew the next time it is asked for.
 function BBB:MailLocalChanged()
     L.reading = nil
     if L.due or #L.watchers == 0 then return end
@@ -819,8 +1117,8 @@ function BBB:MailLocalChanged()
     if not BBB.ClientAfter(0, L.tell) then L.tell() end
 end
 
--- A tick given while its item was kept lasts as long as that: off the list and on it again, the item
--- stays once more.
+-- A tick given to a kept item lasts only while it is kept: put back on the Keep list later, the
+-- item stays again.
 function L.keptMoved()
     local kept, db = {}, character(false)
     if db ~= nil and db.mailTicks ~= nil then
@@ -855,7 +1153,7 @@ do
             L.keptMoved()
         end,
         MAIL_SHOW = function(event)
-            L.refused, L.turned, L.last = {}, {}, nil
+            L.refused, L.turned, L.asked, L.last = {}, {}, {}, nil
             ask("MailLocalLate", event)
             changed()
         end,

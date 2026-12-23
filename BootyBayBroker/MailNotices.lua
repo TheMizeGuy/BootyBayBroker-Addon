@@ -1,15 +1,6 @@
--- MailNotices.lua — Retail and WoW Forever only (no other manifest lists this file): the two things
--- the addon says of mail by itself.
---
--- MAIL THE GAME IS ABOUT TO DELETE, at the login's one turn (Notices.lua SayAtLogin): letters with
--- gold or goods that the game would destroy at their end, never one it would send back, on any
--- character of this economy, as its mailbox was last read (Mail.lua's sweep). Once when the soonest
--- has a week left, then every day of its last three, one line a day. The ends, how far the week's
--- line got and the day of the last line are the character's own note in its Dashboard snapshot
--- ("mailEnds"), so what one character said the next does not repeat.
---
--- WHAT A VISIT BROUGHT IN, once its takes go quiet: MailHistory.lua's count of the answered takes,
--- whoever made them, and how many letters a full bag left behind.
+-- The two things the addon says of mail by itself (Retail and WoW Forever): at login, that the game
+-- is about to delete letters with gold or goods in them, on any character; and after a mailbox
+-- visit, what it brought in.
 local _, BBB = ...
 
 local DAY = 86400
@@ -31,11 +22,12 @@ local function on(id) return ask("Preference", id) ~= false end
 local E = {
     NOTE = "mailEnds", VERSION = "1",
     WEEK = 7 * DAY, LAST = 3 * DAY,
-    -- Two readings of one end differ by less; ends nearer each other than half a day are one line's.
+    -- `SAME`: two readings of one letter's end differ by less than this. `APART`: ends closer than
+    -- this share one warning.
     SAME = 1800, APART = DAY / 2,
 }
 
--- "1~<end>,<end>~<the last end said a week ahead>~<the local day of the last line>".
+-- The saved form: "1~<end>,<end>~<last end warned of a week ahead>~<local day of the last line>".
 function E.unpack(text)
     local model = { ends = {} }
     local version, ends, told, day = tostring(text or ""):match("^([^~]*)~([^~]*)~(%d*)~(%-?%d*)$")
@@ -54,7 +46,6 @@ function E.pack(model)
         .. (model.day and ("%.0f"):format(model.day) or "")
 end
 
--- `ends` in place of what was known of the character `key`'s mailbox.
 function E.keep(key, ends)
     local model = E.unpack(ask("DashboardNote", key, E.NOTE))
     table.sort(ends)
@@ -62,8 +53,8 @@ function E.keep(key, ends)
     ask("DashboardKeepNote", key, E.NOTE, E.pack(model))
 end
 
---- The letters this character's mailbox holds, as Mail.lua's sweep reads them: `ends` when each
---- runs out, `lost` where the game deletes it then with something in it.
+--- `letters` is what the sweep read: `ends` is when a letter runs out, and `lost` whether the game
+--- then deletes it with something in it.
 function BBB:MailEndsObserveInbox(letters)
     local key = ask("GetCharacterKey")
     if key == nil or type(letters) ~= "table" then return end
@@ -85,7 +76,7 @@ local function whenText(left)
     return BBB.FormatLabel("MAIL_ENDS_WHEN_DAYS", "in %d days", days)
 end
 
--- The line for `more` other characters besides `name`, whose mail goes first.
+-- `more` is how many other characters have mail about to go.
 function E.text(name, left, more)
     local when = whenText(left)
     if more == 0 then
@@ -126,7 +117,8 @@ function E.due()
     return due, today
 end
 
--- What the login's turn says, marking it said; nil for nothing.
+-- The login line, or nil; it marks what it says as said. A character's soonest letter is announced
+-- once in its last week, then daily for the last three days, in one line a day over all characters.
 function E.speak()
     local due, today = E.due()
     if due == nil or #due == 0 then return nil end
@@ -142,7 +134,8 @@ function E.speak()
     return E.text(name, due[1].left, #due - 1)
 end
 
---- A login: the line asks for its turn, and with no mail to warn of the login waits for none.
+--- At a login the line asks for its turn. With no mail to warn of it does not ask, so the login
+--- waits for nothing.
 function BBB:MailEndsAtLogin()
     local ok, due = pcall(E.due)
     if ok and due ~= nil and #due == 0 then return end
@@ -151,8 +144,8 @@ end
 
 -- ── What a visit brought in ─────────────────────────────────────────────────
 
--- `told` how many of the visit's letters are said already, `last` the page's words for the last
--- visit that took any, `armed` while a look at whether the takes are over is timed.
+-- `told`: how many of the visit's letters are already said. `last`: the Mail page's words for the
+-- last visit. `armed`: a check for the end of the takes is timed.
 local V = { QUIET = 3, told = 0, last = nil, armed = false }
 
 local function money(copper)
@@ -160,9 +153,8 @@ local function money(copper)
     return type(text) == "string" and text or tostring(copper)
 end
 
---- A visit's sum in words, or nil for nothing to say: `{ sold, gold, bought, returned }` from two
---- letters on, and `left` letters behind where `full` says no bag slot is free. The gold is what the
---- letters of the sales held.
+--- A visit's `sum` in words, or nil. Sales, purchases and returns are said from two letters on;
+--- `left` letters only where `full` says the bags are.
 function BBB.MailVisitText(sum)
     local parts = {}
     if sum.sold == 1 then
@@ -192,7 +184,7 @@ function BBB.MailVisitText(sum)
     return table.concat(words, " ")
 end
 
--- Whether no carried slot is free, counted as the game's own Open All counts them before it stops.
+-- Counted the way the game's own Open All counts before it stops.
 local function bagsFull()
     local container = rawget(_G, "C_Container")
     local count = type(container) == "table" and container.CalculateTotalNumberOfFreeBagSlots or nil
@@ -210,11 +202,13 @@ local function clock()
     return type(now) == "number" and now or nil
 end
 
--- One line for the letters since the last one, and the whole visit's for the page.
+-- Prints one line for the letters since the last one, and keeps the whole visit's words for the
+-- page.
 local function tell()
     local sum, upTo, left = ask("MailVisitSummary", V.told)
     if type(sum) ~= "table" or upTo <= V.told then return end
-    -- One letter alone says nothing, full bags or not: taken one at a time they would be counted down.
+    -- A single letter never says the bags are full, or letters taken one at a time would be counted
+    -- down in chat.
     local several = upTo - V.told > 1
     V.told = upTo
     V.last = BBB.MailVisitText((ask("MailVisitSummary", 0)))
@@ -237,19 +231,16 @@ local function look()
     tell()
 end
 
---- A take was made or answered at the mailbox.
 function BBB:MailVisitMoved()
     if V.armed then return end
     V.armed = BBB.ClientAfter(V.QUIET, look) == true
 end
 
---- The visit is over for good, a new one or a loading screen after it: what it owes is said now.
 function BBB:MailVisitEnded()
     tell()
     V.told = 0
 end
 
---- What the last mailbox visit brought in, for the Mail page, or nil.
 function BBB:MailVisitLine()
     return V.last and BBB.FormatLabel("MAIL_VISIT_LAST", "Last visit: %s", V.last) or nil
 end

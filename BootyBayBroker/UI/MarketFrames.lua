@@ -1,16 +1,10 @@
--- UI/MarketFrames.lua — the Market browser's frames: the window's section built, laid out
--- for the room it is given, painted in the state the model reports, and registered with
--- the window. It names no
--- price reader: the model in UI/Market.lua binds every row, and the detail band's figures
--- come from the model's one detail quote, drawn through the kit's money regions with each
--- figure's own source-and-age chip. UI/Market.lua shares its operations on
--- `BBB._marketShared`; this file takes that table off BBB as it loads.
+-- The Market browser's frames: built, laid out, painted and registered with the window. The model
+-- in UI/Market.lua reads the prices and binds the rows.
 
 local _, BBB = ...
 
 local UI = BBB.UI
 
--- Captured as a FUNCTION, resolved as a string at call time.
 local label = BBB.LocaleLabel
 
 -- Taken off BBB so no other addon reaches the model through it.
@@ -20,14 +14,12 @@ if type(market) ~= "table" or type(UI) ~= "table" then return end
 
 local SECTION_ID = "market"
 
--- The categories pane: its width's floor and cap (between them, what its widest name
--- measures; never under what the All row and the total's count measure), and the nav rows
--- under which it gives way to the toolbar's Category field.
+-- The categories pane's narrowest and widest width, and the nav rows under which it gives way to
+-- the toolbar's Category field.
 UI.MARKET_PANE_MIN = 140
 UI.MARKET_PANE_MAX = 240
 UI.MARKET_PANE_MIN_ROWS = 7
--- The wide sets' declared item floor, before the measured name replaces it; the pane plans
--- its room with it (F.paneShort).
+-- The item column's floor in the wide sets, until the measured name replaces it.
 UI.MARKET_ITEM_FLOOR = 150
 
 local F = {}      -- every function of the file (the 200-local ceiling)
@@ -109,11 +101,21 @@ TEXT.pick = function()
         "Select an item to see its prices and how many you have, or add it to a shopping"
         .. " list.")
 end
+-- The same where the realm's delivery holds the market value by day.
+TEXT.pickHistory = function()
+    return label("MARKET_PICK_HISTORY", "Select an item to see its price history.")
+end
 TEXT.gone = function() return label("MARKET_GONE", "No price for this item right now.") end
+-- Beside an item's name: its prices are the cheapest variant's, and the one asked for has none.
+TEXT.anyVariant = function() return label("MARKET_ANY_VARIANT", "any variant") end
+TEXT.variantNoPrice = function(words)
+    return BBB.FormatLabel("MARKET_VARIANT_NO_PRICE", "%s: no price", words)
+end
+TEXT.thisVariant = function() return label("TOOLTIP_VARIANT_UNPRICED_LABEL", "this variant") end
 TEXT.colBuyout = function() return label("MARKET_COL_BUYOUT", "Min buyout") end
 TEXT.colMarket = function() return label("MARKET_COL_MARKET", "Market value") end
 TEXT.colAuctions = function() return label("MARKET_COL_AUCTIONS", "Auctions") end
--- The price titles' hovers, where FirstOpen.lua loaded: what the figure under each is.
+-- The hints exist only where FirstOpen.lua loaded, which sets `BBB.FIRST_OPEN`.
 TEXT.colBuyoutHint = function()
     if BBB.FIRST_OPEN ~= true then return nil end
     return label("MARKET_COL_BUYOUT_HINT",
@@ -130,11 +132,8 @@ TEXT.colPriceHint = function()
         "The min buyout for one, or the market value where none is listed.")
 end
 TEXT.lastSeen = function() return label("MARKET_LABEL_LAST_SEEN", "Last seen") end
--- The line under the band's figures, and its hover over a day it has no figure for.
 TEXT.byDay = function() return label("MARKET_LABEL_BY_DAY", "Market value by day") end
 TEXT.byDayNone = function() return label("MARKET_BY_DAY_NONE", "No price that day") end
--- The sales and trend rows in the tooltip's own words (BBB:SalesTrendRows), opened on a
--- capital as the band's other labels are; the change row's names the player's span.
 TEXT.trendLabels = function()
     if type(BBB.SalesTrendRows) ~= "function" then return nil end
     local ok, sold, _, change = pcall(BBB.SalesTrendRows, BBB)
@@ -148,8 +147,10 @@ TEXT.percent = function()
     return BBB.FormatLabel("MARKET_LABEL_PERCENT", "%% of market value")
 end
 TEXT.add = function() return label("MARKET_ADD", "Add to shopping list") end
+TEXT.shopThis = function() return label("CRAFT_BOM_SHOP", "Shop this") end
 TEXT.showShopping = function() return label("MARKET_SHOW_SHOPPING", "Show in Shopping") end
 TEXT.showAuctioning = function() return label("MARKET_SHOW_AUCTIONING", "Show in Auctioning") end
+TEXT.showFarms = function() return label("MARKET_SHOW_FARMS", "Show in Farm routes") end
 TEXT.notListed = function()
     return UI.OpenOnCapital(label("TOOLTIP_NOT_IN_NEWEST_SCAN", "not in the newest scan"))
 end
@@ -184,7 +185,6 @@ function TEXT.join(a, b)
     return BBB.FormatLabel("UI_SOURCE_AGE", "%s · %s", a, b)
 end
 
--- The stamp hover's source words, each the label of its own line.
 TEXT.sourceDelivered = function() return label("MARKET_SOURCE_DELIVERED", "Delivered") end
 TEXT.sourcePackaged = function()
     return label("MARKET_SOURCE_PACKAGED", "BootyBayBroker Data")
@@ -195,7 +195,6 @@ function TEXT.sourcePeer(name)
     return BBB.FormatLabel("MARKET_SOURCE_PEER", "%s's scan", name)
 end
 
--- A source whose rows each carry their own age: the newest and the oldest.
 function TEXT.span(newest, oldest)
     return BBB.FormatLabel("MARKET_STAMP_SPAN", "newest %s, oldest %s", newest, oldest)
 end
@@ -212,13 +211,12 @@ function TEXT.categorySub(class, sub)
     return BBB.FormatLabel("MARKET_CATEGORY_SUB", "%s: %s", class, sub)
 end
 
--- The picked category holds no priced item, with no search in force.
+-- Shown when the picked category holds no priced item and no search is in force.
 function TEXT.categoryEmpty(word)
     return BBB.FormatLabel("MARKET_NO_MATCH_CATEGORY_EMPTY",
         "No item in %s has a price at this auction house.", word)
 end
 
--- The row menu's add, naming the list it fills where the player keeps several.
 function TEXT.menuAddTo(name)
     return BBB.FormatLabel("MARKET_MENU_ADD_TO", "Add to '%s'", name)
 end
@@ -243,7 +241,6 @@ TEXT.noMatchLoadingNext = function()
     return label("MARKET_NO_MATCH_LOADING_NEXT", "Matches appear here as the names arrive.")
 end
 
--- "Read 1,024 of 4,385.": the first build's bar, written beside it.
 function TEXT.readCount(progress)
     if type(progress) ~= "table" then return nil end
     local done, total = tonumber(progress.done), tonumber(progress.total)
@@ -256,7 +253,6 @@ function TEXT.onList(name)
     return BBB.FormatLabel("MARKET_ON_LIST", "On your list: %s", name)
 end
 
--- Before the press: the list an add would fill, where the player keeps more than one.
 function TEXT.addsTo(name)
     return BBB.FormatLabel("MARKET_ADDS_TO", "Adds to '%s'", name)
 end
@@ -281,8 +277,6 @@ function TEXT.itemFallback(id)
     return BBB.FormatLabel("UI_DASH_ITEM_FALLBACK", "Item %d", id)
 end
 
--- The filters' words: the client's own where it publishes them (its auction house's own
--- captions), ours where it does not.
 function TEXT.client(name)
     local value = rawget(_G, name)
     if type(value) == "string" and value ~= "" then return value end
@@ -318,7 +312,6 @@ TEXT.reset = function()
     return TEXT.client("RESET") or label("MARKET_FILTER_RESET", "Reset")
 end
 
--- A modern house's filter by its id, where the resolver gives no word of its own.
 TEXT.FILTER_WORDS = {
     uncollected = function()
         return TEXT.client("AUCTION_HOUSE_FILTER_UNCOLLECTED_ONLY")
@@ -338,14 +331,11 @@ TEXT.FILTER_WORDS = {
     end,
 }
 
--- An item quality's name in the client's words, or nil: a quality the client cannot name
--- is left out, as a category is.
+-- Nil where the client has no name for the quality; the filter then leaves it out.
 function TEXT.quality(q)
     return TEXT.client("ITEM_QUALITY" .. q .. "_DESC")
 end
 
--- The filters leave nothing: by name where one alone is set, in the category where one is
--- picked.
 function TEXT.noMatchFilters(word, one)
     if one ~= nil and word ~= nil then
         return BBB.FormatLabel("MARKET_NO_MATCH_FILTER_IN", "No item in %s matches the filter %s.",
@@ -359,7 +349,6 @@ function TEXT.noMatchFilters(word, one)
     return label("MARKET_NO_MATCH_FILTERS", "No item matches these filters.")
 end
 
--- While the filters' facts are read: the table's working title and the stamp's hover line.
 function TEXT.filterReading(n)
     if n == 1 then
         return BBB.FormatLabel("MARKET_FILTER_READING_ONE", "Checking %s item for you…",
@@ -388,7 +377,6 @@ function F.call(object, method, ...)
     return value
 end
 
--- One of the addon's own answers, true only for a plain true.
 function F.answers(name)
     local fn = BBB[name]
     if type(fn) ~= "function" then return false end
@@ -443,7 +431,6 @@ function F.shown(region, shown)
     F.call(region, shown and "Show" or "Hide")
 end
 
--- On screen: the mount and every frame above it.
 function F.visible(view)
     local container = view.container
     if type(container) ~= "table" then return false end
@@ -454,7 +441,7 @@ function F.visible(view)
     return ok and shown and true or false
 end
 
--- How many of this item the player carries: the bags, and the bags and bank together.
+-- Answers the count in the bags, then the count in bags and bank together.
 function F.itemCounts(id)
     local ns = _G.C_Item
     local count = (type(ns) == "table" and ns.GetItemCount) or _G.GetItemCount
@@ -468,7 +455,6 @@ function F.itemCounts(id)
     return bags, all
 end
 
--- A class's or subclass's name in the client's own words, or nil.
 function F.className(classID, subclassID)
     local ns = _G.C_Item
     if subclassID == nil then
@@ -488,10 +474,6 @@ function F.className(classID, subclassID)
 end
 
 -- ── The stored sort ─────────────────────────────────────────────────────────
---
--- `db.profile.ui.marketSort` and `marketSortDir`, read against the model's closed set of
--- sort keys and the two directions; anything else reads as the shipped order. Written
--- only by the player's own header click (UI.SaveWindowState's lazy creation rule).
 
 F.DEFAULT_SORT = { key = "auctions", dir = "desc" }
 
@@ -523,27 +505,24 @@ end
 
 -- ── The columns ─────────────────────────────────────────────────────────────
 
--- Every column the frames measure is measured again once the open sources or the face
--- move: `F.gen` counts those moves, and a mount hands its columns back when it saw an
--- older one.
+-- Counts each move of the open sources or the typeface. A mount that saw an older number measures
+-- its columns again.
 F.gen = 0
 
--- The ages at which each kind of source's still phrase is widest: a finite one says one
--- unit, a continuous one two, and a guildmate's scan never outlives its window.
+-- The ages in seconds at which each kind of source's phrase is widest: a finite source says one
+-- unit, a continuous one two.
 F.SPANS = {
     finite = { 59 * 60, 23 * 3600 },
     continuous = { 23 * 3600 + 59 * 60, 13 * 86400 + 23 * 3600 },
     peer = { 59 * 60, 2 * 3600 },
 }
--- A guildmate planned with no name: the longest the peer lane keeps, in the widest letter.
+-- Stands in for a guildmate whose name is unknown: the longest name the peer lane keeps, in the
+-- widest letter.
 F.PEER_NAME_WIDEST = string.rep("W", 48)
 
--- The phrases the sources open now can show: `texts` as the Updated column draws them,
--- `chips` as the band's chips do and `rowChips` only the delivered rows' (what dates a
--- market value or an auction count). Where only finite sources are open, every row of
--- one source shares its age, so `least` holds what the rows say now: the column may
--- narrow to that before Market value drops. Read again when the open sources move, and
--- each minute while `least` holds anything.
+-- The age phrases the open sources can show: `texts` for the Updated column, `chips` for the band,
+-- `rowChips` for the delivered rows alone. `least` holds what the rows say now, and only while
+-- every open source is finite: the Updated column may narrow to that before Market value drops.
 F.UPD = { texts = {}, chips = {}, rowChips = {}, least = {}, sample = {} }
 F.UPD.lists = { F.UPD.texts, F.UPD.chips, F.UPD.rowChips, F.UPD.least }
 
@@ -555,7 +534,7 @@ function F.push(into, text)
     if type(text) == "string" and text ~= "" then into[#into + 1] = text end
 end
 
--- One still phrase for a quote-shaped table; `bare` asks for the form the rows draw.
+-- `bare` asks for the form the rows draw.
 function F.phrase(quote, bare)
     if type(quote) ~= "table" or type(BBB.PriceAgeText) ~= "function" then return nil end
     local ok, text = pcall(BBB.PriceAgeText, BBB, quote, nil, true, bare)
@@ -585,11 +564,8 @@ function F.refreshPhrases()
         local _, _, _, perSource = market.counts()
         if type(perSource) == "table" then per = perSource end
     end
-    -- A model building, released or closed keeps the phrases of the one it replaces: the
-    -- widths they decide (the Updated column, the band's held height) describe the
-    -- sources about to come back. Before any model stood they are the phrases of the sources
-    -- the enumeration found able to lead, the guildmate by the name it gave (by the longest
-    -- name the peer lane keeps where it gave none).
+    -- While a model is building, released or closed, the phrases of the last one stand, so the
+    -- widths do not jump. Before the first model they are planned from the sources that could lead.
     local planned = per == nil
     if planned and U.known and not U.planned then return end
     local d, c, s, p, scanCont, from
@@ -646,7 +622,6 @@ function F.refreshPhrases()
     end
 end
 
--- The widest of `texts` by `measure`, or nil.
 function F.widestOf(texts, measure)
     local best, widest = nil, 0
     for _, text in ipairs(texts) do
@@ -656,12 +631,11 @@ function F.widestOf(texts, measure)
     return best
 end
 
--- The widest still phrase the Updated column can show for the sources open now.
 function F.widestPhrase(measure)
     return F.widestOf(F.UPD.texts, measure)
 end
 
--- A column's own width as a list measures it (its sample and its caption), alone.
+-- The width a list gives this one column, without the list's gutters and scrollbar.
 function F.columnWidth(column)
     if type(UI.ListDeclaredWidth) ~= "function" then return nil end
     local ok, total = pcall(UI.ListDeclaredWidth, { column })
@@ -680,9 +654,8 @@ F.MARKET = { key = "market", titleKey = "MARKET_COL_MARKET", titleFallback = "Ma
     cell = "money", dropOrder = 1, hint = TEXT.colMarketHint }
 F.AUCTIONS = { key = "auctions", titleKey = "MARKET_COL_AUCTIONS", titleFallback = "Auctions",
     cell = "num", sample = "9,999" }
--- Never dropped and never capped: where it is shown it is each row's one attribution, so
--- a room too narrow for it takes the compact rows and their sublines instead. Its
--- `minWidth` is what the rows say now (F.refreshPhrases), never less.
+-- Never dropped, because it is each row's only source and age. A room too narrow for it takes the
+-- compact rows, whose sublines carry the age.
 F.UPDATED = { key = "updated", titleKey = "MARKET_COL_UPDATED", titleFallback = "Updated",
     cell = "text", lead = true, sample = F.widestPhrase, color = "text.low", required = true }
 F.UPDATED_LEAST = { key = "updated", titleKey = "MARKET_COL_UPDATED", titleFallback = "Updated",
@@ -690,7 +663,7 @@ F.UPDATED_LEAST = { key = "updated", titleKey = "MARKET_COL_UPDATED", titleFallb
     required = true }
 F.PRICE = { key = "price", titleKey = "MARKET_COL_PRICE", titleFallback = "Price",
     cell = "money", hint = TEXT.colPriceHint, required = true }
--- Every row led by a min buyout from one source: the Price column says which figure.
+-- For rows that all lead with a min buyout from one source, so the title can name the figure.
 F.PRICE_BUYOUT = { key = "price", titleKey = "MARKET_COL_BUYOUT", titleFallback = "Min buyout",
     cell = "money", hint = TEXT.colBuyoutHint, required = true }
 F.AUCTIONS_COMPACT = { key = "auctions", titleKey = "MARKET_COL_AUCTIONS",
@@ -703,13 +676,10 @@ F.COLUMN_SETS = {
     compactOne = { F.ITEM_COMPACT, F.PRICE_BUYOUT, F.AUCTIONS_COMPACT },
 }
 
--- An item name of about eighteen letters in the row face: the item column's floor in every
--- set (the wide sets' never past the declared one), and the band item's room before the
--- presses take its row. Measured per face.
+-- A name of about eighteen letters: the item column's floor in every set.
 F.NAME_SAMPLE = "Mageweave Bandages"
 F.NAME_PROBE = { key = "item", titleId = "ITEM", cell = "item", sample = F.NAME_SAMPLE }
--- The wide sets' item column at the measured name, past the declared floor: the room the
--- coins' spaces never cut (F.holdNames).
+-- The item column at the full measured name, for F.holdNames.
 F.ITEM_NAMED = { key = "item", titleId = "ITEM", cell = "item", flex = true,
     minWidth = UI.MARKET_ITEM_FLOOR }
 
@@ -718,19 +688,16 @@ function F.refreshFloors()
     F.floorKnown = true
     local width = F.columnWidth(F.NAME_PROBE)
     if width ~= nil and width > 0 and width ~= F.ITEM_COMPACT.minWidth then
-        -- A wider face never costs the wide sets a column or the pane its room.
+        -- Capped, so a wider typeface never costs the wide sets a column or the pane its room.
         F.ITEM.minWidth = math.min(width, UI.MARKET_ITEM_FLOOR)
         F.ITEM_COMPACT.minWidth, F.ITEM_NAMED.minWidth = width, width
         F.gen = F.gen + 1
     end
 end
 
--- The column set a mount of `kind` shows: the compact one in a narrow room, else the
--- wide one, with Updated only where rows lead from more than one source or from the
--- continuous one, whose ages differ per item (else the toolbar's stamp words them all).
--- Where Updated would not fit beside the item, its buyout and its auctions, the compact
--- rows carry the ages on their sublines; where one phrase words every row (`one`), the
--- compact rows carry none and the stamp says it once.
+-- `updated`: ages differ between rows. `fits`: the Updated column has room beside the item, its
+-- buyout and its auctions. `one`: a single phrase dates every row, so the toolbar's stamp says it
+-- once.
 function F.columnSet(kind, updated, fits, one)
     local set
     if kind == "narrow" then
@@ -748,9 +715,9 @@ function F.compactSet(set)
     return set == "compact" or set == "compactOne"
 end
 
--- The set's columns without the ones no open source can fill (`values`: a source carries
--- a market value; `counts`: an auction count), so the item takes their room. One table
--- per set and pair.
+-- The set without the columns no open source can fill. `values`: a source carries a market value;
+-- `counts`: a source carries an auction count. Cached, because F.applyColumns compares the tables
+-- by identity.
 F.FILLED = {}
 
 function F.filledColumns(set, values, counts)
@@ -769,7 +736,6 @@ function F.filledColumns(set, values, counts)
     return columns
 end
 
--- The columns the mount shows now.
 function F.columnsOf(view)
     return F.filledColumns(view.set, view.fillMarket ~= false, view.fillAuctions ~= false)
 end
@@ -781,16 +747,14 @@ function F.hasColumn(view, key)
     return false
 end
 
--- Whether the mount can order by `key`: its column is in the set and the player did not hide it.
 function F.sortable(view, key)
     if not F.hasColumn(view, key) then return false end
     local hidden = UI.ListColumnHidden
     return not (type(hidden) == "function" and view.list ~= nil and hidden(view.list, key))
 end
 
--- Whether an open source can fill the Market value and the Auctions columns: the open
--- model's rows say; before one opens, the last answer stands, else a delivery ahead
--- (only a delivered row carries either figure).
+-- Whether an open source can fill the Market value column, and the Auctions column. Before a model
+-- opens, only a delivery is expected to carry either.
 function F.fills(view)
     if market.state() == "open" then
         local rows, _, _, perSource = market.counts()
@@ -807,12 +771,11 @@ function F.fills(view)
     return delivered, delivered
 end
 
--- The item column as the pane plans its room: at the declared floor, never the measured one.
+-- The item column as the pane plans with it: always at the declared floor, never the measured one.
 F.ITEM_PANE = { key = "item", titleId = "ITEM", cell = "item", flex = true,
     minWidth = UI.MARKET_ITEM_FLOOR }
 
--- The sets the frames plan with: each wide set whole, and with Market value dropped (as the
--- table lays it, and as the pane plans beside it).
+-- Each wide set whole, and without Market value, which is the first column to drop.
 F.PLAN_SETS = {
     wide = F.COLUMN_SETS.wide,
     updated = F.COLUMN_SETS.updated,
@@ -822,12 +785,11 @@ F.PLAN_SETS = {
     paneUpdated = { F.ITEM_PANE, F.BUYOUT, F.AUCTIONS, F.UPDATED },
 }
 
--- The set the list is handed for each plan set: Market value is the list's own to drop.
+-- The list is handed the whole set and drops Market value itself.
 F.PLAN_LIST = { wide = "wide", wideShort = "wide", updated = "updated",
     updatedShort = "updated" }
 
--- Whether the list holding the plan set `name` draws its money compact at `width`: the
--- list's own rule (UI.ListMoneyTightFor) over the whole set it is handed.
+-- Whether the list draws its coins compact at `width`, by the list's own rule.
 function F.tightAt(view, name, width)
     if type(width) ~= "number" or type(UI.ListMoneyTightFor) ~= "function" then return false end
     local set = F.PLAN_LIST[name] or name
@@ -846,7 +808,6 @@ function F.tightAt(view, name, width)
     return ok and tight == true
 end
 
--- The plan's measurements, dropped once the open sources or the face move.
 function F.held(view)
     local held = view.needs
     if held == nil or held.gen ~= F.gen then
@@ -856,9 +817,8 @@ function F.held(view)
     return held
 end
 
--- What the plan set `name` needs across in one money form (`tight`: the compact one), or
--- false where nothing measures. Held per form, measured again once the open sources or the
--- face move.
+-- The width the plan set `name` needs with spaced or compact (`tight`) coins; false where nothing
+-- can be measured.
 function F.need(view, name, tight)
     local held = F.held(view)
     local form = tight and held.tight or held.spaced
@@ -874,29 +834,24 @@ function F.need(view, name, tight)
     return need
 end
 
--- Whether the plan set `name` fits a list `width` wide, in the form that list draws.
 function F.fits(view, name, width)
     local need = F.need(view, name, F.tightAt(view, name, width))
     return need == false or need <= width
 end
 
--- The width under which the plan set `name` no longer fits its list: its need in the
--- compact form where a list that narrow draws it, else in the spaced one.
+-- The width under which the plan set no longer fits: its compact need where a list that narrow
+-- draws compact coins, else its spaced one.
 function F.leastWidth(view, name)
     local need = F.need(view, name, true)
     if not F.tightAt(view, name, need) then need = F.need(view, name, false) end
     return need
 end
 
--- What the wide set needs with Market value dropped: a window narrower takes the compact
--- rows.
 function F.wideNeed(view)
     view.wideNeed = F.leastWidth(view, "wideShort")
     return view.wideNeed
 end
 
--- Whether the Updated set fits `width` with Market value dropped: measured in the faces and
--- the money form the cells draw in, again after the open sources or the face moved.
 function F.updatedFits(view, width)
     if type(width) ~= "number" then return true end
     view.updatedNeed = F.leastWidth(view, "updatedShort")
@@ -906,8 +861,8 @@ end
 F.SOURCES = { "delivered", "continuous", "scan", "peer" }
 F.FINITE = { "delivered", "scan", "peer" }
 
--- Whether the open model's rows lead from more than one source, or from a continuous one;
--- before a model stands, whether the next swap's rows will (F.plansUpdated).
+-- Updated is shown when rows lead from more than one source, or from a continuous one, whose ages
+-- differ per item.
 function F.wantsUpdated()
     local state = market.state()
     if state == "building" or state == "idle" then return F.plansUpdated() end
@@ -921,10 +876,8 @@ function F.wantsUpdated()
     return sources > 1 or F.holds(perSource.continuous)
 end
 
--- The open rule, answered from the kinds of source the next swap's rows can lead from, so
--- the pane and the columns stand from the first paint as the swap will leave them. Where
--- no enumeration has answered, the Updated set: should the swap bring the other one, the
--- pane keeps its width or widens, never narrows.
+-- The same rule before a model stands, from the sources that could lead. With no answer yet it
+-- plans for Updated: if that is wrong, the pane can only widen.
 function F.plansUpdated()
     local ahead = market.sourcesAhead
     if type(ahead) ~= "function" then return true end
@@ -934,8 +887,7 @@ function F.plansUpdated()
     return (finite and 1 or 0) + (sweep and 1 or 0) + (peer and 1 or 0) > 1
 end
 
--- Whether one finite source prices every row, each by its min buyout: one phrase words
--- them all.
+-- Whether one finite source prices every row by its min buyout, so one phrase dates them all.
 function F.wantsOneSource()
     if market.state() ~= "open" then return false end
     local rows, _, _, perSource = market.counts()
@@ -956,7 +908,7 @@ function F.wantsOneSource()
     return sources == 1
 end
 
--- A sort key the column set has no column for, mapped to the nearest one it has.
+-- For a sort key the set has no column for, the nearest column it has.
 F.SORT_ACROSS = {
     compact = { buyout = "price", market = "price", updated = "auctions" },
     compactOne = { buyout = "price", market = "price", updated = "auctions" },
@@ -966,10 +918,8 @@ F.SORT_ACROSS = {
 
 -- ── Building a mount ────────────────────────────────────────────────────────
 
--- The working state the model stands on the first build, titled in the Market's words,
--- the count its bar draws written under the title (the model fills `progress`).
--- Over an open model the working state is the filters' facts being read: titled with how
--- many are left.
+-- The working state, for the first build and for the filters' item checks over an open model. The
+-- model fills `progress`.
 function F.workingModel()
     local model = { progress = {} }
     model.titleResolver = function()
@@ -984,8 +934,6 @@ function F.workingModel()
     return model
 end
 
--- The list's own empty state: the section's own words, read at paint time, never the
--- shell's model.
 function F.emptyModel()
     return { titleResolver = TEXT.emptyTitle, becauseResolver = TEXT.empty }
 end
@@ -1000,9 +948,7 @@ function F.buildToolbar(view, root)
     F.call(meta, "SetWordWrap", false)
     root.meta = meta
     view.meta = meta
-    -- The stamp's hover: a frame over the words, since a font string takes no mouse. It
-    -- is written in the row hover's shape (a source and its count, its age under it),
-    -- which the kit's one-body tooltip cannot hold.
+    -- A frame over the words, because a font string takes no mouse.
     local stamp = UI.Frame(root, {})
     if stamp then
         F.call(stamp, "SetAllPoints", meta)
@@ -1016,11 +962,15 @@ function F.buildToolbar(view, root)
         width = UI.SECTION_SEARCH_WIDTH or 220, height = F.control(),
         onChange = function(query) F.onQuery(view, query) end,
         onEnter = function() F.onEnter(view) end,
-        -- A shift-clicked item: the box already shows its name; the link finds it by id.
+        -- A shift-clicked item: the box shows its name, and the link finds it by id.
         onLink = function(_, link, name) F.onLink(view, link, name) end,
+        takesDrops = F.picksTyped(),
     })
     root.search = search
     view.search = search
+    if F.picksTyped() and type(UI.TakeLinksInView) == "function" then
+        UI.TakeLinksInView(search, function() return F.takesLinks(view) end)
+    end
     if search ~= nil and type(search.HookScript) == "function" then
         pcall(search.HookScript, search, "OnArrowPressed", function(_, key)
             if key == "UP" then F.step(view, -1) elseif key == "DOWN" then F.step(view, 1) end
@@ -1036,17 +986,16 @@ function F.buildToolbar(view, root)
 end
 
 function F.buildBand(view, root)
-    -- A card without its drop: the band stands flush with its pane's foot.
     local band = UI.Panel(root, { material = "band" })
     root.band = band
     view.band = band
     if band == nil then return end
-    -- The floor the band shows with nothing picked (F.bandTone), made with it: scenery a
-    -- level under the band, so the band's own words stand over it.
+    -- The floor shown while nothing is picked (F.bandTone), one level under the band so the band's
+    -- words stand over it.
     local floor = UI.Frame(band, { material = "track" })
     if floor ~= nil then
         floor._decoration = true
-        -- A unit short of the band's foot: the light under its lower edge stays inside.
+        -- One unit short, so the light under its lower edge stays inside the band.
         F.call(floor, "SetPoint", "TOPLEFT", band, "TOPLEFT", 0, 0)
         F.call(floor, "SetPoint", "BOTTOMRIGHT", band, "BOTTOMRIGHT", 0, 1)
         F.call(floor, "EnableMouse", false)
@@ -1057,8 +1006,6 @@ function F.buildBand(view, root)
         F.call(floor, "Hide")
         band.floor = floor
     end
-    -- The band's heading: the item named at the heading step beside a detail's large icon
-    -- (F.titleRow; the one-row band's icon is as tall as its row).
     band.item = UI.ItemCell(band, { interactive = true, placeholder = TEXT.itemFallback,
         size = "large", font = "head" })
     band.meta = UI.Label(band, { font = "small", color = "text.mid" })
@@ -1070,9 +1017,7 @@ function F.buildBand(view, root)
         onClick = function() F.showInAuctioning(view.selectedId) end })
     if band.auctioning then band.auctioning:SetWords(TEXT.showAuctioning) end
     band.presses = { band.primary, band.auctioning }
-    -- A source that does not fit after its figure folds under it. The
-    -- chips are still: the model's age tick repaints the band (F.onModel), so no chip
-    -- keeps a clock of its own.
+    -- `still`: the model's age tick repaints the band, so no chip runs a clock of its own.
     local figures = UI.FieldRows(band, { labelMin = 96, foldSource = true, still = true })
     band.figures = figures
     if figures then
@@ -1085,14 +1030,12 @@ function F.buildBand(view, root)
     local counts = UI.FieldRows(band, { labelMin = 80, foldSource = true, still = true })
     band.counts = counts
     if counts then
-        -- Controls, so the stacked band can set every value on the money column's edge
-        -- (F.countControls); beside the figures they read from the label's side.
+        -- Controls, so the stacked band can align every value to the money column's edge
+        -- (F.countControls).
         band.auctionCount = UI.Value(counts, { width = 44, justify = "LEFT" })
         counts:AddRow("auctions", { labelResolver = TEXT.colAuctions, kind = "control",
             control = band.auctionCount, controlWidth = 44, chip = true, figure = "row" })
-        -- The sales and change rows, on a client that draws them: dated by the delivered row,
-        -- as the auction count is (F.shareAges), and shown only where their figure draws
-        -- (F.setTrendRow).
+        -- Shown only while their figure draws (F.setTrendRow).
         if F.answers("TooltipTrendOffered") then
             band.soldValue = UI.Label(counts, { font = "body", color = "text.hi" })
             F.call(band.soldValue, "SetWordWrap", false)
@@ -1110,10 +1053,8 @@ function F.buildBand(view, root)
         counts:AddRow("have", { labelResolver = TEXT.have, kind = "control",
             control = band.haveValue })
     end
-    -- The share of the market value: beside the sales and change rows, under the two figures
-    -- it compares, so the grids stand within a row of each other (F.gridsFloor), ending on
-    -- the money column's edge with its label running on across it (F.alignPercent); else
-    -- the counts' last row.
+    -- The share of the market value stands under the two figures it compares where the sales and
+    -- change rows fill the counts' side; else it is the counts' last row.
     local shareGrid = F.shareInFigures() and figures or counts
     if shareGrid then
         band.percentValue = UI.Label(shareGrid, { font = "body", color = "text.hi" })
@@ -1124,9 +1065,6 @@ function F.buildBand(view, root)
     view.quote = {}
 end
 
--- A refused add on a line of its own, built the first time a list refuses one: the warn
--- mark before it (glyph and hue), the store's whole sentence, its remedy included, in the
--- high text colour.
 function F.ensureRefusal(band)
     if band.refusal == nil then
         band.refusalMark = UI.Badge(band, { width = F.REFUSAL_MARK, state = "warn" })
@@ -1161,17 +1099,14 @@ function F.build(container, host)
         emptyState = view.empty, selectionMode = "single",
         height = 240, width = 600, follow = false, stateFill = true, columnsId = "market",
         onSelectionChanged = function(announced) F.onSelect(view, announced) end,
-        -- A right-click picks its row, then opens the row menu at the pointer.
         onContext = function(id) F.onContext(view, id) end,
     })
     if list == nil then return nil end
     root.list = list
     container.list = list
     view.list = list
-    -- The player's own header click is the one write of the stored order, and the order
-    -- every later column set is read against. A new order is read from its top, or with
-    -- the selected row kept where it stood on screen; an order the layout chooses
-    -- (F.applySort, through the list's own SortBy) moves nothing.
+    -- Only the player's own header click stores an order. An order the layout chooses goes through
+    -- the list's own `SortBy` (F.applySort) and stores nothing.
     local sortBy = list.SortBy
     view.sortBy = sortBy
     list.SortBy = function(self, key, dir)
@@ -1183,13 +1118,19 @@ function F.build(container, host)
             view.selectedAt = nil
             F.keepSlot(view, slot)
             F.saveSort(view.wantSort.key, view.wantSort.dir)
-            -- The name order is where the names still loading are said.
+            -- Repaint, because the toolbar says how many names are still loading only under the
+            -- name order.
             F.paint(view)
         end
         return answer
     end
     F.buildBand(view, root)
     F.buildViews(view, root)
+    if BBB.FIRST_OPEN == true and F.view == nil and type(BBB.AddEventListener) == "function" then
+        BBB:AddEventListener("AUCTION_HOUSE_SHOW", "OnHouseUnderWindow", 95)
+        BBB:AddEventListener("AUCTION_HOUSE_CLOSED", "OnHouseUnderWindow", 95)
+    end
+    F.view = view
     view.noMatch = F.noMatchModel(view, false)
     view.noMatchFilters = F.noMatchModel(view, true)
     view.scanModel = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedScan,
@@ -1200,9 +1141,8 @@ function F.build(container, host)
     view.gen = F.gen
     local width = F.size(view)
     view.kind = F.kindFor(view, width)
-    -- The attach enumerates before the first paint, which plans the set again: a market no
-    -- enumeration has planned attaches under the wide set rather than build a column the
-    -- plan may drop at once.
+    -- The set is planned again before the first paint. Start from the wide set rather than build an
+    -- Updated column that may be dropped at once.
     local ahead = market.sourcesAhead
     view.updatedWanted = type(ahead) == "function" and ahead() ~= nil and F.wantsUpdated()
     view.oneWanted = F.wantsOneSource()
@@ -1215,11 +1155,11 @@ function F.build(container, host)
     view.p = market.attach(list, F.columnsOf(view), {
         mode = F.compactSet(view.set) and "compact" or "wide",
         working = F.workingModel(), reading = F.workingModel(), sort = sort,
+        whole = F.picksTyped(),
     })
     F.call(list, "SetSubline", view.set == "compact")
     F.watch(view)
     if type(UI.OnThemeChange) == "function" then
-        -- A new face or scale measures every held width and height again.
         root.OnThemeChanged = function()
             view.needs, view.bandWidth, view.bandHeld = nil, nil, nil
             view.measured, view.categoryFor, view.captionW = nil, nil, nil
@@ -1235,10 +1175,8 @@ function F.build(container, host)
     return view
 end
 
--- The wanted order where the mount's columns can show it, else its nearest column, else the
--- shipped order, else the dearest buyout first (no column for the count). A price stands
--- in for a price in the same direction; the shipped key standing in for another measure
--- takes the shipped direction, since the stored one meant the other column's order.
+-- The wanted order, or the nearest the mount's columns can show. Falling back to the shipped key
+-- also takes the shipped direction, since the stored one was meant for another column.
 function F.sortOn(view, key, dir)
     local across = F.SORT_ACROSS[view.set]
     if across and across[key] then
@@ -1256,12 +1194,11 @@ function F.sortFor(view, sort)
     return { key = key, dir = dir }
 end
 
--- Where no row carries an auction count (a market priced by the player's own scan
--- alone), the shipped order sorts nothing: the dearest buyout leads instead.
+-- For a market priced only by the player's own scan: no row carries an auction count, so the
+-- shipped order would sort nothing.
 F.FALLBACK_SORT = { key = "buyout", dir = "desc" }
 
--- Whether some row of the open model has a value in the column `key` orders by. Names
--- arrive and ages stand on every row, so only the figures can be absent throughout.
+-- Whether any row has a value in the column `key` orders by. Names and ages stand on every row.
 function F.columnHolds(key, rows, perSource)
     if key == "buyout" then return rows > (tonumber(perSource.marketOnly) or 0) end
     if key == "market" then return (tonumber(perSource.withMarket) or rows) > 0 end
@@ -1269,9 +1206,8 @@ function F.columnHolds(key, rows, perSource)
     return true
 end
 
--- The order the mount shows: the player's header click this session as clicked; else the
--- stored order where its column holds a value; else the shipped order where its column
--- does; else the dearest buyout first.
+-- The player's click this session wins even over an empty column; a stored or shipped order gives
+-- way when its column holds no value.
 function F.effectiveSort(view)
     local want = view.wantSort or F.DEFAULT_SORT
     local key, dir = F.sortOn(view, want.key, want.dir)
@@ -1285,8 +1221,7 @@ function F.effectiveSort(view)
     return F.sortOn(view, F.FALLBACK_SORT.key, F.FALLBACK_SORT.dir)
 end
 
--- The list's own sort, never the player's header click: an order the mount chose
--- stores nothing.
+-- Uses the list's own `SortBy`, so an order the mount chose is not stored.
 function F.applySort(view)
     local list = view.list
     local key, dir = F.effectiveSort(view)
@@ -1295,10 +1230,8 @@ function F.applySort(view)
     end
 end
 
--- A show repaints the mount at once (a mount hidden while the data moved is current
--- the moment it is seen); a hide takes the band's figures off the tree. The client
--- carries an ancestor's show down to the container, so the container's own edge is the
--- one hooked.
+-- The client carries an ancestor's show and hide down to the container, so hooking the container is
+-- enough.
 function F.watch(view)
     local container = view.container
     if type(container.HookScript) == "function" then
@@ -1307,7 +1240,6 @@ function F.watch(view)
     end
 end
 
--- The frame clock, or nil.
 function F.frameNow()
     local clock = _G.GetTime
     if type(clock) ~= "function" then return nil end
@@ -1316,7 +1248,7 @@ function F.frameNow()
     return nil
 end
 
--- One refresh a show: the window's arrival edge and the show itself land in one frame.
+-- The window's arrival and the show itself land in one frame; refresh once.
 function F.onShown(view)
     if not F.visible(view) then return end
     F.refreshFilterSet(view)
@@ -1326,17 +1258,16 @@ function F.onShown(view)
     F.refresh(view)
 end
 
--- Off screen: the band's figures leave the tree (a hidden region keeps its text), and the
--- next show paints the mount afresh.
+-- A hidden region keeps its text, so the band's figures are cleared here.
 function F.releaseHidden(view)
     if F.visible(view) then return end
     view.dirty = true
-    view.shownAt = nil
+    view.shownAt, view.said = nil, nil
     F.closeMenu(view)
     F.closeFilterMenu(view)
     F.clearBand(view)
-    -- The first build's count follows the bar only on screen: off it, it is let go, and
-    -- the show's refresh writes it again.
+    if type(market.dealsLift) == "function" then market.dealsLift(false) end
+    -- The first build's count is dropped while off screen; the refresh on show writes it again.
     local list = view.list
     if type(list) == "table" and F.call(list, "StateVariant") == "working" then
         F.call(list.stateView and list.stateView.because, "Clear")
@@ -1348,7 +1279,7 @@ function F.onRootSize(self, width, height)
     local view = self._marketView
     if view == nil or not view.built then return end
     if F.visible(view) then
-        -- The player's resize may make room for the market value by day (F.paintByDay).
+        -- Only a resize by the player may bring in the market value by day (F.paintByDay).
         view.byDayMayBuild = true
         pcall(F.layout, view)
         view.byDayMayBuild = false
@@ -1368,14 +1299,12 @@ function F.hasMaterial()
     return type(material) == "table" and type(material.surface) == "function"
 end
 
--- One of the kit's named surfaces under a frame the kit left bare.
 function F.wear(frame, name)
     local ok, surface = pcall(UI.Material.surface, frame, name)
     if ok and type(surface) == "table" then frame.surface = surface end
 end
 
--- The pane's size: what the client said, else what it answers, else the window's
--- default content.
+-- Falls back to the window's default content size when the client gives none.
 function F.size(view)
     local root = view.root
     local width, height = root._mkW, root._mkH
@@ -1399,15 +1328,13 @@ function F.size(view)
     return width, height
 end
 
--- The layout the window takes at its width: wide wherever the wide columns fit, measured.
 function F.kindFor(view, width)
     F.wideNeed(view)
     if type(width) == "number" and not F.fits(view, "wideShort", width) then return "narrow" end
     return "wide"
 end
 
--- Pin a frame at one corner of the root with an explicit size, LATCHED: a pass that
--- lands it where it already is moves nothing.
+-- Skips every call that would change nothing.
 function F.place(frame, root, x, y, width, height)
     if type(frame) ~= "table" then return end
     if frame._mkX ~= x or frame._mkY ~= y or frame._mkRel ~= root or frame._mkMid then
@@ -1428,7 +1355,7 @@ function F.place(frame, root, x, y, width, height)
     if sized and frame.surface ~= nil then F.call(frame.surface, "Recut") end
 end
 
--- A line of text at the middle of a row, from its left edge, as wide as given. LATCHED.
+-- `mid` is the text's vertical middle. Skips calls that would change nothing.
 function F.line(region, root, x, mid, width)
     if type(region) ~= "table" then return end
     if region._mkX ~= x or region._mkY ~= mid or region._mkRel ~= root or not region._mkMid then
@@ -1442,7 +1369,6 @@ function F.line(region, root, x, mid, width)
     end
 end
 
--- The table at one corner, sized through its own SetListSize (nothing queued). LATCHED.
 function F.placeList(list, root, x, y, width, height)
     if list._mkX ~= x or list._mkY ~= y then
         list._mkX, list._mkY = x, y
@@ -1456,11 +1382,11 @@ end
 
 function F.activeList(view)
     if view.mode == "deals" then return view.dp, view.dealList end
+    if view.mode == "starred" and view.starList ~= nil then return view.sp, view.starList end
     return view.p, view.list
 end
 
--- The table's header and the row pitch it draws (its density, its subline and the pixel
--- grid move the pitch), else the theme's.
+-- The list's own values where it has them: density, subline and the pixel grid all move the pitch.
 function F.listPitch(view)
     local _, list = F.activeList(view)
     local header = tonumber(list and list._headerHeight) or 22
@@ -1471,12 +1397,8 @@ function F.listPitch(view)
     return header, pitch
 end
 
--- The column set and the subline follow the mount's layout and, for the wide set, the
--- rule for Updated: the same provider handed back with its new columns, so the search,
--- the category and the selection all stay, and the player's wanted order comes back
--- wherever the set has its column. Handed back as well once the open sources or the face
--- moved what a column measures. A rebuild re-reading the rows keeps the set it started
--- under: the counts that decide it describe the model being replaced.
+-- Hands the same provider back with new columns, so the search, category and selection stay. During
+-- a rebuild the set stays as it is, because the counts still describe the model being replaced.
 function F.applyColumns(view, width)
     if view.p == nil then return false end
     F.refreshPhrases()
@@ -1516,8 +1438,8 @@ function F.layout(view)
     local kind = F.kindFor(view, width)
     view.kind = kind
     view.layoutWidth = width
-    -- The band's ages run down one column where its grids stack: a width that stacks or
-    -- unstacks them says them again.
+    -- Stacked grids show their ages in one column, so a width that stacks or unstacks them needs a
+    -- repaint.
     if view.agesOver ~= nil and view.bandState == "priced"
         and F.gridsStacked(view, width) ~= view.agesOver then
         pcall(F.paintBand, view)
@@ -1527,17 +1449,15 @@ function F.layout(view)
     local md, sm = F.space("md", 8), F.space("sm", 4)
     local ctrl = F.control()
     local open = not view.noSource
-    -- The pane where the room holds it (F.paneWidth across, then the height floor); with
-    -- it the Category field leaves the toolbar.
     view.pass = (view.pass or 0) + 1
-    -- The pane is decided on the room without the market value by day (F.decideByDay).
+    -- The pane is decided first, on the room without the market value by day (F.decideByDay).
     local wasByDay = view.byDayFits
     view.byDayFits = false
     local set = open and view.fset or nil
     local legacy = set ~= nil and set.house == "legacy"
-    -- Deals span every category and the item page stands alone: neither takes the
+    -- Deals and stars span every category and the item page stands alone: none takes the
     -- categories or the filters. The chip row costs a row only where the field's is absent.
-    local plain = view.mode ~= "deals" and view.page == nil
+    local plain = (view.mode or "all") == "all" and view.page == nil
     local chipRow = open and view.chips ~= nil
     local paneW = (open and plain) and F.paneWidth(view, kind, width) or nil
     local inPane, paneNeed = false, nil
@@ -1546,16 +1466,16 @@ function F.layout(view)
         local listH = F.paneRoom(view, kind, width, height, paneTop)
         local least = UI.MARKET_PANE_MIN_ROWS * F.navRow()
         if listH < least then paneW = nil end
-        -- The legacy house's filters stand over the categories where the column still
-        -- holds the categories' least rows under them.
+        -- The legacy house's filters stand over the categories only while the column still holds
+        -- the categories' least rows.
         inPane = paneW ~= nil and legacy and listH - F.blockHeight(view) - md >= least
         if paneW ~= nil then paneNeed = inPane and (least + F.blockHeight(view) + md) or least end
     end
     view.paneW = paneW
     local field = open and plain and paneW == nil
     F.shown(view.category, field)
-    -- The legacy house's filters stand in the pane, else behind the toolbar's Filters
-    -- press; the modern house's behind its Filter press beside the search.
+    -- The legacy house's filters stand in the pane, else behind the toolbar's button. The modern
+    -- house's always stand behind its button.
     local button = plain and set ~= nil and not inPane
     view.filterPlace = set ~= nil and (inPane and "pane" or "button") or nil
     F.shown(view.filterButton, button)
@@ -1565,8 +1485,8 @@ function F.layout(view)
     local titleH = F.titleHeight(view)
     local mid = -titleH / 2
     local reserve = math.min(math.ceil(F.textWidth(view.title)), UI.SECTION_TITLE_MIN or 120)
-    -- The modern press stands right of the search, as the client's Filter button does;
-    -- the legacy one beside the Category field where that stands.
+    -- The modern button stands right of the search, as the client's own does; the legacy one beside
+    -- the Category field.
     local right = width
     if button and not (legacy and field) then
         right = width - buttonW - sm
@@ -1620,11 +1540,8 @@ function F.navRow()
     return 24
 end
 
--- The pane's room across `width`: at what its names measure, with every column beside it
--- where they fit, else with Market value dropped (the list's own drop order); else
--- narrower, down to the All row's own need, its names cut, beside the columns Market value
--- leaves; else none. A wider room gives Market value back first; room past what the names
--- measure goes to the table. Only the window's wide layout can hold it.
+-- The pane's width, or nil for no pane. Too little room first drops Market value, then narrows the
+-- pane down to `paneFloor`, then removes it.
 function F.paneWidth(view, kind, width)
     if kind ~= "wide" then return nil end
     local short = F.paneShort(view)
@@ -1636,18 +1553,14 @@ function F.paneWidth(view, kind, width)
     return nil
 end
 
--- The room the pane leaves the table: the set without Market value at the item column's
--- declared floor and in compact coins, whatever the table draws, so the pane enters at one
--- width: a narrower measured name or the spaced coins keep the table its columns and never
--- bring it in sooner, and the spaces never hold it out (the table beside it draws compact
--- where the spaced coins would not hold). False where nothing measures.
+-- The room the pane must leave the table: no Market value, the declared item floor and compact
+-- coins, whatever the table draws, so the pane always enters at the same window width.
 function F.paneShort(view)
     return F.need(view, view.updatedWanted and "paneUpdated" or "paneWide", true)
 end
 
--- The room a compact row's subline has (UI.List: from its row's name to the right gutter,
--- the scrollbar's band kept), told to the model when it moves; the model fits the figure's
--- word and its age to it and rebinds the rows it drew for another room.
+-- Tells the model how wide a compact row's subline is, so it can fit the figure's word and age to
+-- it.
 function F.tellSublineRoom(view, width)
     if type(market.sublineWidth) ~= "function" or view.p == nil then return end
     local list = view.list
@@ -1662,9 +1575,8 @@ function F.tellSublineRoom(view, width)
     pcall(market.sublineWidth, view.p, room)
 end
 
--- The search box's width: at most `most`; but where the stamp carries the rows' only age
--- the box yields to it, down to `least`, before the stamp gives its count up. `room` holds
--- the stamp, the gap and the box.
+-- The search box yields, down to `least`, where the stamp beside it carries the rows' only age.
+-- `room` holds the stamp, the gap and the box.
 F.SEARCH_FLOOR = 140
 
 function F.searchWidth(view, room, most, least)
@@ -1677,10 +1589,7 @@ function F.searchWidth(view, room, most, least)
     return math.max(math.min(least, most), math.min(most, fit))
 end
 
--- The Category field: as wide as the tree's widest caption (a deeper node's "Parent: Node",
--- a category's own name) and the field's own insets (md each side, and the chevron's room
--- on its right), over every node, so a pick never moves it; measured again as the tree's
--- nodes move, capped; `fallback` where nothing measures.
+-- As wide as the widest caption of any category, so a pick never resizes the field.
 F.CATEGORY_MAX = 240
 F.DROPDOWN_MARK = 8
 
@@ -1702,9 +1611,8 @@ function F.categoryWidth(view, fallback)
     return view.categoryNeed or fallback
 end
 
--- The field's caption for a chosen subclass: "Class: Sub" where it fits `width`, else the
--- subclass alone, the part that says what is filtered (the list and the no-match sentence
--- keep the pair). The list's own Select and SetItems write the pair: read again then.
+-- Writes "Class: Sub" where it fits, else the subclass alone. The dropdown's own `Select` and
+-- `SetItems` write the pair again, so this runs after them.
 function F.fitCaption(view, width)
     local dropdown = view.category
     local sub, pair = view.categorySub, view.categoryWord
@@ -1716,7 +1624,7 @@ function F.fitCaption(view, width)
     F.call(dropdown, "SetUntrusted", words)
 end
 
--- A hidden label in `font`, for measuring words the mount may show.
+-- A hidden label for measuring words.
 F.slot = ""
 F.slotText = function() return F.slot end
 
@@ -1737,7 +1645,7 @@ function F.probe(view, font)
     return probe or nil
 end
 
--- What `text` measures in `font`; `untrusted` words go through the sanitized setter.
+-- `untrusted` words go through the sanitizing setter.
 function F.measure(view, text, font, untrusted)
     local probe = F.probe(view, font or "body")
     if probe == nil or type(text) ~= "string" or text == "" then return 0 end
@@ -1760,7 +1668,6 @@ function F.widestWidth(view, texts, font)
     return math.ceil(widest)
 end
 
--- The rows the table shows now (its filter applied).
 function F.shownRows(view)
     local p = F.activeList(view)
     if p == nil or type(p.count) ~= "function" then return 0 end
@@ -1768,8 +1675,6 @@ function F.shownRows(view)
     return ok and tonumber(n) or 0
 end
 
--- Whether the table stands the Market's no-match state (a filter set it; it shows once
--- no row is left).
 function F.noMatchShown(view)
     local _, list = F.activeList(view)
     if type(list) ~= "table" or type(list.HostState) ~= "function" then return false end
@@ -1777,27 +1682,24 @@ function F.noMatchShown(view)
     return ok and model ~= nil and model == view.noMatch
 end
 
--- The table and the band under it. The table keeps its whole room over the band however
--- few rows it holds, its well showing under the last, so a search or a pick that leaves few
--- rows moves neither the band nor the pane under the pointer. Where the table holds no row
--- to pick and nothing is picked, the
--- band hides and the table's own state takes the room; a search that matched nothing keeps
--- it, blank. The band spans the content under the pane and the table, and spells its
--- money in the form the table does.
+-- The table keeps its whole room however few rows it holds, so a search or a pick never moves the
+-- band or the pane under the pointer.
 function F.placeTable(view, kind, width, height, top, paneW)
     local md = F.space("md", 8)
     local listH, bandH, gap, bandShown = F.tableRoom(view, kind, width, height, top, true)
     listH = math.max(F.rowHeight() + 22, listH)
     local x = paneW ~= nil and (paneW + md) or 0
     F.placeList(view.list, view.root, x, -top, width - x, listH)
-    -- Deals stands in the table's own room, the Market's table out of sight under it.
+    -- Deals and Starred stand in the table's own room, the Market's table out of sight under them.
     -- Where the chips stand the page may have put the table away: it stands again here.
     if view.chips ~= nil then
-        local deals = view.dealList
-        local on = deals ~= nil and view.mode == "deals"
-        if on then F.placeList(deals, view.root, x, -top, width - x, listH) end
-        F.shown(deals, on)
-        F.shown(view.list, not on)
+        local _, on = F.activeList(view)
+        if on ~= nil and on ~= view.list then
+            F.placeList(on, view.root, x, -top, width - x, listH)
+        end
+        F.shown(view.dealList, on ~= nil and on == view.dealList)
+        F.shown(view.starList, on ~= nil and on == view.starList)
+        F.shown(view.list, on == nil or on == view.list)
     end
     F.holdNames(view, width - x)
     F.placePane(view, paneW, top, listH)
@@ -1816,8 +1718,7 @@ function F.placeTable(view, kind, width, height, top, paneW)
     end
 end
 
--- The table's coins held compact where their spaces would cut the measured name the compact
--- coins leave whole: the shown columns at that name, spaced, past the table's width.
+-- Holds the coins compact where spaced ones would cut an item name that compact ones leave whole.
 function F.holdNames(view, width)
     local list = view.list
     if type(list) ~= "table" or type(list.HoldMoneyTight) ~= "function" then return end
@@ -1842,7 +1743,6 @@ function F.holdNames(view, width)
     F.call(list, "HoldMoneyTight", hold)
 end
 
--- The band's figures in the table's money form.
 function F.bandForm(view, tight)
     if view.bandTight == tight then return end
     view.bandTight = tight
@@ -1852,12 +1752,9 @@ function F.bandForm(view, tight)
     end
 end
 
--- The table's height under `top` (whole rows over the band, or the room where the band
--- steps aside), the band's, the gap between them, whether the band shows, the rows the table
--- holds now and the whole rows it lays beside an open band. Measured once a layout pass for
--- one `top` and one state of the market value by day's room; `commit` lets the band take
--- the one-row head where the large one costs a row (a measure for a decision only computes it,
--- and serves a commit where the head it found is the one standing).
+-- Answers the table's height, the band's, the gap, whether the band shows, the rows held and the
+-- whole rows beside an open band. Kept for one layout pass. Only `commit` may change the band's
+-- head; without it the call just computes.
 function F.tableRoom(view, kind, width, height, top, commit)
     local held = view.room
     local fits = F.byDayRoom(view)
@@ -1891,8 +1788,7 @@ function F.measureRoom(view, kind, width, height, top, commit)
     if bandShown then
         bandH = F.bandHeight(view, kind, width)
         if view.geo.pad ~= md then gap = sm end
-        -- The large head is decoration: where it costs the table a whole row, the band takes
-        -- the one-row head.
+        -- Where the large icon would cost the table a whole row, the band takes the one-row head.
         local body = bandH - F.titleRow(view)
         local cut = math.floor((room - gap - body - F.ONE_ROW - header) / pitch + 1e-6)
             > math.floor((room - gap - body - F.largeRow() - header) / pitch + 1e-6)
@@ -1908,8 +1804,8 @@ function F.measureRoom(view, kind, width, height, top, commit)
         whole = math.floor((room - gap - bandH - header) / pitch + 1e-6)
         local fit = math.max(1, whole)
         if F.bandFolded(view) then
-            -- Measured whole above, so what the first pick opens is held already; the rows
-            -- take the room the sentence leaves, and the band what the whole rows leave.
+            -- Measuring the open band above already holds the height the first pick needs. The rows
+            -- take what the folded sentence leaves.
             local least = F.foldedBand(view, width)
             fit = math.max(1, math.floor((room - gap - least - header) / pitch + 1e-6))
             listH = header + fit * pitch
@@ -1921,8 +1817,8 @@ function F.measureRoom(view, kind, width, height, top, commit)
     return listH, bandH, gap, bandShown, rows, whole, settled
 end
 
--- The table's height the pane is decided on: where the band stands folded, the height the
--- first pick leaves it once the band opens, so that pick neither takes the pane nor brings it.
+-- With the band folded, answers the height left once it opens, so the first pick neither removes
+-- the pane nor brings it in.
 function F.paneRoom(view, kind, width, height, top)
     local listH, _, _, bandShown, _, whole = F.tableRoom(view, kind, width, height, top)
     if bandShown and whole ~= nil and F.bandFolded(view) then
@@ -1932,10 +1828,8 @@ function F.paneRoom(view, kind, width, height, top)
     return listH
 end
 
--- Once a layout pass, at the table's final top, after the category pane was decided on the
--- room without it: the market value by day stands where the table beside the band still lays
--- F.BY_DAY_LEAST_ROWS whole rows and the pane, where it stands, its own least height
--- (`paneNeed`), so the line never costs the pane. Held while the pointer is over the line.
+-- The market value by day stands only while the table keeps F.BY_DAY_LEAST_ROWS rows and the pane
+-- its least height (`paneNeed`). It stays while the pointer is over it.
 function F.decideByDay(view, kind, width, height, top, paneNeed, was)
     local fits = false
     if view.byDayHeld == true and type(UI.PriceLine) == "function" then
@@ -1955,10 +1849,8 @@ end
 
 -- ── The detail band ─────────────────────────────────────────────────────────
 
--- Where FirstOpen.lua loaded, the band stands folded to its sentence until the mount's
--- first pick, so the list, the thing worth looking at, has the rows the empty band held;
--- once a pick opened it, it keeps its held room for the visit and no later pick moves
--- the list.
+-- Where FirstOpen.lua loaded, the band is folded to one sentence until the first pick. After that
+-- it keeps its height, so no later pick moves the list.
 function F.bandFolded(view)
     return BBB.FIRST_OPEN == true and view.bandState == "idle" and not view.bandOpened
 end
@@ -1970,16 +1862,14 @@ function F.foldedBand(view, width)
     return md + math.max(F.ONE_ROW, math.ceil(F.textHeight(idle, F.ONE_ROW))) + md
 end
 
--- The selected row back on screen where the band opening took the rows it stood on.
+-- The opening band may have covered the row just picked.
 function F.revealSelected(view)
     local _, list = F.activeList(view)
     F.call(list, "RevealId", view.selectedId)
 end
 
--- The band's height: what its grids measure (placed first, so a folded source is
--- measured), held at the tallest seen at this width so picking another item never moves
--- the list. `view.geo` keeps what the layout reads back: the edge's padding, whether the
--- grids stand one over the other and where they start, and the press rows.
+-- Held at the tallest height seen at this width, so picking another item never moves the list.
+-- Leaves in `view.geo` what F.layoutBand reads back.
 function F.bandHeight(view, kind, width)
     local md, sm = F.space("md", 8), F.space("sm", 4)
     local ctrl = F.control()
@@ -1988,7 +1878,6 @@ function F.bandHeight(view, kind, width)
     local rows, stacked = F.pressPlan(view, width)
     geo.pressRows, geo.pressStacked = rows, stacked
     local pressH = rows > 0 and (rows * ctrl + (rows - 1) * sm) or 0
-    -- One over the other, the band's edges and its gap above at sm: the small window.
     local over = F.gridsStacked(view, width)
     local pad = over and sm or md
     geo.pad, geo.stacked = pad, over
@@ -2000,16 +1889,14 @@ function F.bandHeight(view, kind, width)
     if view.bandWidth ~= width or view.bandKind ~= kind or view.bandOver ~= over then
         view.bandWidth, view.bandKind, view.bandOver, view.bandHeld = width, kind, over, 0
     end
-    -- Held without its head row, which the table's room decides (F.measureRoom), and without
-    -- the market value by day's row, which stands at its foot where it is decided to.
+    -- Held without the head row and the market value by day, which are decided apart.
     view.bandHeld = math.max(view.bandHeld or 0, geo.gridTop - title + grids + pad)
     local byDay = F.byDayRoom(view) and (md + (F.byDayHeight(view, width))) or 0
     return view.bandHeld + byDay + title
 end
 
--- The grids' height for the band's layout (`over`: one over the other): what they can
--- take at most for the sources open now (F.gridsFloor), or what they lay out while the
--- band is priced (`priced`) where that is more.
+-- `over`: the grids stand one over the other. `priced`: the band shows a priced item, so what the
+-- grids really lay out may raise the height.
 function F.gridsHeight(view, over, figFold, cntFold, most, priced)
     local floor = F.gridsFloor(over, figFold, cntFold, most)
     local band = view.band
@@ -2020,13 +1907,9 @@ function F.gridsHeight(view, over, figFold, cntFold, most, priced)
     return math.max(floor, laid)
 end
 
--- The most the grids can take for the sources open now (`most`: for any source, before a
--- model opens). A last-seen buyout stands only where no buyout leads and the share of
--- the market value only beside a buyout, so the two never show together and take one row
--- of the figures between them; a source that
--- folds (`figFold`, `cntFold`) takes a line under its figure, and only the buyout, the
--- market value or the last-seen buyout and the first of the delivered row's counts (one
--- run, F.shareAges) carry one, two figures at most.
+-- The tallest the grids can be for the open sources (`most`: for any source). A last-seen buyout
+-- and the share of the market value never show together. A folded source (`figFold`, `cntFold`)
+-- adds a line: at most two in the figures and one in the counts.
 function F.gridsFloor(over, figFold, cntFold, most)
     local sm, sub = F.space("sm", 4), F.subRow()
     local seen, auctions, have, share, sold, change = F.gridFill(most)
@@ -2047,12 +1930,9 @@ function F.gridsFloor(over, figFold, cntFold, most)
     return tallest
 end
 
--- The rows the grids can fill, each 1 or 0: a last-seen buyout (beside a continuous
--- delivery's rows alone), an auction count (where a source carries one), the player's own
--- count (where the client counts bags), the share of the market value (where a row holds
--- a market value beside its buyout), and the sales and the price change (where a row
--- carries them, on a client that draws them). Before a model opens, every one the sources
--- could bring (`most`), else the two a pick always draws.
+-- Each answer is 1 or 0: whether a last-seen buyout, an auction count, the player's own count, the
+-- share of the market value, the sales and the price change can show. `most` assumes a last-seen
+-- buyout before a model opens.
 function F.gridFill(most)
     local ns = _G.C_Item
     local counter = (type(ns) == "table" and ns.GetItemCount) or _G.GetItemCount
@@ -2073,21 +1953,18 @@ function F.gridFill(most)
     return seen, auctions, have, share, sold, change
 end
 
--- The figure rows the model can draw: a last-seen buyout only beside a continuous
--- delivery's rows.
+-- The last-seen buyout is the third row; only a continuous delivery's rows carry one.
 function F.figureRows()
     if market.state() ~= "open" then return 2 end
     local _, _, _, perSource = market.counts()
     return (type(perSource) == "table" and F.holds(perSource.continuous)) and 3 or 2
 end
 
--- The sales and change rows' value as wide as a typical figure of each, for the layout
--- decided before a pick.
+-- Typical sales and change figures, to measure the rows before a pick.
 F.TREND_SAMPLES = { "99.9 (99.9-99.9)", "+99.9%" }
 
--- Which of the sales and change rows the open model can draw (0 none, 1 the change, 2 the
--- sales, 3 both) and the player's span, the change row's label: asked on every layout, so
--- it builds no string.
+-- Which trend rows can draw (0 none, 1 the change, 2 the sales, 3 both), and the player's span.
+-- Asked on every layout, so it builds no string.
 function F.trendState()
     local _, _, _, _, sold, change = F.gridFill(false)
     local rows = sold * 2 + change
@@ -2096,11 +1973,8 @@ function F.trendState()
     return rows, ok and type(section) == "table" and section.change or nil
 end
 
--- The words the band's layout is decided from, never the item picked, so a pick moves
--- nothing: each press at the widest words it carries, about eighteen letters of an item's
--- name, and the two grids side by side at their widest labels, figures and sources for
--- the sources open now. Measured again once the sources, the face or the sales and change
--- rows the model can draw move.
+-- Measured from the widest words the band can carry, never from the picked item, so a pick moves
+-- nothing.
 function F.measures(view)
     local m = view.measured
     local trendRows, trendSpan = F.trendState()
@@ -2121,17 +1995,18 @@ function F.measures(view)
         return math.min(UI.FIELD_LABEL_MAX or 180, math.max(least, math.ceil(w)))
     end
     m = { trendRows = trendRows, trendSpan = trendSpan }
-    m.primary = math.max(press(TEXT.add()), press(TEXT.showShopping()))
+    m.primary = math.max(press(TEXT.add()), press(TEXT.showShopping()), press(TEXT.shopThis()))
     m.auctioning = press(TEXT.showAuctioning())
     local inset = tonumber(F.call(view.band and view.band.item, "NameInset")) or F.ONE_ROW
     m.name = math.ceil(inset + F.measure(view, F.NAME_SAMPLE, "head") + 2)
+    m.short = math.ceil(inset + F.measure(view, F.NAME_SAMPLE:sub(1, 9), "head") + 2)
     local chip = F.widestWidth(view, F.UPD.chips, "small")
     local rowChip = F.widestWidth(view, F.UPD.rowChips, "small")
     local figLabel = labels(96, TEXT.colBuyout(), TEXT.colMarket(), TEXT.lastSeen())
     local cntLabel
     if F.shareInFigures() then
-        -- The share's label runs on across the money column to its widest figure, so it
-        -- widens the label column only past that.
+        -- The share's label may run on across the money column, so it widens the label column only
+        -- by what is left over.
         m.percentSpan = math.ceil(F.measure(view, TEXT.percentOf(F.PERCENT_CAP - 1), "body"))
         figLabel = math.max(figLabel, labels(0, TEXT.percent())
             - (md + F.moneyWidth(true) - m.percentSpan - sm))
@@ -2140,8 +2015,7 @@ function F.measures(view)
         cntLabel = labels(80, TEXT.colAuctions(), TEXT.have(), TEXT.percent(), soldWord,
             changeWord)
     end
-    -- In the compact coins: spaced ones take their few units from the gap between the grids
-    -- (F.placeGrids), never stack them.
+    -- Measured in compact coins: spaced ones take their extra units from the gap between the grids.
     local figures = figLabel + md + F.moneyWidth(true) + (chip > 0 and (sm + chip) or 0) + md
     local counted = F.AUCTION_COUNT_WIDTH + (rowChip > 0 and (sm + rowChip) or 0)
     m.trendW = 0
@@ -2152,23 +2026,19 @@ function F.measures(view)
     local counts = cntLabel + md + counted + md
     m.sideBySide = figures + 2 * md + counts
     view.measured = m
-    -- Each grid's label column at its widest label, shown or not: a pick moves no value.
+    -- Each label column at its widest label, shown or not, so a pick moves no value.
     local band = view.band
     F.call(band and band.figures, "SetLabelMin", figLabel)
     F.call(band and band.counts, "SetLabelMin", cntLabel)
     return m
 end
 
--- Whether the grids stand one over the other: where the two side by side, at their
--- widest, would not fit across the band.
 function F.gridsStacked(view, width)
     return F.measures(view).sideBySide > width - 2 * F.space("md", 8)
 end
 
--- Where the presses go: on the item row while the item keeps its eighteen letters beside
--- both, else on rows of their own under it, one over the other where the two do not fit
--- across. Answers the rows they take off the item row, and whether they stand one over
--- the other.
+-- Answers the rows the buttons take under the item row (0 when they fit beside the item's name),
+-- and whether they stand one over the other.
 function F.pressPlan(view, width)
     local md, sm = F.space("md", 8), F.space("sm", 4)
     local inner = width - 2 * md
@@ -2181,9 +2051,7 @@ function F.pressPlan(view, width)
     return rows, stacked
 end
 
--- The band's title row: the large icon beside the item's name, or a row's height where
--- the large one would cost the table a row. The item cell takes the icon for it, and what
--- was measured beside the old one is measured again.
+-- Setting another icon size changes the name's inset, so the measures are dropped.
 function F.titleRow(view)
     local row = view.headCut and F.ONE_ROW or F.largeRow()
     local item = view.band and view.band.item
@@ -2201,13 +2069,11 @@ function F.largeRow()
     return tonumber(UI.ITEM_CELL_LARGE) or 32
 end
 
--- `rows` grid rows and the gaps between them.
 function F.gridFloor(rows)
     return rows * F.rowHeight() + (rows - 1) * F.space("xs", 2)
 end
 
--- What a grid needs across: its label column, then its widest row (a figure and its
--- source, or a value in words).
+-- The width a grid needs: its label column and its widest row.
 function F.gridNeed(grid, taken)
     if type(grid) ~= "table" or type(grid.Row) ~= "function" then return 0 end
     local md, sm = F.space("md", 8), F.space("sm", 4)
@@ -2229,13 +2095,11 @@ end
 
 F.AUCTION_COUNT_WIDTH = 44
 
--- What stands before each grid row's source, by row (F.gridNeed): the figures' money
--- column, refilled at each read; the counts' own, the sales and change values at what they
--- say.
+-- What stands before each row's source, for F.gridNeed. The zeros are filled in at each layout.
 F.FIG_TAKEN = { buyout = 0, market = 0, lastSeen = 0, percent = 0 }
 F.CNT_TAKEN = { auctions = F.AUCTION_COUNT_WIDTH, sold = 0, change = 0, have = 0, percent = 0 }
 F.FIGURE_IDS = { "buyout", "market", "lastSeen" }
--- Each grid's figures in the order they stand, each with what dates it (F.shareAges).
+-- Each grid's figures in display order, with the basis that dates each (F.shareAges).
 F.AGE_RUNS = {
     { grid = "figures", ids = { "buyout", "market", "lastSeen" },
         basis = { buyout = false, market = "market", lastSeen = "row" } },
@@ -2243,13 +2107,12 @@ F.AGE_RUNS = {
         basis = { auctions = "row", sold = "row", change = "row" } },
 }
 
--- The money column's width, spaced or (`tight`) compact.
 function F.moneyWidth(tight)
     local ok, money = pcall(UI.MoneyColumnWidth, tight == true)
     return ok and tonumber(money) or UI.MONEY_COLUMN_FLOOR or 96
 end
 
--- The compact line a source folds onto under its figure (UI.FieldRows).
+-- The line a source folds onto under its figure.
 function F.subRow()
     local t = UI.Theme
     if type(t) == "table" and type(t.row) == "function" then
@@ -2259,12 +2122,9 @@ function F.subRow()
     return 16
 end
 
--- The stacked band's label columns and the counts' control width. The counts end on the
--- money column's edge. Each grid keeps its own label column, so the figures' sources
--- have the room the figure labels leave; the two share one column only where the
--- counts' wider labels would leave their values narrower than the auction count.
--- Answers the figures' label width, the counts', the control width, and the shared
--- column (nil where each grid keeps its own).
+-- Answers the figures' label width, the counts' label width, the counts' control width, and the
+-- shared label width. The grids share one label column only where the counts' wider labels would
+-- leave their values too narrow; otherwise the last answer is nil.
 function F.stackedColumns(view)
     local band = view.band
     local figLabel = tonumber(F.call(band and band.figures, "LabelWidth")) or 0
@@ -2278,12 +2138,9 @@ function F.stackedColumns(view)
     return figLabel, cntLabel, controlW, nil
 end
 
--- The compact lines the band's sources can fold onto (UI.FieldRows: a source that does
--- not fit beside its figure takes a line under it), told from the widest phrase the open
--- sources can show and the room the grids lay out with (`view.geo` after a layout, else
--- the stacked band at `width`), so a height held for a visit has that room before any
--- row is priced and a pick grows nothing. Answers whether the figures' sources can fold
--- and whether the auction count's can (F.gridsFloor counts the lines).
+-- Whether the figures' sources can fold onto a line of their own, and whether the counts' can. Told
+-- from the widest phrase the open sources can show, so the held height has that room before any
+-- pick.
 function F.foldsPossible(view, width)
     local U = F.UPD
     if #U.chips == 0 then return false, false end
@@ -2298,8 +2155,7 @@ function F.foldsPossible(view, width)
     end
     local money = F.moneyWidth()
     local figs = F.widestWidth(view, U.chips, "small") > figW - (figLabel + md) - money - sm - 0.5
-    -- Where a row carries a sales or change figure and no auction count, that figure heads
-    -- the delivered row's run and its source follows its value.
+    -- Without an auction count, the sales or change figure comes first and its source follows it.
     local _, _, _, perSource = market.counts()
     if type(perSource) == "table" and (tonumber(perSource.trendAlone) or 0) > 0 then
         controlW = math.max(controlW, F.measures(view).trendW)
@@ -2309,11 +2165,7 @@ function F.foldsPossible(view, width)
     return figs, cnts
 end
 
--- The band's grids at `view.geo`: side by side, each as wide as it needs where the row
--- has room for both (else the default split, and a source folds); or one over the other
--- (F.stackedColumns), every count then on the money column's edge. What each grid lays
--- out with (its width, its label column, the counts' control width) is left at `geo`
--- for F.foldsPossible.
+-- Leaves the widths it laid out with in `view.geo` for F.foldsPossible.
 function F.placeGrids(view, width)
     local band = view.band
     if band == nil then return end
@@ -2334,7 +2186,7 @@ function F.placeGrids(view, width)
         F.CNT_TAKEN.change = F.trendWidth(band.changeValue)
         local fNeed = F.gridNeed(band.figures, figTaken)
         local cNeed = F.gridNeed(band.counts, F.CNT_TAKEN)
-        -- The spaced coins' few units come out of the gap, down to md.
+        -- The spaced coins take their extra units from the gap, down to `md`.
         local spare = math.floor(inner - fNeed - cNeed)
         if spare < gap and spare >= md then gap = spare end
         local figW = math.floor((inner - gap) / 2) + 40
@@ -2365,18 +2217,14 @@ function F.placeGrids(view, width)
     F.call(band.counts, "Layout")
 end
 
--- The count rows' controls: beside the figures each reads from the label's side (the
--- auction count as wide as "9,999" before its age); under them each ends on the money
--- column's edge as the figures do, a phrase wider than the column running on past it.
--- The counts' controls: beside the figures at their own widths, reading from the label's
--- side; one over the other `width` wide (F.stackedColumns), reading from the money
--- column's edge.
+-- Side by side, the counts read from their label's side at their own widths. Stacked, they end on
+-- the money column's edge, `width` wide.
 function F.countControls(view, stacked, width)
     local band = view.band
     local money = width or F.moneyWidth()
     F.setControl(band.counts, "auctions", band.auctionCount,
         stacked and money or F.AUCTION_COUNT_WIDTH, stacked)
-    -- A source follows the sales and change values, so each is as wide as it says.
+    -- Their source follows the value, so each control is as wide as its words.
     for id, region in pairs({ sold = band.soldValue, change = band.changeValue }) do
         local w = F.trendWidth(region)
         F.setControl(band.counts, id, region, stacked and math.max(money, w) or w, stacked)
@@ -2386,15 +2234,12 @@ function F.countControls(view, stacked, width)
         stacked and math.max(money, math.ceil(F.textWidth(band.haveValue))) or nil, stacked)
 end
 
--- Whether the share of the market value stands in the figures grid: on a client that draws
--- the sales and change rows, which fill the counts' side.
+-- On a client that draws the sales and change rows, those fill the counts' side.
 function F.shareInFigures()
     return F.answers("TooltipTrendOffered") == true
 end
 
--- The share of the market value ends on the figures' money column, in the form the grid
--- drew at its last layout, its label running on to its widest figure; laid out again only
--- where that moved it.
+-- Ends the share on the figures' money column. Lays the grid out again only where that moved it.
 function F.alignPercent(view)
     local band = view.band
     local row = F.call(band.figures, "Row", "percent")
@@ -2410,7 +2255,7 @@ end
 function F.setControl(grid, id, region, width, right)
     local row = F.call(grid, "Row", id)
     if type(row) ~= "table" or region == nil then return end
-    -- The grid reads a control row's width at each of its layouts.
+    -- The grid reads `controlWidth` at each layout.
     row.controlWidth = width
     local justify = right and "RIGHT" or "LEFT"
     if region._mkJustify ~= justify then
@@ -2419,12 +2264,11 @@ function F.setControl(grid, id, region, width, right)
     end
 end
 
--- What a sales or change value says, at least a unit so its control row keeps a width.
+-- At least one unit, so the control row keeps a width.
 function F.trendWidth(region)
     return math.max(1, math.ceil(F.textWidth(region)))
 end
 
--- A count row's value, or none.
 function F.setCount(region, text)
     if region == nil then return end
     if text == nil then
@@ -2434,9 +2278,8 @@ function F.setCount(region, text)
     end
 end
 
--- The band's surface: a card under a picked item; with nothing picked, a sunk floor
--- (the kit's track), so the room held for a pick reads as floor, not as an empty panel.
--- Both are made with the band; one shows.
+-- A card under a picked item, a sunk floor while nothing is picked, so the held room does not look
+-- like an empty panel.
 function F.bandTone(view)
     local band = view.band
     local surface, floor = band and band.surface, band and band.floor
@@ -2486,21 +2329,21 @@ function F.layoutBand(view, width, height)
         end
     end
     local itemRight = rows == 0 and (x - md) or (width - md)
-    -- The item cell as wide as its name, then its meta after it, cut where the presses
-    -- start.
-    local inset = tonumber(F.call(band.item, "NameInset")) or title
-    local named = math.ceil(inset + F.textWidth(band.item.text) + 2)
-    local cellW = math.max(48, math.min(named, itemRight - itemX))
+    -- The item cell is as wide as its name; the meta after it is cut where the buttons start.
+    local cellW, whose = F.shareRow(view, band.item, title, itemRight - itemX, view.metaWhose)
     F.place(band.item, band, itemX, itemMid + title / 2, cellW, title)
+    F.call(band.item, "SetCellWidth", cellW)
     local metaX = itemX + cellW + md
-    F.line(band.meta, band, metaX, itemMid, math.max(1, itemRight - metaX))
+    local metaW = math.max(1, itemRight - metaX)
+    F.sayMeta(view, whose, metaW)
+    F.line(band.meta, band, metaX, itemMid, metaW)
     local gridTop = geo.gridTop or (md + title + sm)
     local refused = view.refused == true
     F.shown(band.figures, not idle and not gone and not refused)
     F.shown(band.counts, not idle and not gone and not refused)
-    -- The idle sentence where the figures would be, blank while a search matches nothing.
     if idle then
-        -- The ask for a pick stands in the middle of the bare card.
+        -- The request for a pick stands in the middle of the bare band; the "gone" sentence stands
+        -- where the figures would.
         F.line(band.idle, band, md, -height / 2, inner)
     else
         F.place(band.idle, band, md, -gridTop, inner, nil)
@@ -2518,8 +2361,6 @@ end
 
 F.REFUSAL_MARK = 16
 
--- The refused add's line: under the item row where the figures stand, three lines at most,
--- the mark on the first.
 function F.placeRefusal(view, gridTop, inner)
     local band = view.band
     local shown = view.refused == true
@@ -2527,13 +2368,13 @@ function F.placeRefusal(view, gridTop, inner)
     F.shown(band.refusal, shown)
     if not shown or not band.refusal then return end
     local md, xs = F.space("md", 8), F.space("xs", 2)
-    -- The mark centres its glyph in its box: the words' first line is set on its middle.
+    -- The mark centres its glyph in its box, so the first line of words is lowered to its middle.
     local textX = md + F.REFUSAL_MARK + xs
     F.place(band.refusalMark, band, md, -gridTop, F.REFUSAL_MARK, nil)
     F.place(band.refusal, band, textX, -gridTop - xs, math.max(1, md + inner - textX), nil)
 end
 
--- Every figure and chip off the band (a hidden region keeps its text).
+-- A hidden region keeps its text, so the figures are cleared, not only hidden.
 function F.clearBand(view)
     local band = view.band
     if band == nil then return end
@@ -2551,38 +2392,95 @@ function F.clearBand(view)
     F.clearByDay(view)
 end
 
--- The player's own lists, read again only when one changed: item id -> the lists naming it
--- (how many, every one's name, and the first one's name, id and line key), and how many
--- lists there are.
-function F.listsHolding(id)
-    local generation = F.ask("ShoppingLocalGeneration")
-    if F.listMemo == nil or F.listGeneration ~= generation then
-        local memo = {}
-        local lists = F.ask("ShoppingLocalLists")
-        F.listCount = type(lists) == "table" and #lists or 0
-        if type(lists) == "table" then
-            for _, list in ipairs(lists) do
-                for _, line in ipairs(type(list.lines) == "table" and list.lines or {}) do
-                    local itemId = tonumber(line.itemId)
-                    if itemId ~= nil then
-                        local entry = memo[itemId]
-                        if entry == nil then
-                            entry = { count = 0, name = list.name, listId = list.id,
-                                key = line.key, names = {} }
-                            memo[itemId] = entry
-                        end
-                        if entry.last ~= list.id then
-                            entry.count = entry.count + 1
-                            entry.last = list.id
-                        end
-                        if type(list.name) == "string" then entry.names[list.name] = true end
-                    end
-                end
-            end
-        end
-        F.listMemo, F.listGeneration = memo, generation
+-- The version of item `id` the panel shows (WoW Forever), as its prices and its line name it: the
+-- one a deal's or a star's row stands on, or the one the link the player gave the Market names.
+-- nil: the item.
+function F.versionFor(view, id)
+    if view.mode ~= "all" and view.mode ~= nil then
+        local p = F.activeList(view)
+        local row = p ~= nil and F.dealRow(p, id) or nil
+        if row == nil or row.variant == nil then return nil end
+        return row.variant, row.suffix
     end
-    return F.listMemo[id]
+    if view.linkId ~= id then return nil end
+    local variant = F.variantOf(view.linked or view.raw)
+    if variant == nil then return nil end
+    return variant, F.ask("ItemSuffixOfBonus", variant)
+end
+
+-- The version a link names, as its prices are kept by (WoW Forever), or nil.
+function F.variantOf(link)
+    local read = type(BBB.Containers) == "table" and BBB.Containers.PriceVariantOf or nil
+    if type(read) ~= "function" then return nil end
+    local ok, variant = pcall(read, link)
+    variant = ok and BBB.PlainValue(variant) or nil
+    return type(variant) == "number" and variant or nil
+end
+
+-- Whose an item's figures are, where it comes in versions and none leads them: any variant's, and
+-- that the version asked for has no price, in the forms to say it by, the longest first; nil for any
+-- other item.
+function F.versionMeta(id, variant, own)
+    if own or not market.anyVariant(id) then return nil end
+    local any = TEXT.anyVariant()
+    if variant == nil then return { any } end
+    local suffix = F.ask("ItemSuffixOfBonus", variant)
+    local words = suffix ~= nil and F.ask("ItemSuffixName", suffix) or nil
+    local none = TEXT.variantNoPrice(words or TEXT.thisVariant())
+    return { TEXT.join(none, any), none, any }
+end
+
+-- `room` shared between the item's name in `cell` and the words that say whose its figures are
+-- (`forms`, F.versionMeta's; nil for none), which are never cut: the name gives way to them, but the
+-- longest form stands only beside a whole name and the next beside a short one. Answers the cell's
+-- width, the words and which form they are.
+function F.shareRow(view, cell, least, room, forms)
+    local named, short = F.nameWidth(cell, least), F.measures(view).short
+    local width, at = room, nil
+    for k, form in ipairs(forms or {}) do
+        at = k
+        width = room - F.space("md", 8) - math.ceil(F.measure(view, form, "small", true)) - 1
+        if width >= math.min(named, k > 1 and short or named) then break end
+    end
+    return math.max(48, math.min(named, width)), at and forms[at], at
+end
+
+-- The words beside the item: whose its figures are, then the rest where that cuts nothing.
+function F.sayMeta(view, whose, width)
+    local text, rest = whose or view.metaRest, whose ~= nil and view.metaRest or nil
+    if rest ~= nil then
+        local both = TEXT.join(whose, rest)
+        if F.measure(view, both, "small", true) <= width then text = both end
+    end
+    F.call(view.band.meta, text ~= nil and "SetUntrusted" or "Clear", text)
+end
+
+-- The item in `cell`, or its version by its own name: the game's, else the link's.
+function F.bindName(cell, id, variant, link)
+    local suffix = variant ~= nil and F.ask("ItemSuffixOfBonus", variant) or nil
+    if variant ~= nil and suffix == nil and type(cell) == "table" and type(cell.BindItem) == "function" then
+        local _, name, whole = F.linkParts(link)
+        if name ~= nil and name ~= "" then
+            cell:BindItem(id, name, F.qualityOf(id), whole)
+            return
+        end
+    end
+    F.bindItem(cell, { itemId = id, suffix = suffix })
+end
+
+-- What an item cell takes to draw its whole name, a version's words included.
+function F.nameWidth(cell, least)
+    local inset = tonumber(F.call(cell, "NameInset")) or least
+    local tail = cell._boundTail ~= nil and tonumber(cell._tailNatural) or 0
+    return math.ceil(inset + F.textWidth(cell.text) + tail + 2)
+end
+
+-- Where the player's lists still want the item, or its version `suffix` (BBB:ShoppingListsHolding), or nil;
+-- how many lists there are is kept for F.targetList.
+function F.listsHolding(id, suffix)
+    local held, count = F.askShopping("ShoppingListsHolding", id, suffix)
+    F.listCount = count
+    return held
 end
 
 function F.ask(name, ...)
@@ -2594,8 +2492,7 @@ function F.ask(name, ...)
 end
 
 
--- The band for the selected item, quoted again on every repaint into its own table: a
--- figure that left with an update leaves the band with it.
+-- Quoted again on every repaint, so a figure that an update removed leaves the band.
 function F.paintBand(view)
     local band = view.band
     if band == nil then return end
@@ -2606,16 +2503,21 @@ function F.paintBand(view)
         F.call(band.refusal, "Clear")
         F.clearBand(view)
         F.call(band.item, "SetItem", nil)
+        view.metaWhose, view.metaRest = nil, nil
         F.call(band.meta, "Clear")
-        F.call(band.idle, "SetResolver", TEXT.pick)
+        F.call(band.idle, "SetResolver", view.said or view.byDayHeld and TEXT.pickHistory or TEXT.pick)
         F.shown(band.primary, false)
         F.shown(band.auctioning, false)
         view.bandState = "idle"
         return
     end
     view.bandOpened = true
-    local q = market.detailQuote(id, view.quote)
+    local variant, suffix = F.versionFor(view, id)
+    local q = market.detailQuote(id, view.quote, variant)
     local priced = q ~= nil and (q.buyout ~= nil or q.market ~= nil)
+    -- A version's own price leads: what the item alone has (its two weeks, its sales, what of
+    -- any version is carried) stays out.
+    local own = priced and variant ~= nil and q.variantExact == true
     local refusal = view.refusal
     view.refused = priced and refusal ~= nil and refusal.id == id
     if view.refused then
@@ -2628,8 +2530,7 @@ function F.paintBand(view)
         view.bandState = "gone"
         F.call(band.idle, "SetResolver", TEXT.gone)
     elseif view.refused then
-        -- A refused add stands where the figures would. No figure is written where none
-        -- is drawn.
+        -- The refusal's sentence stands where the figures would.
         F.clearBand(view)
         view.bandState = "priced"
     else
@@ -2647,7 +2548,9 @@ function F.paintBand(view)
         F.paintTrend(view, q)
         local bags, all = F.itemCounts(id)
         local have = nil
-        if all > bags then
+        if own then
+            have = nil
+        elseif all > bags then
             have = TEXT.bagsAndBank(bags, all - bags)
         elseif bags > 0 then
             have = TEXT.bags(bags)
@@ -2656,31 +2559,31 @@ function F.paintBand(view)
         F.call(counts, "ShowRow", "have", have ~= nil)
         local percent = nil
         if q.buyout ~= nil and q.market ~= nil and q.market > 0 then
-            -- The client's %d casts through a 32-bit long: a troll listing over a copper
-            -- market value would print a wrapped figure, so a ratio past the cap shows none.
+            -- The client's `%d` casts through a 32-bit long, so a huge listing over a tiny market
+            -- value would print a wrapped figure. Past the cap no share is shown.
             local ratio = math.floor(q.buyout * 100 / q.market + 0.5)
             if ratio < F.PERCENT_CAP then percent = TEXT.percentOf(ratio) end
         end
         F.setCount(band.percentValue, percent)
         F.call(F.shareInFigures() and figures or counts, "ShowRow", "percent", percent ~= nil)
         F.shareAges(view, q)
-        F.paintByDay(view, id)
+        F.paintByDay(view, not own and id or nil)
     end
-    -- In the quality colour its row draws, as the model read it.
-    F.call(band.item, "SetItem", id, F.qualityOf(id))
-    F.paintMetaParts(view, id, priced and q or nil)
+    F.bindName(band.item, id, own and variant or nil, view.linked or view.raw)
+    F.paintMetaParts(view, id, priced and q or nil, suffix, F.versionMeta(id, variant, own))
     -- The presses: the item onto the player's list, then to it (and there after a
     -- refusal Shopping is where the remedy lies); and to Auctioning while the player
-    -- carries some.
-    local held = F.listsHolding(id)
+    -- carries some. A deal is added by Shop these alone.
+    local held = F.listsHolding(id, suffix)
     local onward = held ~= nil or (view.refused and F.SHOPPING_REMEDY[refusal.code] == true)
-    F.call(band.primary, "SetWords", onward and TEXT.showShopping or TEXT.add)
+    view.shopsHere = not view.refused and view.mode ~= "deals" and F.shopsHere()
+    F.call(band.primary, "SetWords", view.shopsHere and TEXT.shopThis or onward and TEXT.showShopping or TEXT.add)
     if onward and type(UI.SectionPress) == "function" then
         UI.SectionPress(band.primary, "shopping")
     else
         F.call(band.primary, "SetReason", nil)
     end
-    F.shown(band.primary, true)
+    F.shown(band.primary, onward or view.mode ~= "deals")
     local carried = F.itemCounts(id) > 0 and F.canGo("auctioning")
     F.shown(band.auctioning, carried)
 end
@@ -2688,12 +2591,14 @@ end
 -- ── The market value by day ─────────────────────────────────────────────────
 --
 -- Where the line widget loaded (Retail and WoW Forever), a row at the band's foot: the
--- label, the selected item's line over its fourteen days and a date under each end. The
+-- label, the selected item's line over its fourteen days and, under its ends, the date and
+-- the amount of the first and the last day that has one. The
 -- band holds the row's room only while the realm's delivery holds a line, so without one
 -- it is the band it was; with one, an item that has none leaves the room bare.
 
--- The line's height; the least it takes across beside its label (six units a day), under
--- which the label stands over it; and how often a hover reads the pointer.
+-- BY_DAY_PLOT: the line's height. BY_DAY_LEAST: the least width beside its label, under which the
+-- label stands above it. BY_DAY_LEAST_ROWS: the table rows that must remain. BY_DAY_TICK: seconds
+-- between pointer reads.
 F.BY_DAY_PLOT = 28
 F.BY_DAY_LEAST = 84
 F.BY_DAY_LEAST_ROWS = 6
@@ -2707,19 +2612,22 @@ function F.buildByDay(view, band)
     band.byDayLabel = UI.Label(band, { font = "small", color = "text.mid" })
     band.byDayFirst = UI.Label(band, { font = "small", color = "text.low" })
     band.byDayLast = UI.Label(band, { font = "small", color = "text.low", justify = "RIGHT" })
-    line._mkView = view
-    F.call(line, "EnableMouse", true)
-    F.call(line, "SetScript", "OnEnter", F.byDayEnter)
-    F.call(line, "SetScript", "OnLeave", F.byDayLeave)
-    -- Hidden by any path (the line, the band, the window), the hover ends as leaving does: the
-    -- client need not send OnLeave to a frame that hides under the pointer.
-    if not F.call(line, "HookScript", "OnHide", F.byDayLeave) then
-        F.call(line, "SetScript", "OnHide", F.byDayLeave)
-    end
+    F.hoverByDay(line, view)
     F.showByDay(view, false)
 end
 
--- Hidden, the label carries no words: nothing is said where no line is drawn.
+-- `line` names the day under the pointer from `owner`'s `byDayPoints` and `byDayEnd`.
+function F.hoverByDay(line, owner)
+    line._mkView = owner
+    F.call(line, "EnableMouse", true)
+    F.call(line, "SetScript", "OnEnter", F.byDayEnter)
+    F.call(line, "SetScript", "OnLeave", F.byDayLeave)
+    -- The client need not send OnLeave to a frame that hides under the pointer.
+    if not F.call(line, "HookScript", "OnHide", F.byDayLeave) then
+        F.call(line, "SetScript", "OnHide", F.byDayLeave)
+    end
+end
+
 function F.showByDay(view, on)
     local band = view.band
     if band._mkByDayWords ~= on then
@@ -2736,7 +2644,6 @@ function F.showByDay(view, on)
     F.shown(band.byDayLast, on)
 end
 
--- Asked once a paint: whether the realm's delivery holds a line the band can draw.
 function F.askByDay(view)
     local band = view.band
     if band == nil or type(UI.PriceLine) ~= "function" or type(market.byDayHeld) ~= "function" then
@@ -2746,16 +2653,13 @@ function F.askByDay(view)
     return ok and held == true
 end
 
--- Whether the band holds the row's room: a line held, the table still laying its least rows
--- beside it (F.decideByDay), and the row built, or asked about by that decision. Until a line
--- is first drawn the band is laid as on a realm with none.
+-- Before the row is built, room is held only while F.decideByDay asks (`byDayAsk`).
 function F.byDayRoom(view)
     local band = view.band
     return view.byDayHeld == true and view.byDayFits == true and band ~= nil
         and (band.byDay ~= nil or view.byDayAsk == true)
 end
 
--- Whether the pointer is over the shown line now: the hold F.decideByDay honours.
 function F.byDayHovered(view)
     local line = view.band and view.band.byDay
     if line == nil or line._mkOver ~= true or type(line.IsVisible) ~= "function" then
@@ -2768,8 +2672,6 @@ function F.byDayHovered(view)
     return okOver and BBB.PlainValue(over) == true
 end
 
--- After the layout's decision: the selected item's line drawn when the row comes to stand,
--- cleared when it goes.
 function F.settleByDay(view, was)
     local band = view.band
     if band == nil then return end
@@ -2783,9 +2685,8 @@ function F.settleByDay(view, was)
     end
 end
 
--- The row's height across `width`, whether its label stands over the line, the label's
--- width and one line of its text: measured off the words, shown or not, so an item without
--- a line holds the same room.
+-- Answers the row's height, whether its label stands above the line, the label's width and the
+-- height of a line of text. Measured from the words, so an item without a line holds the same room.
 function F.byDayHeight(view, width)
     local md, xs = F.space("md", 8), F.space("xs", 2)
     local m = F.measures(view)
@@ -2800,7 +2701,6 @@ function F.byDayHeight(view, width)
     return height, stacked, labelW, lineH
 end
 
--- `units` on the band's pixel grid.
 function F.snap(frame, units)
     local t = UI.Theme
     if type(t) == "table" and type(t.snap) == "function" then
@@ -2810,8 +2710,6 @@ function F.snap(frame, units)
     return units
 end
 
--- The row at the band's foot, its line on whole pixels; shown only over a priced item whose
--- line the delivery holds.
 function F.placeByDay(view, width, height)
     local band = view.band
     if band.byDay == nil then return end
@@ -2833,16 +2731,49 @@ function F.placeByDay(view, width, height)
     end
     local plotW = F.snap(band, md + inner - plotX)
     F.place(band.byDay, band, plotX, -plotTop, plotW, F.BY_DAY_PLOT)
-    local half = math.floor(plotW / 2)
-    local dateTop = plotTop + F.BY_DAY_PLOT + xs
-    F.place(band.byDayFirst, band, plotX, -dateTop, half, lineH)
-    F.place(band.byDayLast, band, plotX + plotW - half, -dateTop, half, lineH)
+    F.sayEnds(view, view, band.byDayFirst, band.byDayLast, band, plotX,
+        -(plotTop + F.BY_DAY_PLOT + xs), plotW, lineH)
 end
 
--- The selected item's line, or none: the room stays either way. The row is built the first
--- time the player's own pick or resize has a line to draw (F.onSelect, F.onRootSize), never
--- at an open or on a delivery, and only on the layout's own decision (`decided`, from
--- F.settleByDay), taken over the band as it is now laid.
+-- The words under a line's two ends, over `width` at `x`, `y` of `parent`: `owner`'s first and last
+-- day with an amount, each its date and that amount. Where both have no room the dates go, never
+-- an amount.
+function F.sayEnds(view, owner, first, last, parent, x, y, width, height)
+    local points, endDay = owner.byDayPoints, owner.byDayEnd
+    if type(points) ~= "table" or type(endDay) ~= "number" then return end
+    local from, to = nil, nil
+    for day = 1, 14 do
+        if points[day] ~= nil then from, to = from or day, day end
+    end
+    if from == nil then return end
+    local a, b = F.money(points[from]) or "", F.money(points[to]) or ""
+    local dated = TEXT.join(F.dayDate(endDay - 14 + from) or "", a)
+    local datedLast = TEXT.join(F.dayDate(endDay - 14 + to) or "", b)
+    local gap = F.space("md", 8)
+    local lastW = F.measure(view, datedLast, "small")
+    if F.measure(view, dated, "small") + lastW + gap <= width then
+        a, b = dated, datedLast
+    else
+        lastW = F.measure(view, b, "small")
+    end
+    lastW = math.min(width, math.ceil(lastW) + 1)
+    F.setWords(first, a)
+    F.setWords(last, b)
+    F.place(first, parent, x, y, math.max(1, width - lastW), height)
+    F.place(last, parent, x + width - lastW, y, lastW, height)
+end
+
+-- A label's own text, coins and all, written again only when it moved; nil empties it.
+function F.setWords(region, text)
+    if type(region) ~= "table" or region._mkWords == text then return end
+    region._mkWords = text
+    if text == nil then return F.call(region, "Clear") end
+    region._mkWordsFn = region._mkWordsFn or function() return region._mkWords end
+    F.call(region, "SetResolver", region._mkWordsFn)
+end
+
+-- The row is built only by the player's own pick or resize, and only once the layout has decided
+-- for it (`decided`); never when the window opens or a delivery lands.
 function F.paintByDay(view, id, decided)
     view.byDayId = id
     local band = view.band
@@ -2860,20 +2791,24 @@ function F.paintByDay(view, id, decided)
     local line = band.byDay
     if line == nil then return end
     F.call(line, "Set", series)
-    if view.byDayEnd ~= endDay then
-        view.byDayEnd = endDay
-        local first, last = F.dayDate(endDay - 13), F.dayDate(endDay)
-        F.call(band.byDayFirst, "SetResolver", function() return first end)
-        F.call(band.byDayLast, "SetResolver", function() return last end)
-    end
-    view.byDayShown = true
-    -- A hover over the line names the day again from the new figures.
+    -- Its ends are said by the layout every pick and paint ends in (F.placeByDay).
+    view.byDayEnd, view.byDayShown = endDay, true
+    -- Makes a hover over the line write its tooltip again from the new figures.
     line._mkDay = nil
 end
 
--- A day of the line is a UTC day: its date is read in UTC, the same in every time zone.
+-- Each day of the line is a UTC day, so its date is read in UTC.
 function F.dayDate(day)
     return UI.ShortDate(day * F.DAY, "!")
+end
+
+-- The game's own word for that day of the week; day 0 was a Thursday.
+F.WEEKDAYS = { "WEEKDAY_SUNDAY", "WEEKDAY_MONDAY", "WEEKDAY_TUESDAY", "WEEKDAY_WEDNESDAY",
+    "WEEKDAY_THURSDAY", "WEEKDAY_FRIDAY", "WEEKDAY_SATURDAY" }
+function F.dayName(day)
+    local word = rawget(_G, F.WEEKDAYS[(day + 4) % 7 + 1])
+    local date = F.dayDate(day)
+    return type(word) == "string" and word ~= "" and TEXT.join(word, date) or date
 end
 
 function F.clearByDay(view)
@@ -2882,13 +2817,13 @@ function F.clearByDay(view)
     if line == nil then return end
     F.call(line, "Clear")
     view.byDayShown, view.byDayEnd = false, nil
-    F.call(band.byDayFirst, "Clear")
-    F.call(band.byDayLast, "Clear")
+    F.setWords(band.byDayFirst, nil)
+    F.setWords(band.byDayLast, nil)
     F.showByDay(view, false)
     F.byDayLeave(line)
 end
 
--- The hover: a tick armed while the pointer is over the line, never at rest.
+-- OnUpdate runs only while the pointer is over the line.
 function F.byDayEnter(frame)
     frame._mkOver = true
     if type(_G.GetCursorPosition) ~= "function" then return end
@@ -2902,7 +2837,7 @@ function F.byDayLeave(frame)
     F.byDayDrop(frame)
 end
 
--- A plain number the client answers for `method`, or nil: a secret is no answer.
+-- The client may answer a secret value; that counts as no answer.
 function F.plainNumber(object, method)
     local fn = type(object) == "table" and object[method] or nil
     if type(fn) ~= "function" then return nil end
@@ -2913,7 +2848,6 @@ function F.plainNumber(object, method)
     return value
 end
 
--- The pointer's place across `frame` in its own units, or nil.
 function F.pointerAcross(frame)
     local fn = _G.GetCursorPosition
     if type(fn) ~= "function" then return nil end
@@ -2948,7 +2882,7 @@ function F.byDayTick(frame, elapsed)
     F.byDayTip(frame._mkView, frame, day)
 end
 
--- The day's date, then its market value or that it had none.
+-- The day, its weekday first, then its market value or that it had none.
 function F.byDayTip(view, frame, day)
     local tip = _G.GameTooltip
     local points = type(view) == "table" and view.byDayPoints or nil
@@ -2958,7 +2892,7 @@ function F.byDayTip(view, frame, day)
         return
     end
     pcall(tip.SetOwner, tip, frame, "ANCHOR_RIGHT")
-    F.tipLine(tip, F.dayDate(endDay - 14 + day), "title")
+    F.tipLine(tip, F.dayName(endDay - 14 + day), "title")
     local copper = points[day]
     local money = type(copper) == "number" and F.money(copper) or nil
     if money == nil then
@@ -2971,7 +2905,6 @@ function F.byDayTip(view, frame, day)
     pcall(tip.Show, tip)
 end
 
--- The tooltip put away while the line owns it.
 function F.byDayDrop(frame)
     local tip = _G.GameTooltip
     if type(tip) ~= "table" or type(tip.GetOwner) ~= "function" or type(tip.Hide) ~= "function" then
@@ -2988,27 +2921,35 @@ function F.money(copper)
     return nil
 end
 
--- The sales and change rows, display only: the tooltip's own words (BBB:SalesTrendRows)
--- over the cells the quote carries, each row only where its figure draws.
-function F.paintTrend(view, q)
-    local band = view.band
+-- The sales and change figures, display only: the tooltip's own words (BBB:SalesTrendRows) over the
+-- cells the quote carries, nil for a figure that does not draw, the estimate's range beside it only under
+-- the tooltip's own Range switch.
+function F.trendWords(q)
     local sold, change
     if type(BBB.SalesTrendRows) == "function" then
+        local tooltip = F.ask("ProfileTable", "tooltip")
+        local plain = not (type(tooltip) == "table" and tooltip.soldRange == true)
         local ok, _, soldText, _, changeText = pcall(BBB.SalesTrendRows, BBB, q.soldPerDay,
-            q.soldPerDayLow, q.soldPerDayHigh, q.trend1d, q.trend3d, q.trend7d)
+            q.soldPerDayLow, q.soldPerDayHigh, q.trend1d, q.trend3d, q.trend7d, nil, plain)
         if ok then sold, change = soldText, changeText end
     end
+    return sold, change
+end
+
+-- Their rows, each only where its figure draws.
+function F.paintTrend(view, q)
+    local band = view.band
+    local sold, change = F.trendWords(q)
     F.setTrendRow(band, "sold", band.soldValue, sold, q)
     F.setTrendRow(band, "change", band.changeValue, change, q)
-    -- Its label names the player's span, which the Settings page may have moved.
+    -- The label names the player's span, which the Settings page may have changed.
     if change ~= nil then
         local row = F.call(band.counts, "Row", "change")
         if type(row) == "table" then F.call(row.label, "Refresh") end
     end
 end
 
--- One sales or change row: its value, its source and whether it shows. A row standing empty
--- is left alone, so a band over items without these figures lays its grid out no more often.
+-- A row already empty is left alone, to save laying the grid out again.
 function F.setTrendRow(band, id, region, text, q)
     if region == nil then return end
     band.trendShown = band.trendShown or {}
@@ -3019,7 +2960,6 @@ function F.setTrendRow(band, id, region, text, q)
     F.call(band.counts, "ShowRow", id, text ~= nil)
 end
 
--- What dates one of the quote's figures: its source and its stamp (BBB:QuoteFigureStamp).
 function F.figureDate(q, basis)
     local source
     if basis == "market" then
@@ -3033,9 +2973,8 @@ function F.figureDate(q, basis)
     return tostring(source) .. "@" .. tostring(ok and at or nil)
 end
 
--- Each run of consecutive figures in a column that one source dates at one stamp says its
--- age once, on the run's first figure: the rows after it in the run take no source of their
--- own. Side by side each grid is a column; stacked, the two are one.
+-- Consecutive figures of one source and one age show that age once, on the first. Stacked grids
+-- count as one column.
 function F.shareAges(view, q)
     local band = view.band
     local over = F.gridsStacked(view, view.layoutWidth or (F.size(view)))
@@ -3044,24 +2983,34 @@ function F.shareAges(view, q)
     for _, run in ipairs(F.AGE_RUNS) do
         local grid = band[run.grid]
         if not over then last = nil end
-        for _, id in ipairs(run.ids) do
-            local row = F.call(grid, "Row", id)
-            if type(row) == "table" and row.shown and row.chip ~= nil then
-                local basis = run.basis[id]
-                local text = F.call(row.chip, "Text")
-                local key = type(text) == "string" and text ~= ""
-                    and (F.figureDate(q, basis) .. "\0" .. text) or nil
-                if key ~= nil and key == last then
-                    F.call(grid, "SetQuote", id, nil)
-                else
-                    last = key
-                end
-            end
-        end
+        last = F.shareRun(grid, run, q, last)
     end
 end
 
--- The item's quality as the model holds it, or nil where it is unread.
+-- One grid's part of that: `last` is what dated the figure above it. Answers what dates its last one.
+function F.shareRun(grid, run, q, last)
+    for _, id in ipairs(run.ids) do
+        local row = F.call(grid, "Row", id)
+        if type(row) == "table" and row.shown and row.chip ~= nil then
+            local basis = run.basis[id]
+            local text = F.call(row.chip, "Text")
+            local key = type(text) == "string" and text ~= ""
+                and (F.figureDate(q, basis) .. "\0" .. text) or nil
+            if key ~= nil and key == last then
+                F.call(grid, "SetQuote", id, nil)
+            else
+                last = key
+            end
+        end
+    end
+    return last
+end
+
+-- The item page's column of figures, which says an age once the same way.
+F.PAGE_RUN = { ids = { "buyout", "market", "lastSeen", "auctions", "sold", "change" },
+    basis = { buyout = false, market = "market", lastSeen = "row", auctions = "row", sold = "row",
+        change = "row" } }
+
 function F.qualityOf(id)
     if type(market.qualityOf) ~= "function" then return nil end
     local ok, quality = pcall(market.qualityOf, id)
@@ -3069,46 +3018,47 @@ function F.qualityOf(id)
     return nil
 end
 
--- The band's "% of market value" shows below this ratio only.
+-- From this percentage up, no share of the market value is shown.
 F.PERCENT_CAP = 100000
 
--- The refusals whose remedy is made in Shopping (another list, fewer lines, one list
--- fewer); an unreadable store is mended by a /reload, which Shopping cannot do.
+-- Refusals the player can mend in Shopping. An unreadable store is left out: only a /reload mends
+-- that.
 F.SHOPPING_REMEDY = { list_full = true, lines_full = true, lists_full = true }
 
--- The meta beside the item: not in the newest scan, and the player's lists (or, before an
--- add, the list it would fill). A refused add has its own line.
+-- The meta beside the item: whose its figures are (`versions`, F.versionMeta), then the rest: not in
+-- the newest scan, and the player's lists (or, before an add, the list it would fill; Deals has none). A
+-- refused add has its own line. The layout says what has room (F.sayMeta).
 F.PARTS = {}
 
-function F.paintMetaParts(view, id, q)
-    local band = view.band
+function F.paintMetaParts(view, id, q, suffix, versions)
     local parts = F.PARTS
     for k = #parts, 1, -1 do parts[k] = nil end
     if q ~= nil and q.notListed and q.buyout == nil then
-        parts[1] = TEXT.notListed()
+        parts[#parts + 1] = TEXT.notListed()
     end
-    local held = F.listsHolding(id)
+    local held = F.listsHolding(id, suffix)
     if held ~= nil then
         parts[#parts + 1] = held.count > 1 and TEXT.onLists(held.count) or TEXT.onList(held.name)
-    elseif q ~= nil and not view.refused then
+    elseif q ~= nil and not view.refused and view.mode ~= "deals" then
         local target = F.targetList()
         if target ~= nil then parts[#parts + 1] = TEXT.addsTo(target) end
     end
-    local meta = parts[1]
-    for k = 2, #parts do meta = TEXT.join(meta, parts[k]) end
-    if meta ~= nil then F.call(band.meta, "SetUntrusted", meta) else F.call(band.meta, "Clear") end
+    local rest = parts[1]
+    for k = 2, #parts do rest = TEXT.join(rest, parts[k]) end
+    view.metaWhose, view.metaRest = q ~= nil and versions or nil, rest
 end
 
 -- ── Presses ─────────────────────────────────────────────────────────────────
 
--- How long after an add the press it became does nothing: the second half of a double
--- click lands on the same button, and must not leave the Market.
+-- After an add the same button opens Shopping. Presses this soon are ignored, so the second half of
+-- a double click does not leave the Market.
 F.ADD_SETTLE_SECONDS = 0.5
 
 function F.onPrimary(view)
     local id = view.selectedId or view.goneId
     if id == nil then return end
-    local held = F.listsHolding(id)
+    if view.shopsHere and F.shopsHere() then return F.shopThis(view, id) end
+    local held = F.listsHolding(id, (select(2, F.versionFor(view, id))))
     local refusal = view.refusal
     local remedy = refusal ~= nil and refusal.id == id and F.SHOPPING_REMEDY[refusal.code]
     if held ~= nil or remedy then
@@ -3124,12 +3074,12 @@ function F.onPrimary(view)
 end
 
 -- Shopping, open on the item's own line on the list that holds it, or with no line named on the
--- list's first still to buy (Shopping.lua's ShoppingShowList). A Shopping the player hid is
--- neither opened nor has a line picked in it.
+-- list's first still to buy, of `lines` first, `said` over it (Shopping.lua's ShoppingShowList). A
+-- Shopping the player hid is neither opened nor has a line picked in it.
 function F.showInShopping(view, held)
     if not F.canGo("shopping") then return end
     if held ~= nil and held.listId ~= nil and held.key == nil then
-        F.ask("ShoppingShowList", held.listId)
+        F.ask("ShoppingShowList", held.listId, held.lines, held.said, held.short)
     elseif held ~= nil and held.listId ~= nil then
         F.ask("ShoppingPickList", "local:" .. tostring(held.listId))
         F.ask("ShoppingSelect", held.key)
@@ -3137,31 +3087,67 @@ function F.showInShopping(view, held)
     F.goTo("shopping")
 end
 
--- The item onto the list an add fills; a list that will not take it says why on the
--- band, until another pick.
+-- The item onto the list an add fills, never the deals list, whose lines are Shop these'; a list
+-- that will not take it says why on the band, until another pick.
 function F.addToList(view, id)
-    view.refusal = nil
     view.addedAt = F.frameNow()
-    if type(BBB.ShoppingAddItem) == "function" then
-        local ok, key, code, sentence = pcall(BBB.ShoppingAddItem, BBB, id, 1)
-        -- A list that will not take the item says why on the band, until another pick.
-        if ok and key == nil and type(sentence) == "string" and sentence ~= "" then
-            view.refusal = { id = id, text = sentence, code = code }
-        end
+    local suffix = select(2, F.versionFor(view, id))
+    local _, code, sentence = F.askShopping("ShoppingAddItem", id, 1, nil, nil, suffix, { notDeals = true })
+    F.refused(view, id, code, sentence)
+end
+
+-- Whether the press goes the whole way (Retail and WoW Forever): at an open auction house, with a Shopping the
+-- player has not hidden.
+function F.shopsHere()
+    return BBB.FIRST_OPEN == true and type(BBB.ShoppingShopItem) == "function" and F.answers("IsAuctionHouseOpen")
+        and F.canGo("shopping")
+end
+
+-- Shop this: the item's line, a new one or the one a list holds, picked on Shopping, which reads it as it comes
+-- into view.
+function F.shopThis(view, id)
+    view.addedAt = F.frameNow()
+    local key, code, sentence = F.askShopping("ShoppingShopItem", id, (select(2, F.versionFor(view, id))))
+    if key ~= nil then
+        view.refusal = nil
+        return F.goTo("shopping")
+    end
+    F.refused(view, id, code, sentence)
+end
+
+function F.askShopping(name, ...)
+    if type(BBB[name]) ~= "function" then return nil end
+    local ok, key, code, sentence = pcall(BBB[name], BBB, ...)
+    if ok then return key, code, sentence end
+    return nil
+end
+
+-- What Shopping said of an item it did not take, on the band until another pick. A green named by no version is
+-- shown there by its versions instead, for the player to pick one.
+function F.refused(view, id, code, sentence)
+    view.refusal = nil
+    if code == "needs_version" and F.canGo("shopping") and F.ask("ShoppingShowVersions", id) == true then
+        return F.goTo("shopping")
+    end
+    if type(sentence) == "string" and sentence ~= "" then
+        view.refusal = { id = id, text = sentence, code = code }
     end
     F.paint(view)
 end
 
--- The name of the list an add would fill, where the player keeps more than one (Shopping
--- chooses it: the list it shows, else the selected line's, else the first), or nil.
+-- The house opened or closed: the press says what it does now.
+function BBB:OnHouseUnderWindow()
+    if F.view ~= nil then F.paint(F.view) end
+end
+
+-- Nil while the player keeps fewer than two lists.
 function F.targetList()
     if (F.listCount or 0) < 2 then return nil end
-    local name = F.ask("ShoppingTargetListName")
+    local name = F.ask("ShoppingTargetListName", true)
     if type(name) ~= "string" or name == "" then return nil end
     return name
 end
 
--- Whether the window can bring section `id` up: its registered section, not one the player hid.
 function F.canGo(id)
     return type(UI.Section) == "function" and UI.Section(id) ~= nil
         and not (type(UI.SectionHidden) == "function" and UI.SectionHidden(id))
@@ -3173,7 +3159,6 @@ function F.showInAuctioning(id)
     F.ask("AuctioningShowItem", id)
 end
 
--- Where the auction house's dock holds the section, straight to its tab (UI.ShowSection).
 function F.goTo(id)
     if type(UI.ShowSection) == "function" then
         UI.ShowSection(id)
@@ -3185,8 +3170,8 @@ end
 
 -- ── The toolbar's controls ──────────────────────────────────────────────────
 
--- The first item link in `text`: its id, its bracketed name with any texture or atlas
--- escape taken out (a crafted reagent's quality mark), and the link itself. nil for none.
+-- The first item link's id, its name without texture or atlas escapes (a crafted reagent's quality
+-- mark), and the link itself.
 function F.linkParts(text)
     if type(text) ~= "string" then return nil end
     local link, id, name = text:match("(|Hitem:(%d+)[^|]*|h%[(.-)%]|h)")
@@ -3195,9 +3180,7 @@ function F.linkParts(text)
     return tonumber(id), name:match("^%s*(.-)%s*$") or "", link
 end
 
--- Words with every other link reduced to its bracketed words (as the client's inserter
--- hands a pet or a keystone to the house's own search) and the colour and texture escapes
--- taken out.
+-- Replaces every link by its bracketed words and drops the colour and texture escapes.
 function F.plainWords(text)
     text = text:gsub("|H.-|h%[(.-)%]|h", "%1"):gsub("|H.-|h(.-)|h", "%1")
     text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[^:|]*:", ""):gsub("|r", "")
@@ -3205,14 +3188,12 @@ function F.plainWords(text)
     return text:match("^%s*(.-)%s*$") or ""
 end
 
--- The search: the list owns the text (it re-issues it on every hand-back); a shift-clicked
--- link holds that item alone until the box's own contents change.
 function F.onQuery(view, query, link)
     query = type(query) == "string" and query or ""
     local raw = F.call(view.search, "GetContents")
     raw = type(raw) == "string" and raw or ""
-    -- A link handed over (the client's inserter, /bbb market) stands while the box still
-    -- holds its name; it filters by itself, so it lets the picked category go.
+    -- A given link holds while the box still shows its name. It filters alone, so the picked
+    -- category is dropped.
     if type(link) == "string" then
         view.linked, view.linkedRaw = link, raw
         if view.node ~= nil then
@@ -3224,7 +3205,8 @@ function F.onQuery(view, query, link)
     end
     local changed = query ~= view.query
     if changed then view.selectedAt = nil end
-    -- New words: a pick owed to the slash's Enter is for the old ones.
+    if changed or link ~= nil then view.unpicked = true end
+    -- New words, so the pick owed for the old ones is dropped.
     if query ~= view.query or raw ~= view.raw or link ~= nil then
         view.enterOwed = nil
         if view.page ~= nil then F.closePage(view, true) end
@@ -3238,33 +3220,84 @@ function F.onQuery(view, query, link)
         market.setLinkFilter(view.p, id, name)
     end
     F.call(view.list, "SetFilter", query)
+    F.call(view.starList, "SetFilter", query)
     if view.dp ~= nil then
         F.call(view.dealList, "SetFilter", query)
         if changed and query ~= "" then F.filterPicks(view) end
     end
+    F.pickTyped(view)
     F.paint(view)
 end
 
--- An item shift-clicked into the box: that item alone, picked.
+-- Retail and WoW Forever: a whole name typed picks its item, Enter takes the top row, and the box
+-- takes a link or a dragged item with no click on it first.
+function F.picksTyped()
+    return BBB.FIRST_OPEN == true
+end
+
+-- The item the words name whole is picked where no row was since they changed; once its row leaves
+-- with the words, so does that pick. A row the player picked is never touched.
+function F.pickTyped(view)
+    if not F.picksTyped() or view.p == nil or view.mode ~= "all" then return end
+    local whole, typed = view.p.wholeId, view.typedPick
+    if whole and view.unpicked then
+        if whole ~= view.selectedId then
+            view.typedPick, view.selectedAt = whole, 1
+            F.call(view.list, "SetSelection", { whole })
+        end
+        view.unpicked = false
+    elseif typed ~= nil and view.p:indexOfId(typed) == nil then
+        view.typedPick = nil
+        if view.selectedId == typed then F.call(view.list, "SetSelection", {}) end
+    end
+end
+
+-- Whether a link shift-clicked anywhere is the box's: never while deals stand picked, which it
+-- would let go.
+function F.takesLinks(view)
+    if not F.visible(view) then return false end
+    local picked = view.mode == "deals" and F.call(view.dealList, "Selection") or nil
+    return type(picked) ~= "table" or #picked == 0
+end
+
+-- An item shift-clicked into the box: its row picked where Deals or Starred on show has one of the
+-- very version linked, else that item alone in Browse, picked.
 function F.onLink(view, link, name)
     if type(link) ~= "string" then return end
     F.onQuery(view, type(name) == "string" and name or "", link)
+    if F.picksTyped() and view.mode ~= "all" then
+        local p, list = F.activeList(view)
+        local id = F.linkParts(link)
+        local row = id ~= nil and p ~= nil and p:indexOfId(id) ~= nil and F.dealRow(p, id) or nil
+        if row ~= nil and row.variant == F.variantOf(link) then
+            F.call(list, "SetSelection", { id })
+            F.call(list, "RevealId", id)
+            return
+        end
+        F.setMode(view, "all")
+    end
     F.onEnter(view)
 end
 
--- Enter: the only match is selected.
+-- Enter: the only match is picked; on Retail and WoW Forever the top row of a search, but under
+-- Deals, whose picks are several, and where a row was picked since the words changed.
 function F.onEnter(view)
     local p, list = F.activeList(view)
-    if p == nil or p:count() ~= 1 then return end
+    if p == nil then return end
+    local n = p:count()
+    local top = F.picksTyped() and view.mode ~= "deals" and view.unpicked == true
+        and view.query ~= ""
+    if n ~= 1 and not (top and n > 1) then return end
     local id = p:idFor(1)
     if id ~= nil then
         view.selectedAt = 1
         F.call(list, "SetSelection", { id })
+        if n > 1 then F.call(list, "ScrollTo", 1) end
     end
 end
 
--- Up and Down in the search box move the selection through the shown rows. The place of
--- the selection is kept and checked by its id, so a held key never walks the view.
+-- The selection's place is kept and checked by its id, so a held key does not search the whole view
+-- each time.
 function F.step(view, delta)
     local p, list = F.activeList(view)
     if p == nil or view.page ~= nil then return end
@@ -3286,14 +3319,13 @@ function F.step(view, delta)
         or nextAt < first then
         F.call(list, "ScrollTo", nextAt)
     elseif nextAt >= last then
-        -- The last whole row: the one after it is the pool's partial row.
+        -- The row after the last whole one is only partly visible.
         local rows = math.max(1, tonumber(F.call(list, "VisibleRows")) or 1)
         F.call(list, "ScrollTo", math.max(1, nextAt - rows + 1))
     end
 end
 
--- Where the selected row stands among the rows on screen (0 for the first), or nil when
--- nothing is selected or the selected row is not on screen.
+-- The selected row's place among the rows on screen, 0 for the first; nil when it is not on screen.
 function F.selectedSlot(view)
     local id, p = view.selectedId, view.p
     if id == nil or p == nil then return nil end
@@ -3306,7 +3338,7 @@ function F.selectedSlot(view)
     return at - first
 end
 
--- A new order shown: the selected row at the place on screen it stood, else the top.
+-- Keeps the selected row at its place on screen, else shows the top.
 function F.keepSlot(view, slot)
     local p = view.p
     local at = (slot ~= nil and p ~= nil) and p:indexOfId(view.selectedId) or nil
@@ -3319,20 +3351,20 @@ function F.keepSlot(view, slot)
 end
 
 function F.onSelect(view, announced)
-    if view.mode == "deals" then return end
+    if (view.mode or "all") ~= "all" then return end
     local selection = F.call(announced or view.list, "Selection")
     local id = type(selection) == "table" and selection[1] or nil
     if id ~= view.selectedId then view.addedAt = nil end
-    -- A press on another row closes the menu and does what it did.
     if view.menuFor ~= nil and view.menuFor ~= id then F.closeMenu(view) end
     view.selectedId = id
-    if id ~= nil then view.goneId, view.goneFresh = nil, false end
+    if id ~= nil then view.goneId, view.goneFresh, view.unpicked = nil, false, false end
+    if id ~= view.typedPick then view.typedPick = nil end
     if view.refusal ~= nil and view.refusal.id ~= id then view.refusal = nil end
     if view.selectedAt ~= nil and (id == nil or market.idAt(view.p, view.selectedAt) ~= id) then
         view.selectedAt = nil
     end
     local folded = F.bandFolded(view)
-    -- A pick may build the market value by day's row (F.paintByDay).
+    -- Only a pick or a resize may build the market value by day (F.paintByDay).
     view.byDayMayBuild = true
     local ok, err = pcall(F.paintBand, view)
     F.paintPresses(view)
@@ -3343,7 +3375,6 @@ function F.onSelect(view, announced)
     F.armRetraction(view)
 end
 
--- Every filter off: the search, the category and the client's filters.
 function F.showAll(view)
     F.call(view.search, "SetQuery", "", true)
     F.call(view.search, "ClearFocus")
@@ -3359,27 +3390,22 @@ function F.showAll(view)
     view.linked, view.linkedRaw, view.enterOwed = nil, nil, nil
     F.call(view.list, "SetFilter", "")
     F.call(view.dealList, "SetFilter", "")
+    F.call(view.starList, "SetFilter", "")
     F.fillCategories(view)
     F.paint(view)
 end
 
 -- ── The categories ──────────────────────────────────────────────────────────
 --
--- The running client's own auction-house tree (UI/MarketCategories.lua), one for the
--- session so a node's key keeps its meaning: each node a set of (class,
--- subclass, slot) tuples, keyed by the client's index path. Where no spec resolves, the
--- classes and subclasses the Market's rows hold, in the client's words, keyed
--- "c<class>" and "c<class>.<subclass>". `gen` moves with every row set the model swaps;
--- `version` with every node added or shown or hidden, which the pane indexes again.
+-- The client's own auction house tree (UI/MarketCategories.lua). Without one, `observed` is true
+-- and the nodes are the classes the Market's rows hold, keyed "c<class>" and "c<class>.<subclass>".
+-- `gen` moves with every row set the model swaps in, `version` with every node added, shown or
+-- hidden.
 F.TREE = { roots = nil, byKey = {}, size = 0, observed = false, gen = 0, version = 0 }
 F.MAX_CLASS, F.MAX_SUBCLASS = 20, 31
 
--- Read the first time a mount needs it, so the client's own lists shape the whole tree
--- before any price is read and the pane is measured once. The rung under those lists, the
--- subclasses the Market holds, is filled once the model first stands open: a category
--- whose list answered nothing gains its held subclasses then, and the tree is fixed for
--- the session after. Where no spec resolves, the classes the rows hold are read at each
--- open model.
+-- The client's tree is read once, before any price. Categories for which the client lists no
+-- subclasses gain the ones the Market holds when a model first opens; after that the tree is fixed.
 function F.treeRoots()
     local tree = F.TREE
     if tree.roots == nil then
@@ -3409,8 +3435,6 @@ function F.clientTree()
     return tree
 end
 
--- The resolver's held rung, once: where it added nodes the tree is indexed again and the
--- pane and the field measure it again.
 function F.fillTree(tree)
     local fill = UI.MarketCategoryTreeFill
     if type(fill) ~= "function" then return end
@@ -3422,8 +3446,6 @@ function F.fillTree(tree)
     tree.version = tree.version + 1
 end
 
--- The subclasses of `classID` the Market holds a row under, in id order; none while the
--- model is not open.
 function F.heldSubclasses(classID)
     local out = {}
     if type(classID) ~= "number" or market.state() ~= "open" then return out end
@@ -3446,8 +3468,8 @@ function F.indexNodes(nodes)
     end
 end
 
--- Every class the client names, in id order, and once a class holds a row its subclasses
--- (a subclass named as its class is the class itself).
+-- A class gains its subclasses once it holds a row. A subclass with the class's own name is the
+-- class itself.
 function F.observe(tree)
     for classID = 0, F.MAX_CLASS do
         local key = "c" .. classID
@@ -3482,8 +3504,7 @@ function F.observe(tree)
     end
 end
 
--- The observed tree lists only the nodes holding a row, and every node a mount has picked
--- or opens on the way to its pick: the others are hidden, as a spec hides the token.
+-- Hides the nodes that hold no row, except those on the path to a mount's pick.
 function F.shade(tree)
     for _, node in pairs(tree.byKey) do
         local hide = nil
@@ -3506,8 +3527,7 @@ function F.nodeAt(key)
     return F.TREE.byKey[tostring(key)]
 end
 
--- How many of the Market's rows a node holds (nil: every row): a count of items, or nil
--- while the model is not open, so a row being read again draws no count rather than 0.
+-- Nil while the model is not open, so no count is drawn rather than 0.
 function F.countOf(node)
     if market.state() ~= "open" then return nil end
     if node == nil then return tonumber((market.counts())) or 0 end
@@ -3522,10 +3542,8 @@ function F.applyNode(view, node)
     if view.p ~= nil then market.setNode(view.p, node) end
 end
 
--- The node `key` names put in force (nil or "all": none), the way the pane reports a pick:
--- its tree list already applied the client's rule (a pick opens, a node on the open path
--- steps back to its parent, All lets go). A held link cannot compose with a node: a pick
--- lets it go, and plain words stay.
+-- The pane's tree list has already applied the client's rule for a press on an open node. A held
+-- link cannot combine with a category, so a pick drops it; plain words stay.
 function F.choose(view, key)
     local node = nil
     if key ~= nil and key ~= "all" then node = F.nodeAt(key) end
@@ -3542,9 +3560,8 @@ function F.choose(view, key)
     F.paint(view)
 end
 
--- A pick in the Category field: its list reports a node on the open path as itself, so
--- the step back to that node's parent (the client's OnFilterClicked, All for a category)
--- is taken here.
+-- The field reports a node on the open path as itself, so the client's step back to its parent is
+-- taken here.
 function F.pick(view, key)
     local node = nil
     if key ~= nil and key ~= "all" then node = F.nodeAt(key) end
@@ -3552,7 +3569,6 @@ function F.pick(view, key)
     F.choose(view, node ~= nil and node.key or nil)
 end
 
--- Whether `node` is `picked` or one of its parents: the open path.
 function F.onPath(node, picked)
     while picked ~= nil do
         if picked == node then return true end
@@ -3561,10 +3577,8 @@ function F.onPath(node, picked)
     return false
 end
 
--- The rows a reader sees with the node `key` names picked, depth first into `out` (emptied
--- first): every shown node of the top level, and under each node of the picked path its
--- shown children. The field's list and the published rows read it; the pane's tree list
--- walks the same rule.
+-- The visible nodes: the top level, and the children of each node on the picked path. The pane's
+-- tree list follows the same rule.
 function F.treeRows(roots, key, out)
     for k = #out, 1, -1 do out[k] = nil end
     F.walkRows(roots, F.nodeAt(key), out)
@@ -3591,9 +3605,7 @@ function F.opens(node)
     return false
 end
 
--- One row of the field's list: its level, its disclosure glyph, its count, the open
--- path's ink, and whether a pick of it keeps the list open (a node that opens, or a node
--- on the open path stepping back).
+-- `keepOpen` leaves the list open after a pick that opens a node or steps back from one.
 function F.describe(view, node)
     local descs = view.descs
     if descs == nil then
@@ -3614,8 +3626,7 @@ function F.describe(view, node)
     return d
 end
 
--- The shown categories' counts summed, or nil while the model is not open: the sum a
--- mount drew (`view.countSum`) against the model's now (F.recount).
+-- Compared with `view.countSum` to tell when the drawn counts are out of date (F.recount).
 function F.countSum()
     if market.state() ~= "open" then return nil end
     local sum = 0
@@ -3625,8 +3636,6 @@ function F.countSum()
     return sum
 end
 
--- The node's words where it is named: a category alone, a deeper node after its parent
--- ("Cloth: Chest").
 function F.nodeWord(node)
     if node == nil then return nil end
     if node.parent ~= nil and type(node.parent.name) == "string" then
@@ -3635,9 +3644,8 @@ function F.nodeWord(node)
     return node.name
 end
 
--- The field's list and the pane's rows, read again after a pick and at every swap (the
--- counts move); the picked node is kept across swaps, empty or not. While the model is
--- not open no count is drawn and the observed tree keeps the nodes it last showed.
+-- While the model is not open, no count is drawn and the observed tree keeps the nodes it last
+-- showed.
 function F.fillCategories(view)
     local roots = F.treeRoots()
     if F.TREE.observed and market.state() == "open" then F.shade(F.TREE) end
@@ -3651,7 +3659,7 @@ function F.fillCategories(view)
     end
     all.count = F.countOf(nil)
     items[1] = all
-    -- F.countSum, from the counts the shown categories just read.
+    -- The same sum as F.countSum, from counts already read.
     local sum = all.count ~= nil and 0 or nil
     for _, node in ipairs(rows) do
         local d = F.describe(view, node)
@@ -3668,13 +3676,10 @@ end
 
 -- ── The pane ────────────────────────────────────────────────────────────────
 
--- The kit's tree list on the content's left, as tall as the table beside it, built the
--- first time a layout gives it room. A press on its rows follows the client's rule, which
--- the list keeps; the frames put the node it lands on in force.
+-- Built the first time a layout gives it room.
 function F.ensurePane(view)
     if view.pane ~= nil then return view.pane or nil end
-    -- A well, as the table beside it is: the two read as one recessed region. Where this
-    -- build has no material the kit's flat ground and edge stand.
+    -- Sunk like the table beside it. Without materials the kit's flat ground and edge stand.
     local opts = { onPick = function(key) F.choose(view, key) end, allText = TEXT.categoryAll }
     local art = F.hasMaterial()
     if art then opts.bg, opts.border = false, false end
@@ -3688,7 +3693,6 @@ function F.ensurePane(view)
     return pane
 end
 
--- The tree again only when a node was added, shown or hidden; else the counts re-read.
 function F.paintPane(view)
     local tree = view.pane or nil
     if tree == nil then return end
@@ -3703,8 +3707,7 @@ function F.paintPane(view)
     F.call(tree, "SetSelected", view.nodeKey or nil)
 end
 
--- The pane's column: on the legacy house its filters over the tree, as the client's Browse
--- pane holds its own over its category list.
+-- The legacy house's filters stand over the categories, as in the client's Browse pane.
 function F.placePane(view, paneW, top, height)
     local blockH = paneW ~= nil and view.filterPlace == "pane" and F.blockHeight(view) or 0
     local block = blockH > 0 and F.ensureBlock(view) or nil
@@ -3725,11 +3728,8 @@ function F.placePane(view, paneW, top, height)
     F.shown(pane, true)
 end
 
--- What the pane's widest row measures: the name at its level's indent (24, 36, 48), the
--- count column at the total's digits and the scrollbar's band, over every node it can
--- list, so a pick never moves it; at most the cap, and never under the floor nor the All
--- row's own need (`view.paneFloor`: the way back is never cut). Measured again on a theme
--- change, when the tree's nodes move and when the total gains a digit.
+-- Measured over every node, not only the visible ones, so a pick never changes the width.
+-- `view.paneFloor` keeps the All row, the way back, uncut.
 function F.paneWant(view)
     local tree = F.TREE
     F.treeRoots()
@@ -3760,10 +3760,8 @@ function F.paneWant(view)
     return view.paneWant
 end
 
--- The total the count column is sized for: the largest this mount has stood under, the
--- open model's, the ids a build reads (some may hold no figure) and every earlier one, so
--- a first build sizes it for what it reads, the swap keeps the width the build stood at,
--- and neither a rebuild nor a delivery that leaves fewer rows ever narrows the pane.
+-- The largest total this mount has seen, the count a build is reading included, so a rebuild or a
+-- smaller delivery never narrows the pane.
 function F.paneTotal(view)
     local _, reading = market.progress()
     local total = math.max(tonumber(view.paneTotal) or 0, F.countOf(nil) or 0,
@@ -3774,12 +3772,10 @@ end
 
 -- ── The filters ─────────────────────────────────────────────────────────────
 --
--- The running client's own auction-house filters (UI/MarketFilters.lua answers which:
--- UI.MarketFilterSet), over the Market's held rows through the model's P.setFilters. One
--- state for the session, on the mount: `minLevel` and `maxLevel` (0 no bound),
--- the four flags, the legacy house's `rarity` (-1 All, else the least quality) and the
--- modern house's `qualities`, a mask over qualities 0 to 8. A quality the client's menu
--- does not offer keeps its bit, so every row of it passes as at the client's house.
+-- The client's own auction house filters (UI.MarketFilterSet). A level of 0 is no bound; `rarity`
+-- is the least quality, -1 for All (legacy house); `qualities` is a bit mask over qualities 0 to 8
+-- (modern house). A quality the client's menu does not offer keeps its bit, so its rows still pass,
+-- as at the client's house.
 
 F.FILTER_FIELDS = { "minLevel", "maxLevel", "usable", "uncollected", "upgrades", "expansion",
     "rarity", "qualities" }
@@ -3817,7 +3813,7 @@ function F.qualityOn(mask, q)
     return math.floor((tonumber(mask) or 0) / F.qualityBit(q)) % 2 == 1
 end
 
--- The client's set, or nil where no resolver answers one: no filter control is drawn.
+-- Nil means no filter control is drawn.
 function F.filterSet()
     local resolve = UI.MarketFilterSet
     if type(resolve) ~= "function" then return nil end
@@ -3827,8 +3823,8 @@ function F.filterSet()
     return set
 end
 
--- Read again at each show and each open of the menu: the house's own table may answer
--- only once the house has loaded.
+-- Read again at each show and each open of the menu, because the client's filter table may exist
+-- only once its auction house has loaded.
 function F.refreshFilterSet(view)
     local set = F.filterSet()
     if set == nil then return end
@@ -3836,7 +3832,6 @@ function F.refreshFilterSet(view)
     view.fset = set
 end
 
--- The qualities a set offers, each the client can name, in order.
 function F.offeredQualities(set)
     local out = {}
     local rarity = type(set) == "table" and set.rarity or nil
@@ -3849,7 +3844,6 @@ function F.offeredQualities(set)
     return out
 end
 
--- The model's mask takes the state; the controls show it.
 function F.pushFilters(view)
     local p = view.p
     if p ~= nil and type(p.setFilters) == "function" then pcall(p.setFilters, p, view.f) end
@@ -3858,8 +3852,7 @@ function F.pushFilters(view)
     F.paintFilterDot(view)
 end
 
--- A change the player made: the model's mask, the paint, and the open menu laid again (its
--- Clear row comes and goes).
+-- The open menu is laid out again because its Clear row comes and goes.
 function F.applyFilters(view)
     F.pushFilters(view)
     F.paint(view)
@@ -3899,8 +3892,8 @@ function F.clearFilters(view)
     F.applyFilters(view)
 end
 
--- What the model says leaves the mount's view empty (Market.lua's filterBlame): nil,
--- "reading", "search", "filters" or the one filter's id.
+-- What leaves the view empty: nil, "reading", "search", "filters", or the id of the one filter that
+-- does.
 function F.blame(view)
     local read = market.filterBlame
     if type(read) ~= "function" or view.p == nil then return nil end
@@ -3909,7 +3902,6 @@ function F.blame(view)
     return nil
 end
 
--- The one filter that leaves nothing, in the words its control draws, or nil.
 function F.blameWord(view)
     local blame = F.blame(view)
     if blame == nil or blame == "filters" or blame == "search" or blame == "reading" then
@@ -3923,7 +3915,6 @@ function F.blameWord(view)
     return F.flagWord(set, blame)
 end
 
--- A modern filter's word: the resolver's, else the client's, else ours.
 function F.flagWord(set, id)
     for _, group in ipairs(type(set) == "table" and set.groups or {}) do
         for _, filter in ipairs(type(group) == "table" and group.filters or {}) do
@@ -3937,8 +3928,7 @@ function F.flagWord(set, id)
     return fallback and fallback() or id
 end
 
--- How many rows the model still reads a filter's fact for (the model's filterReading,
--- pending first), 0 where it says nothing.
+-- How many rows still wait for a fact the filters need.
 function F.pending(view)
     local read = market.filterReading
     if type(read) ~= "function" then return 0 end
@@ -3950,10 +3940,8 @@ end
 
 -- ── The toolbar's Filter press and its menu ─────────────────────────────────
 
--- The press: the modern house's Filter, the legacy house's Filters where its pane does not
--- stand; a dot on its corner while any filter is set, a press of its own that clears them
--- as the client's red X on its Filter button does: a hit square of a control's least size
--- in the press's top right corner, the mark at its own corner, and its hover says so.
+-- The dot shows that a filter is set, and a press on it clears them all, as the red X on the
+-- client's Filter button does.
 function F.buildFilterButton(view, root)
     local button = UI.Button(root, { kind = "secondary", fit = true, height = F.control(),
         onClick = function() F.toggleFilters(view) end })
@@ -4031,15 +4019,14 @@ function F.rebindFilterMenu(view)
     if menu and menu:IsOpen() then menu:Rebind(F.filterEntries(view)) end
 end
 
--- The menu in the client's order: the level range, then on the modern house each of its
--- groups under the client's title (the qualities in their inks), on the legacy house the
--- rarity's radio and Usable Items; Clear filters while any is set.
+-- The entries stand in the client's own order.
 function F.filterEntries(view)
     local set, f = view.fset, view.f
     local out = {}
     local modern = set.house == "modern"
     out[#out + 1] = { kind = "title", text = modern and TEXT.levelRangeModern or TEXT.levelRange }
-    -- The modern menu fixes an inverted range as it closes; the legacy boxes go as typed.
+    -- The modern client menu corrects an inverted range as it closes; the legacy boxes keep it as
+    -- typed.
     out[#out + 1] = { kind = "range", min = f.minLevel, max = f.maxLevel, clamp = modern,
         onChange = function(lo, hi) F.setLevels(view, lo, hi) end }
     if modern then
@@ -4050,7 +4037,7 @@ function F.filterEntries(view)
         out[#out + 1] = { kind = "radio", text = TEXT.filterAll,
             checked = function() return view.f.rarity == -1 end,
             onPress = function() F.setRarity(view, -1) end }
-        -- Plain words, as the client's own Rarity radio draws them.
+        -- Without quality colours, as the client's own Rarity radio.
         for _, q in ipairs(F.offeredQualities(set)) do
             out[#out + 1] = { kind = "radio", text = TEXT.quality(q),
                 checked = function() return view.f.rarity == q end,
@@ -4072,10 +4059,7 @@ function F.flagEntry(view, field, words)
         onToggle = function(on) F.setFlag(view, field, on) end }
 end
 
--- Each group the client's engine offers, its title where it has one and its filters the
--- Market can read, in the engine's order; the qualities stand under the client's Rarity
--- title where the resolver says the engine files them (before `groups[rarity.index]`),
--- else last.
+-- The client's groups in its order. The qualities stand before `groups[rarity.index]`, else last.
 function F.modernEntries(view, set, out)
     local qualities = F.offeredQualities(set)
     local rarity = set.rarity
@@ -4108,8 +4092,6 @@ function F.modernEntries(view, set, out)
     end
 end
 
--- The quality section's title: the resolver's (the client's for the engine's Rarity
--- category), else the client's Rarity.
 function F.rarityTitle(rarity)
     return F.groupTitle(rarity) or TEXT.rarityModern()
 end
@@ -4122,7 +4104,6 @@ function F.qualityEntries(view, qualities, out)
     end
 end
 
--- A group's title in the client's words, nil for its untitled group.
 function F.groupTitle(group)
     if type(group.title) ~= "function" then return nil end
     local ok, title = pcall(group.title)
@@ -4132,11 +4113,9 @@ end
 
 -- ── The legacy house's filters over the pane ────────────────────────────────
 --
--- The client's Browse pane in its own order: Level Range and its two boxes, Rarity's
--- dropdown (All, then each quality the client names), Usable Items and its Reset, one card
--- over the categories.
+-- In the order of the client's Browse pane.
 
--- The Rarity field at the client's own Browse width, its list never narrower.
+-- The width of the client's own Rarity field.
 F.RARITY_WIDTH = 130
 
 function F.ensureBlock(view)
@@ -4153,8 +4132,7 @@ function F.ensureBlock(view)
     block.rarityLabel = UI.Label(block, { font = "small", color = "text.mid" })
     F.call(block.rarityLabel, "SetWordWrap", false)
     if block.rarityLabel then block.rarityLabel:SetResolver(TEXT.rarity) end
-    -- The list is filled at its first open (F.fillRarity): until then the field names the
-    -- pick and builds no row.
+    -- The list is filled at its first open; until then `emptyText` names the pick.
     block.rarity = UI.Dropdown(block, { dynamic = true, items = {}, width = F.RARITY_WIDTH,
         height = F.control(), emptyText = function() return F.rarityWord(view) end,
         onSelect = function(id) F.setRarity(view, id) end })
@@ -4167,8 +4145,6 @@ function F.ensureBlock(view)
     end
     block.usable = UI.CheckBox(block, { row = true, text = TEXT.usableItems,
         onToggle = function(on) F.setFlag(view, "usable", on) end })
-    -- The Browse pane's Reset: the search, the category and the filters let go together,
-    -- as Show all lets them go, and pressable only while one of them is set.
     block.reset = UI.Button(block, { kind = "secondary", fit = true, height = F.control(),
         onClick = function() F.showAll(view) end })
     if block.reset then block.reset:SetWords(TEXT.reset) end
@@ -4176,8 +4152,7 @@ function F.ensureBlock(view)
     return block
 end
 
--- The block's height: two captions over their controls, then the check row and the
--- Reset row, each separated as the field rows are.
+-- Two captions over their controls, then the check row and the Reset row.
 function F.blockHeight(view)
     if view.blockNeed == nil then
         local md, sm, xs = F.space("md", 8), F.space("sm", 4), F.space("xs", 2)
@@ -4191,8 +4166,7 @@ function F.blockHeight(view)
     return view.blockNeed
 end
 
--- The Browse pane's BrowseResetButton_OnUpdate: Reset is pressable while the search, the
--- category, a held link or a filter is set.
+-- Reset can be pressed only while something is set, as in the client's Browse pane.
 function F.paintReset(view)
     local block = view.block
     local reset = block and block.reset
@@ -4227,7 +4201,6 @@ function F.layoutBlock(view, width)
     F.paintReset(view)
 end
 
--- The controls show the state: a Clear lands here.
 function F.syncBlock(view)
     local block = view.block
     if not block then return end
@@ -4253,8 +4226,7 @@ function F.syncBlock(view)
     F.paintReset(view)
 end
 
--- The Rarity list's items, All then each quality the client names in plain words, as the
--- client's own radio draws them; made again where the offered qualities moved.
+-- Plain words without quality colours, as the client's own radio draws them.
 function F.fillRarity(view)
     local drop = view.block and view.block.rarity
     if not drop then return end
@@ -4271,7 +4243,6 @@ function F.fillRarity(view)
     end
 end
 
--- The Rarity pick's words: All, or the quality picked.
 function F.rarityWord(view)
     local q = view.f.rarity
     if q == -1 then return TEXT.filterAll() end
@@ -4279,9 +4250,6 @@ function F.rarityWord(view)
 end
 
 -- ── The row menu ────────────────────────────────────────────────────────────
---
--- A right-click on a row picks it, then opens the kit's menu at the pointer: the band's
--- own presses on that item, each only where it acts. Nothing here buys, posts or queries.
 
 function F.onContext(view, id)
     if id == nil or market.state() ~= "open" then return end
@@ -4293,8 +4261,7 @@ function F.onContext(view, id)
     F.call(menu, "Open", entries, nil)
 end
 
--- One handle a mount, kept on its root where the frame walk finds it; the kit holds the
--- one frame every handle opens.
+-- `false` records that the kit has no menu.
 function F.ensureMenu(view)
     if view.menu ~= nil then return view.menu or nil end
     local menu = type(UI.Menu) == "function" and UI.Menu(view.root, {}) or nil
@@ -4312,8 +4279,9 @@ end
 
 -- Add (naming the list where the player keeps several) unless the item is on the list an
 -- add fills; Show in Shopping where a list holds it; Show in Auctioning where the player
--- carries some. A caption naming a list is a string, which the menu writes through the
--- sanitized setter; the others are resolvers.
+-- carries some; Show in Farm routes where a farm gives it (WoW Forever, BBB:FarmsLeadTo). A
+-- caption naming a list is a string, which the menu writes through the sanitized setter; the
+-- others are resolvers.
 function F.menuEntries(view, id)
     local entries = view.menuList
     if entries == nil then
@@ -4324,12 +4292,13 @@ function F.menuEntries(view, id)
             text = TEXT.showShopping }
         view.menuGo = { onPress = function() F.menuPress(view, "auctioning") end,
             text = TEXT.showAuctioning }
+        view.menuFarms = { onPress = function() F.menuPress(view, "farms") end, text = TEXT.showFarms }
     end
     for k = #entries, 1, -1 do entries[k] = nil end
-    local held = F.listsHolding(id)
+    local held = F.listsHolding(id, (select(2, F.versionFor(view, id))))
     local target = F.targetList()
     local onTarget = held ~= nil and (target == nil or held.names[target] == true)
-    if not onTarget then
+    if not onTarget and view.mode ~= "deals" then
         view.menuAdd.text = target ~= nil and TEXT.menuAddTo(target) or TEXT.add
         entries[#entries + 1] = view.menuAdd
     end
@@ -4337,11 +4306,16 @@ function F.menuEntries(view, id)
     if F.itemCounts(id) > 0 and F.canGo("auctioning") then
         entries[#entries + 1] = view.menuGo
     end
-    -- The star, where the alerts loaded (PriceAlerts.lua) and one figure describes the item.
+    if type(BBB.FarmsLeadTo) == "function" and BBB:FarmsLeadTo(id) then
+        entries[#entries + 1] = view.menuFarms
+    end
     if view.chips ~= nil and F.starOffered(id) then
         view.menuStar = view.menuStar or { onPress = function() F.menuPress(view, "star") end }
         view.menuStar.text = F.isStarred(id) and TEXT.unstar or TEXT.star
         entries[#entries + 1] = view.menuStar
+        view.menuAlert = view.menuAlert or { onPress = function() F.menuPress(view, "alert") end,
+            text = TEXT.setAlert }
+        entries[#entries + 1] = view.menuAlert
     end
     return entries
 end
@@ -4356,8 +4330,13 @@ function F.menuPress(view, what)
         local ok, why = F.setStar(id, not F.isStarred(id))
         view.refusal = not ok and type(why) == "string" and { id = id, text = why, code = "star" } or nil
         F.onAlerts(view)
+    elseif what == "alert" then
+        F.openPage(view, id)
+        F.call(view.itemPage, "FocusAlert")
     elseif what == "shopping" then
-        F.showInShopping(view, F.listsHolding(id))
+        F.showInShopping(view, F.listsHolding(id, (select(2, F.versionFor(view, id)))))
+    elseif what == "farms" then
+        BBB:FarmsShowItem(id)
     else
         F.showInAuctioning(id)
     end
@@ -4365,9 +4344,8 @@ end
 
 -- ── States ──────────────────────────────────────────────────────────────────
 
--- Nothing shown, worded by the filter in force: the client's filters (`filters`) where they
--- leave out what the rest keeps, named where one alone does, and Clear filters lifts them
--- alone; else the search, and Show all clears every filter.
+-- `filters`: the client's filters are what leaves nothing, so the words name them and the button
+-- clears only them. Else the words are about the search, and the button clears everything.
 function F.noMatchModel(view, filters)
     local model = {
         titleResolver = TEXT.noMatchTitle,
@@ -4375,7 +4353,6 @@ function F.noMatchModel(view, filters)
             local pending = F.namesMatching(view)
             if pending > 0 then return TEXT.noMatchLoading(pending) end
             if filters then return TEXT.noMatchFilters(view.categoryWord, F.blameWord(view)) end
-            -- With no search, the picked category is what holds nothing.
             if view.node ~= nil and view.query == "" and view.linkId == false then
                 return TEXT.categoryEmpty(view.categoryWord)
             end
@@ -4395,16 +4372,13 @@ function F.noMatchModel(view, filters)
     return model
 end
 
--- The no-match a filtered view stands: the client's filters' where the model says they
--- leave out every row the search and the category keep, else the search's.
 function F.noMatchFor(view, blame)
     if blame == nil then blame = F.blame(view) end
     if blame ~= nil and blame ~= "search" and blame ~= "reading" then return view.noMatchFilters end
     return view.noMatch
 end
 
--- The names still loading where they decide what is shown: under a text search or the
--- name order.
+-- Names still loading matter only under a text search or the name order.
 function F.namesWaiting(view)
     local byName = F.call(view.list, "SortKey") == "item"
     if view.query == "" and not byName then return 0 end
@@ -4412,8 +4386,7 @@ function F.namesWaiting(view)
     return type(pending) == "number" and pending or 0
 end
 
--- The names still loading where they decide whether a row is shown at all: under a text
--- search alone, since the name order only orders the rows a pick keeps.
+-- Only a text search can hide a row whose name is still loading; the name order only moves it.
 function F.namesMatching(view)
     if view.query == "" then return 0 end
     return F.namesWaiting(view)
@@ -4422,19 +4395,12 @@ end
 F.OFF = { titleResolver = TEXT.offTitle, becauseResolver = TEXT.off }
 F.NO_POOL = { titleResolver = TEXT.noPoolTitle, becauseResolver = TEXT.noPool }
 F.IDENTITY = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.identity }
+-- A Classic player signed out of the desktop app: neither it nor a scan of theirs brings a price.
+F.SHUT = { titleResolver = TEXT.closedTitle }
 
--- Whether no reading names this character's realm (CraftQueue.lua's `identity` cause):
--- no source of any kind can open, whatever would price the realm.
-function F.identityUnread()
-    local fn = BBB.CraftNoFiguresCause
-    if type(fn) ~= "function" then return false end
-    local ok, cause = pcall(fn, BBB)
-    return ok and cause == "identity"
-end
--- An install the desktop app writes: its prices load on their own while a live slot can
--- still carry them in this session (the rung /bbb status words), else at the next
--- /reload; where a scan can run, it prices the realm at once. A Classic realm the app has
--- not planned yet waits on the next /reload or logout first, the status row's rung too.
+-- Prices the desktop app writes can still arrive in this session while a live slot is free;
+-- otherwise they need a /reload. A Classic realm the app does not know yet first needs a /reload or
+-- logout.
 function F.appNext()
     if F.answers("LiveSlotsCanLoad") then return TEXT.closedAppLive() end
     return TEXT.closedAppReload()
@@ -4451,9 +4417,8 @@ F.APP = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedApp,
 F.APP_SCAN = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedApp,
     nextResolver = F.appScanNext }
 
--- Where FirstOpen.lua loaded, the same states carry their press: Reload, which reads a
--- delivery the desktop app has written, and the words name the press instead of the
--- command. The scan keeps its clause on every rung.
+-- The same states where FirstOpen.lua loaded: a Reload button stands beside them, so the words name
+-- the button instead of the command.
 function F.appPressNext()
     if F.answers("LiveSlotsCanLoad") then return TEXT.closedAppLive() end
     return TEXT.closedAppPress()
@@ -4470,13 +4435,9 @@ F.APP_PRESS = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedA
 F.APP_SCAN_PRESS = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedApp,
     nextResolver = F.appScanPressNext }
 
--- THE RELOAD PRESS: C_UI.Reload and ReloadUI are restricted to a hardware event, so it
--- runs synchronously from the player's own click through BBB:RequestSync, as the Scan
--- tab's Save now does (its announcement and the warning that a running scan loses what it
--- has not banked),
--- and a fight greys it with the same words: the two combat edges repaint it
--- (F.watchFight; PLAYER_REGEN_DISABLED fires before InCombatLockdown answers true), and a
--- click that meets a fight repaints it greyed.
+-- The client reloads only on a hardware event, so `RequestSync` runs straight from the click.
+-- PLAYER_REGEN_DISABLED fires before `InCombatLockdown` answers true, so the event sets `fighting`
+-- itself.
 F.fight = { fighting = false, watch = nil }
 
 function F.inFight()
@@ -4505,7 +4466,6 @@ function F.reloadAction(view)
     return action
 end
 
--- The app state standing on `view`'s table, painted again with its presses' reasons.
 function F.repaintPresses(view)
     local ok, variant, held = pcall(view.list.HostState, view.list)
     if not ok or held == nil or (held ~= view.appPress and held ~= view.appScanPress) then
@@ -4536,7 +4496,6 @@ function F.watchFight()
     F.fight.watch = frame
 end
 
--- The app states' model with its press.
 function F.appPressModel(view, sweep)
     local key = sweep and "appScanPress" or "appPress"
     local model = view[key]
@@ -4549,10 +4508,12 @@ function F.appPressModel(view, sweep)
     return model
 end
 
--- The closed state's words, by what this install can be priced by. The enumeration has
--- already said no source is open; these answers only say why, and what would open one.
+-- No source is open; this says why and what would open one.
 function F.closedModel(view)
-    if F.identityUnread() then return "empty", F.IDENTITY end
+    -- Why nothing prices the realm (CraftQueue.lua): `identity` where no reading names it, so that no
+    -- source of any kind can open.
+    local cause = F.ask("CraftNoFiguresCause")
+    if cause == "identity" then return "empty", F.IDENTITY end
     local sweep = F.answers("HasSweepLane")
     local scanModel = view.scanModel
     if not F.answers("CanReceivePriceDelivery") then
@@ -4560,6 +4521,7 @@ function F.closedModel(view)
         return "unsupported", F.NO_POOL
     end
     if not F.answers("IsStandalone") then
+        if cause == "shut" then return "empty", F.SHUT end
         if BBB.FIRST_OPEN == true then return "empty", F.appPressModel(view, sweep) end
         return "empty", sweep and F.APP_SCAN or F.APP
     end
@@ -4568,8 +4530,7 @@ function F.closedModel(view)
     return "empty", F.APP
 end
 
--- The table's own state for what the model says: switched off, closed, a raise, or a
--- search that matches nothing. The first build's working state is the model's.
+-- The first build's working state belongs to the model.
 function F.paintState(view)
     local state = market.state()
     if state == "building" then return end
@@ -4582,49 +4543,39 @@ function F.paintState(view)
         variant = "error"
         model = type(UI.StateModel) == "function" and UI.StateModel("error", SECTION_ID) or nil
     elseif state == "open" then
-        local rows, shown = market.counts(view.p)
-        if view.mode == "starred" and shown == 0 and view.query == "" and view.starredNone
-            and not next(view.p.idSet or {}) then
-            variant, model = "empty", view.starredNone
-        elseif rows > 0 and F.filtering(view) then
+        local rows = market.counts(view.p)
+        if rows > 0 and F.filtering(view) then
             local blame = F.blame(view)
-            -- Rows still read may list: the model's working state stands.
+            -- Rows still being read may yet be shown, so the model's working state stands.
             if blame == "reading" then return end
             variant, model = "empty", F.noMatchFor(view, blame)
         end
     end
     local ok, heldVariant, heldModel = pcall(view.list.HostState, view.list)
-    -- A no-match held again is said again: its words follow the search and the category
-    -- picked since.
+    -- A no-match state is set again even when unchanged, because its words follow the search and
+    -- the category.
     if ok and heldVariant == variant and heldModel == model and not F.saysFilters(view, model) then
         return
     end
-    -- Over an open model only the model stands the working state (its reading of the
-    -- filters' facts), and only the model takes it down.
+    -- Over an open model, only the model sets and clears the working state.
     if ok and heldVariant == "working" and state == "open" then return end
     F.call(view.list, "SetState", variant, model)
 end
 
 function F.filtering(view)
     return view.query ~= "" or view.linkId ~= false or view.nodeKey ~= false
-        or F.filtersOn(view) or view.mode == "starred"
+        or F.filtersOn(view)
 end
 
--- Whether `model` is one of the mount's no-match states, whose words read the view.
 function F.saysFilters(view, model)
     return model ~= nil and (model == view.noMatch or model == view.noMatchFilters)
 end
 
 -- ── The toolbar's stamp ─────────────────────────────────────────────────────
 
--- "4,179 items", the names still loading after it where they decide what is shown.
--- Nothing while no model is open: a count of nothing is not a fact. Only rows from one
--- finite source, which carry no age of their own, take the source's age after the count
--- ("4,179 items · updated 3 m ago"); rows that say their own ages (the Updated column,
--- the compact subline) and rows a rebuild is re-reading take the count alone, and the
--- hover names each source. Its forms, longest first, for a row too short for the
--- whole: the names loading yield first, then the count; an age that is the rows' only
--- one is never given up.
+-- The stamp's texts, longest first, for a row too short for the whole. An age is added only where
+-- all rows share it and show none themselves; it is never given up. During a rebuild the count
+-- stands alone.
 function F.metaForms(view)
     local forms = view.metaForms
     if forms == nil then
@@ -4635,11 +4586,14 @@ function F.metaForms(view)
     view.metaAged, view.metaShown = false, nil
     if market.state() ~= "open" then return forms end
     if view.mode == "deals" and view.dp ~= nil then
-        -- With no row the list's own state says why; a count of nothing is not a fact.
         if view.dp.phase == "open" and view.dp:count() > 0 then
             forms[1] = TEXT.dealsCount(view.dp:count(), view.dp.stale)
             if view.dp.stale > 0 then forms[2] = TEXT.dealsCount(view.dp:count()) end
         end
+        return forms
+    end
+    if view.mode == "starred" and view.sp ~= nil then
+        if #view.sp.rows > 0 then forms[1] = TEXT.meta(#view.sp.rows, view.sp:count()) end
         return forms
     end
     local rows, shown, _, _, newest = market.counts(view.p)
@@ -4651,8 +4605,7 @@ function F.metaForms(view)
         phrase = BBB:PriceAgeText(newest, nil, true)
         if type(phrase) ~= "string" or phrase == "" then phrase = nil end
     end
-    -- The count and the rows' one age, the form before the age alone: F.searchWidth makes
-    -- room for it.
+    -- F.searchWidth makes room for the form before the last: the count with the age.
     view.metaAged = phrase ~= nil
     local both = phrase and TEXT.join(count, phrase) or count
     local pending = F.namesWaiting(view)
@@ -4666,8 +4619,7 @@ function F.metaText(view)
     return F.metaForms(view)[1] or ""
 end
 
--- The longest form inside `room`, drawn; answers the width it takes (the shortest form,
--- cut, where none fits).
+-- Draws the longest form that fits `room` and answers its width.
 function F.fitMeta(view, room)
     local forms = view.metaForms or {}
     local meta = view.meta
@@ -4680,10 +4632,7 @@ function F.fitMeta(view, room)
     return 1
 end
 
--- The stamp's hover, in the row hover's shape: each open source's name and its count on
--- one line, its age under it (the newest and the oldest where its rows' ages differ),
--- then the items no source prices. Only the head while a rebuild re-reads the rows: the
--- counts describe the model being replaced.
+-- During a rebuild only the heading shows, because the counts describe the model being replaced.
 function F.stampEnter(view, owner)
     local tip = _G.GameTooltip
     if type(tip) ~= "table" or type(tip.SetOwner) ~= "function"
@@ -4696,13 +4645,12 @@ function F.stampEnter(view, owner)
     pcall(tip.Show, tip)
 end
 
--- The client's own fade where the tooltip has one, and only while the stamp owns it.
 function F.stampLeave(owner)
     local tip = _G.GameTooltip
     if type(tip) ~= "table" or type(tip.Hide) ~= "function" then return end
     if type(tip.GetOwner) == "function" then
         local ok, current = pcall(tip.GetOwner, tip)
-        -- An owner the client will not name is not ours to hide.
+        -- An owner the client keeps secret is not ours, so the tooltip stays.
         if ok and current ~= nil then
             current = BBB.PlainValue(current)
             if current == nil or current ~= owner then return end
@@ -4712,8 +4660,6 @@ function F.stampLeave(owner)
     pcall(tip.Hide, tip)
 end
 
--- One line of ours by role, through the kit's one tooltip writer (UI.TooltipLine: the
--- client's white title, a pair's label and figure, a note); plain where a build has none.
 function F.tipLine(tip, text, role, indent, figure)
     if type(text) ~= "string" or text == "" then return end
     if type(UI.TooltipLine) == "function" then
@@ -4723,8 +4669,6 @@ function F.tipLine(tip, text, role, indent, figure)
     pcall(tip.AddLine, tip, indent and ("  " .. text) or text)
 end
 
--- One source: its name (text.mid) and its count at the tooltip's right edge (white), its
--- age under it (text.low, indented), as the row hover writes a figure and its age.
 function F.tipSource(tip, name, rows, age)
     local count = TEXT.meta(rows, rows)
     if type(tip.AddDoubleLine) == "function" then
@@ -4745,13 +4689,14 @@ function F.stampBody(view, tip)
         local entry = (continuous.rows or 0) > 0 and continuous or delivered
         local stamp = entry.stamp
         if type(stamp) == "table" and not stamp.asOf and stamp.source ~= "continuous" then
-            -- No clock dates these rows: their age is the delivery's own ("delivered 3 h
-            -- ago"), which names the source itself and heads the line in place of it.
+            -- No clock dates these rows, so the age is the delivery's own ("delivered 3 h ago"). It
+            -- names its source and heads the line.
             local fetched = F.agePhrase(stamp, false)
             F.tipSource(tip, fetched and UI.OpenOnCapital(fetched) or TEXT.sourceDelivered(),
                 deliveredRows, nil)
         else
-            -- BootyBayBroker Data's prices read as a continuous delivery: named here.
+            -- The prices of BootyBayBroker Data read as a continuous delivery, so they are named
+            -- here.
             local name = F.answers("PackagedPricesOpen") and TEXT.sourcePackaged()
                 or TEXT.sourceDelivered()
             F.tipSource(tip, name, deliveredRows, F.sourceAge(entry))
@@ -4764,18 +4709,16 @@ function F.stampBody(view, tip)
     local peer = perSource.peer
     local stamp = type(peer) == "table" and peer.stamp or nil
     if (peer and peer.rows or 0) > 0 and type(stamp) == "table" then
-        -- Another player's name, off an addon message: echoed safely, as the tooltip does.
+        -- Another player's name from an addon message, so it goes through `BBB.SafeEcho`.
         local from = type(stamp.peerFrom) == "string" and BBB.SafeEcho(stamp.peerFrom, 48) or ""
         if from ~= "" then F.tipSource(tip, TEXT.sourcePeer(from), peer.rows, F.sourceAge(peer)) end
     end
     if (unpriced or 0) > 0 then F.tipLine(tip, TEXT.unpriced(unpriced), "note") end
-    -- The rows the filters leave out until their facts are read.
     local pending = F.pending(view)
     if pending > 0 then F.tipLine(tip, TEXT.filterPending(pending), "note") end
 end
 
--- A source's age with no source word (the line above it names the source): its newest
--- row's, or the newest and the oldest where they differ.
+-- The newest row's age, or the newest and the oldest where they differ.
 function F.sourceAge(entry)
     local newest = entry.stamp
     if type(newest) ~= "table" then return nil end
@@ -4787,8 +4730,8 @@ function F.sourceAge(entry)
     return F.agePhrase(newest, false)
 end
 
--- One stamp's still phrase read as a delivery's, so it carries no source word; `bare`
--- drops its verb for the span.
+-- Worded as a delivery so the phrase names no source; the line above already does. `bare` drops the
+-- verb.
 F.AGE_QUOTE = {}
 
 function F.agePhrase(stamp, bare)
@@ -4807,8 +4750,7 @@ end
 
 -- ── Painting ────────────────────────────────────────────────────────────────
 
--- Everything but the rows, which the model binds: the state, the toolbar, the category
--- list, the column set and the band.
+-- Everything but the rows, which the model binds.
 function F.paint(view)
     if not F.visible(view) then
         view.dirty = true
@@ -4816,9 +4758,8 @@ function F.paint(view)
     end
     view.dirty = false
     local state = market.state()
-    -- A released model reads "idle" until its rebuild starts: the open chrome stays.
+    -- A released model reads "idle" until its rebuild starts; the open layout stays meanwhile.
     view.noSource = state == "closed" or state == "off" or state == "error"
-    -- The classes are the model's: read again when a build swapped in or closed.
     if view.categoriesOwed then
         view.categoriesOwed = false
         F.fillCategories(view)
@@ -4826,6 +4767,7 @@ function F.paint(view)
     F.applyColumns(view, (F.size(view)))
     F.paintState(view)
     if view.mode == "deals" then F.paintDealState(view) end
+    if view.mode == "starred" then F.paintStarred(view) end
     F.paintMeta(view)
     F.paintReset(view)
     view.byDayHeld = F.askByDay(view)
@@ -4837,8 +4779,6 @@ function F.paint(view)
     return true
 end
 
--- A mount refresh (the window's repaint edge, a show, the retraction): the model checks
--- its open sources, the rows on screen re-read their quotes, then the rest is painted.
 function F.refresh(view)
     if not F.visible(view) then
         view.dirty = true
@@ -4846,11 +4786,12 @@ function F.refresh(view)
     end
     pcall(market.validate)
     F.call(view.list, "Refresh")
+    F.starsMoved(view)
     return F.paint(view)
 end
 
--- One repaint at the deadline of the earliest open finite window, while a model is open:
--- an open market with no row still says the source is open, and its deadline ends that.
+-- Repaints when the earliest open price window ends. Armed even with no rows, because an open
+-- market still claims an open source.
 function F.armRetraction(view)
     local drawn = market.state() == "open"
     if drawn and type(UI.ArmPriceRetraction) == "function" then
@@ -4860,8 +4801,7 @@ function F.armRetraction(view)
     end
 end
 
--- A swap after the one that took the selected item away: the item is picked again where
--- the model holds it again, else let go, so the band never names an item no row is.
+-- The item that vanished may be back after the next swap: pick it again, else let it go.
 function F.settleGone(view)
     if view.goneFresh then
         view.goneFresh = false
@@ -4874,20 +4814,16 @@ function F.settleGone(view)
     if p ~= nil and p:indexOfId(id) ~= nil then F.call(view.list, "SetSelection", { id }) end
 end
 
--- The words that change the row set: the classes and the gone item are read again there.
+-- After these the category counts and the vanished item are read again.
 F.RESET_REASONS = { swap = true, closed = true, released = true, error = true }
 
--- The model's word that something moved: the visible mounts repaint, the hidden ones
--- wait for their show. Names landing move only the stamp, once a frame. A rebuild's
--- refresh latches the stamp to the count alone until the model swaps, closes, releases
--- or raises.
 F.onModel = function(reason, provider, id)
-    -- A model stood once this session: an idle one after it was released, not never built.
+    -- Tells a released model, which also reads "idle", from one never built.
     if reason == "swap" then F.swapped = true end
     if F.RESET_REASONS[reason] then F.TREE.gen = F.TREE.gen + 1 end
     for _, view in ipairs(views) do
         if reason == "gone" then
-            if provider == view.p and view.mode ~= "deals" then
+            if provider == view.p and (view.mode or "all") == "all" then
                 if view.menuFor == id then F.closeMenu(view) end
                 view.goneId, view.goneFresh, view.selectedId = id, true, nil
                 view.selectedAt, view.refusal = nil, nil
@@ -4896,8 +4832,7 @@ F.onModel = function(reason, provider, id)
         elseif reason == "names" then
             F.onNames(view)
         elseif reason == "facts" then
-            -- The model handed the list back from its reading: the state, the stamp and the
-            -- layout alone, since a change of the frames' own may still be painting.
+            -- Only the state, the stamp and the layout, because a full paint may still be running.
             if provider == view.p then
                 if F.visible(view) then
                     F.paintState(view)
@@ -4908,21 +4843,19 @@ F.onModel = function(reason, provider, id)
                 end
             end
         elseif reason == "progress" then
-            -- A first build out of the closed state brings the open chrome back with
-            -- its working state; under the bar, its count follows it.
+            -- A first build after the closed state brings the open layout back.
             if view.noSource and market.state() == "building" then
                 if F.visible(view) then F.paint(view) else view.dirty = true end
             elseif F.visible(view) and F.call(view.list, "StateVariant") == "working" then
                 local state = view.list.stateView
                 if type(state) == "table" then
                     F.call(state.because, "Refresh")
-                    -- Over an open model the title counts the filters' rows still read.
                     if market.state() == "open" then F.call(state.title, "Refresh") end
                 end
             end
         else
             if reason == "refresh" then
-                -- An empty build has already swapped by its refresh: nothing is re-read.
+                -- An empty build has already swapped by now, so nothing is being re-read.
                 local done, total = market.progress()
                 if type(done) == "number" and type(total) == "number" and done < total then
                     view.rebuilding = true
@@ -4930,7 +4863,6 @@ F.onModel = function(reason, provider, id)
             elseif F.RESET_REASONS[reason] then
                 view.rebuilding, view.categoriesOwed, view.selectedAt = false, true, nil
                 if reason == "swap" then
-                    -- The menu goes with an item that left the data.
                     if view.menuFor ~= nil and (view.p == nil
                         or view.p:indexOfId(view.menuFor) == nil) then
                         F.closeMenu(view)
@@ -4941,27 +4873,42 @@ F.onModel = function(reason, provider, id)
                 end
                 if reason == "closed" or reason == "error" then view.enterOwed = nil end
             end
+            if reason ~= "tick" then F.starsMoved(view) end
             if F.visible(view) then F.paint(view) else view.dirty = true end
-            -- The slash's Enter, owed to the first build: the sole match is picked. A
-            -- pointer resting on a row hears its new figures from the model's own
-            -- re-read (M.refreshVisible on a tick, M.restore at a swap).
-            if reason == "swap" then F.settleEnter(view) end
+            -- The rows of Deals and Starred say their ages themselves.
+            if reason == "tick" and F.visible(view) then
+                local p, list = F.activeList(view)
+                if list ~= view.list then
+                    p.cache:InvalidateAll()
+                    F.call(list, "Refresh")
+                end
+            end
+            if reason == "swap" then
+                F.settleEnter(view)
+                if F.visible(view) then F.pickTyped(view) end
+            end
         end
     end
 end
 
--- Names landing move the stamp's names part at most once a follow-up's beat (a count
--- changing every frame cannot be read), and at once when the last one lands.
+-- At most once a beat, because a count that changes every frame cannot be read; at once for the
+-- last name.
 function F.onNames(view)
-    -- The names a search matches by are re-masked after this word, within its turn: the
-    -- slash's owed Enter looks on the next frame.
+    -- The search is matched again after this call but within the same frame, so the owed Enter
+    -- waits for the next one.
     if view.enterOwed then
         view.enterFn = view.enterFn or function() F.settleEnter(view) end
         if not BBB.ClientAfter(0, view.enterFn) then F.settleEnter(view) end
     end
+    if view.unpicked and F.visible(view) then F.pickTyped(view) end
+    -- Starred stands in the order of its names once the last of them is known.
+    if view.mode == "starred" and view.sp ~= nil and view.sp.old and F.visible(view)
+        and (tonumber((market.namesPending())) or 0) <= 0 then
+        F.paintStarred(view)
+    end
     F.recount(view)
     if not F.visible(view) or view.metaFn == nil then return end
-    -- Under the client's filters a re-mask after a fact was read moves the stamp's count.
+    -- Under the client's filters, a fact just read can change the count.
     if view.query == "" and F.call(view.list, "SortKey") ~= "item" and not F.filtersOn(view) then
         return
     end
@@ -4970,8 +4917,7 @@ function F.onNames(view)
         F.paintNames(view)
         return
     end
-    -- A re-mask that moved the rows the stamp counts is drawn in its own turn; the re-mask
-    -- itself comes at most once a beat.
+    -- The shown rows changed, so draw now; that happens at most once a beat.
     local _, shown = market.counts(view.p)
     if view.metaShown ~= nil and shown ~= view.metaShown then
         F.paintNames(view)
@@ -4983,18 +4929,14 @@ function F.onNames(view)
     if not BBB.ClientAfter(beat, view.metaFn) then view.metaFn() end
 end
 
--- What names landing move: the stamp, and under the client's filters the table's own
--- state, since a re-mask after a name can move what leaves the view empty from the search
--- to a filter.
+-- A new name can change what leaves the view empty, from the search to a filter.
 function F.paintNames(view)
     F.paintMeta(view)
     if F.filtersOn(view) then F.paintState(view) end
     pcall(F.layout, view)
 end
 
--- A name landing can class an item the build counted unclassed, moving its category's
--- count with no swap: the counts are summed again at most once a follow-up's beat while
--- names arrive, and at once when the last one lands, and drawn again where the sum moved.
+-- A name that lands can give an item its class, which changes a category's count without a swap.
 function F.recount(view)
     local pending, now = market.namesPending(), F.frameNow()
     local beat = math.max(0, tonumber(BBB.MARKET_NAME_RESORT_SECONDS) or 1)
@@ -5017,8 +4959,8 @@ market.onChange(F.onModel)
 --
 -- Where MarketDeals.lua loaded, a chip row under the title: All, the Market as it stands;
 -- Deals, the held items whose min buyout pays the player's minimum profit, a list of its own
--- the model fills; Starred, the Market held to the items the player starred, where the
--- alerts are offered. It shares the Category field's row where that stands, else takes a row
+-- the model fills; Starred, where the alerts are offered, every item the player starred, listed
+-- now or not, with the price he set. It shares the Category field's row where that stands, else takes a row
 -- of its own. Its right end carries the presses on what is picked: Shop these, in Deals, and
 -- Details, the item page (UI/MarketItem.lua). Nothing here buys, posts or asks the house.
 
@@ -5034,17 +4976,40 @@ TEXT.shop = function() return label("MARKET_SHOP_THESE", "Shop these") end
 TEXT.details = function() return label("MARKET_DETAILS", "Details") end
 TEXT.back = function() return label("MARKET_BACK", "Back") end
 TEXT.colProfit = function() return label("MARKET_COL_PROFIT", "Profit") end
+TEXT.colPercent = function() return label("MARKET_COL_PROFIT_PERCENT", "Profit %") end
+TEXT.colPercentHint = function()
+    return label("MARKET_COL_PROFIT_PERCENT_HINT", "The profit as a percentage of the min buyout.")
+end
 TEXT.colProfitHint = function()
     return label("MARKET_COL_PROFIT_HINT", "What one brings, less its min buyout.")
 end
 TEXT.flip = function() return label("MARKET_DEAL_FLIP", "Flip") end
 TEXT.vendor = function() return label("MARKET_DEAL_VENDOR", "Vendor") end
+TEXT.disenchant = function() return label("MARKET_DEAL_DISENCHANT", "Disenchant") end
 TEXT.flipHint = function()
     return label("MARKET_DEAL_FLIP_HINT", "Market value after the house's cut, less the min buyout.")
 end
 TEXT.vendorHint = function()
     return label("MARKET_DEAL_VENDOR_HINT", "What a merchant pays, less the min buyout.")
 end
+TEXT.disenchantHint = function()
+    return label("MARKET_DEAL_DISENCHANT_HINT",
+        "What its materials bring on average after the house's cut, less the min buyout.")
+end
+TEXT.materials = function() return label("MARKET_DEAL_MATERIALS", "Materials") end
+-- What a flip is judged against, by its name: the delivered market value, or the level of the player's own
+-- scan, which no other page shows.
+TEXT.marketValue = function() return label("SHOP_MARKET_VALUE", "Market value") end
+TEXT.usualPrice = function() return label("MARKET_DEAL_USUAL", "Usual price") end
+TEXT.worth = function(row) return row.marketFromScan and TEXT.usualPrice or TEXT.marketValue end
+TEXT.flipScanHint = function()
+    return label("MARKET_DEAL_FLIP_SCAN_HINT", "Usual price after the house's cut, less the min buyout.")
+end
+-- Each kind of deal's word, and what the word means on the row's hover.
+TEXT.dealKinds = {
+    flip = { TEXT.flip, TEXT.flipHint }, vendor = { TEXT.vendor, TEXT.vendorHint },
+    disenchant = { TEXT.disenchant, TEXT.disenchantHint },
+}
 TEXT.oneCheap = function() return label("MARKET_DEAL_ONE_CHEAP", "one cheap listing") end
 TEXT.oneCheapHint = function()
     return label("MARKET_DEAL_ONE_CHEAP_HINT",
@@ -5055,6 +5020,18 @@ TEXT.unprovenHint = function()
     return label("MARKET_DEAL_UNPROVEN_HINT",
         "Sell one to a merchant to confirm its vendor price. \"Shop these\" adds only one"
             .. " unconfirmed deal at a time.")
+end
+TEXT.unprovenHouse = function()
+    return label("HOUSE_DEAL_UNPROVEN_HINT", "Sell one to a merchant to confirm its vendor price.")
+end
+-- What a full stack of a cheap good brings, on the row's second line.
+function TEXT.byTheStack(money, count)
+    return BBB.FormatLabel("MARKET_DEAL_STACK", "up to %s for %d", money, count)
+end
+-- The empty list's press.
+function TEXT.showLess(count)
+    if count == 1 then return label("MARKET_DEALS_SHOW_LESS_ONE", "Show 1 that pays less") end
+    return BBB.FormatLabel("MARKET_DEALS_SHOW_LESS", "Show %s that pay less", TEXT.count(count))
 end
 TEXT.dealsReading = function() return label("MARKET_DEALS_READING", "Finding deals") end
 TEXT.dealsNoneTitle = function() return label("MARKET_DEALS_NONE_TITLE", "No deals right now") end
@@ -5067,10 +5044,19 @@ TEXT.dealsNone = function()
 end
 TEXT.dealsStaleTitle = function() return label("MARKET_DEALS_STALE_TITLE", "No fresh deals") end
 TEXT.dealsStale = function()
-    return label("MARKET_DEALS_STALE", "Deals use prices from the last hour.")
+    return label("MARKET_DEALS_STALE", "Deals need listings from the last hour.")
 end
 TEXT.dealsStaleHouse = function()
     return label("MARKET_DEALS_STALE_HOUSE", "Scan the auction house.")
+end
+TEXT.scanFaction = function()
+    return label("MARKET_DEALS_STALE_FACTION", "Scan your faction's auction house.")
+end
+-- The scan lane's own sentence while the account's whole-market scan is spent, with the minutes left.
+function F.scanMinutes(wait) return math.max(1, math.ceil(wait / 60)) end
+TEXT.scanWait = function()
+    return BBB.FormatLabel("SCANMSG_REPLICATE_WAIT", "One whole-market scan every 15 min: the next in %d min.",
+        F.scanMinutes(tonumber(F.ask("ReplicateThrottleWait")) or 0))
 end
 TEXT.scanTab = function() return label("MARKET_DEALS_SCAN_TAB", "Go to Scan") end
 TEXT.shopLeft = function()
@@ -5081,6 +5067,16 @@ TEXT.shopLeftHeld = function()
         "Left out: your deals list already holds one unconfirmed deal.")
 end
 TEXT.shopGone = function() return label("MARKET_SHOP_GONE", "No longer a deal.") end
+-- What a press of Shop these took off the deals list, and the same for a line with less room.
+TEXT.shopOld = function(n)
+    if n == 1 then
+        return label("MARKET_SHOP_OLD_ONE", "Took off 1 old deal that no longer pays.")
+    end
+    return BBB.FormatLabel("MARKET_SHOP_OLD", "Took off %d old deals that no longer pay.", n)
+end
+TEXT.shopOldShort = function(n) return BBB.FormatLabel("MARKET_SHOP_OLD_SHORT", "Old deals taken off: %d.", n) end
+-- The lists' own words for what a press wrote where Shopping is hidden.
+TEXT.onYourList = function(name) return BBB.FormatLabel("CRAFT_FAVOR_ON_LIST", "On your list '%s'.", name) end
 TEXT.starredEmptyTitle = function()
     return label("MARKET_STARRED_EMPTY_TITLE", "No starred items")
 end
@@ -5089,6 +5085,14 @@ TEXT.starredEmpty = function()
 end
 TEXT.star = function() return label("MARKET_STAR", "Star") end
 TEXT.unstar = function() return label("MARKET_UNSTAR", "Unstar") end
+TEXT.setAlert = function() return label("MARKET_SET_ALERT", "Set alert") end
+TEXT.colAlertHint = function() return label("MARKET_COL_ALERT_HINT", "The price you asked to hear of.") end
+TEXT.alertBelow = function() return label("MARKET_ITEM_ALERT_BELOW", "Alert below") end
+TEXT.alertAbove = function() return label("MARKET_ITEM_ALERT_ABOVE", "Alert above") end
+TEXT.reached = function(n)
+    if n == 1 then return label("MARKET_BADGE_ALERTS_ONE", "1 price alert reached") end
+    return BBB.FormatLabel("MARKET_BADGE_ALERTS", "%d price alerts reached", n)
+end
 
 function TEXT.dealsCount(n, stale)
     local text
@@ -5104,8 +5108,8 @@ function TEXT.dealsCount(n, stale)
     return text
 end
 
--- The deals list's columns: every row says its profit, min buyout and auction count, and
--- its kind and its min buyout's source and age on the subline under the item.
+-- The deals list's columns: every row says what one earns, its min buyout and the return on it, and
+-- its kind, its min buyout's source and age and what a stack brings on the subline under the item.
 F.DEAL_COLUMNS = {
     { key = "item", titleId = "ITEM", cell = "item", flex = true, minWidth = 104,
         sortable = false },
@@ -5113,20 +5117,21 @@ F.DEAL_COLUMNS = {
         required = true, hint = TEXT.colProfitHint },
     { key = "buyout", titleKey = "MARKET_COL_BUYOUT", titleFallback = "Min buyout",
         cell = "money", required = true },
-    { key = "auctions", titleKey = "MARKET_COL_AUCTIONS", titleFallback = "Auctions",
-        cell = "num", sample = "9,999", required = true, sortable = false },
+    { key = "percent", titleKey = "MARKET_COL_PROFIT_PERCENT", titleFallback = "Profit %",
+        cell = "num", sample = "9999%", required = true, hint = TEXT.colPercentHint },
 }
+-- The most a row's return is written as; the order goes by the figure itself.
+F.RETURN_MOST = 99999
 F.DEAL_FIELDS = { "name" }
 
 function F.chipsOffered()
     return type(market.dealsOffered) == "function" and market.dealsOffered() == true
 end
 
--- Whether the alerts lane's calls loaded (PriceAlerts.lua): the Starred chip and the star
--- presses stand only then.
+-- The Starred chip and the star entries need all of PriceAlerts.lua's calls.
 function F.alertsOn()
     return type(BBB.IsStarred) == "function" and type(BBB.SetStarred) == "function"
-        and type(BBB.StarredKeys) == "function" and type(BBB.AlertItemKey) == "function"
+        and type(BBB.AlertRows) == "function" and type(BBB.AlertItemKey) == "function"
 end
 
 function F.buildViews(view, root)
@@ -5149,7 +5154,7 @@ function F.buildViews(view, root)
     if type(market.dealsOnChange) == "function" then
         market.dealsOnChange(function() F.onDeals(view) end)
     end
-    -- Chained, never claimed: the dock and Auctioning hear the same notice.
+    -- Chained, because the dock and Auctioning hear the same notice.
     local previous = BBB.OnScanStateChanged
     BBB.OnScanStateChanged = function(...)
         if type(previous) == "function" then pcall(previous, ...) end
@@ -5161,8 +5166,7 @@ function F.buildViews(view, root)
     end
 end
 
--- The chip row's two presses, each built the first time it would stand, so a Market opened
--- on Browse builds neither.
+-- Built the first time each is needed.
 function F.press(view, which)
     local built = which == "shop" and "shopBuilt" or "detailsBuilt"
     if view[built] then return view[which] end
@@ -5182,8 +5186,7 @@ function F.press(view, which)
     return press
 end
 
--- The Deals list, built the first time Deals is chosen, so a Market opened on Browse or
--- Starred builds none of it.
+-- Built the first time Deals is chosen.
 function F.dealList(view)
     if view.dealsBuilt then return view.dealList end
     view.dealsBuilt = true
@@ -5209,15 +5212,18 @@ function F.dealList(view)
     F.call(deals, "SetSubline", true)
     pcall(deals.SetProvider, deals, view.dp)
     F.shown(deals, false)
-    if type(market.dealsMount) == "function" then market.dealsMount(deals) end
+    if type(market.standIn) == "function" then market.standIn(deals) end
     if type(view.query) == "string" and view.query ~= "" then
         F.call(deals, "SetFilter", view.query)
     end
     return deals
 end
 
--- An item's name from the client's own cache, for the deals list's search.
-function F.dealName(id)
+-- The name a row of Deals or Starred draws, which its search reads: its version's, else the item's
+-- from the client's own cache.
+function F.rowName(id, suffix)
+    local named = (suffix or 0) > 0 and F.ask("ItemVersionName", id, suffix) or nil
+    if type(named) == "string" and named ~= "" then return named end
     local ns = _G.C_Item
     local read = type(ns) == "table" and ns.GetItemNameByID or nil
     if type(read) == "function" then
@@ -5231,11 +5237,12 @@ end
 function F.dealProvider(view)
     local p = { columns = F.DEAL_COLUMNS, cache = UI.RowCache(F.DEAL_COLUMNS), rows = {},
         index = {}, sortKey = "profit", sortDir = "desc", filter = "", phase = "idle",
-        stale = 0, defaultSort = { key = "profit", dir = "desc" }, hoverHeadKeys = { item = true } }
+        stale = 0, old = false, defaultSort = { key = "profit", dir = "desc" },
+        firstSort = { profit = "desc", percent = "desc" }, hoverHeadKeys = { item = true } }
     local function field(i, key)
         local row = p.rows[i]
         if row == nil then return nil end
-        if key == "name" then return F.dealName(row.itemId) end
+        if key == "name" then return F.rowName(row.itemId, row.suffix) end
         return row[key]
     end
     function p:count() return #self.index end
@@ -5268,24 +5275,24 @@ function F.dealProvider(view)
     return p
 end
 
--- The quote shape PriceAgeText words a row's figures from.
+-- Reused for every phrase, in the shape `PriceAgeText` reads.
 F.DEAL_AGE = {}
 
--- One of the row's figures in the player's words: nil for the one the row is dated by (the
--- older of a flip's two), "own" its min buyout, "market" its market value, "row" the
--- delivered row its auction count was read in. `bare` drops the verb.
+-- One of the row's figures in the player's words: its min buyout, which dates the row, "market"
+-- its market value, "row" the delivered row its auction count was read in. `bare` drops the verb.
 function F.dealPhrase(row, figure, bare)
     local q = F.DEAL_AGE
-    q.source, q.asOf, q.fromScan, q.fetchedAt = row.source, row.asOf, row.fromScan == true,
-        row.fetchedAt
-    q.marketSource, q.marketAsOf = row.marketSource, row.marketAsOf
-    q.rowSource, q.rowAsOf = row.rowSource, row.rowAsOf
+    q.source, q.asOf, q.fromScan = row.ownSource, row.ownAsOf, row.ownFromScan == true
+    q.fetchedAt, q.marketSource, q.marketAsOf = row.fetchedAt, row.marketSource, row.marketAsOf
+    q.rowSource, q.rowAsOf, q.rowFromScan = row.rowSource, row.rowAsOf, row.rowFromScan == true
     q.fromPeer, q.peerFrom = false, nil
-    local which = nil
-    if figure == "own" then
-        q.source, q.asOf, q.fromScan = row.ownSource, row.ownAsOf, row.ownFromScan == true
-    elseif figure == "market" or figure == "row" then
-        which = figure
+    local which = figure
+    -- The level of the player's own scan is worded as its min buyouts are; "value" is the delivered
+    -- market value beside it.
+    if figure == "market" and row.marketFromScan then
+        which, q.source, q.asOf, q.fromScan = nil, row.marketSource, row.marketAsOf, true
+    elseif figure == "value" then
+        which, q.marketSource, q.marketAsOf = "market", row.valueSource, row.valueAsOf
     end
     local ok, text = pcall(BBB.PriceAgeText, BBB, q, which, true, bare ~= false)
     if ok and type(text) == "string" and text ~= "" then return text end
@@ -5293,9 +5300,11 @@ function F.dealPhrase(row, figure, bare)
 end
 
 function F.dealSubline(row)
-    local text = row.kind == "flip" and TEXT.flip() or TEXT.vendor()
+    local text = TEXT.dealKinds[row.kind][1]()
     local phrase = F.dealPhrase(row)
     if phrase then text = TEXT.join(text, phrase) end
+    local worth = row.stack > 1 and F.ask("FormatChatMoney", row.profit * row.stack) or nil
+    if type(worth) == "string" then text = TEXT.join(text, TEXT.byTheStack(worth, row.stack)) end
     if row.unconfirmed then text = TEXT.join(text, TEXT.oneCheap()) end
     if row.kind == "vendor" and not row.proven then text = TEXT.join(text, TEXT.unproven()) end
     return text
@@ -5311,25 +5320,47 @@ function F.bindMoney(cell, copper)
 end
 
 function F.bindDeal(p, row, i)
-    local model, cells = p.rows[p.index[i]], row.cells
-    if model == nil or type(cells) ~= "table" then return end
-    if cells.item ~= nil and type(cells.item.SetItem) == "function" then
-        cells.item:SetItem(model.itemId, market.qualityOf(model.itemId))
-    end
+    local model = p.rows[p.index[i]]
+    if model ~= nil and type(row.cells) == "table" then F.drawDeal(row, model) end
+end
+
+-- A deal's row, this list's or the auction house tab's (UI/HouseFeeds.lua); `word` stands in the
+-- place of its second line there, and `fold` is F.bindItem's.
+function F.drawDeal(row, model, word, fold)
+    local cells = row.cells
+    local below = F.bindItem(cells.item, model, fold)
     F.bindMoney(cells.profit, model.profit)
     F.bindMoney(cells.buyout, model.buyout)
-    local count = cells.auctions
-    if count ~= nil then
-        if type(count.BindCount) == "function" then
-            count:BindCount(model.auctions)
-        elseif type(count.SetUntrusted) == "function" then
-            count:SetUntrusted(model.auctions and tostring(model.auctions) or "")
-        end
-    end
+    F.call(cells.percent, "SetUntrusted", F.dealPercent(model))
     local sub = row.subline
     if sub ~= nil and type(sub.SetUntrusted) == "function" then
-        sub:SetUntrusted(F.dealSubline(model))
+        local said = word or F.dealSubline(model)
+        sub:SetUntrusted(below and TEXT.join(below, said) or said)
     end
+end
+
+function F.dealPercent(model)
+    return TEXT.percentOf(math.min(F.RETURN_MOST, math.floor(model.ratio * 100 + 0.5)))
+end
+
+-- The row's item, or the version of it the row names, in full with the version's words never cut. With
+-- `fold` those words are left out, for a list that says them elsewhere, and answered.
+function F.bindItem(cell, model, fold)
+    if type(cell) ~= "table" or type(cell.SetItem) ~= "function" then return nil end
+    local id, suffix, quality = model.itemId, model.suffix, model.quality or market.qualityOf(model.itemId)
+    if (suffix or 0) > 0 and type(cell.BindItem) == "function" and type(BBB.ItemVersionName) == "function" then
+        local ok, name, _, tail = pcall(BBB.ItemVersionName, BBB, id, suffix)
+        if ok and type(name) == "string" then
+            local below = nil
+            if fold and tail ~= nil then
+                name, below, tail = name:sub(1, #name - #tail), tail:match("^%s*(.-)$"), nil
+            end
+            cell:BindItem(id, name, quality, F.ask("ItemVersionString", id, suffix), tail)
+            return below
+        end
+    end
+    cell:SetItem(id, quality)
+    return nil
 end
 
 function F.dealRow(p, id)
@@ -5339,20 +5370,29 @@ function F.dealRow(p, id)
     return nil
 end
 
--- What the row's profit stands on, each figure with its own source and age, the auction
--- count by the delivered row it was read in, then what its words mean.
 function F.dealHover(p, id, write)
     local row = F.dealRow(p, id)
-    if row == nil or type(write) ~= "table" then return end
+    if row ~= nil and type(write) == "table" then F.hoverDeal(row, write) end
+end
+
+-- `house`: on the auction house's own tab, where no Shop these stands.
+function F.hoverDeal(row, write, house)
     local buyout = F.money(row.buyout)
     if buyout then
         write:Pair(label("SHOP_LOWEST_BUYOUT", "Min buyout"), buyout)
-        write:Age(F.dealPhrase(row, "own", false))
+        write:Age(F.dealPhrase(row, nil, false))
     end
-    local marketText = row.kind == "flip" and F.money(row.market) or nil
-    if marketText then
-        write:Pair(label("SHOP_MARKET_VALUE", "Market value"), marketText)
-        write:Age(F.dealPhrase(row, "market", false))
+    for _, figure in ipairs(row.kind == "flip" and { "market", "value" } or {}) do
+        local worth = F.money(row[figure])
+        if worth then
+            write:Pair((figure == "market" and TEXT.worth(row) or TEXT.marketValue)(), worth)
+            write:Age(F.dealPhrase(row, figure, false))
+        end
+    end
+    local made = row.kind == "disenchant" and F.money(row.sells) or nil
+    if made then
+        write:Pair(TEXT.materials(), made)
+        write:Age(F.ask("AgeSinceText", row.madeAt))
     end
     if type(row.auctions) == "number" then
         local count = tostring(row.auctions)
@@ -5360,21 +5400,31 @@ function F.dealHover(p, id, write)
         write:Pair(label("MARKET_COL_AUCTIONS", "Auctions"), count)
         write:Age(F.dealPhrase(row, "row", false))
     end
-    write:Text(row.kind == "flip" and TEXT.flipHint() or TEXT.vendorHint())
+    write:Text(row.marketFromScan and TEXT.flipScanHint() or TEXT.dealKinds[row.kind][2]())
     if row.unconfirmed then write:Text(TEXT.oneCheapHint()) end
-    if row.kind == "vendor" and not row.proven then write:Text(TEXT.unprovenHint()) end
+    if row.kind == "vendor" and not row.proven then
+        write:Text(house and TEXT.unprovenHouse() or TEXT.unprovenHint())
+    end
 end
 
--- The model's rows into the provider, in the order the player chose, and the list told.
+-- How many of the good sell in a day by the delivered estimate, in the tooltip's own words, or nil.
+function F.dealSold(row)
+    local q = market.detailQuote(row.itemId, F.DEAL_SOLD, row.variant)
+    return q ~= nil and (F.trendWords(q)) or nil
+end
+F.DEAL_SOLD = {}
+
 function F.fillDeals(view)
     local p, list = view.dp, view.dealList
     if p == nil or list == nil or type(market.dealsRead) ~= "function" then return end
-    local rows, state, stale, _, _, loading = market.dealsRead()
+    local rows, state, stale, _, _, loading, old, reading, less, held = market.dealsRead()
     local copy = {}
     for k = 1, #(rows or {}) do copy[k] = rows[k] end
     local rule = BBB.MarketDeals
     if rule ~= nil then rule.sort(copy, p.sortKey, p.sortDir) end
-    p.rows, p.phase, p.stale, p.loading = copy, state, tonumber(stale) or 0, loading == true
+    p.rows, p.phase, p.stale = copy, state, tonumber(stale) or 0
+    p.old, p.loading = p.stale > 0 or old == true, loading == true or reading == true
+    p.less, p.held = tonumber(less) or 0, held == true
     p.cache:InvalidateAll()
     F.call(list, "SetFilter", p.filter)
     F.call(list, "Refresh")
@@ -5394,84 +5444,127 @@ function F.onDeals(view)
     end
 end
 
---- Whether the player looks at Deals where every deal's price is too old, so that a scan held
+--- Whether the player looks at Deals where the prices are too old for one, so that a scan held
 --- back for their rest goes out at once (ScanRest.lua).
 function UI.MarketWantsScan()
     local view = views[1]
     local p = view and view.dp
-    return p ~= nil and p.phase == "open" and #p.rows == 0 and p.stale > 0
+    return p ~= nil and p.phase == "open" and #p.rows == 0 and p.old == true
         and BBB.PlainValue(F.call(view.dealList, "IsVisible")) == true
 end
 
+-- Whether a scan of the open house brings the list nothing: a goblin house's prices, and those of a
+-- house the addon cannot name, never reach it.
+function F.scanElsewhere()
+    return F.answers("IsNeutralAuctionHouse") or F.answers("IsUnidentifiedAuctionHouse")
+end
+
 -- Whether fresher prices reach the list with no press: a scan of ours is being read, or at an
--- open house is out or held back for the player's rest, which this page ends. A goblin house's
--- prices never do.
+-- open house is out or held back for the player's rest, which this page ends.
 function F.scanComes()
-    if F.answers("IsNeutralAuctionHouse") then return false end
+    if F.scanElsewhere() then return false end
     local live = F.ask("ReplicateScanState")
     if type(live) == "table" and live.read == true then return true end
     return F.answers("IsAuctionHouseOpen") and (live ~= nil or F.answers("ScanWaitsForRest"))
 end
 
--- The scan lane's word, as often as once a frame while it reads: a list with nothing but old
--- prices is painted again only where a scan began or ended.
+-- Called as often as once a frame during a scan, so it repaints only when the answer changed.
 function F.onScan(view)
     if UI.MarketWantsScan() and F.scanComes() ~= view.dealsWait then F.paintDealState(view) end
 end
 
 -- The deals list's own state: the model's closed and switched-off states, the pass under
--- way, and with no row the reason none stands: every deal's min buyout older than the
+-- way, and with no row the reason none stands: min buyouts older than the
 -- floor, or none paying the minimum. Old prices a scan of ours is about to replace are work
--- under way, until the model has taken in what it read, and so are items still being loaded.
+-- under way, until the model has taken in what it read, and so are items still being loaded and
+-- a scan whose goods are still being read.
 function F.paintDealState(view)
     local list, p = view.dealList, view.dp
     if list == nil or p == nil then return end
-    local state = market.state()
-    local variant, model = nil, nil
+    local variant, model = F.closedState(view)
     local waited = view.dealsWait
     view.dealsWait = false
-    if state == "off" then
-        variant, model = "empty", F.OFF
-    elseif state == "closed" then
-        variant, model = F.closedModel(view)
-    elseif state == "error" then
-        variant = "error"
-        model = type(UI.StateModel) == "function" and UI.StateModel("error", SECTION_ID) or nil
-    elseif p.phase ~= "open" then
+    if variant == nil and p.phase ~= "open" then
         variant, model = "working", view.dealsWorking
-    elseif #p.rows == 0 then
-        if p.stale > 0 then
+    elseif variant == nil and #p.rows == 0 then
+        if p.old then
             view.dealsWait = F.scanComes() or (waited == true and market.behind())
         end
         if view.dealsWait or p.loading then
             variant, model = "working", view.dealsWorking
-        elseif p.stale > 0 then
+        elseif p.old then
             variant, model = "empty", F.staleModel(view)
         else
-            variant, model = "empty", view.dealsNone
+            variant, model = "empty", F.noneModel(view)
         end
     end
     F.call(list, "SetState", variant, model)
 end
 
--- No fresh deal: at an open house whose dock carries the Scan tab its one press goes there,
--- a step of navigation that scans nothing by itself; elsewhere, where to scan.
-function F.staleModel(view)
-    local model = view.dealsStale
-    if model == nil then
-        model = { titleResolver = TEXT.dealsStaleTitle, becauseResolver = TEXT.dealsStale }
-        view.dealsStale = model
-        view.scanTabAction = { captionResolver = TEXT.scanTab,
-            onClick = function() F.showScanTab() end }
-    end
-    local house = F.canGoScan()
-    model.nextResolver = house and TEXT.dealsStaleHouse or TEXT.closedScanNext
-    model.action = house and view.scanTabAction or nil
+-- What stands over a list while there are no prices at all: switched off, none held or a raise;
+-- nil while the model stands or is built.
+function F.closedState(view)
+    local state = market.state()
+    if state == "off" then return "empty", F.OFF end
+    if state == "closed" then return F.closedModel(view) end
+    if state ~= "error" then return nil end
+    return "error", type(UI.StateModel) == "function" and UI.StateModel("error", SECTION_ID) or nil
+end
+
+-- Nothing pays the minimum: where something pays less, one press lists it until the player leaves
+-- the list; the setting stays as it is.
+function F.noneModel(view)
+    local model, less = view.dealsNone, view.dp.less or 0
+    view.lessAction = view.lessAction or {
+        captionResolver = function() return TEXT.showLess(view.dp.less or 0) end,
+        onClick = function() market.dealsLift(true) end }
+    model.action = less > 0 and view.lessAction or nil
     return model
 end
 
--- The auction house's dock where a house is open and the dock carries the Scan tab (its own
--- rule: WoW Forever, or a client whose replicate lane runs), else nil.
+-- What an empty list says of a scan at the open house, set on its `model`: `because` and `press` (`step`
+-- the words before it) where one mends the list; the house to scan where one here brings it nothing; and
+-- while the account's whole-market scan is spent, when the next may go out. Those minutes move with no
+-- event: `again` paints them anew, armed by the paint that shows them.
+function F.scanNext(model, because, step, press, again)
+    local wait = tonumber(F.ask("ReplicateThrottleWait"))
+    local elsewhere = F.scanElsewhere()
+    model.becauseResolver, model.nextResolver, model.action = because, step, press
+    if elsewhere then
+        model.nextResolver, model.action = TEXT.scanFaction, nil
+    elseif wait ~= nil then
+        model.becauseResolver, model.nextResolver, model.action = TEXT.scanWait, nil, nil
+        if model.wakes then return end
+        local left = wait - (F.scanMinutes(wait) - 1) * 60
+        local due = (F.ask("ServerNow") or 0) + left
+        model.wakes = BBB.ClientAfter(left + 0.5, function()
+            model.wakes = nil
+            -- One that runs before its time (a queue drained at once) paints nothing.
+            if (F.ask("ServerNow") or 0) >= due then again() end
+        end)
+    end
+end
+
+-- No fresh deal: at an open house whose dock carries the Scan tab its one press goes there, a step of
+-- navigation that scans nothing by itself, or what to do instead (F.scanNext); elsewhere, where to scan.
+function F.staleModel(view)
+    local model = view.dealsStale
+    if model == nil then
+        model = { titleResolver = TEXT.dealsStaleTitle }
+        view.dealsStale = model
+        view.scanTabAction = { captionResolver = TEXT.scanTab,
+            onClick = function() F.showScanTab() end }
+        view.scanAgain = function() if F.visible(view) then F.paintDealState(view) end end
+    end
+    if F.canGoScan() then
+        F.scanNext(model, TEXT.dealsStale, TEXT.dealsStaleHouse, view.scanTabAction, view.scanAgain)
+    else
+        model.becauseResolver, model.nextResolver, model.action = TEXT.dealsStale, TEXT.closedScanNext, nil
+    end
+    return model
+end
+
+-- The dock shows a Scan tab only on WoW Forever or where the client's replicate scan runs.
 function F.scanDock()
     if not F.answers("IsAuctionHouseOpen") then return nil end
     if F.ask("GetGameVersion") ~= "forever" and not F.answers("ReplicateLaneSupported") then
@@ -5491,8 +5584,6 @@ function F.canGoScan()
     return F.scanDock() ~= nil
 end
 
--- The dock up on its Scan tab through its own Show and Select, the calls the window's
--- hand-off press makes, and the window put away.
 function F.showScanTab()
     local dock = F.scanDock()
     if dock == nil then return false end
@@ -5509,7 +5600,7 @@ function F.setMode(view, id)
     local was = view.mode
     if view.chips ~= nil and view.chips:Selected() ~= id then view.chips:Select(id, true) end
     if was == id then return F.paint(view) end
-    view.mode, view.refusal = id, nil
+    view.mode, view.refusal, view.said = id, nil, nil
     view.enterOwed, view.selectedAt = nil, nil
     F.closeMenu(view)
     local selection
@@ -5520,18 +5611,19 @@ function F.setMode(view, id)
         view.selectedId = type(selection) == "table" and selection[#selection] or nil
     else
         if type(market.dealsStop) == "function" then market.dealsStop() end
-        selection = F.call(view.list, "Selection")
+        if id == "starred" then F.starList(view) end
+        local _, list = F.activeList(view)
+        selection = F.call(list, "Selection")
         view.selectedId = type(selection) == "table" and selection[1] or nil
-    end
-    if (id == "starred" or was == "starred") and view.p ~= nil then
-        market.setIdSet(view.p, id == "starred" and F.starredSet() or nil)
+        -- Words typed under another list pick their item as Browse comes up.
+        F.pickTyped(view)
     end
     view.room, view.measured = nil, nil
     F.paint(view)
 end
 
--- An explicit new search narrows the batch. A passive refresh must keep missing
--- picks so Shop these can explain what changed.
+-- Only a new search drops picks it hides. A refresh must keep picks that vanished, so F.shopThese
+-- can say what changed.
 function F.filterPicks(view)
     local list, p = view.dealList, view.dp
     local picked = F.call(list, "Selection")
@@ -5544,14 +5636,18 @@ function F.filterPicks(view)
     if #picked ~= #keep then F.call(list, "SetSelection", keep) end
 end
 
+-- A pick in the list that stands in the table's place, Deals or Starred.
 function F.onDealSelect(view, list)
-    if view.mode ~= "deals" then return end
-    local picked = F.call(list or view.dealList, "Selection")
+    local _, on = F.activeList(view)
+    if on == view.list or (list ~= nil and list ~= on) then return end
+    local picked = F.call(on, "Selection")
     local id = type(picked) == "table" and picked[#picked] or nil
     if id ~= view.selectedId then view.addedAt = nil end
     if view.menuFor ~= nil and view.menuFor ~= id then F.closeMenu(view) end
     view.selectedId = id
-    if id ~= nil then view.goneId, view.goneFresh = nil, false end
+    if id ~= nil then
+        view.goneId, view.goneFresh, view.unpicked, view.said = nil, false, false, nil
+    end
     if view.refusal ~= nil and view.refusal.id ~= id then view.refusal = nil end
     local folded = F.bandFolded(view)
     view.byDayMayBuild = true
@@ -5563,49 +5659,72 @@ function F.onDealSelect(view, list)
     if folded and not F.bandFolded(view) then F.revealSelected(view) end
 end
 
--- Whether the player's deals list already holds an unconfirmed vendor deal not yet bought:
--- a line not held to a market value whose item a merchant buys and no sale of this
--- character's has proven. A line the player edited off a market value counts as one.
-function F.dealsListHoldsUnproven()
-    local lists = F.ask("ShoppingLocalLists")
-    for _, record in ipairs(type(lists) == "table" and lists or {}) do
-        if type(record) == "table" and record.origin == "deals" then
-            for _, line in ipairs(type(record.lines) == "table" and record.lines or {}) do
-                if type(line) == "table" and line.capBasis ~= "market"
-                    and (tonumber(line.bought) or 0) < (tonumber(line.qty) or 0)
-                    and type(market.vendorData) == "function" and market.vendorData(line.itemId)
-                    and not (type(market.vendorProven) == "function"
-                        and market.vendorProven(line.itemId)) then
-                    return true
-                end
-            end
-            return false
+-- The deals list Shop these fills at this house, as it stands, or nil.
+function F.dealsList() return F.ask("ShoppingLocalDealsList") end
+
+-- Whether the player's deals list already holds an unconfirmed vendor deal not yet bought, but for the
+-- lines about to leave it (`over`, by key): one that names no market value and buys for less than a merchant
+-- pays, which no sale of this character's has proven.
+function F.dealsListHoldsUnproven(over)
+    local record = F.dealsList()
+    for _, line in ipairs(record ~= nil and record.lines or {}) do
+        local pays = line.capCopper ~= nil and line.capBasis ~= "market" and line.remaining > 0 and not over[line.key]
+            and type(market.vendorData) == "function" and market.vendorData(line.itemId)
+        if pays and line.capCopper < pays
+            and not (type(market.vendorProven) == "function" and market.vendorProven(line.itemId)) then
+            return true
         end
     end
     return false
 end
 
+-- What the open lines an earlier press left on the deals list come to now, `rows` the deals picked: the
+-- keys of those a fresh listing shows to be none, as a list and a set, and a line for each one still a deal
+-- whose max price today is lower. A price the player typed is his, and so is one whose purchase still waits.
+function F.oldDeals(rule, rows)
+    local picked, held, over, lower = {}, {}, {}, {}
+    for _, row in ipairs(rows) do picked[row.itemId .. ":" .. (row.suffix or 0)] = true end
+    for _, line in ipairs((F.dealsList() or {}).lines or {}) do
+        if line.remaining > 0 and not picked[line.itemId .. ":" .. (line.suffix or 0)]
+            and F.ask("ShoppingCapFrom", line) == "deal"
+            and F.ask("AHBuyRenderState", line.key) ~= "unconfirmed" then
+            held[#held + 1] = line
+        end
+    end
+    local now = market.dealsOld(held)
+    for k, line in ipairs(held) do
+        if now[k] == false then
+            over[#over + 1], over[line.key] = line.key, true
+        elseif now[k] ~= nil and now[k].maxPrice < line.capCopper then
+            local to = rule.lines({ now[k] }, F.ask("ServerNow"))[1]
+            to.qty = line.qty
+            lower[#lower + 1] = to
+        end
+    end
+    return over, lower
+end
+
 -- The picked deals onto the player's deals list (ShoppingLists.lua), each judged again at
 -- the press on what holds now and its line's max price the most that still pays the minimum
--- then, and at most one unconfirmed vendor deal on that list until it is bought. All on,
--- Shopping opens on that list; one left out or no longer a deal stays picked, said on the
--- band.
+-- then, and at most one unconfirmed vendor deal on that list until it is bought. What an earlier press
+-- left there is judged with them, and leaves where it is no deal any more, or takes today's lower price.
+-- All on, Shopping opens on the first of the picks; one left out or no longer a deal stays picked, said on
+-- the band, and so is what was written where the player hid Shopping.
 function F.shopThese(view)
     local rule, p, list = BBB.MarketDeals, view.dp, view.dealList
     if rule == nil or p == nil or list == nil or view.mode ~= "deals" then return end
     local picked = F.call(list, "Selection")
     if type(picked) ~= "table" or #picked == 0 then return end
-    local want, ids = {}, {}
+    local want, listed = {}, {}
     for _, id in ipairs(picked) do want[id] = true end
     for _, row in ipairs(p.rows) do
         if want[row.itemId] then
-            ids[#ids + 1] = row.itemId
+            listed[#listed + 1] = row
             want[row.itemId] = nil
         end
     end
-    local rows, gone = {}, ids
-    if type(market.dealsJudge) == "function" then rows, gone = market.dealsJudge(ids) end
-    -- A refresh may have removed some picks before this press could recheck them.
+    local rows, gone = market.dealsJudge(listed)
+    -- A refresh may have removed some picks.
     for _, id in ipairs(picked) do
         if want[id] then gone[#gone + 1] = id end
     end
@@ -5614,7 +5733,8 @@ function F.shopThese(view)
         F.paint(view)
         return
     end
-    local held = F.dealsListHoldsUnproven()
+    local over, lower = F.oldDeals(rule, rows)
+    local held = F.dealsListHoldsUnproven(over)
     local lines, left = rule.lines(rows, F.ask("ServerNow"), held)
     local leftWords = held and TEXT.shopLeftHeld or TEXT.shopLeft
     if #lines == 0 then
@@ -5622,15 +5742,22 @@ function F.shopThese(view)
         F.paint(view)
         return
     end
-    local ok, listId, code, sentence = pcall(BBB.ShoppingLocalAddDeals, BBB, lines)
+    local picks = #lines
+    for _, line in ipairs(lower) do lines[#lines + 1] = line end
+    local ok, listId, code, answer = pcall(BBB.ShoppingLocalAddDeals, BBB, lines)
     if not ok or listId == nil then
         view.refusal = { id = view.selectedId, code = code,
-            text = type(sentence) == "string" and sentence or leftWords() }
+            text = type(answer) == "string" and answer or leftWords() }
         F.paint(view)
         return
     end
-    -- What stays picked: a deal gone, then one left out, the last picked being the one the
-    -- band's words are about.
+    local wrote, went = {}, 0
+    for k = 1, picks do wrote[k] = { uid = answer[k] } end
+    for _, key in ipairs(over) do
+        if F.ask("ShoppingRemoveLine", key) == true then went = went + 1 end
+    end
+    local said = went > 0 and TEXT.shopOld(went) or nil
+    -- The last pick is the one the band's words are about.
     local keep, words, why = {}, nil, nil
     for _, id in ipairs(gone) do keep[#keep + 1] = id end
     for _, row in ipairs(left) do keep[#keep + 1] = row.itemId end
@@ -5642,37 +5769,186 @@ function F.shopThese(view)
     F.call(list, "SetSelection", keep)
     F.ask("ShoppingRefresh")
     if words ~= nil then
-        view.refusal = { id = view.selectedId, text = words(), code = why }
+        view.refusal = { id = view.selectedId, code = why, text = said and words() .. " " .. said or words() }
         F.paint(view)
         return
     end
-    F.showInShopping(view, { listId = listId })
+    if not F.canGo("shopping") then
+        local on = TEXT.onYourList(F.dealsList().name)
+        view.said = function() return said and on .. " " .. said or on end
+        F.paint(view)
+        return
+    end
+    F.showInShopping(view, { listId = listId, lines = wrote, said = said or "", short = said and TEXT.shopOldShort(went) })
 end
 
 -- ── Starred ─────────────────────────────────────────────────────────────────
 
--- The item a star's key names: its leading number (PriceAlerts.lua's AlertItemKey).
-function F.starItem(key)
-    if type(key) == "number" then return key end
-    if type(key) ~= "string" then return nil end
-    return tonumber(key:match("^(%d+)"))
+-- The Starred list's columns: what the item asks now and the price the player set.
+F.STAR_COLUMNS = {
+    { key = "item", titleId = "ITEM", cell = "item", flex = true, minWidth = 104 },
+    { key = "buyout", titleKey = "MARKET_COL_BUYOUT", titleFallback = "Min buyout",
+        cell = "money", required = true },
+    { key = "market", titleKey = "MARKET_COL_MARKET", titleFallback = "Market value",
+        cell = "money", dropOrder = 1 },
+    { key = "alert", titleKey = "MARKET_COL_ALERT", titleFallback = "Alert",
+        cell = "money", required = true, hint = TEXT.colAlertHint },
+}
+F.STAR_SORT = { item = "name", buyout = "buyout", market = "market", alert = "alert" }
+
+-- Built the first time Starred is chosen, as the Deals list is.
+function F.starList(view)
+    if view.starBuilt then return view.starList end
+    view.starBuilt = true
+    local root = view.root
+    local list = UI.List(root, {
+        selectionMode = "single", stateFill = true, columnsId = "marketStarred", subline = true,
+        height = 240, width = 600, follow = false,
+        noMatchState = {
+            titleResolver = UI.ListNoMatchTitle, becauseResolver = UI.ListNoMatchText,
+            nextResolver = UI.ListNoMatchNext,
+            action = { captionResolver = UI.ListClearSearchCaption, onClick = function()
+                F.call(view.search, "SetQuery", "")
+                F.call(view.search, "ClearFocus")
+            end },
+        },
+        emptyState = view.starredNone,
+        onSelectionChanged = function(on) F.onDealSelect(view, on) end,
+        onContext = function(id) F.onContext(view, id) end,
+    })
+    view.starList, root.starList = list, list
+    if list == nil then return nil end
+    view.sp = F.starProvider()
+    F.call(list, "SetSubline", true)
+    pcall(list.SetProvider, list, view.sp)
+    F.shown(list, false)
+    if type(market.standIn) == "function" then market.standIn(list) end
+    if type(view.query) == "string" and view.query ~= "" then F.call(list, "SetFilter", view.query) end
+    return list
 end
 
-function F.starredSet()
-    local set = {}
-    if not F.alertsOn() then return set end
-    local ok, keys = pcall(BBB.StarredKeys, BBB)
-    if not ok or type(keys) ~= "table" then return set end
-    for _, key in ipairs(keys) do
-        local id = F.starItem(key)
-        if id ~= nil then set[id] = true end
+function F.starProvider()
+    -- `old`: a star, a price or a name moved since the rows were read (F.fillStarred).
+    local p = { columns = F.STAR_COLUMNS, cache = UI.RowCache(F.STAR_COLUMNS), rows = {}, index = {},
+        held = {}, old = true, sortKey = "item", sortDir = "asc", filter = "",
+        defaultSort = { key = "item", dir = "asc" }, hoverHeadKeys = { item = true } }
+    local function field(i, key) return p.rows[i] and p.rows[i][key] end
+    function p:count() return #self.index end
+    function p:idFor(i)
+        local row = self.rows[self.index[i]]
+        return row and row.itemId or nil
     end
-    return set
+    function p:indexOfId(id)
+        for k = 1, #self.index do
+            if self.rows[self.index[k]].itemId == id then return k end
+        end
+        return nil
+    end
+    function p:idIsStable() return true end
+    function p:sort(key, dir)
+        if F.STAR_SORT[key] == nil then return false end
+        self.sortKey, self.sortDir = key, dir == "desc" and "desc" or "asc"
+        F.sortStars(self)
+        self.cache:InvalidateAll()
+        return self:setFilter(self.filter)
+    end
+    function p:setFilter(text)
+        self.filter = type(text) == "string" and text or ""
+        return self.cache:FilterIndex(self.index, #self.rows, F.DEAL_FIELDS, self.filter, field)
+    end
+    function p:bind(row, i) F.bindStar(self, row, i) end
+    function p:hoverLines(id, _, write) F.starHover(self, id, write) end
+    return p
 end
 
--- Whether a star and its lines are offered for the item: the alerts loaded, and the item
--- does not come in versions whose figures differ, whose held figure describes none of them
--- (as Deals leaves such an item out).
+-- One that has reached its alert before every other, whatever the column; a figure nobody holds
+-- after those that have one.
+function F.sortStars(p)
+    local field, desc = F.STAR_SORT[p.sortKey], p.sortDir == "desc"
+    table.sort(p.rows, function(a, b)
+        if (a.reached ~= nil) ~= (b.reached ~= nil) then return a.reached ~= nil end
+        local fa, fb = a[field], b[field]
+        if fa ~= fb then
+            if fa == nil or fb == nil then return fb == nil end
+            if desc then return fa > fb end
+            return fa < fb
+        end
+        return a.place < b.place
+    end)
+end
+
+-- Every star of this market with the item page's own figures and the price the player set, one
+-- nobody lists included; none while there are no prices at all, which the list's state says. The
+-- rows stand until something of theirs moves, a name still to come included.
+function F.fillStarred(view)
+    local p, rows, seen, held = view.sp, {}, {}, {}
+    p.old = false
+    local stars = F.closedState(view) == nil and F.ask("AlertRows") or nil
+    for place, star in ipairs(type(stars) == "table" and stars or {}) do
+        local id, variant = star.itemId, star.variant
+        if not seen[id] then
+            seen[id] = true
+            held[star.key] = p.held[star.key] or {}
+            local q = market.detailQuote(id, held[star.key], variant)
+            if variant ~= nil and q ~= nil and q.variantExact ~= true then q = nil end
+            local suffix = variant and F.ask("ItemSuffixOfBonus", variant) or nil
+            local name = F.rowName(id, suffix)
+            p.old = p.old or name == ""
+            rows[#rows + 1] = { itemId = id, place = place, q = q, name = name,
+                variant = variant, suffix = suffix,
+                buyout = q and q.buyout, market = q and q.market, below = star.below,
+                above = star.above, reached = star.reached,
+                alert = star.reached == "above" and star.above or star.below or star.above }
+        end
+    end
+    p.rows, p.held = rows, held
+    F.sortStars(p)
+    p.cache:InvalidateAll()
+    F.call(view.starList, "SetFilter", p.filter)
+    F.call(view.starList, "Refresh")
+end
+
+-- Starred on screen: its rows, the state that stands where there are none, and with no search to hide
+-- any the player has now seen what the alerts reached.
+function F.paintStarred(view)
+    if view.starList == nil then return end
+    if view.sp.old then F.fillStarred(view) end
+    local variant, model = F.closedState(view)
+    if variant == nil and #view.sp.rows == 0 then variant, model = "empty", view.starredNone end
+    F.call(view.starList, "SetState", variant, model)
+    if view.sp.filter == "" then F.ask("AlertsSeen") end
+end
+
+function F.bindStar(p, row, i)
+    local model, cells = p.rows[p.index[i]], row.cells
+    if model == nil or type(cells) ~= "table" then return end
+    F.bindItem(cells.item, model)
+    F.bindMoney(cells.buyout, model.buyout)
+    F.bindMoney(cells.market, model.market)
+    F.bindMoney(cells.alert, model.alert)
+    F.call(cells.alert, "SetInk", model.reached ~= nil and "accent" or "text.hi")
+    local sub = row.subline
+    if sub ~= nil and type(sub.SetUntrusted) == "function" then
+        local q, text = model.q, nil
+        if q ~= nil and (q.buyout or q.market) then
+            local ok, said = pcall(BBB.PriceAgeText, BBB, q, not q.buyout and "market" or nil, true, true)
+            text = ok and said or nil
+        end
+        sub:SetUntrusted(text or "")
+    end
+end
+
+-- The item's prices as every row's hover says them, then the alerts set.
+function F.starHover(p, id, write)
+    local row = F.dealRow(p, id)
+    if row == nil or type(write) ~= "table" then return end
+    market.hoverLines(id, write)
+    if row.below ~= nil then write:Pair(TEXT.alertBelow(), F.money(row.below)) end
+    if row.above ~= nil then write:Pair(TEXT.alertAbove(), F.money(row.above)) end
+end
+
+-- Not for an item whose versions have different prices: the held figure would describe none of
+-- them.
 function F.starOffered(id)
     if not F.alertsOn() then return false end
     local rule = BBB.MarketDeals
@@ -5703,21 +5979,33 @@ function F.setStar(id, on)
     return ok and saved == true, why
 end
 
+-- What Starred was read from has moved: its next paint reads it again.
+function F.starsMoved(view)
+    if view.sp ~= nil then view.sp.old = true end
+end
+
 function F.onAlerts(view)
-    if view.mode == "starred" and view.p ~= nil then market.setIdSet(view.p, F.starredSet()) end
+    F.starsMoved(view)
     if view.page ~= nil and view.itemPage then F.call(view.itemPage, "Refresh") end
     if F.visible(view) then F.paint(view) else view.dirty = true end
 end
 
 -- ── The item page ───────────────────────────────────────────────────────────
 
--- What the page reads through the model, which names every reader: the frames hand it on.
 function F.pageSeam(view)
     return {
         quote = market.detailQuote, byDay = market.byDay, byDayHeld = market.byDayHeld,
-        qualityOf = market.qualityOf, counts = F.itemCounts,
+        counts = F.itemCounts,
+        versionIds = market.versionIds, versionMeta = F.versionMeta, bindName = F.bindName,
+        blackwater = market.blackwater,
+        shareRow = function(...) return F.shareRow(view, ...) end,
         starred = F.isStarred, setStar = F.setStar, alertsOn = F.alertsOn,
         starOffered = F.starOffered,
+        trend = F.answers("TooltipTrendOffered")
+            and { sold = TEXT.sold, change = TEXT.change, words = F.trendWords } or nil,
+        shareAges = function(grid, q) F.shareRun(grid, F.PAGE_RUN, q, nil) end,
+        hoverByDay = F.hoverByDay, sayEnds = function(...) F.sayEnds(view, ...) end,
+        setWords = F.setWords,
         close = function() F.closePage(view) end,
     }
 end
@@ -5737,7 +6025,13 @@ function F.openPage(view, id)
     if not view.itemPage then return end
     F.closeMenu(view)
     view.page = id
-    F.call(view.itemPage, "ShowItem", id, view.linked or view.raw)
+    local variant, suffix = F.versionFor(view, id)
+    local text = view.linked or view.raw
+    -- A deal's row names its version by number alone: the game gives the link of it.
+    if view.mode ~= "all" and variant ~= nil and type(UI.WholeItemLink) == "function" then
+        text = UI.WholeItemLink(F.ask("ItemVersionString", id, suffix))
+    end
+    F.call(view.itemPage, "ShowItem", id, text, variant)
     F.paint(view)
 end
 
@@ -5748,11 +6042,10 @@ function F.closePage(view, quiet)
     if not quiet then F.paint(view) end
 end
 
--- The page in the room under the chip row: the table, the categories and the band stand
--- aside for it.
 function F.placePage(view, top, width, height)
     F.shown(view.list, false)
     F.shown(view.dealList, false)
+    F.shown(view.starList, false)
     F.shown(view.band, false)
     if view.pane then F.shown(view.pane, false) end
     if view.block then F.shown(view.block, false) end
@@ -5764,7 +6057,7 @@ end
 function F.paintPresses(view)
     if view.chips == nil then return end
     local open = not view.noSource
-    -- The group lays itself out again on every call: asked only when the answer moves.
+    -- The chip group lays itself out on every call, so it is told only of a change.
     local starred = F.alertsOn()
     if view.starredShown ~= starred then
         view.starredShown = starred
@@ -5775,6 +6068,14 @@ function F.paintPresses(view)
     local shop = open and view.mode == "deals" and view.page == nil
         and type(picked) == "table" and #picked > 0
     F.shown(shop and F.press(view, "shop") or view.shop, shop)
+    if shop and view.shopWaits ~= view.dp.held then
+        view.shopWaits = view.dp.held
+        if view.shopWaits then
+            F.call(view.shop, "SetReason", "MARKET_DEALS_READING", "Finding deals")
+        else
+            F.call(view.shop, "SetReason", nil)
+        end
+    end
     local paged = view.page ~= nil
     local details = open and type(UI.MarketItemPage) == "table"
         and (paged or view.selectedId ~= nil)
@@ -5783,8 +6084,6 @@ function F.paintPresses(view)
     F.shown(view.details, details)
 end
 
--- The chips from `x` on the row at `top`, the presses from its right end. Answers the
--- width the chips take.
 function F.placeChips(view, x, top, width)
     local root, sm, ctrl = view.root, F.space("sm", 4), F.control()
     local chips = view.chips
@@ -5807,6 +6106,18 @@ end
 
 -- ── The registration ────────────────────────────────────────────────────────
 
+-- The alerts that reached their price since the player last opened Starred: the sidebar's number,
+-- which To do reads too.
+function F.unseenAlerts()
+    if not F.badgeHeard and type(BBB.RegisterAlertsChanged) == "function" then
+        F.badgeHeard = BBB:RegisterAlertsChanged("BootyBayBrokerMarketBadge", function()
+            if type(UI.RefreshSectionBadge) == "function" then UI.RefreshSectionBadge(SECTION_ID) end
+        end)
+    end
+    local n = F.ask("AlertsUnseen")
+    return type(n) == "number" and n > 0 and n or nil
+end
+
 local entry = {
     build = function(container, host)
         local view = F.build(container, host)
@@ -5827,21 +6138,32 @@ local entry = {
         for _, view in ipairs(views) do F.refresh(view) end
         return true
     end,
+    badge = function()
+        local n = F.unseenAlerts()
+        if n == nil then return nil end
+        return "ok", n
+    end,
+    badgeText = function()
+        local n = F.unseenAlerts()
+        return n and TEXT.reached(n) or nil
+    end,
     tabKey = "UI_NAV_MARKET",
     tabFallback = "Market",
 }
 
 if type(UI.RegisterSection) == "function" then pcall(UI.RegisterSection, SECTION_ID, entry) end
 
--- ── The two published reads ─────────────────────────────────────────────────
-
--- The window's mount, or nil before it is built.
 function F.mount()
     return views[1]
 end
 
---- Open the Market in the window, with `query` typed into its search. Answers "window", or
---- nil when nothing opened. Prints nothing and draws no figure.
+--- Whether `words` name one item: its link, or its whole name where this session read it or an
+--- earlier one saved it.
+function UI.MarketKnows(words)
+    return F.linkParts(words) ~= nil or market.knows(words)
+end
+
+--- Opens the Market with `query` in its search. Answers "window", or nil when nothing opened.
 function UI.MarketShow(query)
     if type(BBB.ShowUIWindow) ~= "function" then return nil end
     local ok, shown = pcall(BBB.ShowUIWindow, BBB)
@@ -5853,18 +6175,17 @@ function UI.MarketShow(query)
     if view ~= nil and type(query) == "string" then
         query = query:match("^%s*(.-)%s*$") or ""
         if query ~= "" and view.search ~= nil then
-            -- The words search the whole market: a category left from earlier browsing
-            -- would answer "no match" for an item that has a price.
+            -- Search the whole market: a category left from earlier would hide an item that has a
+            -- price.
             if view.page ~= nil or view.mode ~= "all" then F.setMode(view, "all") end
             F.dropFilters(view)
-            -- An item link anywhere in the words shows its name in the box and finds its
-            -- item by id.
+            -- A link shows its name in the box and finds its item by id.
             local id, name, link = F.linkParts(query)
             F.call(view.search, "SetQuery", id and name or F.plainWords(query), true)
             local reduced = F.call(view.search, "Query")
+            view.unpicked = true
             F.onQuery(view, type(reduced) == "string" and reduced or query, id and link or nil)
-            -- Enter's rule, as a shift-clicked link has it: a sole match is picked, once
-            -- the model has read the rows and their names.
+            -- A sole match is picked once the rows and their names are read.
             view.enterOwed = true
             F.settleEnter(view)
         end
@@ -5872,8 +6193,20 @@ function UI.MarketShow(query)
     return "window"
 end
 
--- The slash's owed Enter: the sole match picked once the rows and their names are read;
--- let go where the words match several items, or nothing with every name known.
+--- Open the Market on the player's starred items, whose alerts the sidebar's number counts. Answers
+--- whether it is on screen.
+function UI.MarketShowStarred()
+    if type(UI.ShowSection) ~= "function" or UI.ShowSection(SECTION_ID) ~= true then return false end
+    local view = F.mount()
+    if view == nil then return false end
+    -- The words of an earlier search would hide them.
+    F.call(view.search, "SetQuery", "", true)
+    F.onQuery(view, "")
+    F.setMode(view, "starred")
+    return true
+end
+
+-- The owed Enter is dropped when several items match, or none with every name known.
 function F.settleEnter(view)
     if not view.enterOwed or market.state() ~= "open" or view.p == nil then return end
     local n = view.p:count()
@@ -5882,13 +6215,11 @@ function F.settleEnter(view)
         F.onEnter(view)
         return
     end
-    -- namesPending answers the names known and refused after the ones loading.
     local pending = market.namesPending()
     if n > 1 or (tonumber(pending) or 0) <= 0 then view.enterOwed = nil end
 end
 
--- The category and the client's filters let go, the search kept: a level range or a
--- rarity left from browsing would hide the item the words name.
+-- A level range or rarity left from browsing would hide the item the words name.
 function F.dropFilters(view)
     if view.node ~= nil then
         F.applyNode(view, nil)
@@ -5901,9 +6232,7 @@ function F.dropFilters(view)
     end
 end
 
--- The category rows the mount lists now: each key, name, level and count of items (nil
--- while the model is not open, as the pane draws none), and which is picked and which are
--- open.
+-- The visible category rows; `count` is nil while the model is not open.
 function F.stateRows(view)
     local out = {}
     for _, node in ipairs(view.rows) do
@@ -5914,11 +6243,8 @@ function F.stateRows(view)
     return out
 end
 
---- What the Market shows, in counts and words, never a figure. nil before it is built.
---- Beside them, what the model costs: the last build's milliseconds where the client has a
---- profiling clock, and what it holds as counts (row slots, orders, names). `state` is
---- "released" (and `released` true) for a model let go after it stood, "idle" only for one
---- never built.
+--- What the Market shows, as counts and words, never a price; nil before it is built. `state` is
+--- "released" for a model let go after it stood, "idle" for one never built.
 function UI.MarketState()
     local view = F.mount()
     if view == nil then return nil end
@@ -5945,16 +6271,26 @@ function UI.MarketState()
     }
 end
 
---- The model made ready behind the window as it opens, and again as a fight it stood
---- through ends (UI/Window.lua's OnShow and combat end): the seam is taken off BBB at
---- load, so only these frames can reach it.
+--- Prepares the model as the window opens, and again when a fight ends.
 function UI.MarketWarm()
     if type(UI.SectionHidden) == "function" and UI.SectionHidden("market") then return end
     if type(market.warm) == "function" then market.warm() end
 end
 
---- The window closed (UI/Window.lua's OnHide): the warm-up ends, and a model no Market
---- showed is stamped hidden for the idle release, as a Market's own hide stamps it.
+--- Called as the window closes.
 function UI.MarketCool()
     if type(market.cool) == "function" then market.cool() end
+end
+
+-- The auction house's Deals tab lists the same rows (UI/HouseFeeds.lua): the model and what draws a
+-- row are handed over once, and nothing of either stays on BBB.
+do
+    local take = BBB._houseFeeds
+    BBB._houseFeeds = nil
+    if type(take) == "function" then
+        take(market, { columns = F.DEAL_COLUMNS, row = F.drawDeal, hover = F.hoverDeal, phrase = F.dealPhrase,
+            item = F.bindItem, money = F.bindMoney, percent = F.dealPercent,
+            sold = F.dealSold, soldWords = TEXT.sold, worth = TEXT.worth, off = F.OFF, scanComes = F.scanComes, scanNext = F.scanNext,
+            working = TEXT.dealsReading, none = TEXT.dealsNone, noneTitle = TEXT.dealsNoneTitle })
+    end
 end

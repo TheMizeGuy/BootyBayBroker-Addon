@@ -1,15 +1,14 @@
--- ChestMapButton.lua — WoW Forever only: the chest marks' button on the world map, in the
--- column of the map's own corner buttons, and its game menu; off the map while Farms is off
--- (Farms.lua's BBB:FarmsOn). It writes the Settings page's store and no field of a Blizzard
--- frame.
+-- The chest marks' button and menu in the corner of the world map, WoW Forever only. It writes our
+-- own settings and never a field of a Blizzard frame.
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
 local floor = math.floor
 local type, rawget, pcall, ipairs = type, rawget, pcall, ipairs
 
--- The column: buttons SIZE square, STEP apart from TOP under the map canvas's top right, X in
--- from its right edge; a button of the column is one anchored there less than COLUMN in.
+-- Our button joins the map's own column of corner buttons: `X` and `TOP` from the canvas's top
+-- right, `STEP` apart. Another button belongs to the column when it is anchored there less than
+-- `COLUMN` in.
 local C = { SIZE = 32, X = -4, TOP = -2, STEP = 32, COLUMN = -36, SLOTS = 12,
     ICON_ATLAS = "VignetteLoot", ICON_FILE = "Interface\\Icons\\INV_Box_02",
     BACK = "Interface\\Minimap\\UI-Minimap-Background",
@@ -30,8 +29,7 @@ local function member(space, name)
     return callable(v) and v or nil
 end
 
--- `object`'s method `name`, indexed under pcall; nil where there is none, with true where the
--- index raised.
+-- The method, or nil; the second answer is true where indexing the object raised.
 local function method(object, name)
     if type(object) ~= "table" then return nil, false end
     local ok, fn = pcall(function() return object[name] end)
@@ -50,7 +48,6 @@ local function field(t, key)
     return ok and plain(v) or nil
 end
 
--- The world map and the canvas its corner buttons stand on; nil where either is missing.
 function F.map()
     local map = plain(rawget(_G, "WorldMapFrame"))
     if type(map) ~= "table" then return nil end
@@ -59,8 +56,8 @@ function F.map()
     return map, canvas
 end
 
--- How the menu opens: on the game's own dropdown button where the client has the intrinsic,
--- else as a context menu at the button; nil where it has neither.
+-- "dropdown" where the client has the game's own dropdown button, else "context" (a context menu at
+-- the button), else nil.
 function F.menuKind()
     local mixin = rawget(_G, "DropdownButtonMixin")
     if type(mixin) == "table" and callable(rawget(mixin, "SetupMenu")) then return "dropdown" end
@@ -70,7 +67,7 @@ end
 
 -- ── The menu ────────────────────────────────────────────────────────────────
 
--- Every read and write the menu makes is guarded, so nothing raises into the game's menu.
+-- Everything the menu reads or writes is guarded, so nothing raises into the game's own menu code.
 local function preference(id)
     if not callable(BBB.Preference) then return nil end
     local ok, value = pcall(BBB.Preference, BBB, id)
@@ -101,8 +98,7 @@ function F.setKind(name, locked)
     end
 end
 
--- Whether Farms is on (Farms.lua): off, or with the farm off list taking the page down
--- (BBB:FarmsWithheld), the button is not on the map.
+-- The button leaves the map while Farms is off or withheld.
 function F.farmsOn()
     if callable(BBB.FarmsWithheld) then
         local ok, withheld = pcall(BBB.FarmsWithheld, BBB)
@@ -113,7 +109,6 @@ function F.farmsOn()
     return not ok or on ~= false
 end
 
--- Whether the Settings store the menu writes can be read and written here.
 function F.storeReady()
     if not (callable(BBB.Preference) and callable(BBB.SetPreference) and callable(BBB.ProfileTable)) then
         return false
@@ -122,8 +117,7 @@ function F.storeReady()
     return ok and type(t) == "table"
 end
 
--- One checkbox under `parent`, enabled while `enabled` answers true; nil where the client's
--- description cannot make one.
+-- Nil where the client's menu cannot make a checkbox.
 function F.checkbox(parent, text, isOn, toggle, enabled)
     local ok, box = call(parent, "CreateCheckbox", text, isOn, toggle)
     if not ok or type(box) ~= "table" then return nil end
@@ -137,7 +131,7 @@ function F.kindBox(parent, kind, enabled)
         function() F.setKind(name, locked) end, enabled)
 end
 
--- The menu's contents, built afresh at each opening: the kinds the data holds now.
+-- Built again at every opening, from the kinds the data holds now.
 function F.generate(_, root)
     if type(root) ~= "table" then return end
     call(root, "CreateTitle", label("PREF_CHESTS_LABEL", "Chests"))
@@ -158,11 +152,12 @@ end
 
 -- ── The button ──────────────────────────────────────────────────────────────
 
--- The column place another shown button of the map holds, counted from the top, or nil.
+-- The place in the column that another shown button holds, counted from the top, or nil. Second,
+-- its frame level.
 function F.slotOf(kid, canvas)
     kid = plain(kid)
     if type(kid) ~= "table" or kid == S.button then return nil end
-    -- A child whose forbidden state cannot be read, or reads forbidden, is passed.
+    -- A forbidden frame, or one that cannot say, must not be touched.
     local isForbidden, raised = method(kid, "IsForbidden")
     if raised then return nil end
     if isForbidden ~= nil then
@@ -184,9 +179,8 @@ function F.slotOf(kid, canvas)
     return floor((C.TOP - y) / C.STEP + 0.5), type(level) == "number" and level or nil
 end
 
--- The first place in the column no other shown button holds, the map's own or another
--- addon's: a button that goes under the column's last keeps going there, and this one keeps
--- its place.
+-- Takes the first free place. A button that adds itself at the bottom later goes below, so this one
+-- stays put.
 function F.place()
     local button = S.button
     local map, canvas = F.map()
@@ -204,11 +198,10 @@ function F.place()
     while taken[slot] and slot < C.SLOTS do slot = slot + 1 end
     call(button, "ClearAllPoints")
     call(button, "SetPoint", "TOPRIGHT", canvas, "TOPRIGHT", C.X, C.TOP - slot * C.STEP)
-    -- On the level the map's own corner buttons stand at, so nothing of the map covers it.
+    -- At the level of the map's own buttons, so nothing on the map covers it.
     if top ~= nil then call(button, "SetFrameLevel", top) end
 end
 
--- The icon full while the marks are on, dimmed and grey while they are off.
 function F.paint()
     local icon = S.icon
     if icon == nil then return end
@@ -229,7 +222,7 @@ function F.art(button, drawLayer, sub, size, x, y)
     return tex
 end
 
--- The chest the map draws for a treasure where the client has that art, else a chest's icon.
+-- The map's own treasure art where the client has it, else a chest icon.
 function F.icon(button)
     local tex = F.art(button, "ARTWORK", 0, 20, 7, -6)
     if tex == nil then return nil end
@@ -245,8 +238,7 @@ function F.icon(button)
     return tex
 end
 
--- The button and how its menu opens: the dropdown intrinsic where it builds and takes the
--- menu, else a plain press opening the context menu where the client has that.
+-- Answers the button and how its menu opens, which is "context" where the dropdown cannot be built.
 function F.create(map, kind)
     local create = rawget(_G, "CreateFrame")
     if not callable(create) then return nil end
@@ -266,7 +258,6 @@ function F.create(map, kind)
     return button, "context"
 end
 
--- Built once, the first time the marks are offered with Farms on and the map stands.
 function F.build()
     if S.button ~= nil then return true end
     if not (BBB:ChestMarksOffered() and F.storeReady() and F.farmsOn()) then return false end
@@ -282,7 +273,7 @@ function F.build()
     local back = F.art(button, "BACKGROUND", 0, 25, 3, -4)
     if back ~= nil then call(back, "SetTexture", C.BACK) end
     S.icon = F.icon(button)
-    -- The ring's file is wider than the button, its edge drawn inside it as the map's own.
+    -- The ring's file is wider than the button; its visible edge lies inside.
     local ring = F.art(button, "OVERLAY", 1, 54, 0, 0)
     if ring ~= nil then
         call(ring, "SetTexture", C.RING)
@@ -297,7 +288,7 @@ function F.build()
         end)
     end
     call(button, "SetScript", "OnShow", function() pcall(F.place) end)
-    -- The game shows and hides its own corner buttons as the map changes while it is open.
+    -- The game shows and hides its own corner buttons while the map is open.
     local hook = rawget(_G, "hooksecurefunc")
     if callable(hook) then
         for _, name in ipairs({ "RefreshOverlayFrames", "OnMapChanged" }) do
@@ -318,8 +309,7 @@ function F.build()
     return true
 end
 
--- The map loads with the game on the clients this ships to; where it has not, the button is
--- built when it does.
+-- For a client where the world map addon loads after login.
 function F.wait()
     if S.waiting ~= nil then return end
     local create = rawget(_G, "CreateFrame")
@@ -337,11 +327,10 @@ function F.wait()
     call(frame, "RegisterEvent", "ADDON_LOADED")
 end
 
---- The map's chest button, for the suites and the pictures; nil where none was built.
+--- For the tests and the pictures.
 function BBB._chestMapButton() return S.button end
 
--- The button as Farms stands: built the first time it is wanted, hidden while Farms is off or
--- the marks are no longer offered (a Hardcore reading after login).
+-- The marks can stop being offered after login, when the realm turns out to be Hardcore.
 function F.stand()
     if not (F.farmsOn() and BBB:ChestMarksOffered()) then
         if S.button ~= nil then call(S.button, "Hide") end

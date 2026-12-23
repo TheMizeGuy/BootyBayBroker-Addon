@@ -1,53 +1,35 @@
--- GoldSeries.lua — the per-character gold balance series: 168 hourly buckets (a week)
--- and 90 daily ones, written by Gold.lua and Mail.lua and read by the Dashboard, and the
--- chart's four ranges, defined here because each is only as good as the window under it.
---
--- A cell is its bucket's CLOSING balance: `gold + mailGold` when the mailbox sum is
--- whole, else `gold` with the flag array's mail-unknown bit set. `-1` marks a bucket
--- nobody observed, so the graph draws a gap rather than a zero balance.
---
--- The series lives in the per-character SavedVariables file (decision 18), is recorded
--- whatever the player shares, and is never uploaded: the helper reads none of it. Its one
--- client read is the realm's clock, which a reading may not be stamped ahead of.
---
--- On Retail and WoW Forever a second series on the same machinery, `valueSeries`, holds
--- the character's item value (Dashboard.lua samples it), its flag word the VALUE_FLAG bits.
+-- Each character's gold balance over time, and its item value on Retail and WoW Forever. Kept on
+-- this computer whatever the player shares, and never uploaded.
 
 local _, BBB = ...
 
--- ── Shipped tunables, read at CALL time ─────────────────────────────────────
---
--- AppData.lua loads after this file, so tunables are read through BBB.StoredBound at use
--- and clamped by the structural ceilings below: an override may lower a window, never
--- raise it past what the budget was measured at.
+-- `AppData.lua` loads after this file, so read these at call time through `BBB.StoredBound`. An
+-- override may lower a window, never raise it past the ceilings below.
 
--- The two windows, in buckets. The days stay at ninety although the widest range reads
--- thirty: a store written by the 48-hour build holds ninety days, and a window cut to
--- the month would delete sixty of them on the first write after the upgrade.
+-- In buckets. The widest range reads only 30 days, but a shorter daily window would delete days
+-- players already have stored.
 BBB.GOLD_SERIES_HOURLY_MAX = BBB.GOLD_SERIES_HOURLY_MAX or 168
 BBB.GOLD_SERIES_DAILY_MAX = BBB.GOLD_SERIES_DAILY_MAX or 90
 
--- Characters the store may hold, evicted least recently written first and never the
--- current one. Nineteen keeps 258 buckets a character inside the 5,000-literal bound on a
--- money-bearing table; a per-character file normally holds one character.
+-- Nineteen characters of 258 buckets stay under the limit of 5,000 values on a stored table that
+-- holds money. The least recently written goes first.
 BBB.GOLD_SERIES_MAX_CHARACTERS = BBB.GOLD_SERIES_MAX_CHARACTERS or 19
 
--- ── Structural ceilings (file-local, deliberately) ──────────────────────────
--- A ceiling published on BBB is one AppData.lua could raise past the measured budget.
+-- File-local: a ceiling published on `BBB` could be raised from `AppData.lua`.
 local MAX_HOURLY_CELLS = 168
 local MAX_DAILY_CELLS = 90
 local MAX_SERIES_CHARACTERS = 19
 
--- The worst case one character's series can cost on disk: the structural sum, which
--- the SavedVariables budget bills.
+-- The most cells one character can store.
 BBB.GOLD_SERIES_MAX_POINTS = MAX_HOURLY_CELLS + MAX_DAILY_CELLS
 
--- The not-observed sentinel and the mail-unknown flag bit, published for the renderer.
+-- A cell is its bucket's closing balance: gold plus mail, or gold alone with the mail-unknown flag.
+-- The gap marks a bucket nobody observed.
 BBB.GOLD_SERIES_GAP = -1
 BBB.GOLD_FLAG_MAIL_UNKNOWN = 1
 
--- The item value series' flag bits: no bank reading ever taken, no whole mailbox reading,
--- an item held that no price reached, and a sample taken because prices moved.
+-- In order: no bank reading ever taken, no whole mailbox reading, an item with no price, a sample
+-- taken because prices moved.
 BBB.VALUE_FLAG_NO_BANK = 1
 BBB.VALUE_FLAG_NO_MAIL = 2
 BBB.VALUE_FLAG_UNPRICED = 4
@@ -60,8 +42,7 @@ local FLAG_MAIL_UNKNOWN = 1
 local HOUR_SECONDS = 60 * 60
 local DAY_SECONDS = 24 * HOUR_SECONDS
 
--- The two scales as data, ordered: `pairs` order is not a property a stored file may
--- depend on.
+-- A list, since the order of `pairs` is not fixed.
 local SCALES = {
     {
         name = "hour", seconds = HOUR_SECONDS,
@@ -74,8 +55,8 @@ local SCALES = {
         values = "daily", flags = "dFlags", last = "lastDay",
         cap = "GOLD_SERIES_DAILY_MAX", shippedCap = MAX_DAILY_CELLS,
         ceiling = MAX_DAILY_CELLS,
-        -- A day is the player's LOCAL day (see bucketIndex), so `index * seconds` is
-        -- formatted in UTC ("!") to name its date.
+        -- A day is the player's local day, so `index * seconds` is formatted in UTC ("!") to name
+        -- its date.
         localDay = true,
     },
 }
@@ -83,9 +64,7 @@ local SCALES = {
 local SCALE_BY_NAME = {}
 for _, scale in ipairs(SCALES) do SCALE_BY_NAME[scale.name] = scale end
 
--- The chart's RANGES: each is the newest `buckets` cells of one scale, never wider than
--- the scale's window. File-local and handed out only as copies: what the chart offers is
--- not a tunable AppData.lua should reach.
+-- Each is the newest `buckets` cells of one scale, never more than that scale's window holds.
 local RANGES = {
     { id = "1d", scale = "hour", buckets = 24 },
     { id = "3d", scale = "hour", buckets = 72 },
@@ -93,8 +72,8 @@ local RANGES = {
     { id = "30d", scale = "day", buckets = 30 },
 }
 
--- The client's offset from UTC at `at`, from its own date() (`*t` against `!*t`). 0
--- wherever the client cannot say, or for an offset no real zone has (beyond ±14 h).
+-- The client's offset from UTC at `at`; 0 where it cannot say, or past the 14 hours no real zone
+-- exceeds.
 local MAX_UTC_OFFSET = 14 * HOUR_SECONDS
 
 local function wallDifference(wall, utc)
@@ -120,11 +99,9 @@ local function readOffset(at)
     return offset
 end
 
--- AN OFFSET HOLDS FOR RUNS OF QUARTER-HOURS: every zone's daylight change falls on a
--- quarter-hour of UTC, and no zone changes twice inside OFFSET_REACH. So two readings
--- that far apart with one offset prove every quarter between them, and an instant inside
--- a known run is answered without date(): a repaint re-reads the same hundreds of
--- stamps, two date tables each. A few runs, never a table per stamp.
+-- Caches offsets as runs of quarter-hours. Every zone changes its clock on a quarter-hour of UTC
+-- and none changes twice within `OFFSET_REACH`, so two equal readings that far apart hold for all
+-- between them. Saves a repaint two date tables for each of hundreds of stamps.
 local OFFSET_QUARTER = 900
 local OFFSET_REACH = 3 * 24 * 4
 local OFFSET_RUNS = 4
@@ -146,9 +123,8 @@ local function utcOffset(at)
     return offset
 end
 
--- The bucket an instant falls in, on one scale. Hours are absolute. Days are the
--- player's LOCAL day, the offset taken at the reading's own instant, so a daylight change
--- moves the boundary with the clock and today's bar carries today's date.
+-- The offset is taken at the reading's own instant, so the day's boundary moves with daylight
+-- saving.
 local function bucketIndex(scale, at)
     if scale.localDay then
         return math.floor((at + utcOffset(at)) / scale.seconds)
@@ -156,9 +132,7 @@ local function bucketIndex(scale, at)
     return math.floor(at / scale.seconds)
 end
 
--- The player's local day an instant falls in, published so the ledger's daily net
--- (Ledger.lua LedgerSummary) files a row on the same day this file files a balance on.
--- nil for anything that is not a finite number of seconds.
+-- The ledger's daily net uses this too, so both file an instant on the same day.
 function BBB.LocalDayIndex(at)
     if type(at) ~= "number" or at ~= at or at == math.huge or at == -math.huge then
         return nil
@@ -166,9 +140,7 @@ function BBB.LocalDayIndex(at)
     return bucketIndex(SCALE_BY_NAME.day, at)
 end
 
---- The player's local block of `seconds` an instant falls in (86400 a day, 21600 a
---- quarter day), on the same offset rule; the Dashboard groups its bars on these. nil for
---- a non-finite instant or a block that is not a positive number of seconds.
+--- The player's local block of `seconds` (86400 a day, 21600 a quarter day).
 function BBB.LocalBlockIndex(at, seconds)
     if type(at) ~= "number" or at ~= at or at == math.huge or at == -math.huge then
         return nil
@@ -182,21 +154,18 @@ end
 
 -- ── Validity ────────────────────────────────────────────────────────────────
 
--- The wire's own Copper, a non-negative safe integer, checked here too because the
--- store has two writers whose sums come from different arithmetic.
 local function validCopper(n)
     return type(n) == "number" and n == n and n >= 0 and n < 2 ^ 53
         and n == math.floor(n)
 end
 
--- A bucket index or an epoch: a positive finite integer (0 is a client answering nothing).
+-- 0 is a client that answered nothing.
 local function validIndex(n)
     return type(n) == "number" and n == n and n > 0 and n < math.huge
         and n == math.floor(n)
 end
 
--- A window cap, floored at one bucket (a zero-length window would stop recording) and
--- clamped at the structural ceiling.
+-- At least one bucket: a window of none would stop recording.
 local function capFor(scale)
     local cap = math.floor(BBB.StoredBound(BBB[scale.cap], scale.shippedCap))
     if cap < 1 then cap = scale.shippedCap end
@@ -214,10 +183,8 @@ end
 
 -- ── The store ───────────────────────────────────────────────────────────────
 
--- PEEK without creating anything, so drawing a graph never creates bookkeeping. Not
--- scoped to a collection generation: the history is the player's own and outlives every
--- consent era. Strict about every table a reader walks: `pairs()` on a scalar raises
--- inside a frame's OnShow. A corrupt store reads as empty.
+-- Creates nothing, so drawing a graph never writes. Checks every table on the way, since `pairs` on
+-- a corrupt store would raise in a frame's `OnShow`.
 local function peekStore(field)
     local db = BBB.CharacterDb()
     if not db then return nil end
@@ -227,7 +194,6 @@ local function peekStore(field)
     return store
 end
 
--- The writable store, created on first use; a corrupt one is rebuilt by the next capture.
 local function seriesStore(field)
     local db = BBB.CharacterDb(true)
     local store = db[field]
@@ -241,7 +207,6 @@ end
 
 -- ── The buckets ─────────────────────────────────────────────────────────────
 
--- Drop the oldest cells off the FRONT until at most `cap` remain, in one pass.
 local function trimFront(list, cap)
     local excess = #list - cap
     if excess <= 0 then return end
@@ -249,16 +214,13 @@ local function trimFront(list, cap)
     for i = #list, cap + 1, -1 do list[i] = nil end
 end
 
--- Write `value` into `index`'s cell of one scale, filling any skipped buckets with
--- the not-observed sentinel and trimming the window from the front.
 local function writeCell(entry, scale, index, value, flag)
     local values = entry[scale.values]
     local flags = entry[scale.flags]
     local last = entry[scale.last]
     local cap = capFor(scale)
-    -- A first write, or any unreadable state, starts the array over: a cell's absolute
-    -- index is derived from `last` and the array length, so parts that disagree cannot
-    -- be extended.
+    -- A cell's index follows from `last` and the array's length, so arrays that disagree cannot be
+    -- extended: start over.
     if type(values) ~= "table" or type(flags) ~= "table" or #values == 0
             or #flags ~= #values or not validIndex(last) then
         entry[scale.values] = { value }
@@ -267,20 +229,16 @@ local function writeCell(entry, scale, index, value, flag)
         return
     end
     if index == last then
-        -- The open bucket's cell is the CLOSING balance, so a later reading replaces it.
-        -- Nothing is trimmed: a row longer than a lowered window is brought inside it by
-        -- the next roll, and reads answer only the newest `cap` cells meanwhile.
+        -- A cell is the closing balance, so a later reading replaces it.
         values[#values] = value
         flags[#flags] = flag
         return
     end
-    -- A clock that went BACKWARDS lands on a closed bucket: refused, since the array is
-    -- ordered by construction.
+    -- The clock went backwards. The cells must stay in order, so refuse.
     if index < last then return end
     local gap = index - last
     if gap >= cap then
-        -- Every stored cell is older than the window: one cell says the same as a
-        -- window of sentinels.
+        -- Every stored cell is older than the window, so one cell says as much as a window of gaps.
         entry[scale.values] = { value }
         entry[scale.flags] = { flag }
         entry[scale.last] = index
@@ -297,8 +255,6 @@ local function writeCell(entry, scale, index, value, flag)
     trimFront(flags, cap)
 end
 
--- One cell's flag word, or 0 for anything unreadable: a flag is a rendering hint, so it
--- degrades to "nothing special" rather than to a refusal.
 local function readFlag(flags, j)
     if type(flags) ~= "table" then return 0 end
     local flag = tonumber(flags[j])
@@ -306,14 +262,12 @@ local function readFlag(flags, j)
     return math.floor(flag)
 end
 
--- The observed readings of one scale as absolute (index, value) pairs, oldest first;
--- sentinels and unreadable cells are omitted.
 local function pointsFor(entry, scale)
     local values = entry and entry[scale.values]
     local last = entry and entry[scale.last]
     if type(values) ~= "table" or not validIndex(last) then return nil end
     local n = #values
-    -- An older build or a hand edit may hold more cells than the window.
+    -- The store may hold more cells than the window.
     local first = math.max(1, n - capFor(scale) + 1)
     local points = {}
     for j = first, n do
@@ -327,21 +281,19 @@ end
 
 -- ── The writer ──────────────────────────────────────────────────────────────
 
--- How far a reading may be stamped past the realm's clock as it is filed.
+-- How far past the realm's clock a reading may be stamped.
 local CLOCK_LEAD_SECONDS = 60
 
--- The realm's own clock (GetServerTime), or nil where it answers nothing usable. Not
--- BBB:ServerNow, which falls back to the PC's clock: a reading that clock stamped days ahead
--- would move `last` past every later reading, and writeCell refuses each of those.
+-- Not `BBB:ServerNow`, which falls back to the PC's clock: a stamp days ahead would move `last`
+-- past every later reading, and each of those would be refused.
 local function realmClock()
     local seconds = BBB.PlainValue(BBB.ClientCall(rawget(_G, "GetServerTime")))
     if type(seconds) == "number" and seconds > 0 and seconds < math.huge then return seconds end
     return nil
 end
 
--- The character's series key: GetCharacterKey's, else on Retail and WoW Forever the same
--- spelling under the known realm. The series is this computer's own history and never
--- uploaded, so a realm the session knows without keying an upload by it may key a cell.
+-- On Retail and WoW Forever the realm may be known before an upload may be keyed by it. This
+-- history never leaves the computer, so it takes that realm.
 local function seriesKey(self)
     local key = self:GetCharacterKey()
     if key or BBB.FIRST_OPEN ~= true then return key end
@@ -356,8 +308,6 @@ local function seriesKey(self)
     return region .. "/" .. realm .. "/" .. name
 end
 
--- File one cell's value and flag word on both scales of `field`'s store, under the
--- clock and key rules every series shares.
 local function fileSample(self, field, value, flag, at)
     if not validCopper(value) or not validIndex(at) then return nil end
     local realm = realmClock()
@@ -375,30 +325,26 @@ local function fileSample(self, field, value, flag, at)
     for _, scale in ipairs(SCALES) do
         writeCell(entry, scale, bucketIndex(scale, at), value, flag)
     end
-    -- The LRU stamp only moves forward: a backwards clock must not age a live character
-    -- toward eviction.
+    -- Only forward: a clock set back must not age a live character toward eviction.
     local stamped = BBB.NormalizeStamp(entry, "at")
     if at > stamped then entry.at = at end
-    -- The game version this gold is denominated in.
     entry.gv = self:GetGameVersion()
-    -- Least recently written first, and never the character whose graph is next drawn.
     BBB.EvictOldest(store.chars, characterCap(), "at", key)
-    -- An open Dashboard redraws; contained, since this runs inside a bare timer.
+    -- Contained, since this runs inside a bare timer.
     if type(self.NotifyDashboardSeries) == "function" then
         pcall(self.NotifyDashboardSeries, self)
     end
     return true
 end
 
--- Record one balance reading, from Gold.lua's CaptureGold and SampleLocalGold and
--- Mail.lua's sweep. A truncated mail sum contributes NOTHING to the cell: gold plus part
--- of the mail is a wrong balance, gold alone a known-smaller one, and the flag says which.
+-- A truncated mail sum is left out: gold plus part of the mail is a wrong balance, while gold alone
+-- is flagged as incomplete.
 function BBB:RecordGoldSample(copper, at, mailCopper, mailTruncated)
     if not validCopper(copper) then return nil end
     local value, flag = copper, FLAG_MAIL_UNKNOWN
     if mailTruncated ~= true and validCopper(mailCopper) then
         local sum = copper + mailCopper
-        -- The sum too: two safe integers can add up to one that is not.
+        -- Two safe integers can add up to one that is not.
         if validCopper(sum) then
             value, flag = sum, 0
         end
@@ -406,8 +352,7 @@ function BBB:RecordGoldSample(copper, at, mailCopper, mailTruncated)
     return fileSample(self, "goldSeries", value, flag, at)
 end
 
---- Record the character's item value (Dashboard.lua's sampler), on Retail and WoW Forever
---- only: `flags` a sum of the VALUE_FLAG bits. A secret input files nothing.
+--- `flags` is a sum of the `VALUE_FLAG` bits.
 function BBB:RecordItemValueSample(copper, at, flags)
     if BBB.FIRST_OPEN ~= true then return nil end
     copper, at, flags = BBB.PlainValue(copper), BBB.PlainValue(at), BBB.PlainValue(flags)
@@ -418,9 +363,7 @@ function BBB:RecordItemValueSample(copper, at, flags)
     return fileSample(self, "valueSeries", copper, flag, at)
 end
 
---- A mailbox visit's balance where no character record keys one (Mail.lua, on Retail and
---- WoW Forever while no realm keys an upload): the live balance with the mail the sweep
---- read, under the known realm (seriesKey). Answers whether a cell was written.
+--- A mailbox visit's balance while no realm keys an upload. Answers whether a cell was written.
 function BBB:RecordUnkeyedGoldVisit(mailCopper, mailTruncated)
     if BBB.FIRST_OPEN ~= true or type(self.LocalGoldNow) ~= "function" then return nil end
     local ok, copper, at = pcall(self.LocalGoldNow, self)
@@ -430,8 +373,7 @@ end
 
 -- ── The reads ───────────────────────────────────────────────────────────────
 
--- One character's series on one scale out of `field`'s store, as a bounded COPY: a caller
--- editing it must not edit SavedVariables.
+-- Answers a copy, so a caller cannot edit the saved data.
 local function readSeries(self, field, charKey, scale)
     scale = SCALE_BY_NAME[scale]
     if not scale then return nil end
@@ -446,13 +388,12 @@ local function readSeries(self, field, charKey, scale)
 
     local values, flags = entry[scale.values], entry[scale.flags]
     local n = #values
-    -- An empty array carries no window whatever `last` says (a hand edit), and answering
-    -- one would hand the renderer an interval that runs backwards.
+    -- An empty array would give the chart an interval that runs backwards.
     if n == 0 then return nil end
     local first = math.max(1, n - capFor(scale) + 1)
     local out = {
         scale = scale.name, seconds = scale.seconds, lastBucket = last,
-        -- The day scale's index is already the local day, so it is labelled in UTC.
+        -- The day index is already local, so it is labelled in UTC.
         labelUtc = scale.localDay or nil,
         gameVersion = type(entry.gv) == "string" and entry.gv or nil,
         at = BBB.NormalizeStamp(entry, "at"),
@@ -471,15 +412,12 @@ function BBB:GoldSeries(charKey, scale)
     return readSeries(self, "goldSeries", charKey, scale)
 end
 
---- The item value series (RecordItemValueSample) on one scale, in GoldSeries' shape.
 function BBB:ItemValueSeries(charKey, scale)
     return readSeries(self, "valueSeries", charKey, scale)
 end
 
 -- ── The ranges ──────────────────────────────────────────────────────────────
 
--- The ranges a surface may offer, in order, as a fresh copy per call, whatever the store
--- holds.
 function BBB:GoldSeriesRanges()
     local out = {}
     for i, range in ipairs(RANGES) do

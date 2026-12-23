@@ -1,11 +1,6 @@
--- DestroyAdapter.lua — the destroy family's write half (spec 07 §9.7): one
--- player-confirmed cast that mills, prospects or disenchants one stack, the eligibility
--- ladder before it, and the bag diff that is the only evidence it happened. Registers
--- `destroy` in Actions.lua's registry and renders nothing.
---
--- The mechanic is chosen at call time by callability, never by flavor. One confirmation
--- is one cast: nothing here registers a timer or OnUpdate, and Blizzard's own
--- confirmation popup is never answered, dismissed or hidden.
+-- Mills, prospects or disenchants one stack per confirmed click, then reads the bags to learn
+-- whether it happened. No timer or OnUpdate may reach a cast, and Blizzard's own confirmation popup
+-- is never answered or hidden.
 
 local _, BBB = ...
 
@@ -13,45 +8,29 @@ local label = BBB.LocaleLabel
 local ActionKit = BBB.ActionKit
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
--- Each is `X or default`, so a test can pin it and a second load keeps the first value.
 
--- How long a settle wait stands before the adapter stops waiting for a client that
--- never reported.
+-- How long to wait for a client that never reports what a cast did.
 BBB.DESTROY_SETTLE_SECONDS = BBB.DESTROY_SETTLE_SECONDS or 10
 
--- How long a guided hand-off's reading of the bags stands without being renewed
--- (`BBB:DestroyGuidedArm`). The surface renews it on every paint where nothing has
--- moved, so this bounds the time a reading can go unlooked-at; past it the reading
--- counts nothing and the next paint takes a fresh one.
+-- How long a guided hand-off's bag reading counts unless a paint renews it
+-- (`BBB:DestroyGuidedArm`).
 BBB.DESTROY_GUIDED_SECONDS = BBB.DESTROY_GUIDED_SECONDS or 600
 
--- How many container slots one bag walk may read: a poisoned slot-count global is a
--- refused walk rather than a frozen client.
+-- Bounds one bag walk, so a bad slot count cannot freeze the client.
 BBB.DESTROY_MAX_SLOTS_SCANNED = BBB.DESTROY_MAX_SLOTS_SCANNED or 4096
 
--- The cast count, pinned at one. It is a named constant rather than a literal at
--- the call so that a grep answers the question the capability matrix leaves open:
--- whether ONE player action may drive several irreversible casts. It may not, on
--- any client, however many the client would accept.
+-- One click is one cast, even where the client would accept more: a destroy cannot be undone.
 local DESTROY_NUM_CASTS = 1
 
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
---
--- Published as arrays, the shape every vocabulary in this program takes.
 
 BBB.DESTROY_REFUSALS = {
-    -- The three switches and the client's own shape.
     "adapter_disabled", "adapter_unsupported", "in_combat", "throttled",
-    -- The plan, as this build reads it.
     "plan_stale", "schema_unsupported", "validation_failed", "wrong_realm",
     "wrong_character", "house_closed", "client_refused",
-    -- The mechanic and the spell.
     "mechanic_unavailable", "no_pending_cast", "spell_unknown",
-    -- The item, re-read at the slot the player was shown.
     "item_absent", "variant_mismatch", "min_stack_short",
-    -- The player's own suppressions and the plan's own arithmetic.
     "locally_ignored", "player_locked", "negative_margin",
-    -- The attempt.
     "destroy_in_flight", "revalidation_diff", "action_forbidden", "action_blocked",
     "call_refused_unattributed",
 }
@@ -59,10 +38,8 @@ BBB.DESTROY_REFUSALS = {
 local REFUSAL_SET = {}
 for _, reason in ipairs(BBB.DESTROY_REFUSALS) do REFUSAL_SET[reason] = true end
 
--- The wire word each refusal is reported as, in the `tasks` lane's closed
--- `task_blocked` vocabulary (a token the receipt lane cannot store never reaches the
--- site). Two rows are not the identity: `negative_margin` is `plan_inconsistent` (the
--- compiler refuses a negative margin), and `destroy_in_flight` is `throttled`.
+-- The word each refusal is reported as. The receipt store drops any word outside its own
+-- `task_blocked` list.
 BBB.DESTROY_WIRE_REASONS = {
     adapter_disabled = "adapter_disabled",
     adapter_unsupported = "adapter_unsupported",
@@ -91,27 +68,22 @@ BBB.DESTROY_WIRE_REASONS = {
     call_refused_unattributed = "call_refused_unattributed",
 }
 
--- The two candidate mechanics. Neither is a flavor fact: both are resolved by
--- callability, and a client offering neither has a fully manual destroy family.
+-- `craft_target`: a salvage call that names the stack as its target. `cast_then_use`: the player
+-- casts the spell, then the click uses the stack.
 BBB.DESTROY_MECHANICS = { "craft_target", "cast_then_use" }
 
--- What the observation window can conclude. `unknown` is FIRST CLASS: there is no
--- "milling completed" event to read, an interrupted destroy fires the same delayed
--- update a successful one does, and a client still settling has told us nothing.
+-- `unknown` is a normal answer: no event says a destroy completed, and an interrupted one fires the
+-- same delayed bag update as a finished one.
 BBB.DESTROY_OUTCOMES = { "confirmed", "failed", "unknown" }
 
--- The state machine, in order. Named because a mis-sequenced step here is the one
--- kind this program cannot undo, and because two of the transitions are driven by
--- DIFFERENT hardware events: the player's own cast raises `awaiting_cast` to
--- `cast_pending`, and the player's click on the confirm control raises
--- `awaiting_confirm` to `in_flight`.
+-- What `DestroyState` answers. The two cast states belong to `cast_then_use`, `awaiting_confirm` to
+-- `craft_target`.
 BBB.DESTROY_STATES = {
     "idle", "task_selected", "awaiting_cast", "cast_pending", "awaiting_confirm",
     "in_flight", "observed",
 }
 
--- Our refusal to spec 01's closed diff vocabulary, which is what the diff panel
--- renders. A code with no diff meaning maps to nothing rather than to a near miss.
+-- Each refusal as the diff panel's word. One missing here reads as `revalidation_raised`.
 local DIFF_OF_REFUSAL = {
     item_absent = "item_changed",
     variant_mismatch = "item_changed",
@@ -128,25 +100,19 @@ local DIFF_OF_REFUSAL = {
     action_blocked = "revalidation_raised",
 }
 
--- The events that abort a standing destroy. A merchant window opening is a
--- different intent entirely; a world transition invalidates every bag reading; and
--- the delayed bag sweep is what closes the settle wait. None of them performs
--- anything.
+-- Either one leaves the screen the destroy was armed on, so a standing destroy ends.
 local ABORT_EVENTS = { "MERCHANT_SHOW", "PLAYER_ENTERING_WORLD" }
 local SETTLE_EVENT = "BAG_UPDATE_DELAYED"
 -- The player's own finished cast: the guided row's evidence that a destroy happened.
 local CAST_EVENT = "UNIT_SPELLCAST_SUCCEEDED"
--- The player's cast starting, noted so a stop can be matched to the cast it names.
+-- Noted so a stop can be matched to the cast it names.
 local START_EVENT = "UNIT_SPELLCAST_START"
--- The client's word that a cast STOPPED without landing: interrupted (moving, struck,
--- cancelled) or refused as it began. Each ends a flight whose cast it names at once,
--- read by the bags; without one, a cast that never moves its stack waits out the
--- settle ceiling.
+-- A cast that stopped without landing: interrupted (moving, struck, cancelled) or refused as it
+-- began. Without one of these, a cast that never moves its stack waits out the settle time.
 local STOP_EVENTS = {
     "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_FAILED_QUIET",
 }
 local STOP_SET = {}
--- Every spellcast event the listener takes, each asked for the player alone.
 local PLAYER_CAST_EVENTS = { CAST_EVENT, START_EVENT }
 for _, event in ipairs(STOP_EVENTS) do
     STOP_SET[event] = true
@@ -159,9 +125,6 @@ local function callable(value)
     return type(value) == "function"
 end
 
--- A protected read. Returns ok plus the values and never a raise: every path here
--- is reached from a click handler the client does not wrap, so an unguarded raise
--- would reach Blizzard's own frame dispatch.
 local function guarded(fn, ...)
     if not callable(fn) then return false, nil end
     local ok, a, b, c = pcall(fn, ...)
@@ -170,8 +133,7 @@ local function guarded(fn, ...)
 end
 
 local function refuse(reason, detail)
--- Unreachable while every call site passes a literal from the set; it guards the edit
--- that adds a refusal and forgets the vocabulary, whose token would render as nothing.
+-- Guards the edit that adds a refusal and forgets the list: its word would render as nothing.
     if not REFUSAL_SET[reason] then reason = "client_refused" end
     return nil, reason, detail
 end
@@ -179,18 +141,12 @@ end
 local field = ActionKit.field
 local diffFor = ActionKit.diffFor(DIFF_OF_REFUSAL)
 
--- A protected call is legal only out of combat, and an unreadable predicate is a
--- fight: guessing otherwise runs a call the client refuses with nothing to say so.
 local inCombat = ActionKit.inCombat
 
--- A clockless client's settle wait never times out: the direction that cannot re-arm
--- a button early.
 local serverNow = ActionKit.serverNow
 
--- Whether the client marks `value` secret: a payload tainted code cannot compare. Retail
--- 12.x marks the spellcast events' payloads for every unit but the player (the
--- capability matrix's secret-values note), and a predicate that raised is read as a
--- yes, the direction that never compares one.
+-- Whether the client marks `value` secret, which addon code cannot compare. Retail marks the
+-- spellcast payloads of every unit but the player. A predicate that raised counts as a yes.
 local function secret(value)
     local predicate = rawget(_G, "issecretvalue")
     if not callable(predicate) then return false end
@@ -208,32 +164,20 @@ end
 
 -- ── The container reads ─────────────────────────────────────────────────────
 --
--- Containers.lua's (`readApi`, `slotCountOf`, `readSlot`, `carriedBags`), the read pair
--- only. The call that consumes a stack is resolved inside `commit` and named nowhere
--- else, so an idle panel, a dry run or a revalidation cannot reach it. A slot's `key` is
--- the variant key, never the variant-blind `itemID`: an unreadable link leaves `key =
--- nil` and the slot matches no task, so a suffixed green the plan never named is never
--- disenchanted. Its `itemId` (the link's id, then the client's) is what the bag diff
--- counts.
+-- A slot's `key` names the exact variant. An unreadable link leaves it nil and matches no task, so
+-- a suffixed green the task never named is never disenchanted. The bag diff counts by `itemId`.
 
--- The base item id inside an `i:<id>[:<variant>]` key, or nil. Read so a slot the
--- parser could not name can be told apart from an ABSENT one: "your client will
--- not say what is in that slot" and "that item is not in your bags" are different
--- sentences with different fixes, and sending a player to look for a stack that is
--- sitting in front of them is the wrong one.
+-- The base item id in an `i:<id>[:<variant>]` key. It tells a stack whose link is unreadable from
+-- an item that is not in the bags.
 local function keyItemId(key)
     if type(key) ~= "string" then return nil end
     return tonumber(key:match("^i:(%d+)"))
 end
 
--- The best stack for `key`: the largest that satisfies a whole cast on its own (one
--- confirmation is one cast on one slot, so a short stack is refused, never combined).
--- `seen` is the largest matching stack whatever its count, so the refusal can name the
--- numbers and the combine; `held` is every unlocked matching stack together, which says
--- whether a combine would reach one cast (a locked stack, such as a pending mail
--- attachment or a trade item, cannot be merged); `unreadable` is the largest same-base
--- stack whose link cannot be named, reported but never a candidate. A stack the player
--- holds is none of these, so a combine never moves or fills one; `kept` counts its units.
+-- Returns `best`, the largest stack that covers one whole cast; `seen` and `spare`, the two largest
+-- of any size; `unreadable`, the largest stack of the same base item whose link cannot be read;
+-- `held`, the units in stacks the client has not locked (a stack in a mail or a trade cannot be
+-- combined); and `kept`, the units in stacks the player locked, which count in none of the others.
 local function anchorSlot(api, containers, key, minStack, itemId)
     local best, seen, spare, unreadable = nil, nil, nil, nil
     local held, kept = 0, 0
@@ -269,8 +213,6 @@ local function anchorSlot(api, containers, key, minStack, itemId)
     return best, seen, spare, unreadable, held, kept
 end
 
--- How many of the base item the carried bags hold. The bag-diff verification's two
--- readings, and the only arithmetic this file does over the player's stock.
 local function carriedCount(api, containers, itemId)
     local total, scratch = 0, {}
     for _, bag in ipairs(containers) do
@@ -283,11 +225,9 @@ local function carriedCount(api, containers, itemId)
     return total
 end
 
--- How many of the armed item the TARGETED slot holds now: the stack one confirmed
--- cast was aimed at, and the only one a cast in flight can move. An emptied slot, and
--- one now holding another item (a product can land where the stack was), hold none of
--- it. A slot whose link this build cannot name is read by its base id, the one fact
--- left to tell the stack from a stranger. Nil where the record names no slot.
+-- How many of the armed item are left in the slot the cast was aimed at. Another item there counts
+-- as none, since a product can land where the stack was; an unreadable link is matched by its base
+-- id. Nil when the slot cannot be read.
 local function targetCount(api, source, stable)
     if type(source) ~= "table" or source.bag == nil or source.slot == nil then return nil end
     if stable and type(source.slot) == "number" and source.slot > BBB.Containers.slotCountOf(
@@ -301,11 +241,9 @@ end
 
 -- ── The two mechanics, selected by callability ──────────────────────────────
 
--- Model A, for ONE spell: the salvage call, the ItemLocation naming its target, and the
--- client's word that this spell IS a salvage recipe (the schematic's `recipeType`
--- against `Enum.TradeskillRecipeType.Salvage`, read at call time); milling, prospecting
--- and disenchant spells are not recipes. `CraftRecipe` is not a route: its fourth
--- argument is a recipe level, not a target.
+-- Only for a spell the client itself calls a salvage recipe; the milling, prospecting and
+-- disenchanting spells are not recipes. `CraftRecipe` is no substitute: its fourth argument is a
+-- recipe level, not a target.
 local function salvageApi(spellId)
     if spellId == nil then return nil end
     local ns = _G.C_TradeSkillUI
@@ -328,33 +266,27 @@ local function salvageApi(spellId)
     return { location = location, call = ns.CraftSalvage }
 end
 
--- Model B's precondition getter. The container use destroys only while a cast is
--- pending; with none it is the ordinary use, which equips and soulbinds an equippable
--- green. Absent, model B is unavailable rather than optimistic.
+-- With no cast pending, using a container item is the ordinary use, which equips and soulbinds an
+-- equippable green. Without this getter `cast_then_use` is therefore unavailable.
 local function pendingCastGetter()
     local f = _G.SpellIsTargeting
     if not callable(f) then return nil end
     return f
 end
 
--- Whether a targeting cursor is pending RIGHT NOW. Never cached: the whole point
--- of the check is that it is true at the instant of the call and not before.
--- Answers whether one is pending, or nil where this client publishes no getter.
+-- Never cache this: it must hold at the instant of the call. Nil where the client cannot say.
 local function castPending()
     local getter = pendingCastGetter()
     if getter == nil then return nil end
     local ok, value = pcall(getter)
     if not ok then return nil end
-    -- A secret answer says nothing, and a truth test of one raises: only the client's own
-    -- predicate (`secret`) reads the raw answer.
+    -- A truth test of a secret value raises.
     if secret(value) then return nil end
     return BBB.PlainValue(value) and true or false
 end
 
--- Model B's second precondition: whose cursor is pending. `SpellIsTargeting` says a
--- cursor is up, not which spell raised it; with an enchanting scroll's cursor pending
--- the container use enchants and binds the green instead. Absent, model B is
--- unavailable.
+-- `SpellIsTargeting` says a cursor is up, not whose. With an enchanting scroll's cursor pending,
+-- the container use would enchant and bind the green instead.
 local function currentSpellGetter()
     local ns = _G.C_Spell
     if type(ns) == "table" and callable(ns.IsCurrentSpell) then return ns.IsCurrentSpell end
@@ -363,8 +295,8 @@ local function currentSpellGetter()
     return nil
 end
 
--- Whether this client's data holds `spellId` at all (not whether the character knows
--- it): true or false from the client's own spell lookup, nil where it publishes none.
+-- Whether this client's data holds the spell at all, not whether the character knows it. Nil where
+-- the client has no lookup.
 local function spellExists(spellId)
     local ns = _G.C_Spell
     local lookup = (type(ns) == "table" and callable(ns.GetSpellInfo)) and ns.GetSpellInfo
@@ -375,9 +307,7 @@ local function spellExists(spellId)
     return info ~= nil
 end
 
--- Whether the pending cursor is `spellId`'s own RIGHT NOW: a cursor pending AND the
--- client naming this spell as the current one. Never cached, for `castPending`'s
--- reason. False where either says no; nil where this client cannot say.
+-- Whether the pending cursor is this spell's own. Never cache it; nil where the client cannot say.
 local function ourCastPending(spellId)
     local pending = castPending()
     if pending ~= true then return pending end
@@ -389,14 +319,12 @@ local function ourCastPending(spellId)
     return BBB.PlainValue(value) and true or false
 end
 
--- The mechanic this client offers for `spellId` (a member of `BBB.DESTROY_MECHANICS`),
--- or nil plus `mechanic_unavailable`. Per spell, because whether an id names a salvage
--- recipe is the client's answer about that id; with no spell only the cast route can be
--- answered.
+-- Asked per spell, because only the client can say whether an id is a salvage recipe. With no
+-- spell, only `cast_then_use` can be answered.
 function BBB:DestroyMechanic(spellId)
     if salvageApi(spellId) ~= nil then return "craft_target" end
-    -- A spell this client's own data does not hold (milling on a client from before
-    -- Inscription) is no route, however the cast getters answer.
+    -- The client does not have the spell, such as milling from before Inscription, however the cast
+    -- getters answer.
     if spellId ~= nil and spellExists(spellId) == false then
         return nil, "mechanic_unavailable"
     end
@@ -407,12 +335,9 @@ function BBB:DestroyMechanic(spellId)
     return nil, "mechanic_unavailable"
 end
 
--- The three ways a stack is destroyed, by the spell that does it.
 local METHOD_SPELLS = { { "disenchant", 13262 }, { "prospect", 31252 }, { "mill", 51005 } }
 
---- The methods this client's data holds a spell for, in that order: on a client from
---- before prospecting or milling those are absent. Where the client publishes no spell
---- lookup every method is answered, as before.
+--- The methods whose spell this client has, or all of them where it has no spell lookup.
 function BBB:DestroyMethodsOffered()
     local out = {}
     for _, row in ipairs(METHOD_SPELLS) do
@@ -429,19 +354,16 @@ local taskRecord = ActionKit.taskRecord
 
 -- ── What a task has already destroyed, kept across a reload ─────────────────
 --
--- The plan resident after a /reload is the same plan, so what a task destroyed is kept
--- in the per-character file and a reload never re-offers a stack already destroyed.
--- What counts is the larger of the plan's `progress.qty` and this record, never their
--- sum. One entry per task, reset by a new revision, dropped once the plan no longer
--- carries the task.
+-- The task list is the same after a /reload, so each task's count is saved per character and a
+-- destroyed stack is not offered again. What counts is the larger of the list's `progress.qty` and
+-- this record, never their sum. A new revision resets an entry. A cast in flight is saved as the
+-- entry's `pending`, because a /reload loses `flight`.
 local function progressStore(create)
     return ActionKit.progressStore("destroyProgress", create)
 end
 
--- The cast in flight is kept too, as the entry's `pending` (the targeted stack's slot, key,
--- item and count, the cast's minStack, and the stamps of the plan it was made under), since its
--- settle is a file-local a /reload kills. What its slot holds now: "landed" (one cast fewer than
--- the stack), "whole" (the stack as it was), "moved" (anything else), or nil unread.
+-- What a saved cast's target slot holds now: `landed` (one cast fewer), `whole` (unchanged),
+-- `moved` (anything else), or nil when unread.
 local function castReading(pending, stable)
     if type(pending) ~= "table" then return "moved" end
     local api = BBB.Containers.readApi()
@@ -456,14 +378,14 @@ local function castReading(pending, stable)
     return "moved"
 end
 
--- A sort can erase the evidence of a cast that landed. Reserve it locally, but never
--- report a presumption as a confirmed destroy.
+-- A bag sort can hide whether the cast landed. `moved` counts here, so the task is not offered
+-- twice, but is never reported as a confirmed destroy.
 local function castQuantity(pending, reading)
     if reading ~= "landed" and reading ~= "moved" then return 0 end
     return boundedInt(pending.qty, 1, 1000) or 0
 end
 
--- An older file without a generation can prevent a repeat, but cannot authorize receipts.
+-- An entry from an older file has no generation. It can prevent a repeat but cannot send receipts.
 local function belongsHere(self, entry)
     return type(entry) == "table" and (entry.collectionGeneration == nil
         or ActionKit.sameGeneration(self, entry))
@@ -489,8 +411,8 @@ local function destroyedSoFar(self, uid, record)
     return done
 end
 
--- A later grant can exclude part of a running total. Keep its earliest contributing
--- cast's time, so the local count survives without re-stamping private progress.
+-- A running total keeps the time of its earliest cast. A newer time would report progress made
+-- before the player's current permission to sync.
 local function progressEntry(self, uid, revision, stamp)
     local done, reported, prior = progressBefore(self, uid, taskRecord(self, uid), revision)
     local at = stamp.capturedAt
@@ -506,9 +428,8 @@ local function progressEntry(self, uid, revision, stamp)
         capturedAt = at }
 end
 
--- Drop the entries of tasks the resident plan no longer carries, `uid`'s aside. Pruned
--- only against a plan that answered: an expired plan or an unusable clock answers nil, and
--- the same tasks can be resident again before the site has read this settle's receipts.
+-- Prune only against a task list that answered. An expired list or an unreadable clock answers nil,
+-- and the same tasks can return before the site has read these receipts.
 local function prune(self, store, uid)
     if not callable(self.WorkflowTasks) then return end
     local ok, tasks = pcall(self.WorkflowTasks, self)
@@ -525,7 +446,8 @@ local function prune(self, store, uid)
     end
 end
 
--- A normal settle and a recovery both finish the press under its original terms.
+-- Shared by the normal settle and the recovery of a saved cast; both report under the stamps the
+-- cast was made with.
 local function finishCast(self, uid, revision, stamp, outcome, qty, recovered)
     if type(stamp) ~= "table" then return end
     local store = progressStore(true)
@@ -558,8 +480,8 @@ local function finishCast(self, uid, revision, stamp, outcome, qty, recovered)
     end
 end
 
--- Every kept cast resolved on the bags as they read now, but `held` while its stack stands
--- whole: the cast in flight at a logout, which may yet land. A cast unread stays kept.
+-- Settles every saved cast from the bags as they read now, except `held` while its stack stands
+-- whole: that cast may still land. Answers true while one could not be read.
 local function resolveKeptCasts(self, held, readings, inherited)
     local store = progressStore(false)
     if store == nil then return end
@@ -586,9 +508,8 @@ local function resolveKeptCasts(self, held, readings, inherited)
     return waiting
 end
 
--- Keep the cast `prepared` just made as its task's `pending`, beside what counted before it,
--- the plan's figure included, so it is resolved on top of that figure even where the plan no
--- longer carries the task then.
+-- Saves the cast just made with the count before it, the task list's figure included, so it settles
+-- correctly even after the list drops the task.
 local function keepCast(self, prepared, pending)
     prepared.pendingCast = pending
     local store = progressStore(true)
@@ -602,11 +523,8 @@ end
 
 local locallyIgnored = ActionKit.locallyIgnored
 
--- Whether the spellbook says this character can perform the mechanic: `known`,
--- `unlearned`, or `unknown` where the client publishes no reader (the first attempt then
--- reports the truth). `C_SpellBook.IsSpellInSpellBook` first, asked with the deprecation
--- shim's own arguments; the `IsSpellKnown` global is the fallback. On WoW Forever the one
--- answer on Disenchant (BBB:CanDisenchant).
+-- `unknown` where the client has no reader; the first attempt then shows the truth.
+-- `BBB:CanDisenchant`, loaded on WoW Forever only, decides Disenchant there.
 local function spellKnown(spellId)
     if spellId == 13262 and callable(BBB.CanDisenchant) then
         local can = BBB:CanDisenchant()
@@ -634,9 +552,9 @@ end
 
 function BBB:DisenchantKnownState() return spellKnown(13262) end
 
--- ── The money leaves, read once and rendered as they arrived ────────────────
+-- ── The money leaves ────────────────────────────────────────────────────────
 --
--- An unknown value is rendered as unknown, never as a zero.
+-- An unknown value is shown as unknown, never as zero.
 local function moneyLeaf(leaf, legend)
     if type(leaf) ~= "table" then return { known = false } end
     if leaf.copper == nil then
@@ -654,29 +572,25 @@ end
 
 -- ── The session's flight, its selection and its latch ───────────────────────
 --
--- Per session and never saved: a saved selection would let yesterday's numbers be
--- confirmed by today's click, and a saved latch would outlive the patch that lifted it.
+-- Never saved: today's click must not confirm yesterday's numbers, and a saved latch would outlive
+-- the patch that lifted it.
 local selection = nil
 local flight = nil
 local latched = false
 
--- The player's own finished casts, by spell: a running count and when, so a guided
--- hand-off can ask whether ITS spell was cast since it was armed, and recently.
+-- The player's finished casts by spell, with a running count and a time, so a guided hand-off can
+-- ask whether its spell was cast since it was armed.
 local castSeq = 0
 local playerCasts = {}
 
--- The latest cast of a destroy spell the player STARTED, by its GUID, and a running
--- count of such starts. A stop names a cast by GUID, and once this flight's own cast
--- has started, a stop under another GUID is a different attempt: the client refuses a
--- second cast of the same spell while one runs, and that refusal is not this cast
--- ending. Only the selected or in-flight destroy's spell is noted, so this holds one.
+-- The latest destroy cast the player started, and a running count of starts. The client refuses a
+-- second cast of the same spell while one runs, and that refusal names another GUID.
 local startSeq = 0
 local lastStart = nil
 
 local listenFrame = nil
 local listening = false
 
---- Clear the latch. The "try the button again" affordance, and nothing else.
 function BBB:DestroyClearLatch()
     latched = false
     return true
@@ -687,24 +601,20 @@ local function latch(self, reason)
     ActionKit.degrade(self, "destroy", reason)
 end
 
--- The spell of the destroy standing now, in flight or selected, or nil.
 local function standingSpell()
     local prepared = (flight ~= nil and flight.prepared)
         or (selection ~= nil and selection.prepared) or nil
     return type(prepared) == "table" and prepared.spellId or nil
 end
 
--- The listener, on a private unnamed frame and armed only while something is selected
--- or in flight: AceEvent binds one callback per (addon, event), so a fan-out
--- registration here would replace Bags.lua's. The handler clears flags and performs
--- nothing; the next cast is the player's.
+-- A private frame, because AceEvent keeps one callback per addon and event: registering there would
+-- replace Bags.lua's. The handler only notes what happened and must never cast.
 local function onListenEvent(_frame, event, unit, castGuid, spellId)
     if event == SETTLE_EVENT then
         if flight == nil then return end
-        -- A closing sweep is this cast's report only once the targeted slot has moved,
-        -- never the item's total (a bank or mail withdrawal mid-cast moves that too). A
-        -- cast that never moves the stack closes on the stop events or the settle
-        -- timeout, as `unknown`; a flight whose bags cannot be read closes on the sweep.
+        -- A bag update reports this cast only once the targeted slot has moved; a bank or mail
+        -- withdrawal moves the item's total too. If the bags cannot be read, the update ends the
+        -- flight.
         local prepared = flight.prepared
         local source = type(prepared) == "table" and prepared.source or nil
         local api = BBB.Containers.readApi()
@@ -715,14 +625,12 @@ local function onListenEvent(_frame, event, unit, castGuid, spellId)
         return
     end
     if event == CAST_EVENT then
-        -- The player's own finished cast, noted and nothing more. Another unit's, or
-        -- one whose payload this client marks secret, is not the player's.
+        -- Another unit's cast, or one with a secret payload, is not the player's.
         if secret(unit) or unit ~= "player" or secret(spellId) then return end
         local spell = tonumber(spellId)
         if spell == nil then return end
         castSeq = castSeq + 1
-        -- One record per spell, rewritten in place: the listener stands for the session
-        -- once a row armed it, and every cast in a fight passes through here.
+        -- One record per spell, rewritten in place: every cast in a fight passes through here.
         local cast = playerCasts[spell]
         if cast == nil then
             cast = {}
@@ -732,9 +640,8 @@ local function onListenEvent(_frame, event, unit, castGuid, spellId)
         ActionKit.stampPending(BBB, cast)
         return
     end
-    -- The player's own payloads, read past the secret marking as the finished cast's
-    -- are; a stop or a start whose unit, spell or GUID cannot be compared is not one
-    -- this file can attribute, and the settle ceiling stands for it.
+    -- A start or stop with a secret payload cannot be matched to a cast, so the settle time covers
+    -- it.
     if event == START_EVENT or STOP_SET[event] then
         if secret(unit) or unit ~= "player" or secret(spellId) or secret(castGuid) then
             return
@@ -747,21 +654,16 @@ local function onListenEvent(_frame, event, unit, castGuid, spellId)
             return
         end
         if flight == nil then return end
-        -- This flight's own cast has started under a GUID, and the stop names another:
-        -- a second attempt the client refused while this cast runs. Not this cast.
+        -- The stop names a second attempt the client refused while this cast runs.
         local started = lastStart
         if started ~= nil and started.spell == spell and started.seq > (flight.startSeq or 0)
             and started.guid ~= castGuid then
             return
         end
-        -- The cast stopped. The flight ends HERE rather than on the settle ceiling,
-        -- and the bags say what it did: a stack untouched is nothing destroyed, the
-        -- sentence an interruption earns, and a stack that did move is still counted.
+        -- End the flight now rather than at the settle time; the bags say what the cast did.
         flight.reported = true
         return
     end
-    -- An abort. A standing destroy that survived a merchant window or a world
-    -- transition would be armed against a screen the player has left.
     selection = nil
     if flight ~= nil then flight.aborted = true end
 end
@@ -776,16 +678,13 @@ local function listen()
         listenFrame = frame
     end
     if listening then return end
-    -- One pcall PER registration: `RegisterEvent` raises on an event a client does
-    -- not publish, and a single protected block around the set would lose every
-    -- registration after the first unknown one.
+    -- `RegisterEvent` raises on an event this client does not have, so each call gets its own
+    -- pcall.
     pcall(listenFrame.RegisterEvent, listenFrame, SETTLE_EVENT)
     for _, event in ipairs(ABORT_EVENTS) do
         pcall(listenFrame.RegisterEvent, listenFrame, event)
     end
-    -- The player's casts are asked for the player alone where the frame can say so:
-    -- the client then hands over no other unit's payload to compare. The handler
-    -- still filters the unit for a client whose frames cannot register per unit.
+    -- Asked for the player alone where the frame can, so no other unit's payload arrives.
     for _, event in ipairs(PLAYER_CAST_EVENTS) do
         if callable(listenFrame.RegisterUnitEvent) then
             pcall(listenFrame.RegisterUnitEvent, listenFrame, event, "player")
@@ -809,22 +708,17 @@ local function unlisten()
     listening = false
 end
 
--- An aborted flight is over too: its own event ended it.
 local function settleDone(self)
     if flight ~= nil and flight.aborted then return true end
     return ActionKit.settleDone(self, flight, BBB.DESTROY_SETTLE_SECONDS)
 end
 
--- Whether a confirmation may be armed now. An outstanding flight blocks the next one
--- until the surface closes it, because two casts sharing one observation window could
--- not be told apart. Answers false plus `destroy_in_flight` where not.
+-- One flight at a time: two casts in one observation window could not be told apart.
 local function destroyArmable(self)
     if flight ~= nil then return false, "destroy_in_flight" end
     return true
 end
 
---- The destroy still in flight, or nil. A read, and the only route a surface has
---- to the outstanding attempt's own facts.
 function BBB:DestroyPending()
     if flight == nil then return nil end
     return {
@@ -835,8 +729,6 @@ function BBB:DestroyPending()
     }
 end
 
---- Name the task a surface has selected, before anything is revalidated. A read
---- and a note: nothing is prepared, nothing is armed and no client call is made.
 function BBB:DestroySelectTask(taskUid)
     if type(taskUid) ~= "string" then return false end
     listen()
@@ -844,11 +736,7 @@ function BBB:DestroySelectTask(taskUid)
     return true
 end
 
---- Where this family stands, as one of `BBB.DESTROY_STATES`.
----
---- DERIVED at read time rather than stored, so a client whose targeting cursor
---- vanished between two questions answers the second one honestly instead of
---- replaying the first.
+--- Worked out at each call, because a targeting cursor can vanish between two questions.
 function BBB:DestroyState()
     if flight ~= nil then
         if settleDone(self) then return "observed" end
@@ -868,10 +756,8 @@ end
 local receipt = ActionKit.receipt
 
 local function blockedReceipt(self, uid, revision, reason)
-    -- The revision is REQUIRED on a task-level row and the refusal paths that run
-    -- before a record exists do not carry one, so it is resolved here rather than
-    -- at four call sites: a receipt refused for a missing field is a diagnostic the
-    -- site never sees, which is the silence the whole lane exists to prevent.
+    -- A task's receipt is refused without its revision, and some refusals come before the record is
+    -- read.
     if revision == nil and uid ~= nil then
         local record = taskRecord(self, uid)
         revision = record and record.revision or nil
@@ -882,9 +768,7 @@ end
 
 -- ── describe: capability only ───────────────────────────────────────────────
 
---- What this family can do on this client right now. Pure client reads, never a
---- number and never a server request, so `/bbb verify` and an idle panel may call
---- it at any time.
+--- Local reads only, so `/bbb verify` and an idle panel may call it at any time.
 function BBB:DestroyDescribe()
     self:DestroyEnsureAdapter()
     if not callable(self.ActionFamilyEnabled) then
@@ -900,16 +784,14 @@ function BBB:DestroyDescribe()
     if BBB.Containers.readApi() == nil then
         return { available = false, reason = "api_absent", generation = "n/a" }
     end
-    -- A client offering NEITHER mechanic still has a destroy SECTION — the rows
-    -- list, the values render and the player performs the cast themselves — so the
-    -- family stays available and the per-item refusal is what names the gap.
+    -- With neither mechanic the family stays available: the player destroys by hand, and each row's
+    -- refusal says why there is no button.
     return { available = true, reason = "ok", generation = "n/a" }
 end
 
 -- ── The eligibility ladder ──────────────────────────────────────────────────
 --
--- ONE function, for `prepare`'s record and for `commit`'s re-derivation inside the
--- click, so a destroy is never validated against something the click did not re-read.
+-- `prepare` and `commit` both run this, so a click relies on nothing it did not read again.
 local function revalidate(self, uid, previous)
     local action, reason = actionFor(self, uid, "destroy")
     if action == nil then return refuse(reason, diffFor(reason)) end
@@ -917,8 +799,7 @@ local function revalidate(self, uid, previous)
         return refuse("locally_ignored", diffFor("locally_ignored"))
     end
 
-    -- The plan's own arithmetic, before any client read: a candidate the compiler's
-    -- value guard should never have emitted is refused whole rather than rendered.
+    -- The task list should never carry a loss; one that does is refused.
     local legend = action.srcs
     local margin = moneyLeaf(action.marginCopper, legend)
     if margin.known and margin.copper < 0 then
@@ -927,8 +808,6 @@ local function revalidate(self, uid, previous)
         }))
     end
 
-    -- The mechanic, per ITEM: the family may be fine while this row's spell is not
-    -- resolvable on this client.
     local spellId = boundedInt(action.spellId, 1, 2147483647)
     if spellId == nil then
         return refuse("mechanic_unavailable", diffFor("mechanic_unavailable"))
@@ -947,19 +826,14 @@ local function revalidate(self, uid, previous)
     local containers = BBB.Containers.carriedBags()
     local minStack = boundedInt(action.minStack, 1, 1000) or 1
 
-    -- What the task still wants, before any stack is read (the progress block above).
-    -- A task destroyed in full is not offered again: the plan resident until the next
-    -- sync still lists it, and that plan is what is out of date.
+    -- A task destroyed in full stays in the task list until the next sync, so it is refused here.
     local record = taskRecord(self, uid)
     local requested = boundedInt(action.qty, 1, 1000000) or minStack
     local done = destroyedSoFar(self, uid, record)
     if done >= requested then return refuse("plan_stale", diffFor("plan_stale")) end
 
-    -- The stack, at the SLOT the confirmation was armed against where there is one.
-    -- That order matters: the task's item may still exist elsewhere in the bags
-    -- while the slot the player was SHOWN now holds something else, and destroying
-    -- the other stack is not what they confirmed. Searching first would report that
-    -- as "not there" or, worse, silently substitute a neighbour.
+    -- Read the slot the player was shown, and never search for another: the item may also be
+    -- elsewhere in the bags, and destroying that stack is not what they confirmed.
     local source
     if previous and previous.source then
         local live = BBB.Containers.readSlot(api, previous.source.bag, previous.source.slot)
@@ -968,9 +842,8 @@ local function revalidate(self, uid, previous)
                 field("item", previous.source.key, nil, "item"),
             }))
         end
-        -- The slot holds SOMETHING this build cannot name. That is not an absent
-        -- item and it is certainly not the armed one: an unreadable variant is
-        -- reported as a difference, never resolved to the base item and cast on.
+        -- An unreadable link counts as a difference; never treat it as the base item and cast on
+        -- it.
         if live.key == nil then
             return refuse("variant_mismatch", diffFor("variant_mismatch", {
                 field("item", previous.source.key, nil, "item"),
@@ -1004,10 +877,8 @@ local function revalidate(self, uid, previous)
         end
         if found == nil then
             if seen == nil then
-                -- A stack of the same base id whose link this build cannot name is
-                -- not an absent item: the fix is a client that answers, not a
-                -- shopping trip, so the two carry different words — and the one
-                -- word this family must never answer is "close enough".
+                -- The stack may be there with a link the client cannot read, so do not say the item
+                -- is missing.
                 if unreadable ~= nil then
                     return refuse("variant_mismatch", diffFor("variant_mismatch", {
                         field("item", action.itemKey, nil, "item"),
@@ -1017,15 +888,12 @@ local function revalidate(self, uid, previous)
                     field("item", action.itemKey, nil, "item"),
                 }))
             end
-            -- The stack is there and it is unsplit rather than missing. Where the
-            -- player's stacks together fill one cast, the refusal carries the FIX: an
-            -- in-bags combine the player performs, with the destroy re-armed by the
-            -- bag update that follows. Short in total, there is nothing to combine.
+            -- No single stack covers one cast. Where the stacks together do, the refusal offers a
+            -- combine, which the player does in the bags.
             local diff = diffFor("min_stack_short", {
                 field("qty", minStack, seen.count, "qty"),
             })
             if held < minStack then
-                -- Short in total: the sentence says how many the player has.
                 diff.short = { have = held, need = minStack }
                 return refuse("min_stack_short", diff)
             end
@@ -1062,9 +930,8 @@ end
 
 -- ── dryRun: the idle verdict, as a closed code ──────────────────────────────
 
---- The idle verdict for a task. Local reads only — no server request, no protected
---- call, no commit — and it answers a member of `BBB.ACTION_DRY_RUN_CODES`, never a
---- number: a verdict carrying a figure would make an idle panel a price surface.
+--- Local reads only. Answers a word from `BBB.ACTION_DRY_RUN_CODES`, never a number, so an idle
+--- panel shows no price.
 function BBB:DestroyDryRun(task)
     local uid = type(task) == "table" and task.taskUid or task
     if type(uid) ~= "string" then return "no_task" end
@@ -1086,9 +953,8 @@ function BBB:DestroyDryRun(task)
         end
         return "unknown"
     end
-    -- Model B needs the player's own cast of THIS destroy's spell before anything may
-    -- be armed, and saying so as a verdict is what lets the surface render the
-    -- instruction rather than a live button.
+    -- The player must cast this spell first; this verdict lets the surface say so instead of
+    -- showing a live button.
     if resolved.mechanic == "cast_then_use" and ourCastPending(resolved.spellId) ~= true then
         return "blocked_protection"
     end
@@ -1130,10 +996,8 @@ local function preparedFrom(self, uid, resolved)
     }
 end
 
---- Of the destroy tasks `taskUids` names, the set the lock alone stands in the way of: no
---- stack the player has not locked makes one cast and the locked ones would, as `revalidate`
---- reads it before it refuses `player_locked`. Read from the bags whatever else would refuse
---- the task, so a task cast by hand is left out too; the Destroy section leaves these out.
+--- The tasks that only the player's own item lock stops: the unlocked stacks do not make one cast,
+--- and with the locked ones they would. The Destroy section leaves these out.
 function BBB:DestroyHeldOnly(taskUids)
     local out = {}
     local api = BBB.Containers.readApi()
@@ -1153,10 +1017,7 @@ function BBB:DestroyHeldOnly(taskUids)
     return out
 end
 
--- Everything a confirmation needs. Reads only (no store write, receipt or protected
--- call), and `DestroyCommit` runs the same ladder again inside the click. Answers the
--- prepared record, or a `BBB.DESTROY_REFUSALS` member and, where an input moved, the
--- diff.
+-- Makes no cast and records nothing; `DestroyCommit` checks everything again inside the click.
 function BBB:DestroyPrepare(request)
     local uid = type(request) == "table" and request.taskUid or request
     if type(uid) ~= "string" then return refuse("validation_failed") end
@@ -1170,9 +1031,8 @@ function BBB:DestroyPrepare(request)
     if not armable then return refuse(armReason, diffFor(armReason)) end
     if latched then return refuse("adapter_unsupported", diffFor("adapter_unsupported")) end
 
-    -- The receipt queue, asked before anything irreversible is offered: a destroy whose
-    -- evidence cannot be kept is refused. Through the collector's peek, which creates
-    -- nothing on a paint; `commit` asks the gate itself inside the click.
+    -- A destroy whose receipts cannot be kept is not offered. The peek creates nothing, so a
+    -- repaint may ask it.
     local capacityOf = self.WorkflowReceiptCapacityPeek
     if not callable(capacityOf) then capacityOf = self.WorkflowReceiptCapacity end
     if callable(capacityOf) then
@@ -1182,9 +1042,8 @@ function BBB:DestroyPrepare(request)
         end
     end
 
-    -- A refusal here is answered, never recorded: the surface asks on every paint, so a
-    -- receipt here would be one `task_blocked` row per repaint. The block a press ran
-    -- into is recorded by `commitRefusal`.
+    -- Answer a refusal here, never record it: the surface asks on every paint. `commitRefusal`
+    -- records the one a press ran into.
     local resolved, reason, diff = revalidate(self, uid, nil)
     if resolved == nil then return nil, reason, diff end
 
@@ -1196,8 +1055,6 @@ end
 
 -- ── The confirmation copy ───────────────────────────────────────────────────
 
---- The unknown word. One spelling, so a surface cannot mint a second one and a
---- test can assert the substitution never happened.
 function BBB:DestroyUnknownText()
     return label("DESTROY_VALUE_UNKNOWN", "unknown")
 end
@@ -1210,10 +1067,8 @@ local function moneyText(self, leaf)
     return text
 end
 
--- The facts a confirmation renders, as data. `needsValueConfirmation` is the raised
--- confirm class, which names the input value and the expected margin before the click.
--- Answers `{ confirmClass, inputValue, outputValue, margin, marginKnown,
--- needsValueConfirmation }`.
+-- With `needsValueConfirmation`, the confirmation names the stack's value and the expected gain
+-- before the click.
 function BBB:DestroyConfirmFacts(prepared)
     if type(prepared) ~= "table" then return nil end
     return {
@@ -1226,9 +1081,6 @@ function BBB:DestroyConfirmFacts(prepared)
     }
 end
 
---- The one sentence a confirmation renders. Resolved at CALL time, because
---- `Locales\enUS.lua` loads after this file and a label resolved at load is nil for
---- the session.
 function BBB:DestroyConfirmText(prepared)
     local facts = self:DestroyConfirmFacts(prepared)
     if facts == nil then return nil end
@@ -1237,8 +1089,6 @@ function BBB:DestroyConfirmText(prepared)
         facts.inputValue, facts.margin)
 end
 
---- What the player has destroyed against this task: the plan's own count, or this
---- character's saved running total where that is larger (the progress block above).
 function BBB:DestroyProgress(taskUid)
     if type(taskUid) ~= "string" then return nil end
     local record = taskRecord(self, taskUid)
@@ -1249,9 +1099,6 @@ function BBB:DestroyProgress(taskUid)
     return { qty = destroyedSoFar(self, taskUid, record), requestedQty = requested }
 end
 
---- The progress sentence, with its own plural forms: "1 stack" and "12 stacks" are
---- two strings, and a surface that concatenated a count onto one of them would ship
---- the wrong one half the time.
 function BBB:DestroyProgressText(taskUid)
     local progress = self:DestroyProgress(taskUid)
     if progress == nil then return nil end
@@ -1259,7 +1106,6 @@ function BBB:DestroyProgressText(taskUid)
         progress.qty, progress.requestedQty)
 end
 
---- The combine step a `min_stack_short` refusal offers, as a sentence.
 function BBB:DestroyCombineText(step)
     if type(step) ~= "table" then return nil end
     return BBB.FormatLabel("DESTROY_COMBINE_STACKS",
@@ -1278,13 +1124,10 @@ local function commitRefusal(self, prepared, reason, diff)
     return result
 end
 
--- Only OUR call's refusal latches the family (ActionKit.refusalVerdict).
 local refusalVerdict = ActionKit.refusalVerdict
 
--- The one function in this file that names a destroy call, named `commit` because that
--- is the only frame the shipped movement guard admits a container use in. Both
--- mechanics are resolved here, so an absent write is reported by the first confirmed
--- attempt rather than by a probe.
+-- Keep the name `commit`: the movement guard test accepts a container use only directly inside a
+-- function called that.
 local function commit(self, prepared)
     if type(prepared) ~= "table" then
         return commitRefusal(self, nil, "validation_failed")
@@ -1292,8 +1135,7 @@ local function commit(self, prepared)
     if not ActionKit.sameGeneration(self, prepared) then
         return commitRefusal(self, nil, "plan_stale")
     end
-    -- The kill switches, first and every time. A family switched off between the
-    -- arm and the click performs nothing, and the receipt says which switch it was.
+    -- Checked again at the click: a switch can go off after the arm.
     local row = self:DestroyDescribe()
     if not row.available then
         return commitRefusal(self, prepared,
@@ -1304,12 +1146,12 @@ local function commit(self, prepared)
     local armable, armReason = destroyArmable(self)
     if not armable then return commitRefusal(self, prepared, armReason) end
 
-    -- Recovery can use the last receipt slot or finish the task.
+    -- Do this before the checks below: settling an earlier cast can use the last receipt slot or
+    -- finish the task.
     resolveKeptCasts(self)
 
-    -- The receipt queue, re-asked inside the click (it can fill between arm and press):
-    -- a destroy whose attempt and result rows are dropped is an item gone with no
-    -- evidence, so the click refuses. CraftAdapter's commit re-asks for the same reason.
+    -- Asked again inside the click, since the queue can fill after the arm: a destroy whose
+    -- receipts are dropped is an item gone with no record.
     if callable(self.WorkflowReceiptCapacity) then
         local okCapacity, capacity = pcall(self.WorkflowReceiptCapacity, self)
         if okCapacity and type(capacity) == "table" and capacity.full == true then
@@ -1317,8 +1159,7 @@ local function commit(self, prepared)
         end
     end
 
-    -- The confirmation the player was shown must still stand: after an abort, a click
-    -- confirms a screen that is gone.
+    -- An abort clears the selection, and a click after it confirms a screen that is gone.
     if selection == nil or selection.taskUid ~= prepared.taskUid then
         return commitRefusal(self, prepared, "revalidation_diff")
     end
@@ -1328,19 +1169,16 @@ local function commit(self, prepared)
     if resolved.mechanic ~= prepared.mechanic then
         return commitRefusal(self, prepared, "revalidation_diff")
     end
-    -- The stack as the click read it is the flight's baseline: a merge since the arm
-    -- would otherwise read as the cast's own movement.
+    -- Measure from the stack as the click read it: a merge since the arm would look like the cast's
+    -- own movement.
     if type(prepared.source) == "table" then prepared.source.count = resolved.source.count end
     if type(prepared.before) == "table" then
         prepared.before.carried = carriedCount(resolved.api, resolved.containers,
             resolved.source.itemId)
     end
 
-    -- THE TWO CALLS, RESOLVED HERE AND NAMED NOWHERE ELSE — and resolved as plain
-    -- upvalues rather than through a closure, deliberately: the shipped movement
-    -- guard reads the INNERMOST enclosing function of every container symbol, and a
-    -- `function() ... end` wrapper would put the call inside an anonymous frame,
-    -- which is exactly the shape a deferred call takes.
+    -- Hold both calls in plain locals, never in a closure: the movement guard test rejects a
+    -- container use inside an anonymous function, the shape of a deferred call.
     local bag, slot = resolved.source.bag, resolved.source.slot
     if BBB.Containers.playerHeld(bag, slot) then
         return commitRefusal(self, prepared, "player_locked", diffFor("player_locked"))
@@ -1350,9 +1188,8 @@ local function commit(self, prepared)
     if resolved.mechanic == "craft_target" then
         local craft = salvageApi(resolved.spellId)
         if craft == nil then return commitRefusal(self, prepared, "mechanic_unavailable") end
-        -- A static METHOD defined with a colon (Blizzard_ObjectAPI's ItemLocation.lua):
-        -- the table goes in as `self`, or the bag lands in `self` and the salvage
-        -- targets the wrong slot.
+        -- `CreateFromBagAndSlot` is static but defined with a colon. Without the table as `self`,
+        -- the arguments shift and the salvage targets the wrong slot.
         local okTarget, handle = guarded(craft.location.CreateFromBagAndSlot, craft.location,
             bag, slot)
         if not okTarget or handle == nil then
@@ -1360,11 +1197,9 @@ local function commit(self, prepared)
         end
         target, craftCall, call = handle, craft.call, "C_TradeSkillUI.CraftSalvage"
     else
-        -- THE HARD PRECONDITION. Read immediately before the call and never
-        -- cached: with no targeting cursor pending, the container use below is the
-        -- ordinary "use this item" and equips and soulbinds an equippable green —
-        -- and with ANOTHER spell's cursor pending it lands that spell on the slot.
-        -- Both are this destroy's own cast not being pending, and both touch nothing.
+        -- Read right before the call, never cached. With no cursor pending, the use below equips
+        -- and soulbinds an equippable green; with another spell's cursor, it lands that spell on
+        -- the slot.
         if ourCastPending(resolved.spellId) ~= true then
             return commitRefusal(self, prepared, "no_pending_cast",
                 diffFor("no_pending_cast"))
@@ -1397,18 +1232,13 @@ local function commit(self, prepared)
         local okToken, armed = pcall(self.ArmWorkflowAction, self, prepared.taskUid, call)
         if okToken then token = armed end
     end
-    -- The count of noted cast starts BEFORE the call: a start past it is this call's own
-    -- cast, whether the client announces it inside the call or a frame later.
+    -- Read before the call: the client may announce this cast's start inside it or a frame later.
     local startsBefore = startSeq
 
-    -- The call's own answer is kept: a call that raised destroyed nothing, so it opens
-    -- no settle window and never answers `ok`.
     local called
     if craftCall ~= nil then
-        -- CraftSalvage(recipeSpellID, numCasts, itemTarget): the target is the third
-        -- argument and the only one after the count this family passes — a salvage
-        -- consumes the targeted stack, not a reagent set. The cast count is the
-        -- pinned one and never the task's quantity.
+        -- CraftSalvage(recipeSpellID, numCasts, itemTarget): the count is casts, never the task's
+        -- quantity.
         called = guarded(craftCall, resolved.spellId, DESTROY_NUM_CASTS, target)
     else
         called = guarded(useCall, bag, slot)
@@ -1430,11 +1260,8 @@ local function commit(self, prepared)
         })
         return commitRefusal(self, prepared, refused)
     end
-    -- A raise the client did NOT attribute as a protection refusal: the call did
-    -- not run (a type the client rejects, a recipe it will not salvage), so nothing
-    -- was destroyed and there is nothing for a settle window to observe. It is not
-    -- a protection verdict either, so the family does not latch — the next press
-    -- is free to try again — but this press says what happened, on both lanes.
+    -- The call raised without a protection refusal, so nothing was destroyed. The family does not
+    -- latch, and the next press may try again.
     if not called then
         receipt(self, "action_result_observed", {
             planSequence = prepared.planSequence,
@@ -1447,11 +1274,7 @@ local function commit(self, prepared)
         return commitRefusal(self, prepared, "client_refused")
     end
 
-    -- The window opens AFTER the call rather than before it, and that is the
-    -- honest order for this family: there is no completion event to miss, and the
-    -- only evidence is the bag reading `prepare` already took. The record is marked
-    -- ATTEMPTED: our own call is its signal, where a guided record's is the player's
-    -- cast (`DestroyObserve`).
+    -- `attempted` tells `DestroyObserve` to measure this click's cast, not the player's own.
     prepared.attempted = true
     flight = {
         taskUid = prepared.taskUid,
@@ -1476,21 +1299,16 @@ local function commit(self, prepared)
     }
 end
 
--- Perform ONE cast, from a real `OnClick` only: nothing in this file reaches it from a
--- timer, event or OnUpdate. Re-runs the whole ladder first and stops on any difference
--- with zero client calls. Answers `{ ok, taskUid, casts, call, mechanic, refusal,
--- guided }`.
+-- Call this from a real `OnClick` only, never from a timer, an event or OnUpdate.
 function BBB:DestroyCommit(prepared)
     return commit(self, prepared)
 end
 
 -- ── The click that reaches it ───────────────────────────────────────────────
 
---- Bind a confirm control to this family's commit: the surface owns the button's look
---- and arming, this file what its click does. Bound to the commit directly rather than
---- through `BBB:CommitAction`: `destroy` ships `player-executes`, so the registry
---- refuses its arm, and the flight is what holds a second cast. `context.onResult`,
---- when present, is handed the click's answer (a client ignores an OnClick's return).
+--- Bound to the commit directly, not through `BBB:CommitAction`: `destroy` starts as a
+--- `player-executes` family, whose arm the registry refuses. The client ignores what an OnClick
+--- returns, so `context.onResult` receives the answer.
 function BBB:DestroyBindCommit(button, context)
     if type(button) ~= "table" or not callable(button.SetScript) then return false end
     if type(context) ~= "table" then return false end
@@ -1504,13 +1322,11 @@ end
 
 -- ── The guided hand-off: what the player's own destroy could have caused ────
 --
--- On guided manual the player destroys in the game's own UI and this checks it
--- happened. A shrunk bag is not a destroy (a bank move shrinks it too): the evidence is
--- the player's cast of the task's own spell since the hand-off was armed, then the stack
--- leaving by exactly one cast's count within the settle window. Anything else is
--- `unknown`.
+-- The player destroys in the game's own UI, and a bank move shrinks the bags too. The evidence is
+-- therefore a recent cast of the task's spell since the hand-off was armed and a drop of exactly
+-- one cast's count. Anything else is `unknown`.
 
--- Read-time expiry. A client with no clock has no window, so its reading counts nothing.
+-- Without a clock there is no window, so the reading counts nothing.
 local function handoffLapsed(self, handoff)
     local now = serverNow(self)
     if now == nil or type(handoff.at) ~= "number" then return true end
@@ -1518,9 +1334,8 @@ local function handoffLapsed(self, handoff)
     return now - handoff.at > ceiling
 end
 
--- Whether the player finished a cast of `spellId` since `handoff` was armed, and
--- recently enough to be the cast that moved the stack now leaving: a mill of another
--- stack a while before five of these were banked is not their destroy.
+-- The cast must also be recent: milling another stack some time before these were banked is not
+-- this task's destroy.
 local function castSince(self, spellId, handoff)
     local cast = spellId ~= nil and playerCasts[spellId] or nil
     if type(cast) ~= "table" or cast.seq <= (handoff.castSeq or 0) then return false end
@@ -1530,10 +1345,8 @@ local function castSince(self, spellId, handoff)
     return now - cast.capturedAt <= ceiling
 end
 
---- Arm the guided hand-off on `prepared`: the bag reading the player's own destroy is
---- measured against, and the point after which a cast counts. Called on every paint
---- with the standing record as `standing`: unmoved bags renew it, moved bags leave it
---- for the observation, and a lapsed one is replaced. Answers whether one stands.
+--- Called on every paint. A standing reading is renewed while the bags are unmoved, left for
+--- `DestroyObserve` once they move, and replaced when it has lapsed.
 function BBB:DestroyGuidedArm(prepared, standing)
     if not ActionKit.sameGeneration(self, prepared) or prepared.attempted == true then return false end
     if type(standing) == "table" and standing ~= prepared
@@ -1557,8 +1370,8 @@ function BBB:DestroyGuidedArm(prepared, standing)
     handoff = { carried = carried, at = serverNow(self), castSeq = castSeq,
         planSequence = prepared.planSequence, deviceRef = prepared.deviceRef,
         collectionGeneration = prepared.collectionGeneration, requestedQty = prepared.qty }
-    -- The player's next cast can change a kept cast's slot. Read it before that happens,
-    -- but write nothing until a cast actually lands.
+    -- The player's next cast can change a saved cast's slot, so read it now, but write nothing
+    -- until a cast lands.
     for _, entry in pairs(progressStore(false) or {}) do
         if type(entry) == "table" and type(entry.pending) == "table" then
             handoff.readings = handoff.readings or {}
@@ -1571,12 +1384,8 @@ end
 
 -- ── observe: what the client actually did ───────────────────────────────────
 
--- The outcome of the cast `prepared` named, by bag diff: no event says a destroy
--- completed, and an interrupted one fires the same bag update. `unknown` while the
--- client settles is not failure. An attempted record's evidence is the diff after the
--- click; a guided one's is the hand-off above, and a reading the row cannot own comes
--- back marked `discard` so the surface re-arms. Answers a `BBB.DESTROY_OUTCOMES` member
--- and `{ destroyed, before, after }`.
+-- Answers a word from `BBB.DESTROY_OUTCOMES` and the counts behind it. `discard` marks a guided
+-- reading that cannot be this task's destroy, so the surface takes a fresh one.
 function BBB:DestroyObserve(prepared)
     if type(prepared) ~= "table" then return "unknown" end
     local api = BBB.Containers.readApi()
@@ -1598,9 +1407,8 @@ function BBB:DestroyObserve(prepared)
         if destroyed ~= 0 then detail.discard = true end
         return "unknown", detail
     end
-    -- An attempted cast is measured at the stack it was aimed at, never the item's total
-    -- (a bank or mail withdrawal mid-cast moves that too). A record naming no counted
-    -- stack has only the total to go on.
+    -- Measured at the targeted stack, because a bank or mail withdrawal during the cast moves the
+    -- item's total too.
     local before = type(prepared.source) == "table" and tonumber(prepared.source.count) or nil
     local target = before ~= nil and targetCount(api, prepared.source) or nil
     if target ~= nil then
@@ -1612,24 +1420,18 @@ function BBB:DestroyObserve(prepared)
     local detail = { destroyed = destroyed, before = before, after = after }
     if destroyed == prepared.minStack then return "confirmed", detail end
     if destroyed == 0 then
-        -- Nothing left the bags. `failed` presumes an observed refusal; a client
-        -- that never reported at all has told us nothing, which is a different
-        -- sentence to the player.
+        -- A client that never reported has told us nothing, which is not a failure.
         if flight ~= nil and flight.timedOut then return "unknown", detail end
         return "failed", detail
     end
     return "unknown", detail
 end
 
--- Close the outstanding cast and record what the client did. Called by the surface
--- AFTER the settle, never by a timer: the receipt is a statement about a destroy
--- the player made, and nothing here begins the next one. Answers the outcome word
--- it recorded.
+-- The surface calls this after the settle, never a timer.
 function BBB:DestroySettleOutcome(prepared)
     if type(prepared) ~= "table" then return "unknown" end
     local outcome, detail = self:DestroyObserve(prepared)
-    -- A GUIDED record records only a destroy it OBSERVED: no call of ours was made, so
-    -- a destroy not yet seen is one still to come rather than a result to report.
+    -- No call of ours was made for a guided record, so a destroy not yet seen may still come.
     if prepared.attempted ~= true and outcome ~= "confirmed" then return outcome, detail end
     if outcome == "unknown" and flight ~= nil and not settleDone(self) then
         return outcome, detail
@@ -1652,16 +1454,15 @@ end
 
 -- ── A cast the session ends on ─────────────────────────────────────────────
 
---- PLAYER_LOGOUT, which a /reload fires too, through the Collectors fan-out ahead of the
---- saved-data budget: the cast in flight is read where its settle no longer can be, and every
---- kept cast is resolved, but one whose stack still stands whole, which may yet land.
+--- A /reload fires PLAYER_LOGOUT too. A cast in flight whose stack still stands whole stays saved,
+--- since it may yet land.
 function BBB:OnDestroyLogout()
     local prepared = flight ~= nil and flight.prepared or nil
     resolveKeptCasts(self, type(prepared) == "table" and prepared.pendingCast or nil)
 end
 
--- A reload preserves the bags. At login, wait for their first readable sweep and keep
--- only the attempts seen on entry. A click before that sweep may start a new cast.
+-- A /reload keeps the bags readable. At a login, wait for the first readable bag update and settle
+-- only the casts saved before it, since a click may start a new one first.
 local function onWorldEntered(frame, _, _, reloading)
     pcall(frame.UnregisterEvent, frame, "PLAYER_ENTERING_WORLD")
     local store = progressStore(false)
@@ -1707,8 +1508,8 @@ end
 
 -- ── The rendered words ──────────────────────────────────────────────────────
 --
--- One-line functions because `Locales\enUS.lua` loads after this file; each keeps its
--- literal key beside its fallback, the shape `test_locales.lua`'s scanner reads.
+-- Functions, because `Locales\enUS.lua` loads after this file. Keep each literal key beside its
+-- fallback: the locale test scans for that shape.
 
 local REFUSAL_TEXT = {
     adapter_disabled = function()
@@ -1773,8 +1574,7 @@ local REFUSAL_TEXT = {
         return label("DESTROY_REFUSAL_VARIANT_MISMATCH",
             "that slot no longer holds the item this destroy named.")
     end,
-    -- Names the shortfall only: this sentence stands where no combine can fill one
-    -- go (or where the armed stack shrank), so it asks for no step.
+    -- Shown where no combine can fill one go, or the armed stack shrank, so it asks for no step.
     min_stack_short = function()
         return label("DESTROY_REFUSAL_MIN_STACK_SHORT",
             "not enough of this item for one go.")
@@ -1812,10 +1612,7 @@ local REFUSAL_TEXT = {
     end,
 }
 
---- The player-facing sentence for a refusal, or nil for a token outside the closed
---- set. Nil rather than the token itself: a row reading `min_stack_short` is a typo
---- shipped to a player, and one reading nothing is a typo caught in a test. `diff` is
---- the refusal's own: a `min_stack_short` that offers a combine says the combine.
+--- Nil for a word outside the list, so a raw token never reaches the player.
 function BBB:DestroyRefusalText(reason, diff)
     if reason == "min_stack_short" and type(diff) == "table"
         and type(diff.combine) == "table" then
@@ -1832,7 +1629,6 @@ function BBB:DestroyRefusalText(reason, diff)
     return entry()
 end
 
--- The client's name for an item id, or nil: the bags' own items are always known to it.
 local function itemNameOf(id)
     if type(id) ~= "number" then return nil end
     local items = _G.C_Item
@@ -1846,18 +1642,15 @@ local function itemNameOf(id)
     return nil
 end
 
--- The plan's spell name is file-borne text: escapes stripped and one line, at the plan's
--- own `spellName` bound.
+-- The name comes from the task list file, so its escapes are stripped. 192 bytes is that list's own
+-- limit for it.
 local SPELL_NAME_BYTES = 192
 local function spellText(name)
     return BBB.SafeEcho(name, SPELL_NAME_BYTES)
 end
 
---- What to tell a player whose client will not perform the call. Guided manual is
---- the shipped fallback rather than an error state: this addon identifies, values,
---- orders and verifies, and the player performs the destroy in Blizzard's own UI.
---- Named to the spell and the item, because "do it yourself" without the two is an
---- instruction nobody can follow; never a container's index, which is the game's.
+--- Names the spell and the item so the player can do it by hand, never the bag's index, which is
+--- the game's own number.
 function BBB:DestroyGuidedText(prepared)
     local name = type(prepared) == "table"
         and itemNameOf(prepared.source and prepared.source.itemId) or nil
@@ -1870,8 +1663,7 @@ function BBB:DestroyGuidedText(prepared)
         spellText(prepared.spellName), name)
 end
 
---- The instruction for a `no_pending_cast` refusal: the cast is the player's own
---- hardware event and this addon never makes it.
+--- The cast is the player's own press; this addon never makes it.
 function BBB:DestroyCastFirstText(prepared)
     local name = type(prepared) == "table" and prepared.spellName or prepared
     return BBB.FormatLabel("DESTROY_CAST_FIRST", "cast %s first", spellText(name))
@@ -1879,28 +1671,22 @@ end
 
 -- ── The registry entry ──────────────────────────────────────────────────────
 --
--- Registered lazily, on the first question asked of this family: the registry is
--- per-session and `RegisterActionAdapter` asserts a nil slot, so a load-time claim would
--- refuse every later registration for it.
+-- Registered on the first question, not at load: `RegisterActionAdapter` accepts one registration
+-- per family, so a claim at load would refuse every later one.
 local registered = {}
 
---- Register the destroy family with `Actions.lua` if it is not already there.
---- Idempotent and never raises. Published so `/bbb verify` and the surface can ask
---- for the family's row without performing anything.
 function BBB:DestroyEnsureAdapter()
     return ActionKit.ensureFamily(self, "destroy", function()
         return {
             family = "destroy",
-            -- The family's own third vote, under the registry's master and per-family
-            -- switches: the logistics surface's kill switch also takes this family
-            -- down, because a switched-off surface must not leave a live commit behind.
+            -- The logistics surface's switch turns this family off too: a surface that is off must
+            -- not leave a live commit.
             enabled = function() return BBB.LOGISTICS_ENABLED ~= false end,
             describe = function() return BBB:DestroyDescribe() end,
             dryRun = function(task) return BBB:DestroyDryRun(task) end,
             prepare = function(request) return BBB:DestroyPrepare(request) end,
-            -- Nothing is configured on a secure frame for this family: the calls are
-            -- ordinary calls from our own OnClick, so the arm is bookkeeping the
-            -- registry owns and this answers that it has nothing of its own to do.
+            -- Nothing to configure: these are ordinary calls from our own OnClick, with no secure
+            -- frame.
             arm = function() return true end,
             commit = function(prepared) return BBB:DestroyCommit(prepared) end,
             observe = function(prepared) return BBB:DestroyObserve(prepared) end,

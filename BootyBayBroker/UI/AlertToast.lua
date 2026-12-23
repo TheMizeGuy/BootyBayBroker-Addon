@@ -1,23 +1,24 @@
 -- UI/AlertToast.lua — the one card that tells the player something unasked: a figure of their
--- own crossed a line they set on a starred item (PriceAlerts.lua), or a craft's cooldown ended
--- (Cooldowns.lua). Retail and WoW Forever only: `_Mainline.toc` alone lists this file.
+-- own crossed a line they set on a starred item (PriceAlerts.lua) or came down to a max price they
+-- typed on a list (ListAlerts.lua), whose press opens that list on its line, or a craft's cooldown
+-- ended (Cooldowns.lua). Retail and WoW Forever only: `_Mainline.toc` alone lists this file.
 --
 -- One card stands at a time and the two kinds wait for each other; both wait out a fight, a
 -- cooldown's also an instance. The card draws only what a model's seam hands it, names no
 -- price reader, plays no sound and prints nothing. A price alert's press puts the item on a
 -- Shopping list at the line, where Buy next checks every purchase live; a cooldown's opens our
--- Crafting page on the craft. Neither buys or makes anything.
+-- Crafting page on the craft and, by the game's own button laid over it (ProfessionOpen.lua), its
+-- profession's window in the same click. Neither buys or makes anything.
 
 local _, BBB = ...
 
 local UI = BBB.UI
 if type(UI) ~= "table" then return end
 
--- Captured as a function and resolved at call time.
 local label = BBB.LocaleLabel
 
--- The file's private functions and its state, in one table. `seams` holds each kind's model,
--- `waiting` the entries no card draws now, `left` the seconds a card put away still had.
+-- `seams`: each kind's model. `waiting`: the entries no card draws now. `left`: the seconds a card
+-- put away still had.
 local F = { PAD = 10, HEADER = 24, ROW = 20, ICON = 16, ICON_GAP = 6, GAP = 12, CLOSE = 22,
     WIDTH_MIN = 240, WIDTH_MAX = 340, NOTE_GAP = 2, NOTE_LINES = 3, PRESS_GAP = 6, PRESS = 22,
     NAME_BYTES = 80,
@@ -45,7 +46,6 @@ end
 
 function F.shown() return F.isShown(F.frame) end
 
--- The model of the card standing.
 function F.seam() return F.seams[F.kind] end
 
 function F.clock()
@@ -85,8 +85,9 @@ function F.basisWord(crossing)
 end
 
 -- Which line was crossed, as the player set it: "Your price: 5g" for the one they wait to buy
--- at, "Over 8g" for the other.
+-- at, "Over 8g" for the other. An item on Watch with no max price waited for any listing at all.
 function F.lineText(crossing)
+    if crossing.line == nil then return label("ALERT_TOAST_LISTED", "Now listed") end
     local money = F.money(crossing.line)
     if money == nil then return nil end
     if crossing.side == "below" then
@@ -95,11 +96,9 @@ function F.lineText(crossing)
     return BBB.FormatLabel("ALERT_TOAST_OVER", "Over %s", money)
 end
 
--- What stands under an entry's figure: when and where a crossing's was read, right under the
--- figure it dates, then the line it crossed as the player set it, each on a line of its own; the
--- oldest price behind a craft's, or whose cooldown it is. On the hover (`hover`), where a figure
--- stands beside a name as an item's price does, it is one line, and begins with what that figure is
--- where it is another: a craft's profit, or one cheap listing.
+-- Under a price alert: when and where the figure was read, then the line it crossed. Under a
+-- cooldown: the oldest price behind its profit, or whose cooldown it is. On the hover it is one
+-- line, and names the figure where that is not simply the item's price.
 function F.noteText(entry, hover)
     local parts = {}
     if F.kind == "cooldown" then
@@ -132,7 +131,6 @@ function F.name(entry)
     return label("BAG_SPACE_AN_ITEM", "an item")
 end
 
--- An entry's figure in copper, or nil where it draws none.
 function F.figure(entry)
     if F.kind == "cooldown" then return entry.profit end
     return entry.figure
@@ -140,7 +138,6 @@ end
 
 -- ── Hovers ──────────────────────────────────────────────────────────────────
 
--- The shared tooltip, owned by `owner`, or nil. Nothing is read back from it.
 function F.tip(owner)
     local tip = _G.GameTooltip
     if type(tip) ~= "table" or not F.callable(tip.SetOwner) or not F.callable(UI.TooltipLine) then
@@ -157,8 +154,7 @@ function F.tipLeave(owner)
     if ok and BBB.PlainValue(current) == owner then F.call(tip, "Hide") end
 end
 
--- Everything the card holds, newest batch first: the item, its figure, and what stands under
--- it on the card.
+-- Everything the card holds, newest first.
 function F.bodyEnter(region)
     F.hovered = true
     local tip = F.tip(region)
@@ -195,7 +191,7 @@ function F.frameWidth(frame)
     return type(width) == "number" and width or nil
 end
 
--- `region` across the card at `y`, `short` of its right edge by that much.
+-- `short` is how much stays clear at the right.
 function F.anchor(region, y, short)
     local frame = F.frame
     F.call(region, "ClearAllPoints")
@@ -203,8 +199,8 @@ function F.anchor(region, y, short)
     F.call(region, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -F.PAD - (short or 0), -y)
 end
 
--- A text block folded at `room`, to be anchored after: anchored still, it folds at the width its
--- old anchors give it. Answers whether `room` cuts it, and its height.
+-- The anchors are cleared first, because an anchored block folds at its old width. Returns whether
+-- `room` cuts the text, and its height.
 function F.fold(block, room)
     F.call(block, "ClearAllPoints")
     F.call(block, "SetWidth", room)
@@ -214,8 +210,8 @@ function F.fold(block, room)
     return ok and cut == true, okHeight and tonumber(height) or 0
 end
 
--- The foot row: the press, or the words that stand in its place, and a cooldown's stop at the
--- right end. Words the stop would cut take a line of their own over it. Answers its height.
+-- The press, or the words in its place, with a cooldown's stop button at the right. Words the stop
+-- would cut take a line of their own above it. Returns the height.
 function F.layoutFoot(width, y)
     local frame, room, top = F.frame, width - 2 * F.PAD, y
     local stop = F.isShown(frame.stop) and F.frameWidth(frame.stop) or 0
@@ -307,8 +303,42 @@ end
 
 function F.setShown(region, shown) F.call(region, shown and "Show" or "Hide") end
 
--- What is a price alert's own: the figure under its name, and the press where one is offered
--- and has not been pressed.
+-- The press's words: a star's alert puts its item on a list, a list's goes to its line there.
+function F.wordShop(shop, place)
+    if shop == nil then return end
+    if place == nil then
+        shop:SetKey("ALERT_TOAST_SHOP", "Add to Shopping")
+    elseif place == "watch" then
+        shop:SetKey("ALERT_TOAST_SHOW_WATCH", "Show in Watch")
+    else
+        shop:SetKey("MARKET_SHOW_SHOPPING", "Show in Shopping")
+    end
+end
+
+-- Whether the press can bring its page up now. While the game's own purchase or post keeps it away
+-- ("house"), or Watch searches for deals ("deals"), the press is greyed with why, and looks each frame
+-- whether that is over, since nothing says so.
+function F.shopReady()
+    local shop, crossing = F.frame.shop, F.drawn
+    if shop == nil or F.kind ~= "price" or crossing == nil then return false end
+    local held = F.seam().heldOff(crossing)
+    if held and (shop:Reason() == nil or held ~= F.watching) then
+        if held == "deals" then
+            shop:SetReason("ALERT_TOAST_HELD_DEALS", "stop watching for deals first.")
+        else
+            shop:SetReason("ALERT_TOAST_HELD", "finish your purchase or post first.")
+        end
+    elseif not held and shop:Reason() ~= nil and F.settling == nil then
+        shop:SetReason(nil)
+        F.tipLeave(shop)
+    end
+    if held ~= F.watching then
+        F.watching = held
+        F.call(shop, "SetScript", "OnUpdate", held and F.shopReady or nil)
+    end
+    return not held
+end
+
 function F.paintPrice(frame, crossing)
     frame.basis:SetResolver(function() return F.basisWord(crossing) end)
     frame.figure:SetCopper(crossing.figure)
@@ -316,14 +346,15 @@ function F.paintPrice(frame, crossing)
     F.setBlock(frame.note, F.noteText(crossing))
     local result = F.results[crossing]
     F.setBlock(frame.result, result)
+    F.wordShop(frame.shop, crossing.place)
     F.setShown(frame.shop, result == nil and F.seam().canShop(crossing))
+    F.shopReady()
     F.call(frame.show, "Hide")
     F.call(frame.stop, "Hide")
 end
 
--- What is a cooldown's own: the craft's profit, where a price stands behind it, and the press,
--- or in its place what the bags lack or whose cooldown it is. Once these notes are stopped, where
--- they come back stands for both presses.
+-- What the bags lack, or whose cooldown it is, stands in the press's place. Once these notes are
+-- stopped, where to turn them back on stands for both presses.
 function F.paintCooldown(frame, card)
     if card.profit ~= nil then
         frame.basis:SetResolver(function() return label("CRAFT_COL_PROFIT", "Profit each") end)
@@ -336,16 +367,28 @@ function F.paintCooldown(frame, card)
     if F.parting then words = F.stopHint() end
     F.setBlock(frame.result, words)
     F.setShown(frame.show, words == nil and card.press == true)
+    F.offerWindow(words == nil and card.press == true and card.profession or nil, tonumber(card.line))
     F.call(frame.shop, "Hide")
     F.setShown(frame.stop, not F.parting)
+end
+
+-- The game's button over Show, where the craft waits for its `profession`'s window: not in the card's
+-- first moment, whose click was meant for what it came up over. Without it Show opens the page alone.
+function F.offerWindow(profession, line)
+    local show = F.frame.show
+    if show == nil or not F.callable(show.Offer) then return end
+    if profession ~= nil and F.settling == nil then
+        show:Offer(profession, line)
+    else
+        show:Withdraw()
+    end
 end
 
 function F.stopHint()
     return label("COOLDOWN_CARD_STOP_HINT", "Turn them back on in Settings, Sections.")
 end
 
--- The first entry is the one drawn: its item, its figure and its words, and the press where
--- one is offered. The press acts on the entry drawn.
+-- Draws the first entry, which is the one the presses act on.
 function F.paint()
     if F.frame == nil or not F.shown() then return end
     local entry = F.pending[1]
@@ -373,8 +416,8 @@ function F.unarm()
     if F.callable(UI.StandDownPriceRetraction) then UI.StandDownPriceRetraction(F.frame) end
 end
 
--- The entries of `kind` in `list` that still hold: a crossing whose line the player kept and
--- whose figure still reads, a craft that is still ready.
+-- A crossing holds while the player keeps its line and its figure still reads; a craft holds while
+-- it is ready.
 function F.holding(kind, list)
     local seam, kept = F.seams[kind], {}
     for _, entry in ipairs(seam ~= nil and list or {}) do
@@ -383,8 +426,8 @@ function F.holding(kind, list)
     return kept
 end
 
--- What the card rests on moved: an entry that no longer holds leaves it, and a craft's profit is
--- worked out again.
+-- Prices or bags changed under the card: an entry that no longer holds leaves it, and a craft's
+-- profit is worked out again.
 function F.retract()
     if F.drawn == nil then return end
     F.pending = F.holding(F.kind, F.pending)
@@ -397,8 +440,7 @@ end
 
 -- ── The queue and its gate ──────────────────────────────────────────────────
 
--- Whether a card of `kind` waits: in a fight, and a cooldown's in a dungeon, a raid or a
--- battleground. A player's house (Retail) is an instance to the client too, and holds nothing.
+-- A player's house on Retail is an instance to the client too, but holds nothing back.
 function F.held(kind)
     if F.fight or BBB.ClientInCombat() then return true end
     if kind ~= "cooldown" then return false end
@@ -406,10 +448,8 @@ function F.held(kind)
     return ok and BBB.PlainValue(inside) == true and not F.HOMES[BBB.PlainValue(place) or ""]
 end
 
--- What waits for a card of `kind`, taken off the queue: a cooldown's card that waited is worked
--- out anew, since the bags and the prices moved while it was away. Only what was put away as it
--- stood stands for the seconds it had left: with anything new on it, or none of it left, a card
--- has its whole time.
+-- A cooldown's card that waited is worked out anew, since bags and prices moved meanwhile. The
+-- seconds it had left count only when nothing new joined it; otherwise it gets its whole time.
 function F.take(kind)
     local list, seam = F.holding(kind, F.waiting[kind]), F.seams[kind]
     local put = #list
@@ -422,8 +462,8 @@ function F.take(kind)
     return list
 end
 
--- Draws what waits where nothing holds it: on the card standing where that is its kind's, else
--- on a new one, a price alert before a cooldown.
+-- What waits joins the standing card of its kind, else opens a new one, a price alert before a
+-- cooldown.
 function F.next()
     if F.shown() then
         if not F.held(F.kind) then F.join(F.take(F.kind)) end
@@ -450,8 +490,8 @@ function F.open(kind, list)
     F.paint()
 end
 
--- A click meant for what the card came up over lands in its first moment: its presses are drawn
--- ready only after it, and its close takes none either.
+-- A click meant for what was under the card can land as it appears, so for its first moment no
+-- press on it, its close included, takes one.
 function F.settle()
     local token, frame = {}, F.frame
     F.settling = token
@@ -462,13 +502,14 @@ function F.settle()
         if F.settling ~= token then return end
         F.settling = nil
         enable(true)
+        if F.kind == "cooldown" then F.paint() else F.shopReady() end
     end
     enable(false)
     if not BBB.ClientAfter(F.DWELL_SECONDS, ready) then ready() end
 end
 
--- A batch onto the card standing: it keeps the entry it draws in front, so nothing moves under
--- the pointer, and the batch joins next, before the older ones.
+-- The entry on show stays first, so nothing changes under the pointer; the new batch comes next,
+-- before the older ones.
 function F.join(list)
     if #list == 0 then return end
     local merged = { F.pending[1] }
@@ -485,15 +526,15 @@ function F.told(list)
     if F.callable(seam.told) then pcall(seam.told, list) end
 end
 
--- Whether the pointer is on the card: on one of its presses the client tells the card it left.
+-- Over one of its presses the client says the pointer left the card, hence the second check.
 function F.pointed()
     if F.hovered then return true end
     local ok, over = F.call(F.frame, "IsMouseOver")
     return ok and BBB.PlainValue(over) == true
 end
 
--- The card stands `seconds` from its last batch, longer while the pointer is on it; one whose
--- notes were just stopped goes all the same, since the pointer is where it pressed.
+-- The card stays longer while the pointer is on it, except after the stop press, which leaves the
+-- pointer there.
 function F.armStand(seconds)
     if not F.callable(BBB.ClientAfter) then return end
     F.gen = F.gen + 1
@@ -513,19 +554,21 @@ end
 function F.close()
     F.gen = F.gen + 1
     F.pending, F.hovered, F.drawn, F.parting = {}, nil, nil, nil
-    if F.frame ~= nil then F.call(F.frame, "Hide") end
+    if F.frame ~= nil then
+        F.call(F.frame.show, "Withdraw")
+        F.call(F.frame, "Hide")
+    end
 end
 
--- The card is done with: what waits behind it comes a moment later, never under the click that
--- closed this one.
+-- What waits comes a moment later, never under the click that closed this card.
 function F.hide()
     F.close()
     BBB.ClientAfter(F.NEXT_SECONDS, F.next)
     return true
 end
 
--- A fight or an instance began under a card it holds: put away as it stands, and back for the
--- time it had left.
+-- A fight or an instance began: the card is put away as it stands, and comes back for the time it
+-- had left.
 function F.suspend()
     if not F.shown() or not F.held(F.kind) then return end
     if F.parting then return F.close() end
@@ -536,14 +579,14 @@ function F.suspend()
     F.waiting[kind] = list
 end
 
--- A kind the player switched off, or whose model stands down: nothing of it is drawn or waits,
--- but for the card whose own press switched it off, which says so first.
+-- For a kind the player switched off or whose model stands down. A card whose own press did that
+-- stays, to say so first.
 function F.drop(kind)
     F.waiting[kind], F.left[kind] = {}, nil
     if F.kind == kind and F.shown() and not F.parting then F.hide() end
 end
 
--- A batch of crossings from the price model, the newest first.
+-- `batch` comes newest first.
 function F.onFire(batch)
     if type(batch) ~= "table" or #batch == 0 then return end
     for _, crossing in ipairs(F.waiting.price) do batch[#batch + 1] = crossing end
@@ -551,7 +594,12 @@ function F.onFire(batch)
     F.next()
 end
 
--- Every word goes with the card: a hidden region still carries its text.
+-- `fn` now, or as a fight that holds the card ends.
+function F.afterFight(fn)
+    if F.held("price") then F.owed = fn else fn() end
+end
+
+-- A hidden region still carries its text, so every word is cleared with the card.
 function F.onHide()
     local frame = F.frame
     F.tipLeave(frame)
@@ -566,11 +614,12 @@ end
 
 -- ── The presses ─────────────────────────────────────────────────────────────
 
--- The drawn item onto a Shopping list at its line, then what the list said. A line already
--- holding it is only picked.
+-- The drawn item onto a Shopping list at its line, then what the list said. A line that still
+-- wants some of it is only picked.
 function F.onShop()
     local crossing, seam = F.drawn, F.seam()
     if F.kind ~= "price" or crossing == nil or crossing ~= F.pending[1] or F.settling ~= nil then return end
+    if crossing.place ~= nil then return F.showLine(crossing) end
     local key, held, sentence = seam.shop(crossing)
     if key ~= nil then
         local list = seam.listName(key)
@@ -588,13 +637,25 @@ function F.onShop()
     F.paint()
 end
 
+-- A list's line brought up on its page: its note is done with, and what stood behind it comes on a
+-- card of its own a moment later. A line gone since only leaves the card, and a page the game's own
+-- purchase or post keeps away leaves the press, greyed with why.
+function F.showLine(crossing)
+    if not F.shopReady() then return UI.RefreshTooltip(F.frame.shop, true) end
+    if not F.seam().show(crossing) then return F.retract() end
+    local rest = {}
+    for i = 2, #F.pending do rest[#rest + 1] = F.pending[i] end
+    F.hide()
+    for _, waiting in ipairs(F.waiting.price) do rest[#rest + 1] = waiting end
+    F.waiting.price = rest
+end
+
 function F.onShow()
     if F.kind ~= "cooldown" or F.drawn == nil or F.settling ~= nil then return end
     if F.seam().show(F.drawn) then F.hide() end
 end
 
--- No more of these notes: the press goes, and what it did and where they come back stand in its
--- place for a moment.
+-- For a moment the press gives way to words that say where these notes come back.
 function F.onStop()
     if F.kind ~= "cooldown" or F.settling ~= nil or F.parting then return end
     F.parting = true
@@ -611,7 +672,7 @@ function F.onClose()
     if F.settling == nil then F.hide() end
 end
 
--- A star or a line the player took away takes its crossings with it.
+-- A crossing goes with the star or the line the player took away.
 function F.onAlertsChanged()
     if not F.shown() or F.kind ~= "price" then return end
     local seam, kept = F.seam(), {}
@@ -637,8 +698,8 @@ function F.build()
     F.call(frame, "SetFrameStrata", "HIGH")
     F.call(frame, "SetClampedToScreen", true)
     F.frame = frame
-    -- The card's own ground takes the hover that lists what it holds; its presses sit over it
-    -- and keep their own.
+    -- The card itself takes the hover that lists what it holds; its presses sit above it and keep
+    -- their own.
     F.call(frame, "EnableMouse", true)
     F.call(frame, "SetScript", "OnEnter", F.bodyEnter)
     F.call(frame, "SetScript", "OnLeave", F.bodyLeave)
@@ -661,7 +722,7 @@ function F.build()
     frame.icon = F.callable(UI.ItemCell) and UI.ItemCell(frame.hover or frame.item,
         { size = F.ICON, width = F.ICON, height = F.ICON, showName = false, mouse = false,
             point = { "LEFT", frame.item, "LEFT", 0, 0 } }) or nil
-    -- The one text the card may cut: bounded by the card's right edge.
+    -- The only text the card may cut.
     frame.name = UI.Label(frame.item, { font = "body", color = "text.hi" })
     frame.figureRow = UI.Frame(frame, { height = F.ROW })
     frame.basis = UI.Label(frame.figureRow, { font = "body", color = "text.mid",
@@ -673,10 +734,15 @@ function F.build()
     frame.shop = UI.Button(frame, { kind = "secondary", fit = true, minWidth = 64,
         key = "ALERT_TOAST_SHOP", fallback = label("ALERT_TOAST_SHOP", "Add to Shopping"),
         onClick = F.onShop })
+    -- Asked as the pointer comes to it, before its hover reads the reason.
+    if frame.shop ~= nil then frame.shop._hintFn = function() F.shopReady() end end
     F.call(frame.shop, "Hide")
     frame.show = UI.Button(frame, { kind = "secondary", fit = true, minWidth = 64,
         key = "COOLDOWN_CARD_SHOW", fallback = label("COOLDOWN_CARD_SHOW", "Show"),
         onClick = F.onShow })
+    if frame.show ~= nil and F.callable(BBB.ProfessionOpenPress) then
+        BBB:ProfessionOpenPress(nil, { face = frame.show, changed = F.paint, pressed = F.onShow })
+    end
     F.call(frame.show, "Hide")
     frame.stop = UI.Button(frame, { kind = "ghost", fit = true, minWidth = 64,
         key = "COOLDOWN_CARD_STOP", fallback = label("COOLDOWN_CARD_STOP", "Stop these notes"),
@@ -695,9 +761,8 @@ end
 
 -- ── The models and the world ────────────────────────────────────────────────
 
---- A model's hand-over of its seam at its load, `kind` "price" (PriceAlerts.lua) or
---- "cooldown" (Cooldowns.lua): the card keeps it and answers its word, and the call goes with
---- the second, so nothing else is handed it.
+--- Each model hands over its seam as it loads. This function goes away with the second, so nothing
+--- else can bind.
 function UI.BindAlertToast(kind, seam)
     if F.waiting[kind] == nil or F.seams[kind] ~= nil or type(seam) ~= "table" then return false end
     F.seams[kind] = seam
@@ -706,7 +771,7 @@ function UI.BindAlertToast(kind, seam)
         if F.kind == kind and F.shown() then F.retract() end
     end
     if kind == "price" then
-        seam.onFire = F.onFire
+        seam.onFire, seam.afterFight = F.onFire, F.afterFight
         if F.callable(BBB.RegisterAlertsChanged) then
             BBB:RegisterAlertsChanged("UI/AlertToast.lua", F.onAlertsChanged)
         end
@@ -717,13 +782,12 @@ function UI.BindAlertToast(kind, seam)
     return true
 end
 
---- The card once it was first built, else nil: for a picture or a test to read.
+--- For tests and captured pictures; nil until the card is first built.
 function UI.AlertToast()
     return F.frame
 end
 
--- Whether an entry into the world has anything to judge or draw: a player with no alert and no
--- cooldown arms no timer.
+-- A player with no alert and no cooldown arms no timer.
 function F.awaited()
     for _, kind in ipairs(F.KINDS) do
         local seam = F.seams[kind]
@@ -732,8 +796,8 @@ function F.awaited()
     return false
 end
 
--- The world a few seconds after it is first entered, once the login's prices stand: each model
--- meets what changed while the character was away.
+-- A few seconds after the first entry into the world, once the login's prices stand, each model
+-- catches up on what changed while the character was away.
 function F.login()
     for _, kind in ipairs(F.KINDS) do
         local seam = F.seams[kind]
@@ -748,7 +812,13 @@ function F.heard(_, event)
         F.suspend()
     elseif event == "PLAYER_REGEN_ENABLED" then
         F.fight = false
+        local owed = F.owed
+        F.owed = nil
+        if owed ~= nil then pcall(owed) end
         F.next()
+    elseif event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_CLOSED" then
+        -- A price alert's press comes and goes with its page, once every listener has heard of the house.
+        if F.kind == "price" and F.shown() then BBB.ClientAfter(0, F.paint) end
     elseif event == "PLAYER_ENTERING_WORLD" then
         F.suspend()
         local first = not F.entered
@@ -767,7 +837,7 @@ do
             and F.callable(frame.RegisterEvent) then
             frame:SetScript("OnEvent", function(...) pcall(F.heard, ...) end)
             for _, event in ipairs({ "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
-                "PLAYER_ENTERING_WORLD" }) do
+                "PLAYER_ENTERING_WORLD", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED" }) do
                 pcall(frame.RegisterEvent, frame, event)
             end
         end

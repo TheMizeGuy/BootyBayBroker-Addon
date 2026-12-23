@@ -1,68 +1,50 @@
--- SaleNotices.lua — Retail and WoW Forever: a sale of one of the player's own auctions, said in
--- one chat line with what the game's own line lacks (how many sold and at what price), and the
--- sale gold still on its way to the mailbox, for the Dashboard and the minimap button's hover.
---
--- THE LINE GUESSES NOTHING. The game's sold message names the item, and mostly the auction's
--- number, never how many of a stack went. The price comes from the player's own listings as the
--- addon last read them whole at the auction house: the message's own auction where the record
--- holds its number, whatever moved since, else the item's, where every listing of that name asks
--- one price each. One unit sold is one unit; of a stack the line says "up to", once an auction,
--- and no sum; at the house the next whole read says how many went. Anything else (no listing of
--- the name, two prices and no number, a listing that carries a bid, which can end on it at a
--- price no row states, a list this visit has not read whole since a post, cancel or expiry, a
--- read with a name unknown) prints nothing. The net is what the sale brings after the house's
--- cut, the cut the posting rules assume read at the house the list was read at, rounded so it
--- never overstates; the deposit is in no record the list holds, so it is left out.
---
--- Gold on the way is each such sale's net until its mail is due (a sold row's own countdown
--- where the house showed one, else BBB.SALE_MAIL_DELAY_SECONDS after the sale, an estimate) or
--- a mailbox read holds its invoice; a stack counts one unit of itself, and the sum wears a plus,
--- until the house or the mail gives the number. The listing record, what is on the way and what
--- left since the read ride the Dashboard's per-character snapshot (Dashboard.lua, part `S`), so
--- a reload keeps them. Reads no price, moves no money, takes no mail, uploads nothing.
+-- SaleNotices.lua, for Retail and WoW Forever: the chat line for a sale of the player's own
+-- auction, and the sale gold still on its way to the mailbox. The game's message names the item and
+-- mostly the auction's number, never how many of a stack went or at what price. The price comes
+-- from the player's listings as last read whole; where that leaves two answers, nothing is said.
 
 local _, BBB = ...
 
--- An estimate, owed a reading on each client: the server's delay between a sale and its mail.
+-- Seconds between a sale and its mail, an estimate that no client has confirmed yet.
 BBB.SALE_MAIL_DELAY_SECONDS = BBB.SALE_MAIL_DELAY_SECONDS or 3600
 
 local N = {
     GROUPS_MAX = 100,
     COMING_MAX = 60,
     NAME_BYTES = 80,
-    -- The longest a listing runs: a record older than this holds no live listing.
+    -- The longest a listing runs: an older record holds no live listing.
     LISTING_SECONDS = 48 * 3600,
-    -- How long an auction mail keeps, by which a mail's daysLeft dates its arrival.
+    -- How long an auction mail is kept, by which its `daysLeft` gives the time it arrived.
     MAIL_KEEP_DAYS = 30,
-    -- How early a mail may seem to arrive before its sale and still be that sale's.
+    -- Seconds a mail may seem to arrive before its sale and still be that sale's.
     MAIL_SLACK = 300,
     MAILS_MAX = 100,
-    -- The whole reads at the house a sale the message could not settle waits for.
+    -- Whole reads at the house that a sale the message could not settle waits for.
     PENDING_READS = 2,
     LINE_CHARS = 100,
-    -- The packed record's form, and the one before it, which kept no auction numbers.
+    -- The packed record's version, and the one before it, which had no auction numbers.
     VERSION = "2", UNNUMBERED = "1",
     LEFT_MAX = 200,
     INT_MAX = 2147483647,
     COPPER_MAX = 2 ^ 53 - 1,
     watchers = {},
     model = nil, coming = {}, turn = {}, unsure = {}, pending = {},
-    -- The auctions of the last whole read that left since, by number: "sold", "ended" or
-    -- "cancelled". A stack part of which sold is marked on its group (`N.SOME`) and stands.
+    -- Auctions that left since the last whole read, by number: "sold", "ended" or "cancelled". A
+    -- stack that sold in part is marked `N.SOME` on its group and stands.
     left = {}, SOME = "some",
-    -- The sales a message named by number at the house, until a whole read says how many went at
-    -- what price: `{ name, id, qty, unit, reads }`, `qty` and `unit` where the record knows them.
+    -- Sales at the house named by number, until a whole read says how many went: `{ name, id, qty,
+    -- unit, reads }`.
     counting = {},
-    -- Why the record is short of the list (N.restate): a change it could not place, and the
-    -- auctions put up since the last whole read that it does not hold, by number.
+    -- Why the record may differ from the list: a change it could not place (`doubt`), and auctions
+    -- put up since the last whole read, by number (`unread`).
     doubt = false, unread = {},
     key = nil, houseOpen = false, mailOpen = false, moved = false, flushArmed = false,
-    -- This visit's reads at the house: the sold rows the last read held, by auction number (nil
-    -- before the visit's first read), those a read saw before their message (`fresh`, by
-    -- name), and the messages without a number heard since a read (`heard`, by name).
+    -- This visit's reads at the house: the sold rows of the last read by auction number (nil before
+    -- the first), rows seen before their message (`fresh`, by name), and messages without a number
+    -- since that read (`heard`, by name).
     soldSeen = nil, fresh = {}, heard = {},
-    -- The seller invoices that took a sale off the way this session, so a mail read again
-    -- takes none: `{ name, qty, arrived }`.
+    -- Invoices that already settled a sale this session, so that reading the mail again settles no
+    -- other: `{ name, qty, arrived }`.
     used = {},
 }
 
@@ -96,7 +78,7 @@ end
 
 -- ── Pure rules ──────────────────────────────────────────────────────────────
 
--- The house's share of `gross` at `cut` basis points, rounded up so a net never overstates.
+-- `cut` is in basis points. Rounded up, so that the net is never overstated.
 function N.cutOf(gross, cut)
     return math.ceil(gross * cut / 10000)
 end
@@ -111,9 +93,9 @@ end
 -- every listing of it asks one price (a number a standing record does not hold is a part the
 -- house split off a stack, never one of its single listings): "model" (no whole record),
 -- "unsure" (an expiry of this name the record could not place), "unmatched", "ambiguous" (two
--- prices), "unpriced". `listing` is the record's auction it was, where that is certain. A
--- listing of several units answers one unit and `upTo`, the most that can have gone, `said`
--- where the stack was already told of.
+-- prices), "unpriced". `listing` is the record's auction it was, where that is certain, and `cut`
+-- its house's, the highest where it may be any of several. A listing of several units answers one
+-- unit and `upTo`, the most that can have gone, `said` where the stack was already told of.
 function N.match(model, name, unsure, number)
     if model == nil then return nil, "model" end
     if number ~= nil then
@@ -123,13 +105,13 @@ function N.match(model, name, unsure, number)
                 if group.unit <= 0 then return nil, "unpriced" end
                 return { name = group.name, id = group.id, qty = 1, unit = group.unit, index = i,
                     upTo = group.qty > 1 and group.qty or nil, auction = number, listing = number,
-                    said = mark == N.SOME or nil }
+                    said = mark == N.SOME or nil, cut = group.cut }
             end
         end
     end
     if model.stale or model.unnamed then return nil, "model" end
     if unsure ~= nil and unsure[name] then return nil, "unsure" end
-    local hit, listings = nil, 0
+    local hit, listings, cut = nil, 0, nil
     for i, group in ipairs(model.groups) do
         local single = number ~= nil and group.ids ~= nil and group.qty == 1
         if group.name == name and group.n > 0 and not single then
@@ -137,6 +119,8 @@ function N.match(model, name, unsure, number)
             if held ~= nil and held.unit ~= group.unit then return nil, "ambiguous" end
             if held == nil or group.qty > held.qty then hit = i end
             listings = listings + group.n
+            local theirs = group.cut or model.cut
+            if theirs ~= nil and (cut == nil or theirs > cut) then cut = theirs end
         end
     end
     if hit == nil then return nil, "unmatched" end
@@ -146,12 +130,12 @@ function N.match(model, name, unsure, number)
     if listings == 1 and group.ids ~= nil then only = next(group.ids) end
     local stack = group.qty > 1
     return { name = name, id = group.id, qty = 1, unit = group.unit, index = hit,
-        upTo = stack and group.qty or nil, auction = number or only, listing = only,
+        upTo = stack and group.qty or nil, auction = number or only, listing = only, cut = cut,
         said = stack and ((only ~= nil and group.ids[only] == N.SOME)
             or (group.told or 0) >= listings) or nil }
 end
 
--- Units of `name` at each unit price in `model`'s groups, and whether any is bid-only.
+-- Units of `name` at each unit price, and whether any listing has no usable price.
 local function unitsAt(model, name)
     local out, bid = {}, false
     for _, group in ipairs(model and model.groups or {}) do
@@ -163,8 +147,8 @@ local function unitsAt(model, name)
     return out, bid
 end
 
--- What a whole read says of `name` against the record before it: the sale, the word "wait"
--- (nothing of it fell yet), or nil where it left more than one answer.
+-- What a whole read says of `name` against the record before it: the sale, "wait" where nothing has
+-- gone yet, or nil where more than one answer fits.
 function N.settle(before, after, name)
     local was, wasBid = unitsAt(before, name)
     local is, isBid = unitsAt(after, name)
@@ -191,7 +175,7 @@ end
 
 -- ── The line ────────────────────────────────────────────────────────────────
 
--- The characters a player reads in a chat line, as the chat budget counts them.
+-- Characters a player sees in the line, without the colour, icon and link codes.
 function N.visible(line)
     line = tostring(line):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
     line = line:gsub("|T.-|t", "#"):gsub("|H.-|h", ""):gsub("|h", ""):gsub("||", "|")
@@ -199,7 +183,7 @@ function N.visible(line)
     return count
 end
 
--- `name` cut to `chars` characters, an ellipsis in place of the rest, on a character's edge.
+-- `name` cut to `chars` whole characters, with an ellipsis.
 local function clip(name, chars)
     if chars < 1 then return "…" end
     local out, count = {}, 0
@@ -218,11 +202,8 @@ local function money(copper)
     return type(formatted) == "string" and formatted or tostring(copper)
 end
 
--- The one line for every sale `sales` holds, sold in one turn: one unit reads "Sold Silk Cloth
--- for 17s, 16s after the cut", more of one kind at one price "Sold 3 Silk Cloth at 17s each, 48s
--- after the cut", part of a stack "Sold up to 20 Silk Cloth at 17s each", anything more its
--- count and net, the count alone with a stack among them. Never over LINE_CHARS: the item's
--- name gives way first.
+-- One line for all sales of one turn, never over LINE_CHARS: the item's name is shortened first.
+-- With a stack among several sales it gives only their count, because a sum would be a guess.
 function BBB.SaleLineText(sales)
     if type(sales) ~= "table" or #sales == 0 then return nil end
     local first, units, net, same, stack = sales[1], 0, 0, true, false
@@ -270,8 +251,9 @@ end
 
 -- The packed form the Dashboard keeps:
 -- "2~<at>,<cut>,<flags>;<group>;...~<entry>;...~<number>,<why>;...". A group ends with its
--- auctions' numbers, "." between them and "s" after one part of which sold. The client's %d
--- casts through 32 bits, so copper, stamps and numbers go through %.0f.
+-- auctions' numbers, "." between them and "s" after one part of which sold, then its house's cut
+-- where that is not the record's, which a reader that predates it leaves. The client's %d casts
+-- through 32 bits, so copper, stamps and numbers go through %.0f.
 function N.pack(model, coming, left)
     local head, groups, entries, gone = "", {}, {}, {}
     if model ~= nil then
@@ -284,9 +266,9 @@ function N.pack(model, coming, left)
                 ids[#ids + 1] = ("%.0f"):format(number) .. (mark == N.SOME and "s" or "")
             end
             table.sort(ids)
-            groups[#groups + 1] = ("%s,%d,%d,%.0f,%d,%d,%s"):format(escape(group.name),
+            groups[#groups + 1] = ("%s,%d,%d,%.0f,%d,%d,%s%s"):format(escape(group.name),
                 group.id or 0, group.qty, group.unit, group.n, group.told or 0,
-                table.concat(ids, "."))
+                table.concat(ids, "."), group.cut and "," .. group.cut or "")
         end
         for number, why in pairs(left or {}) do
             if #gone < N.LEFT_MAX then
@@ -329,7 +311,7 @@ end
 
 N.WHY = { s = "sold", e = "ended", c = "cancelled" }
 
--- A group's auctions as its cell packs them, or nil where the cell holds none.
+-- A group's auction numbers, or nil where the cell holds none.
 local function storedNumbers(cell)
     if cell == nil or cell == "" then return nil end
     local out, any = {}, false
@@ -343,8 +325,8 @@ local function storedNumbers(cell)
     return any and out or nil
 end
 
--- The record, the entries and what left since that a packed string holds, in this form or the
--- one before it; nil, {}, {} for anything unreadable.
+-- Reads this version of the packed record and the one before it; anything unreadable answers nil,
+-- {}, {}.
 function N.unpack(packed)
     if type(packed) ~= "string" then return nil, {}, {} end
     local parts = split(packed, "~")
@@ -369,7 +351,7 @@ function N.unpack(packed)
                 if name and id and qty and unit and n and #model.groups < N.GROUPS_MAX then
                     model.groups[#model.groups + 1] = { name = name, id = id > 0 and id or nil,
                         qty = qty, unit = unit, n = n, told = whole(tonumber(f[6]), 1) or nil,
-                        ids = storedNumbers(f[7]) }
+                        ids = storedNumbers(f[7]), cut = whole(tonumber(f[8]), 0, 9999) }
                 end
             end
         end
@@ -397,7 +379,7 @@ function N.unpack(packed)
     return model, coming, left
 end
 
--- This character's record, read back from the Dashboard's snapshot once a character.
+-- Loads the record of the character now playing, once per character.
 local function claim()
     local key = ask("GetCharacterKey")
     if type(key) ~= "string" or key == "" then return nil end
@@ -417,8 +399,7 @@ local function notify()
     if callable(BBB.NotifyDashboardItems) then pcall(BBB.NotifyDashboardItems, BBB) end
 end
 
--- Drop what is due by now (its mail should be in the mailbox) and a record past the longest
--- listing. Answers whether anything went.
+-- Drop what is due by now: its mail should be in the mailbox. Answers whether anything went.
 local function expire(at)
     if at == nil then return false end
     local gone = false
@@ -428,8 +409,15 @@ local function expire(at)
             gone = true
         end
     end
-    if N.model ~= nil and at - N.model.at > N.LISTING_SECONDS then N.model, N.left = nil, {} end
     return gone
+end
+
+-- The record a sale heard now is settled against: none past the longest listing. It is kept all the
+-- same, for what became of the list the Dashboard holds until the next read (SaleNoticesStanding).
+local function running()
+    local at = now()
+    if N.model ~= nil and at ~= nil and at - N.model.at > N.LISTING_SECONDS then return nil end
+    return N.model
 end
 
 -- ── Hearing a sale ──────────────────────────────────────────────────────────
@@ -456,11 +444,12 @@ local function onItsWay(number)
     return nil
 end
 
--- A settled sale: gold on the way, and unless `quiet` a part of this turn's one line.
+-- A settled sale: gold on the way, and unless `quiet` a part of this turn's one line. The record's
+-- cut stands for a sale with none of its own.
 local function book(sale, quiet)
     local at = now()
     if at == nil then return end
-    local cut = N.model and N.model.cut or 500
+    local cut = sale.cut or N.model and N.model.cut or 500
     sale.net = N.netOf(sale.qty * sale.unit, cut)
     N.coming[#N.coming + 1] = { name = sale.name, id = sale.id, qty = sale.qty, net = sale.net,
         at = at, due = at + math.max(0, BBB.StoredBound(BBB.SALE_MAIL_DELAY_SECONDS, 3600)),
@@ -476,7 +465,7 @@ local function book(sale, quiet)
     notify()
 end
 
--- The item a notification's text names, colour, link wrapper and brackets aside.
+-- The item's name in a notification, without colour codes, link and brackets.
 function N.named(message)
     message = text(message)
     if message == nil then return nil end
@@ -487,15 +476,13 @@ function N.named(message)
     return name
 end
 
--- The client's Enum.AuctionHouseNotification, or nil.
 local function notifications()
     local enum = rawget(_G, "Enum")
     local names = type(enum) == "table" and enum.AuctionHouseNotification or nil
     return type(names) == "table" and names or nil
 end
 
--- A notification's kind by the client's own enum names, never its numbers: "sold",
--- "expired" or nil.
+-- "sold", "expired" or nil, by the names in the client's enum, never by its numbers.
 local function notified(kind)
     local names = notifications()
     kind = BBB.PlainValue(kind)
@@ -505,7 +492,6 @@ local function notified(kind)
     return nil
 end
 
--- The group of the record that holds auction `number`, or nil.
 local function groupOf(number)
     for i, group in ipairs(N.model ~= nil and number ~= nil and N.model.groups or {}) do
         if group.ids ~= nil and group.ids[number] then return i end
@@ -513,7 +499,7 @@ local function groupOf(number)
     return nil
 end
 
--- Auction `number` as the stored list holds it (Dashboard.lua DashboardOwnListings), or nil.
+-- The stored list's row for auction `number`, or nil.
 local function storedRow(number)
     local reading = number ~= nil and ask("DashboardOwnListings") or nil
     for _, row in ipairs(type(reading) == "table" and reading.rows or {}) do
@@ -522,9 +508,31 @@ local function storedRow(number)
     return nil
 end
 
+-- What the house an auction stands at keeps of it, the faction's own or another (`elsewhere`), or nil
+-- where that is the record's.
+local function cutThere(elsewhere)
+    local cut = whole(ask("CraftCutBps", elsewhere), 0, 9999)
+    if N.model == nil or cut == N.model.cut then return nil end
+    return cut
+end
+
+-- A listing of `name` the record holds without its number, as the form before this one kept them all.
+local function unnumbered(name, qty, unit, cut)
+    for _, group in ipairs(N.model.groups) do
+        local held = 0
+        for _ in pairs(group.ids or {}) do held = held + 1 end
+        if group.name == name and group.qty == qty and group.unit == unit and group.cut == cut
+            and group.n > held then
+            return group
+        end
+    end
+    return nil
+end
+
 -- The group of an auction the client just named, `name` as it spells it where it does, or nil. The
 -- stored list can hold one this record does not: the list it is on came in as the house had shut, or
--- cut short. It joins the record from there, priced as a read prices it (recordOf).
+-- cut short. It joins the record from there, priced as a read prices it (recordOf) and at its own
+-- house's cut.
 local function groupNamed(number, name)
     local own = groupOf(number)
     if own ~= nil or number == nil or N.model == nil or N.left[number] ~= nil then return own end
@@ -535,27 +543,38 @@ local function groupNamed(number, name)
     local suffix = whole(row[6], 1, N.INT_MAX)
     name = name or (suffix and ask("ItemVersionName", id, suffix)) or N.itemName(id)
     if name == nil or #name > N.NAME_BYTES then return nil end
-    local bid = type(row[8]) == "string" and row[8]:find("b", 1, true) ~= nil
-    N.place(N.model, name, id, qty, bid and 0 or math.floor((tonumber(row[3]) or 0) / qty), number)
+    local flags = type(row[8]) == "string" and row[8] or ""
+    local unit = flags:find("b", 1, true) and 0 or math.floor((tonumber(row[3]) or 0) / qty)
+    local cut = cutThere(flags:find("n", 1, true) ~= nil)
+    local same = unnumbered(name, qty, unit, cut)
+    if same ~= nil then
+        same.ids = same.ids or {}
+        same.ids[number] = true
+    else
+        N.place(N.model, name, id, qty, unit, number, cut)
+    end
     N.unread[number] = nil
     N.restate()
     return groupOf(number)
 end
 
--- Take one listing off the record's group `index`: the auction itself where it is known. A price read
--- before now may be that listing's own, so it judges none of the others, as after a cancel of ours.
+-- Takes one listing off the group. A price read before now may have been that listing's own, so the
+-- posting rules are told to forget it, as after a cancel.
 local function takeOff(index, number, why)
     local group, row = N.model.groups[index], storedRow(number)
     ask("AHPostNoteCancelled", group.id, row and row[6])
     group.n = math.max(0, group.n - 1)
     if number ~= nil then
+        -- What did not sell comes back by mail. Of a stack a sale was heard of nobody says how many do.
+        local unsold = why ~= "sold" and N.counting[number] == nil and group.ids ~= nil and group.ids[number] == true
+        if unsold then ask("MailOnWayBack", group.id, group.qty) end
         if group.ids ~= nil then group.ids[number] = nil end
         N.left[number] = why
     end
 end
 
--- A stack's sale told of as one unit, how many went unknown: the stack stands, marked in `model`
--- (the record's own by default).
+-- A stack sold by an unknown number of units: booked as one unit, and marked in `model` (else in
+-- the record).
 local function bookSome(sale, model)
     local alike = nil
     for _, group in ipairs(not sale.said and (model or N.model or { groups = {} }).groups or {}) do
@@ -567,8 +586,8 @@ local function bookSome(sale, model)
         end
     end
     if alike ~= nil then alike.told = (alike.told or 0) + 1 end
-    -- Another buyer of a stack already told of adds no line, and its own gold where the message
-    -- names a sale of its own.
+    -- Another buyer of the same stack adds no line, and adds gold only where the message names a
+    -- sale of its own.
     if not sale.said then
         book(sale)
     elseif sale.auction ~= nil and onItsWay(sale.auction) == nil then
@@ -576,9 +595,9 @@ local function bookSome(sale, model)
     end
 end
 
--- A read at the house that came before the message already holds its sale as a sold row, and the
--- listing is off the record: the row says the sale, by the message's number, else where every
--- such row of the name is alike; nothing is said where they differ. Answers whether one did.
+-- A read at the house may hold a sale before its message comes. The sold row then tells the sale,
+-- by the message's number, else only where every such row of the name is alike. Answers whether a
+-- row was found.
 local function heardAfterRead(name, number)
     if not N.houseOpen or N.soldSeen == nil then return false end
     local fresh = N.fresh[name] or {}
@@ -613,12 +632,13 @@ local function heardSold(name, number)
         N.heard[name] = (N.heard[name] or 0) + 1
     end
     groupNamed(number, name)
-    local sale, why = N.match(N.model, name, N.unsure, number)
+    local sale, why = N.match(running(), name, N.unsure, number)
     if sale ~= nil and sale.upTo == nil then
         takeOff(sale.index, sale.listing, "sold")
         return book(sale)
     end
-    -- One that carried a bid ended at a price no row states: it is off the list, and no more is said.
+    -- A listing with a bid ended at a price that no row states: it leaves the list, and nothing is
+    -- said.
     if why == "unpriced" then
         local own = groupOf(number)
         if own == nil then return end
@@ -629,7 +649,7 @@ local function heardSold(name, number)
         if sale ~= nil then bookSome(sale) end
         return
     end
-    -- At the house the next whole read says how many went: by the sale's number, else by what the
+    -- At the house, the next whole read says how many went: by the sale's number, else by what the
     -- name lost.
     if number ~= nil then
         N.counting[number] = sale or { name = name }
@@ -641,15 +661,14 @@ local function heardSold(name, number)
     end
 end
 
--- Whether the record is short of the list the player has up now.
+-- Marks the record stale while it may differ from the player's list.
 function N.restate()
     if N.model == nil then return end
     N.model.stale = (N.doubt or next(N.unread) ~= nil) and true or nil
 end
 
--- An expiry takes its own auction off the record by its number; one that names none takes a
--- listing of its name where every one of them is alike and single, else the record cannot say
--- which went, and the name says nothing until the next read.
+-- An expiry removes its own auction by number. Without a number it removes a listing of that name
+-- only where all of them are alike and single; else the name says nothing until the next read.
 local function heardExpired(name, number)
     if not claim() or N.model == nil then return end
     local own = groupNamed(number, name)
@@ -678,18 +697,18 @@ local function heardExpired(name, number)
     if N.houseOpen then N.moved = true end
 end
 
--- A change to the list at the house that the record cannot place: the counts a sale is read off
--- moved, and the record stands again only once the house's list is read whole after it.
+-- A change at the house that the record cannot place, so the record settles nothing until the list
+-- is read whole again.
 local function heardMoved()
     if not N.houseOpen then return end
     N.moved, N.doubt = true, true
     if claim() then N.restate() end
 end
 
--- An auction that left the list at the house, by its number where the record holds it.
+-- An auction that left the list, by its number where the record holds it: the answer to the last cancel
+-- can come once the house has shut.
 local function heardLeft(why)
     return function(number)
-        if not N.houseOpen then return end
         number = whole(number, 1, N.COPPER_MAX)
         local own = claim() and groupNamed(number) or nil
         if own ~= nil then
@@ -701,8 +720,8 @@ local function heardLeft(why)
     end
 end
 
--- An auction put up at the house: unknown until the list is read again, but for one of our own
--- posts, which is written into the record as it is made (OwnAuctionCreated).
+-- A new auction is unknown until the list is read again, unless it is a post of ours
+-- (OwnAuctionCreated).
 local function heardCreated(number)
     if not N.houseOpen then return end
     number = whole(number, 1, N.COPPER_MAX)
@@ -712,9 +731,8 @@ local function heardCreated(number)
     N.restate()
 end
 
---- One of the player's own posts is up as auction `number`: `{ itemId, suffix, name, count,
---- unitCopper, duration }`. My auctions, the Dashboard and the sale lines hold it from now on,
---- so one posted just before leaving the house is there without another read of the list.
+--- Records the player's own post at once: `{ itemId, suffix, name, count, unitCopper, duration }`.
+--- A post made just before leaving the house is then known without another read.
 function BBB:OwnAuctionCreated(number, post)
     number = whole(number, 1, N.COPPER_MAX)
     local id = type(post) == "table" and whole(post.itemId, 1, N.INT_MAX) or nil
@@ -729,7 +747,8 @@ function BBB:OwnAuctionCreated(number, post)
     local name = (suffix > 0 and ask("ItemVersionName", id, suffix)) or text(post.name)
         or N.itemName(id)
     if N.model ~= nil and name ~= nil and #name <= N.NAME_BYTES and groupOf(number) == nil then
-        N.place(N.model, name, id, count, unit, number)
+        N.place(N.model, name, id, count, unit, number,
+            cutThere(ask("OwnListElsewhere") == true))
         N.unread[number] = nil
         N.restate()
     end
@@ -743,7 +762,7 @@ function N.itemName(id)
     local ns = rawget(_G, "C_Item")
     local readers = { type(ns) == "table" and ns.GetItemNameByID or nil,
         type(ns) == "table" and ns.GetItemInfo or nil, rawget(_G, "GetItemInfo") }
-    -- Not ipairs: a client without the first reader leaves a hole it would stop at.
+    -- Not ipairs, which would stop at a reader this client lacks.
     for i = 1, 3 do
         local fn = readers[i]
         if callable(fn) then
@@ -755,7 +774,7 @@ function N.itemName(id)
     return nil
 end
 
--- A row's name as the sold message spells it: the link's own (a variant's whole name), else
+-- The name as the sold message spells it: from the link, which holds a variant's whole name, else
 -- the item's.
 local function rowName(row, id)
     local link = text(row.itemLink)
@@ -765,7 +784,7 @@ local function rowName(row, id)
     return name
 end
 
--- The client's own answer, read whole: not assembling, not contradicted by its own events.
+-- The owned list, or nil unless the client has sent all of it and no newer answer is on its way.
 local function readWhole()
     if not callable(BBB.ReadModernOwnedList) then return nil end
     local ns = rawget(_G, "C_AuctionHouse")
@@ -781,29 +800,62 @@ local function readWhole()
     return list
 end
 
--- One listing into `model`, beside those alike by name, units and unit price.
-function N.place(model, name, id, qty, unit, number)
+-- One listing into `model`, beside those alike by name, units, unit price and house: `cut` is its
+-- house's where that is not the record's, `mark` N.SOME for a stack part of which sold.
+function N.place(model, name, id, qty, unit, number, cut, mark)
     local hit = nil
     for _, group in ipairs(model.groups) do
-        if group.name == name and group.qty == qty and group.unit == unit then hit = group break end
+        if group.name == name and group.qty == qty and group.unit == unit and group.cut == cut then
+            hit = group
+            break
+        end
     end
     if hit == nil then
         if #model.groups >= N.GROUPS_MAX then
             model.unnamed = true
             return
         end
-        hit = { name = name, id = id, qty = qty, unit = unit, n = 0 }
+        hit = { name = name, id = id, qty = qty, unit = unit, n = 0, cut = cut }
         model.groups[#model.groups + 1] = hit
     end
     hit.n = hit.n + 1
     if number ~= nil then
         hit.ids = hit.ids or {}
-        hit.ids[number] = true
+        hit.ids[number] = mark or true
     end
 end
 
--- A record from the rows, and the sold rows with their mail countdowns, one a number: a stack
--- several buyers took parts of is one sale of their sum.
+-- WoW Forever's faction house and the goblins' send a list each. The auctions of another house than the one
+-- `list` was read at, those the stored lists hold beside it (Dashboard.lua), stay in `model` as the record
+-- `before` has them, but for one whose time is out: it would put a sale of its name in doubt. Answers what was
+-- heard of them since they were read, and the names an expiry left in doubt among them.
+function N.keepOthers(before, model, list)
+    local sent, groups, left, unsure = {}, {}, {}, {}
+    for _, row in ipairs(list) do sent[whole(row.auctionID, 1, N.COPPER_MAX) or 0] = true end
+    for _, group in ipairs(before ~= nil and before.groups or {}) do
+        for number in pairs(group.ids or {}) do groups[number] = group end
+    end
+    local elsewhere, named = ask("OwnListElsewhere") == true, ask("IsNeutralAuctionHouse") == true
+    local reading = ask("DashboardOwnListings")
+    for _, row in ipairs(type(reading) == "table" and reading.rows or {}) do
+        local number, flags = row[7], tostring(row[8])
+        local away, unnamed = flags:find("n", 1, true) ~= nil, flags:find("u", 1, true) ~= nil
+        if number ~= nil and not sent[number] and (away ~= elsewhere or elsewhere and (unnamed or not named)) then
+            local group = groups[number]
+            left[number] = N.left[number]
+            if group ~= nil and not (row[5] ~= nil and row[5] <= model.at) then
+                local cut = group.cut or before.cut
+                N.place(model, group.name, group.id, group.qty, group.unit, number,
+                    cut ~= model.cut and cut or nil, group.ids[number])
+                unsure[group.name] = N.unsure[group.name]
+            end
+        end
+    end
+    return left, unsure
+end
+
+-- The record and the sold rows of one read. A stack that several buyers took parts of has one sold
+-- row a buyer, joined here by auction number.
 local function recordOf(list, at)
     local cut = whole(ask("AHPostVendorCutBps"), 0, 9999) or 500
     local model = { at = at, cut = cut, groups = {} }
@@ -816,8 +868,8 @@ local function recordOf(list, at)
         local name = id and rowName(row, id) or nil
         if id and qty and name == nil then model.unnamed = true end
         if id and qty and name then
-            -- A listing that carries a bid can end on it, so it is priced at nothing; a sold
-            -- row's bidder is its buyer.
+            -- A listing with a bid can end at that bid, so it has no price here. A sold row's
+            -- bidder is its buyer.
             local unit = whole(row.buyoutAmount, 0, N.COPPER_MAX) or 0
             if whole(row.bidAmount, 1) ~= nil
                 or (status ~= 1 and BBB.PlainValue(row.bidder) ~= nil) then
@@ -846,8 +898,8 @@ local function recordOf(list, at)
     return model, sold
 end
 
--- A sold row makes its own sale exact, by the auction's number, else where exactly one sale on
--- its way has its name and count: when its gold is due, and for a stack how many units went.
+-- Corrects a sale from its sold row: when its gold is due, and how many units of a stack went.
+-- Matched by auction number, else only where exactly one sale has that name and count.
 local function timeSold(sold, at, cut)
     local changed = false
     for _, row in ipairs(sold) do
@@ -873,9 +925,9 @@ local function timeSold(sold, at, cut)
     return changed
 end
 
--- The sales a message named by number at the house: how many went, by the sold row of its number
--- over what is already counted of it, else by what the listing lost. One no whole read answers
--- is told of as away from the house.
+-- Settles the sales named by number: how many went, from the sold row less what is already counted,
+-- else from what the listing lost. One that no read answers is told of as an unknown part of the
+-- stack.
 local function countSold(model, sold)
     local counted = {}
     for number, held in pairs(N.counting) do
@@ -897,7 +949,7 @@ local function countSold(model, sold)
             local unit = row ~= nil and row.unit or held.unit
             if went > 0 and unit > 0 then
                 book({ name = row ~= nil and row.name or held.name, id = row ~= nil and row.id or held.id,
-                    qty = went, unit = unit, auction = number })
+                    qty = went, unit = unit, auction = number, cut = model.cut })
             end
         elseif held.reads < 1 then
             N.counting[number] = nil
@@ -907,10 +959,9 @@ local function countSold(model, sold)
     return counted
 end
 
--- The sold rows this read holds that the visit's last read did not: each is a sale already on
--- its way or counted now (`counted`), or one a message without a number heard since then names,
--- else one this read saw before its message (N.fresh). The visit's first read only marks what
--- it holds as seen.
+-- Sorts out the sold rows new since the visit's last read: already booked, counted just now, named
+-- by a message without a number, or seen before their message (`N.fresh`). The first read only
+-- marks its rows as seen.
 local function heardSoldRows(sold, counted)
     local seen = {}
     for _, row in ipairs(sold) do
@@ -921,7 +972,8 @@ local function heardSoldRows(sold, counted)
             if N.soldSeen ~= nil and not N.soldSeen[number] and onItsWay(number) ~= nil then
                 if heard > 0 and not counted[number] then N.heard[row.name] = heard - 1 end
             elseif N.soldSeen ~= nil and not N.soldSeen[number] and not counted[number] then
-                -- Every sold row a waiting sale's fall holds, and those its own message says.
+                -- Adds up the sold rows that belong to a sale still waiting, and those whose own
+                -- message is yet to come (`unheard`).
                 local held = N.pending[row.name]
                 if held ~= nil then
                     held.sold = (held.sold or 0) + row.qty
@@ -950,6 +1002,7 @@ local function heardList()
     if list == nil then return end
     local before = N.model
     local model, sold = recordOf(list, at)
+    local left, unsure = N.keepOthers(before, model, list)
     local changed = timeSold(sold, at, model.cut)
     heardSoldRows(sold, countSold(model, sold))
     if before ~= nil and not before.stale and not before.unnamed and not model.unnamed
@@ -960,8 +1013,8 @@ local function heardList()
                 held.reads = held.reads - 1
             else
                 N.pending[name] = nil
-                -- Only a fall of exactly the sold rows read since, at its one price, and less
-                -- those their own messages say, so each sold unit is booked once.
+                -- Only where the listings lost exactly the units of the sold rows, at one price,
+                -- and less those whose own message is yet to come, so that no unit is booked twice.
                 if type(sale) == "table" and not N.unsure[name] and not held.mixed
                     and held.unit == sale.unit and held.sold == sale.qty then
                     sale.qty = sale.qty - (held.unheard or 0)
@@ -972,17 +1025,16 @@ local function heardList()
     else
         N.pending = {}
     end
-    N.model, N.unsure, N.moved = model, {}, false
-    N.left, N.unread, N.doubt = {}, {}, false
+    N.model, N.unsure, N.moved = model, unsure, false
+    N.left, N.unread, N.doubt = left, {}, false
     if changed then notify() end
 end
 
 -- ── Mail ────────────────────────────────────────────────────────────────────
 
--- Seller invoices in the inbox: each takes one sale on its way of its name, count and price each
--- that was sold before its mail arrived (the mail's daysLeft dates it), else a stack's whose
--- count is not known yet, once: a mail that already took one (its name, count and arrival,
--- N.used) takes none when the inbox is read again.
+-- Each seller invoice settles one sale of its name, count and price made before the mail arrived,
+-- else a stack whose count is not known. An invoice that already settled one (`N.used`) settles
+-- none when the inbox is read again.
 local function heardInbox()
     if not N.mailOpen or #N.coming == 0 or not callable(BBB.ReadInboxInvoice) then return end
     local at = now()
@@ -1031,9 +1083,8 @@ end
 
 -- ── Public ──────────────────────────────────────────────────────────────────
 
---- Sale gold on its way to this character's mailbox: `{ copper, count, nextDue, nextExact,
---- entries }`, or nil where nothing is, `more` where a stack among them may bring more than the
---- one unit counted (SaleNoticesMoney writes the plus). `entries` are copies, oldest sale first.
+--- Gold on its way to this character's mailbox, or nil. `more` says that a stack among the sales
+--- may bring more than the one unit counted.
 function BBB:SaleNoticesComing()
     if not claim() then return nil end
     local at = now()
@@ -1054,8 +1105,8 @@ function BBB:SaleNoticesComing()
     return out
 end
 
---- That gold in money's own words, "86g 56s 87c+" where it may be more: `of` is that answer or one
---- of its entries.
+--- With a plus where it may be more, as "86g 56s 87c+". `of` is the answer of SaleNoticesComing or
+--- one of its entries.
 function BBB:SaleNoticesMoney(of)
     local copper = type(of) == "table" and (of.copper or of.net) or nil
     local formatted = copper ~= nil and ask("FormatMoneyIcons", copper) or nil
@@ -1066,27 +1117,33 @@ end
 --- What became of each of `rows`, this character's listings as last read (`{ auctionId, endsAt }`),
 --- by what the addon heard since: "sold", "ended" or "cancelled" for one that left, "some" for a
 --- stack part of which sold, nothing for one still up. A sale that named no number takes one of
---- the listings alike, the last of them to end.
-function BBB:SaleNoticesStanding(rows)
-    local out = {}
-    if not claim() or N.model == nil then return out end
+--- the listings alike, the last of them to end. `packed`: another character's record, for its rows.
+function BBB:SaleNoticesStanding(rows, packed)
+    local out, model, left = {}, nil, nil
+    if packed ~= nil then
+        local held, _, gone = N.unpack(packed)
+        model, left = held, gone
+    elseif claim() then
+        model, left = N.model, N.left
+    end
+    if model == nil then return out end
     local groups, alike = {}, {}
-    for i, group in ipairs(N.model.groups) do
+    for i, group in ipairs(model.groups) do
         for number in pairs(group.ids or {}) do groups[number] = i end
     end
     for _, row in ipairs(rows) do
         local number = row.auctionId
         local i = number ~= nil and groups[number] or nil
-        if number ~= nil and N.left[number] ~= nil then
-            out[row] = N.left[number]
+        if number ~= nil and left[number] ~= nil then
+            out[row] = left[number]
         elseif i ~= nil then
-            if N.model.groups[i].ids[number] == N.SOME then out[row] = "some" end
+            if model.groups[i].ids[number] == N.SOME then out[row] = "some" end
             alike[i] = alike[i] or {}
             alike[i][#alike[i] + 1] = row
         end
     end
     for i, listed in pairs(alike) do
-        local over = #listed - N.model.groups[i].n
+        local over = #listed - model.groups[i].n
         if over > 0 then
             table.sort(listed, function(a, b) return (a.endsAt or 0) > (b.endsAt or 0) end)
             for n = 1, over do out[listed[n]] = "sold" end
@@ -1095,8 +1152,8 @@ function BBB:SaleNoticesStanding(rows)
     return out
 end
 
---- When the next of them should reach the mailbox, in words: "in 12 m", "in about 12 m" for an
---- estimate, "any moment" inside a minute; nil without one.
+--- When the next gold should arrive: "in 12 m", "in about 12 m" for an estimate, "any moment" under
+--- a minute.
 function BBB:SaleNoticesDueText(coming)
     coming = coming or self:SaleNoticesComing()
     if type(coming) ~= "table" or coming.nextDue == nil or coming.now == nil then return nil end
@@ -1106,7 +1163,7 @@ function BBB:SaleNoticesDueText(coming)
     return BBB.FormatLabel("SALE_DUE_ABOUT", "in about %s", span)
 end
 
---- `fn()` after what is on its way changes.
+--- Calls `fn()` after the gold on its way changes.
 function BBB:SaleNoticesWatch(fn)
     if not callable(fn) then return false end
     for i = 1, #N.watchers do
@@ -1116,7 +1173,6 @@ function BBB:SaleNoticesWatch(fn)
     return true
 end
 
---- The record and what is on its way, packed for the Dashboard's snapshot, or nil.
 function BBB:SaleNoticesPacked()
     if not claim() then return nil end
     expire(now())
@@ -1131,8 +1187,8 @@ end
 
 -- ── The switch ──────────────────────────────────────────────────────────────
 
--- Kept in the profile's chat section, it stands under the Sections tab's Alerts heading: a row
--- on General scrolls that tab at the shipped window.
+-- Listed under Alerts on the Sections tab: one more row on General would make that tab scroll at
+-- the default window size.
 if callable(BBB.RegisterPreference) then
     BBB:RegisterPreference({
         id = "chat.sales", page = "sections", group = "alerts", kind = "toggle", default = true,
@@ -1166,10 +1222,12 @@ end
 
 do
     local handlers = {
-        -- The one source of a sale or an expiry: the game prints its own line from this event
-        -- through the chat frame, which raises no chat event.
+        -- The only source of a sale or an expiry: the game prints its own line straight to the chat
+        -- frame, which raises no chat event.
         AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION = function(kind, message, number)
             local heard = notified(kind)
+            -- For every sale, named or not and with or without a line of ours: most of a stack's have none.
+            if heard == "sold" then ask("AlertSound", "sale") end
             local name = heard and N.named(message) or nil
             if name == nil then return end
             number = whole(number, 1, N.COPPER_MAX)
@@ -1180,12 +1238,13 @@ do
         AUCTION_HOUSE_SHOW = function()
             N.houseOpen, N.pending, N.moved = true, {}, false
             N.soldSeen, N.fresh, N.heard, N.counting = nil, {}, {}, {}
-            -- A visit can post or cancel: the record stands only once this visit reads it whole.
+            -- A visit can post or cancel, so the record counts only once this visit has read the
+            -- list whole.
             N.doubt = true
             if claim() then N.restate() end
         end,
         AUCTION_HOUSE_CLOSED = function()
-            -- A stack still waiting to be counted is told of as away from the house.
+            -- A stack still waiting to be counted is told of as an unknown part.
             for _, held in pairs(N.counting) do
                 if held.upTo ~= nil then bookSome(held) end
             end

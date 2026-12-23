@@ -1,21 +1,14 @@
--- UI/Surface.lua — the scaffold the three task surfaces share (UI/Shopping.lua,
--- UI/Auctioning.lua, UI/CancelScan.lua): which of the resident plan's tasks this
--- character may work, one kind's tasks memoized per plan, the watch on the plan's
--- sequence behind that memo, one repaint per frame for a burst of events, and the
--- pcall'd client and shell reads they each make. It builds no frame, writes no text and
--- reads no price: each surface keeps its own rendering under
--- docs/workflow-plans-design.md section 4.2. Loaded right before the first of them,
--- which bind these names off `UI.Surface` at load.
+-- What the Shopping, Auctioning and Cancel scan surfaces share. They bind these names off
+-- `UI.Surface` at load, so this file loads before them.
 
 local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
 
--- ── Client and shell reads, each feature-detected and pcall'd ───────────────
+-- ── Client and shell reads ──────────────────────────────────────────────────
 
--- One optional method call: false where the object has no such method or the call
--- raises, true for a nil answer, else the answer.
+-- false where the method is missing or raises, true for a nil answer, else the answer.
 local function call(object, method, ...)
     if type(object) ~= "table" then return false end
     local fn = object[method]
@@ -26,8 +19,7 @@ local function call(object, method, ...)
     return value
 end
 
--- One of the addon's own functions by name, looked up at call time: nil where it is
--- missing or raises, else its first three answers.
+-- nil where the function is missing or raises, else its first three answers.
 local function ask(name, a, b, c)
     local fn = BBB[name]
     if type(fn) ~= "function" then return nil end
@@ -52,8 +44,8 @@ local function themeSpace(token, fallback)
     return fallback
 end
 
--- Is this view the one the player is looking at? Only that one is painted and arms its
--- press: UI.ConfirmButton refuses a task another live button holds.
+-- Only the view on screen is painted and arms its press: `UI.ConfirmButton` refuses a task another
+-- live button holds.
 local function viewIsVisible(view)
     local container = view.container
     if type(container) ~= "table" then return true end
@@ -68,9 +60,8 @@ local function viewIsVisible(view)
     return true
 end
 
--- Is this press waiting on the game? Such a press is never re-armed, disarmed, hidden
--- or replaced: its observation window is what turns the attempt into an outcome, and
--- the player has to be able to watch it do so.
+-- A press waiting on the game must not be re-armed, disarmed, hidden or replaced: its observation
+-- window turns the attempt into an outcome.
 local function inFlight(press)
     local phase = call(press, "Phase")
     return phase == "pending" or phase == "blizzard_confirm"
@@ -78,12 +69,8 @@ end
 
 -- ── The plan's tasks this character may work ────────────────────────────────
 
--- Whether this character may work `task` as a task of `kind` (revalidation checks 3
--- and 3b at render), FAILING CLOSED on an unknown scope vocabulary. Read by
--- WorkflowPlan.lua's `MatchesWorkflowScope`, the predicate the choke's gate 4 and each
--- lane's own revalidation ask, so a surface presents exactly the rows its lane works: a
--- realm-faction key in its three readings (market key, data key, a spaced realm's
--- display spelling), a character key, a game version.
+-- Must ask the same `MatchesWorkflowScope` as the lanes, so a surface shows exactly the rows its
+-- lane works. An unknown scope is refused.
 local function inScope(task, kind)
     if type(task) ~= "table" or task.kind ~= kind then return false end
     if ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue,
@@ -97,7 +84,6 @@ local function inScope(task, kind)
     return true
 end
 
--- The plan's own display order, the task uid breaking a tie.
 local function byDisplayOrder(a, b)
     if a.displayOrder ~= b.displayOrder then
         return (a.displayOrder or 0) < (b.displayOrder or 0)
@@ -105,12 +91,10 @@ local function byDisplayOrder(a, b)
     return tostring(a.taskUid) < tostring(b.taskUid)
 end
 
--- Plan replacement, watched rather than heard: nothing publishes a "plan replaced"
--- edge. Each watch keeps its own last sighting of the resident plan and answers whether
--- it moved since, with the sequence it replaced and whether the sequence itself moved.
--- A sighting is the sequence, the plan's status AND its account generation: a plan that
--- expires stays resident under its sequence while the choke answers no task of it, and
--- another sign-in's list can land under the same sequence number.
+-- Nothing announces a replaced plan, so each watch compares its last sighting. The status and the
+-- account generation count too: an expired plan keeps its sequence, and another sign-in's plan can
+-- carry the same number. Answers whether the plan moved, the sequence before, and whether the
+-- sequence itself moved.
 local function planWatch()
     local seenKey, seenSequence = nil, nil
     return function()
@@ -127,11 +111,9 @@ local function planWatch()
     end
 end
 
--- One kind's plan tasks, memoized per PLAN rather than per call: `BBB:WorkflowTasks()`
--- hands out a fresh deep copy per call, so the list is read once per plan and dropped
--- when the plan moves (planWatch). Answers the read (every task of the kind, then the
--- ones in scope in display order) and the note a surface takes of the plan on every
--- refresh, true when it moved.
+-- Read once per plan, because `BBB:WorkflowTasks()` deep-copies on every call. Answers a reader
+-- (every task of the kind, then those in scope in display order) and a check to run on every
+-- refresh, true when the plan moved.
 local function planTasks(kind)
     local all, scoped = nil, nil
     local moved = planWatch()
@@ -161,10 +143,8 @@ end
 
 -- ── The refresh economy ─────────────────────────────────────────────────────
 
--- ONE REPAINT PER FRAME for a burst: an event asks for one on the next frame however
--- many arrive, and a client that publishes no timer, or refuses one, repaints at once
--- rather than going quiet. Answers the scheduler and the repaint it runs, which a
--- surface may also run at once.
+-- One repaint on the next frame per burst of events, or at once where the client has no timer.
+-- Answers the scheduler and the repaint itself.
 local function refreshScheduler(refresh)
     local armed = false
     local function now()

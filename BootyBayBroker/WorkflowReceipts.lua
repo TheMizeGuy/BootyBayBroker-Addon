@@ -1,42 +1,17 @@
--- WorkflowReceipts.lua — the in-game half of the workflow-receipts evidence lane: an
--- append-only queue in `db.global.workflowReceipts` of what actually happened to delivered
--- plans, under the `tasks` consent. The addon records, the helper transmits, the server
--- judges (docs/workflow-plans-design.md §3.6; the backend sync spine spec §2.6 and §3.4).
---
--- Receipt schema 2 emits NINE events and only nine; a widening is a schema-version bump on
--- the wire, never a local edit. The ledger's money kinds are a separate lane with its own
--- consent; a money fact that is also a task receipt is recorded on both, independently.
---
--- Every idempotency component (generation, planSequence, taskUid, event, the capture
--- instant in epoch SECONDS, captureOrdinal) is FROZEN when the row is created; the helper
--- hashes them at upload. captureOrdinal is persisted and resets only on a generation
--- rotation, which resets the whole store. Rows reach disk only on /reload, logout or quit.
---
--- CONSENT: rows are written only under an active `tasks` grant (Bridge:TaskSyncAllowed,
--- per lane, ADR 0022 D5). A revocation stops new captures and HOLDS the queue, so a
--- re-grant does not find the player's answers erased. Plan download and /bbb tasks are
--- delivery, not collection, and stay ungated.
---
--- The queue is bounded: five events are PROTECTED (the player's answer, the addon's
--- refusal, an outcome the site cannot learn otherwise) and the other four leave through a
--- five-tier ladder. Two prunes keep that promise keepable: RECLAMATION drops rows the
--- helper acknowledged (`receiptsUploadedThrough`, per device ref and generation, failing
--- closed to "prune nothing"), and the CAPTURE FLOOR drops rows the helper will never send.
+-- What became of the website's task list and its tasks, queued in `db.global.workflowReceipts` for
+-- the desktop app to send. Written only while the player shares task results (`TaskSyncAllowed`).
 
 local _, BBB = ...
 
--- The shipped queue cap (the backend spec's 500-row default), read through StoredBound.
 BBB.WORKFLOW_RECEIPT_QUEUE_MAX = BBB.WORKFLOW_RECEIPT_QUEUE_MAX or 500
 
--- Structural ceiling over the plan-declared cap: `receiptQueueMax` is validated only as a
--- positive safe integer, and the file's node budget is shared with every collector.
+-- Holds whatever cap the plan declares, because every collector shares the saved file's size.
 local MAX_WORKFLOW_RECEIPT_ROWS = 2000
 
--- A READ-ONLY mirror of the ceiling for readouts: admissions read the upvalue, so an
--- AppData.lua assignment changes what a surface prints and nothing the queue does.
+-- For display only: the queue reads the local, so changing this changes nothing.
 BBB.MAX_WORKFLOW_RECEIPT_ROWS = MAX_WORKFLOW_RECEIPT_ROWS
 
--- The nine events of receipt schema 2, in the wire's order, as an array surfaces iterate.
+-- The wire accepts exactly these nine, so a new one has to be added there first.
 BBB.WORKFLOW_RECEIPT_EVENTS = {
     "plan_loaded", "plan_rejected", "task_acknowledged", "task_shown",
     "task_skipped", "task_blocked", "action_attempted",
@@ -48,15 +23,13 @@ for _, event in ipairs(BBB.WORKFLOW_RECEIPT_EVENTS) do
     WORKFLOW_EMITTED_EVENTS[event] = true
 end
 
--- The two plan-level events, which forbid a taskUid; the rule runs both ways, since a
--- plan-level row with a task would be classified as an acknowledgement.
+-- These must not carry a `taskUid`; every other event must.
 local PLAN_LEVEL_EVENTS = {
     plan_loaded = true,
     plan_rejected = true,
 }
 
--- The five events the overflow ladder never takes: the player's own answer,
--- the addon's refusal, or an observed outcome with no other route to the site.
+-- Never dropped from a full queue: the website cannot learn these any other way.
 local PROTECTED_EVENTS = {
     plan_rejected = true,
     task_acknowledged = true,
@@ -65,32 +38,29 @@ local PROTECTED_EVENTS = {
     task_completed = true,
 }
 
--- The events that END a task's story, read by tiers 3 and 4 of the ladder.
+-- After one of these, the task's earlier attempts and blocks may be dropped.
 local RESOLVING_EVENTS = {
     action_result_observed = true,
     task_completed = true,
     task_skipped = true,
 }
 
--- Tier 5's victims: capability refusals. In a capability storm every task blocks with no
--- terminal event, so tiers 1-4 yield nothing and the storm's own rows must go instead.
+-- Dropped last. When a whole family cannot run, every task blocks and nothing resolves, so these
+-- rows fill the queue themselves.
 local CAPABILITY_REFUSALS = {
     adapter_unsupported = true,
     adapter_disabled = true,
     schema_unsupported = true,
 }
 
--- The per-event reason vocabularies, mirroring the wire's RECEIPT_REASON_CODES_BY_EVENT.
--- The five events with no codes are listed explicitly, and a code outside its own event's
--- set is refused here, so no arbitrary strings cross the wire.
+-- The wire's closed reason codes for each event. The website must accept a word before it is
+-- written here.
 local PLAN_REJECTED_REASONS = {
     "schema_unsupported", "expired", "sequence_regression", "account_mismatch",
     "validation_failed", "truncated",
 }
 
--- Spec 02 §5.7c's codes, spec 05's crafting three, spec 07's logistics sets, and two
--- program tokens: `harness_only` and `price_entitlement_required`, reserved words no
--- shipped path emits today.
+-- Some of these are reserved words that nothing writes.
 local TASK_BLOCKED_REASONS = {
     "schema_unsupported", "validation_failed", "adapter_disabled",
     "adapter_unsupported", "action_forbidden", "action_blocked", "house_closed",
@@ -111,8 +81,8 @@ local TASK_BLOCKED_REASONS = {
     "harness_only", "price_entitlement_required",
 }
 
--- The player-owned outcomes. `below_min` tells the site a task cannot run at the
--- configured floor, which `price_moved` would not.
+-- `below_min` tells the website that the configured minimum price prevents the task, which
+-- `price_moved` would not.
 local TASK_SKIPPED_REASONS = {
     "player_skipped", "not_now", "price_moved", "already_done",
     "no_longer_wanted", "blocked_upstream", "below_min",
@@ -143,8 +113,7 @@ for event, codes in pairs(BBB.WORKFLOW_RECEIPT_REASON_CODES) do
     REASON_SETS[event] = set
 end
 
--- The one payload the vocabulary carries. `unknown` is a first-class outcome: the legacy
--- AH lane publishes no per-action result, and calling that `failed` would be false.
+-- `unknown` is a real outcome: the legacy auction house reports no result for an action.
 BBB.WORKFLOW_RECEIPT_RESULTS = { "confirmed", "failed", "cancelled", "unknown" }
 
 local RECEIPT_RESULTS = {}
@@ -152,25 +121,20 @@ for _, result in ipairs(BBB.WORKFLOW_RECEIPT_RESULTS) do
     RECEIPT_RESULTS[result] = true
 end
 
--- The two results that REQUIRE a reason code; every other result forbids one.
 local RESULTS_REQUIRING_REASON = { failed = true, cancelled = true }
 
--- The wire's ULID length, re-declared because WorkflowPlan.lua keeps its machinery
--- file-local.
+-- Equal to the one in `WorkflowPlan.lua`.
 local WORKFLOW_TASK_UID_LENGTH = 26
 
--- Postgres int4: a value past it is a row the server refuses, not one to spend an
--- ordinal on.
+-- The website stores these numbers as int4 and refuses a larger one.
 local MAX_RECEIPT_INT4 = 2147483647
 
--- Mirrors WorkflowPlan.lua's MAX_WORKFLOW_DEVICE_REF_BYTES (an ASCII ref).
+-- Equal to the one in `WorkflowPlan.lua`.
 local MAX_WORKFLOW_DEVICE_REF_BYTES = 64
 
--- The adapter-family token a caller names for the family-wide emission dedupe: local only,
--- but persisted inside a mark key, so bounded and colon-free.
+-- The family becomes part of a saved key, so it is bounded.
 local MAX_RECEIPT_FAMILY_BYTES = 32
 
--- The positive-safe-integer shape every ordering token and identifier is held to.
 local function validSafeInteger(n)
     return type(n) == "number" and n > 0 and n < 2 ^ 53 and n == math.floor(n)
 end
@@ -179,10 +143,7 @@ local function readDbGlobal(db)
     return db.global
 end
 
--- Is a reason code required, permitted or forbidden on this row? Forbidden for the five
--- silent events; required for `plan_rejected`; for `action_result_observed` required on
--- `failed` or `cancelled` and forbidden otherwise; optional for `task_blocked` and
--- `task_skipped`, since an unnamed refusal is still evidence.
+-- A block or a skip without a code is still evidence, so there it is optional.
 local function reasonRequirement(event, payload)
     local codes = BBB.WORKFLOW_RECEIPT_REASON_CODES[event]
     if not codes or #codes == 0 then return "forbidden" end
@@ -194,10 +155,7 @@ local function reasonRequirement(event, payload)
     return "optional"
 end
 
--- The per-event payload contract (the wire's RECEIPT_PAYLOAD_SCHEMAS). Returns a COPY to
--- store, frozen with the row like every idempotency component, and whether the shape was
--- admissible. Strict both ways: the eight silent events carry nothing, and an unknown key
--- in the ninth is refused.
+-- Returns a copy, and whether the payload is valid. Only `action_result_observed` carries one.
 local function validatePayload(event, payload)
     if event ~= "action_result_observed" then
         if payload ~= nil then return nil, false end
@@ -226,21 +184,17 @@ local function validatePayload(event, payload)
     return copy, true
 end
 
--- ── The family-wide emission dedupe ──────────────────────────────────────────
+-- ── One refusal for a whole family ──────────────────────────────────────────
 --
--- A family with no evidence for a flavor is `adapter_unsupported` visibly, but once per
--- (generation, deviceRef, planSequence, family, reason) rather than once per task, so a
--- failed probe does not become hundreds of rows. Opt-in: a caller naming a `family` asserts
--- the fact is about the family; a per-task refusal names none. The mark key is
--- unambiguous (family `^[%w_]+$`, a closed reason, the ref last) and the sequence renders
--- through `%.0f`, never tostring's `%.14g` or `%d`, which wraps past 2^31.
+-- A family this client cannot run would otherwise write a row for every task. Only a caller that
+-- names a `family` takes part. The sequence is `%.0f`, because `%d` wraps past 2^31 and `tostring`
+-- rounds.
 local function blockMarkKey(sequence, deviceRef, family, reason)
     return family .. ":" .. (reason or "-") .. ":" .. ("%.0f"):format(sequence)
         .. ":" .. deviceRef
 end
 
--- The marks are scoped to ONE plan sequence: a new sequence clears them, which bounds them
--- without a cap that would silently stop deduping.
+-- A new plan sequence clears the marks, which keeps them few without a cap.
 local function blockMarked(store, sequence, deviceRef, family, reason)
     if store.blockMarkSeq ~= sequence then return false end
     return store.blockMarks[blockMarkKey(sequence, deviceRef, family, reason)] == true
@@ -253,9 +207,8 @@ local function markBlock(store, sequence, deviceRef, family, reason)
     store.blockMarks[blockMarkKey(sequence, deviceRef, family, reason)] = true
 end
 
--- The APPLY-FAULT marks, bounded twice: a new SEQUENCE clears them (no older key can match
--- again), and a COUNT ceiling clears them too, since one sequence can be refused under
--- several origin refs. A clear costs at most one duplicate row with a unique key.
+-- Cleared by a new sequence and also by their number, since one sequence can be refused under
+-- several refs. Clearing costs at most one duplicate row.
 local MAX_FAULT_MARKS = 24
 
 local function faultMarked(store, sequence, key)
@@ -273,9 +226,7 @@ local function markFault(store, sequence, key)
     store.faultMarks[key] = true
 end
 
--- PEEK at the store without creating or resetting it: the sub-table only when it is
--- scoped to the CURRENT generation, so another era's marks never decide this era's
--- evidence and observing plan state never writes bookkeeping.
+-- Never creates or resets the store. nil when it belongs to another account generation.
 local function peekStore(self)
     local generation = self:CollectionGeneration()
     if not generation then return nil end
@@ -289,20 +240,16 @@ local function peekStore(self)
     return store
 end
 
--- ── Delivered acknowledgements ───────────────────────────────────────────────
+-- ── Answers already delivered ───────────────────────────────────────────────
 --
--- A `task_acknowledged` row is the player's answer to a note, and the Tasks section shows
--- the note `done` from it. Reclamation takes the row once delivered while the site keeps
--- the task in the plan, so the walk leaves one mark per delivered answer (uid keyed to the
--- revision): the answer is held by the queue or the mark, never both. A row the capture
--- floor drops leaves no mark, since the site never learns it. Marks for tasks the
--- resident plan no longer carries are dropped, and a count ceiling keeps the newest.
+-- A delivered acknowledgement leaves the queue while its note is still on the list, so a mark
+-- (`taskUid` to revision) keeps the note shown as done. A row dropped by the capture floor leaves
+-- none, because the website never learns of it.
 local MAX_ACK_MARKS = 200
 
--- A READ-ONLY mirror, like `BBB.MAX_WORKFLOW_RECEIPT_ROWS` and for its reason.
+-- For display only.
 BBB.MAX_WORKFLOW_ACK_MARKS = MAX_ACK_MARKS
 
--- The resident plan's task uids as a set, or nil where no plan answers.
 local function residentTaskUids(self)
     if type(self.WorkflowTasks) ~= "function" then return nil end
     local ok, tasks = pcall(self.WorkflowTasks, self)
@@ -316,7 +263,7 @@ local function residentTaskUids(self)
     return set
 end
 
--- Record the answers one walk took, oldest first.
+-- `answers` runs from oldest to newest.
 local function markDelivered(self, store, answers)
     if #answers == 0 then return end
     local marks = type(store.ackMarks) == "table" and store.ackMarks or {}
@@ -330,7 +277,7 @@ local function markDelivered(self, store, answers)
     local held = 0
     for _ in pairs(marks) do held = held + 1 end
     if held > MAX_ACK_MARKS then
-        -- Past the ceiling with nothing to prune against: keep this walk's newest.
+        -- Still too many: keep the newest of this batch.
         marks, held = {}, 0
         for index = #answers, 1, -1 do
             local row = answers[index]
@@ -344,21 +291,15 @@ local function markDelivered(self, store, answers)
     store.ackMarks = next(marks) ~= nil and marks or nil
 end
 
--- Whether one removed row is an answer worth a mark: an in-contract acknowledgement.
 local function answerRow(held)
     return type(held) == "table" and held.event == "task_acknowledged"
         and type(held.taskUid) == "string" and validSafeInteger(held.taskRevision)
 end
 
--- ── Reclamation over APP_INFO ────────────────────────────────────────────────
+-- ── Dropping delivered rows ─────────────────────────────────────────────────
 --
--- Drop every row the helper has delivered, against the validated
--- `receiptsUploadedThrough` stamp: only for the store's own generation, only rows captured
--- under the stamp's own deviceRef (a queue can mix refs across a token renewal), and an
--- unreadable stamp prunes nothing. A queue is easier to re-send than to un-delete.
---
--- The validated stamp for THIS store's generation, read once per touch so the ordinal
--- floor and the prune see the same acknowledgement.
+-- Only rows of the stamp's own `deviceRef` and generation go, and an unreadable stamp drops
+-- nothing: a row is easier to send twice than to restore.
 local function uploadedStamp(self, store)
     if type(self.UploadedThrough) ~= "function" then return nil end
     local ok, stamp = pcall(self.UploadedThrough, self, "receipts")
@@ -367,9 +308,8 @@ local function uploadedStamp(self, store)
     return stamp
 end
 
--- The stamps for the refs in force before a token renewal, which the current stamp never
--- covers (BBB:UploadedThroughPriorRefs), each applied on the same terms; without them the
--- last session before every renewal stayed queued for good.
+-- The stamps of earlier refs. The current stamp never covers their rows, which would otherwise stay
+-- queued for good.
 local function priorStamps(self, store)
     if type(self.UploadedThroughPriorRefs) ~= "function" then return nil end
     local ok, stamps = pcall(self.UploadedThroughPriorRefs, self, "receipts")
@@ -384,8 +324,8 @@ local function priorStamps(self, store)
     return kept
 end
 
--- The earlier refs' stamps as one remembered string, so an unchanged re-render walks
--- nothing. `%.0f`, never `%d`, which wraps past 2^31 on a 32-bit long.
+-- Remembered so that the same stamps are not applied twice. `%.0f`, because `%d` wraps past 2^31
+-- where a C long has 32 bits.
 local function priorMemo(prior)
     local parts = {}
     for index, stamp in ipairs(prior) do
@@ -394,10 +334,8 @@ local function priorMemo(prior)
     return table.concat(parts, ",")
 end
 
--- THE ORDINAL NEVER RESTARTS BELOW AN ACKNOWLEDGEMENT: APP_INFO can survive a
--- SavedVariables loss the store does not, and re-minting acknowledged ordinals would both
--- reclaim the new rows unsent and re-use a dedupe key component. A floor, never a rewind,
--- across every ref's stamp, since the ordinal space is the generation's. Gaps are harmless.
+-- The desktop app remembers what it sent even when SavedVariables are lost. New rows must start
+-- above that, or they would count as delivered and be dropped unsent. Gaps do no harm.
 local function resumeOrdinal(store, stamp, prior)
     if stamp ~= nil and validSafeInteger(stamp.captureOrdinal)
         and stamp.captureOrdinal >= store.nextOrdinal then
@@ -408,8 +346,8 @@ local function resumeOrdinal(store, stamp, prior)
     end
 end
 
--- Whether the walk has a NEW stamp to apply: the helper re-renders APP_INFO every sync, so
--- walking on every admission would be the store's dominant cost.
+-- The same stamp arrives with every sync, and walking the queue for each would be this store's main
+-- cost.
 local function reclaimDue(store, stamp, prior)
     if stamp ~= nil and (store.reclaimedRef ~= stamp.deviceRef
         or store.reclaimedOrdinal ~= stamp.captureOrdinal) then
@@ -418,7 +356,6 @@ local function reclaimDue(store, stamp, prior)
     return prior ~= nil and store.reclaimedPriorRefs ~= priorMemo(prior)
 end
 
--- Whether one row is one the stamp says the server has taken; shared with survivingRows.
 local function deliveredUnder(held, stamp)
     return type(held) == "table"
         and held.deviceRef == stamp.deviceRef
@@ -426,7 +363,6 @@ local function deliveredUnder(held, stamp)
         and held.captureOrdinal <= stamp.captureOrdinal
 end
 
--- The same question over the current stamp and every earlier ref's.
 local function deliveredUnderAny(held, stamp, prior)
     if stamp ~= nil and deliveredUnder(held, stamp) then return true end
     if prior ~= nil then
@@ -437,7 +373,14 @@ local function deliveredUnderAny(held, stamp, prior)
     return false
 end
 
--- The walk; every `task_acknowledged` row it takes leaves its mark.
+-- The stamps a walk of this store would still apply, for the reads that answer as the store
+-- will stand after it: this sign-in's and the earlier ones', or nil and nil.
+local function dueStamps(self, store)
+    local stamp, prior = uploadedStamp(self, store), priorStamps(self, store)
+    if not reclaimDue(store, stamp, prior) then return nil, nil end
+    return stamp, prior
+end
+
 local function reclaimUploaded(self, store, stamp, prior)
     if not reclaimDue(store, stamp, prior) then return end
     local kept, answers = {}, {}
@@ -457,18 +400,11 @@ local function reclaimUploaded(self, store, stamp, prior)
     markDelivered(self, store, answers)
 end
 
--- ── The capture-floor prune ──────────────────────────────────────────────────
+-- ── Dropping rows that will never be sent ───────────────────────────────────
 --
--- Reclamation drops what the server HAS taken; this drops what it will never be offered.
--- On a grant the helper records the highest `clientObservedAt` on disk as the capture
--- floor and its send permit refuses every row AT OR BELOW it forever (sync.rs
--- receipt_within_consent). With five events protected, those rows would otherwise sit
--- undroppable. Walked once per advance against a persisted mark that never moves down.
--- It ignores consent on purpose: a revoked lane's rows can ship after a re-grant, these
--- cannot. Fail closed toward keeping evidence: an unreadable floor walks nothing, and a
--- row whose own stamp is out of contract is kept. The walk writes no receipt of its own.
---
--- The floor this store has still to walk, or nil.
+-- When the player turns sharing on, the desktop app sets a floor at the newest row on disk and
+-- never sends a row at or below it. Protected rows there would fill the queue for good. An
+-- unreadable floor or row date drops nothing. Returns the floor still to apply, or nil.
 local function floorDue(self, store)
     if type(self.ReceiptsCaptureFloor) ~= "function" then return nil end
     local ok, floor = pcall(self.ReceiptsCaptureFloor, self)
@@ -478,7 +414,6 @@ local function floorDue(self, store)
     return floor
 end
 
--- Whether one row sits at or below the floor; shared with survivingRows.
 local function fencedBy(held, floor)
     return type(held) == "table"
         and validSafeInteger(held.clientObservedAt)
@@ -496,12 +431,10 @@ local function pruneCaptureFloor(self, store)
     store.receiptsPrunedFloor = floor
 end
 
--- The rows a held store WOULD keep once both walks ran, found without running either (the
--- same predicates, no write). Where neither has anything pending, the store's own array is
--- returned; a caller only reads it.
+-- The rows that would be left after both prunes, without writing anything. This can be the store's
+-- own array, so only read it.
 local function survivingRows(self, store)
-    local stamp, prior = uploadedStamp(self, store), priorStamps(self, store)
-    if not reclaimDue(store, stamp, prior) then stamp, prior = nil, nil end
+    local stamp, prior = dueStamps(self, store)
     local floor = floorDue(self, store)
     if stamp == nil and prior == nil and floor == nil then return store.rows end
     local kept = {}
@@ -513,12 +446,9 @@ local function survivingRows(self, store)
     return kept
 end
 
--- The writable store, created on first use and RESET whenever its generation is not the
--- current one, rows and watermarks included (captureOrdinal resets only on rotation). Two
--- corruption postures: `nextOrdinal` or `rows` corrupt under a matching generation fail
--- CLOSED (a counter that cannot prove it was not rewound cannot prove non-reuse, and the
--- rows are evidence); the dedupe bookkeeping heals at use, costing at most one duplicate
--- row with a unique key.
+-- Created on first use, and reset for a new account generation. A damaged `nextOrdinal` or `rows`
+-- refuses every write, because an ordinal must never repeat. Damaged marks heal, which costs at
+-- most one duplicate row.
 local function receiptStore(self)
     local generation = self:CollectionGeneration()
     if not generation then return nil end
@@ -547,33 +477,28 @@ local function receiptStore(self)
     if type(store.blockMarks) ~= "table" then
         store.blockMarks, store.blockMarkSeq = {}, nil
     end
-    -- The ordinal floor BEFORE the prune.
     local stamp, prior = uploadedStamp(self, store), priorStamps(self, store)
     resumeOrdinal(store, stamp, prior)
     reclaimUploaded(self, store, stamp, prior)
-    -- AFTER the reclamation: what the server took leaves as delivered first.
+    -- After the delivered rows, so that an answer the website has still leaves its mark.
     pruneCaptureFloor(self, store)
     return store
 end
 
--- Has (deviceRef, sequence) moved PAST the recorded watermark? A missing or corrupt
--- watermark reads as none, so corruption heals toward at most one duplicate row. Sequences
--- are monotonic per (generation, deviceRef), so one pair stands for every sequence seen.
+-- A damaged mark counts as none, which costs at most one duplicate row. Sequences only rise under
+-- one ref, so one pair stands for all earlier ones.
 local function pastWatermark(ref, seq, deviceRef, sequence)
     if type(ref) ~= "string" or not validSafeInteger(seq) then return true end
     if ref ~= deviceRef then return true end
     return sequence > seq
 end
 
--- One bounded, non-finite-proof increment of the overflow counter.
 local function bumpOverflow(store)
     local n = tonumber(store.overflow)
     if not n or n ~= n or n < 0 or n >= math.huge then n = 0 end
     store.overflow = n + 1
 end
 
--- The queue cap for this write: the resident plan's `receiptQueueMax` (re-checked here),
--- else the shipped default, both under the structural ceiling.
 local function queueCap(self)
     local declared = nil
     if type(self.WorkflowPlanState) == "function" then
@@ -587,15 +512,10 @@ local function queueCap(self)
     return cap
 end
 
--- The index of the row the ladder takes next, or nil. Five tiers, oldest first within
--- each, tier N exhausted before N+1:
---   1. `plan_loaded`, which the server reconstructs from its delivery record;
---   2. `task_shown`, implied by any later event of the task;
---   3. an `action_attempted` whose task carries a resolving event;
---   4. a `task_blocked` whose task carries a LATER resolving event (an earlier one is a
---      different episode);
---   5. a `task_blocked` naming a CAPABILITY refusal, unconditionally.
--- The resolution index is built only when tiers 1-2 yield nothing.
+-- What a full queue gives up, oldest first within each step: `plan_loaded`, which the website knows
+-- from its own delivery; `task_shown`, which any later event implies; an attempt whose task has a
+-- result; a block with a LATER result, since an earlier one belongs to another try; and last the
+-- refusals of a whole family.
 local function ladderVictim(rows)
     for i, held in ipairs(rows) do
         if type(held) == "table" and held.event == "plan_loaded" then return i end
@@ -604,7 +524,7 @@ local function ladderVictim(rows)
         if type(held) == "table" and held.event == "task_shown" then return i end
     end
 
-    -- The HIGHEST index per task: tier 4 asks whether a resolution comes after the block.
+    -- The last index, to tell whether a result came after the block.
     local resolvedAt = {}
     for i, held in ipairs(rows) do
         if type(held) == "table" and RESOLVING_EVENTS[held.event]
@@ -635,13 +555,11 @@ local function ladderVictim(rows)
     return nil
 end
 
--- Admit one row against the cap: run the ladder until the newcomer fits; a PROTECTED
--- newcomer with nothing to take appends past the declared cap, up to the structural
--- ceiling; an unprotected one is itself the drop. Every drop and refusal is counted.
+-- A protected row may go over the plan's cap, up to `MAX_WORKFLOW_RECEIPT_ROWS`. Every lost row is
+-- counted.
 local function admitRow(store, cap, row)
     local rows = store.rows
-    -- A plan may LOWER the cap below the queue's size, so eviction repeats until the
-    -- newcomer fits or no tier yields a victim.
+    -- A new plan can lower the cap, so several rows may have to go.
     while #rows >= cap do
         local evict = ladderVictim(rows)
         if not evict then break end
@@ -653,7 +571,6 @@ local function admitRow(store, cap, row)
             bumpOverflow(store)
             return false
         end
-        -- Protection never crosses the structural ceiling: past it the file is at risk.
         if #rows >= MAX_WORKFLOW_RECEIPT_ROWS then
             bumpOverflow(store)
             return false
@@ -663,20 +580,12 @@ local function admitRow(store, cap, row)
     return true
 end
 
--- ── The one admission chokepoint ─────────────────────────────────────────────
+-- ── Storing a receipt ───────────────────────────────────────────────────────
 --
--- Every receipt row enters SavedVariables here. Producers decide WHEN; this decides
--- WHETHER: the closed event subset FIRST, then the wire shape, `tasks` consent, a usable
--- clock, a readable generation-scoped store and the cap. Returns true, or false and a
--- closed refusal word.
---
---   event   — one of WORKFLOW_EMITTED_EVENTS.
---   details — { planSequence, deviceRef, taskUid?, taskRevision?, reasonCode?, payload?,
---             family? }. `deviceRef` is the CAPTURE-TIME origin ref, frozen per row
---             because the bearer renews while queued rows do not. Task-level events
---             require the uid/revision pair and plan-level ones refuse it. `payload`
---             belongs to `action_result_observed` alone. `family` is local, for the
---             family-wide dedupe.
+-- The only way in. Returns true, or false and the reason. `details` is `{ planSequence, deviceRef,
+-- taskUid?, taskRevision?, reasonCode?, payload?, family? }`. `deviceRef` is the one the plan came
+-- under, because it can change before the row is sent. A `family` stores the refusal once for all
+-- its tasks.
 function BBB:StoreWorkflowReceipt(event, details)
     if not WORKFLOW_EMITTED_EVENTS[event] then return false, "unsupported_event" end
     if type(details) ~= "table" then return false, "invalid_details" end
@@ -710,15 +619,14 @@ function BBB:StoreWorkflowReceipt(event, details)
     end
     local family = details.family
     if family ~= nil then
-        -- `[%w_]`: families such as `vendor_sell` carry an underscore. Still colon-free.
         if type(family) ~= "string" or #family == 0
             or #family > MAX_RECEIPT_FAMILY_BYTES or not family:find("^[%w_]+$") then
             return false, "invalid_family"
         end
     end
     if not self:TaskSyncAllowed() then return false, "consent" end
-    -- The clock is a KEY COMPONENT, so a clockless client mints nothing. Floored to whole
-    -- seconds so the millis derivation is exact.
+    -- The time is part of the row's identity, so without a clock nothing is stored. Whole seconds
+    -- convert to milliseconds exactly.
     local now = self:ServerNow()
     if type(now) ~= "number" or now <= 0 then return false, "no_clock" end
     local store = receiptStore(self)
@@ -732,9 +640,8 @@ function BBB:StoreWorkflowReceipt(event, details)
         taskUid = uid,
         taskRevision = revision,
         reasonCode = reason,
-        -- Stored only where the vocabulary carries one: the helper defaults `{}`.
         payload = payload,
-        -- Frozen idempotency components: generation, capture instant, ordinal.
+        -- These identify the row to the website and must never change once stored.
         accountGeneration = store.generation,
         clientObservedAt = math.floor(now),
         captureOrdinal = store.nextOrdinal,
@@ -742,14 +649,13 @@ function BBB:StoreWorkflowReceipt(event, details)
     }
     if not admitRow(store, queueCap(self), row) then return false, "overflow" end
     if family then markBlock(store, sequence, deviceRef, family, reason) end
-    -- Consumed only by an append, so nextOrdinal stays one past the highest ever stored.
+    -- Only after the row is stored, so that `nextOrdinal` stays one past the highest.
     store.nextOrdinal = store.nextOrdinal + 1
     return true
 end
 
--- The stamps a receipt carries: the resident plan's sequence and device ref, paired with
--- the task's uid and revision (both nil for a plan-level row). A fresh table, or nil when
--- the plan state cannot be read or names no sequence (NOT NULL on the wire).
+-- What every receipt names: the plan's sequence and ref, and the task's uid and revision (none for
+-- a row about the plan). nil when the plan has no sequence, which the wire requires.
 function BBB:WorkflowReceiptStamps(taskUid, revision)
     if type(self.WorkflowPlanState) ~= "function" then return nil end
     local ok, state = pcall(self.WorkflowPlanState, self)
@@ -762,21 +668,16 @@ function BBB:WorkflowReceiptStamps(taskUid, revision)
     }
 end
 
--- ── plan_loaded — the acceptance observer ────────────────────────────────────
+-- ── The plan arrived ────────────────────────────────────────────────────────
 --
--- Fired by WorkflowPlan.lua's acceptance seam on every accepted chunk, and on every
--- delivery of the plan already in force, and handed nothing.
--- Emitted once per (generation, deviceRef, sequence): the helper re-renders an unchanged
--- plan every sync. The watermark advances only on a successful write, so a refused capture
--- retries at the next acceptance. A legacy unsequenced plan emits nothing (plan_sequence is
--- NOT NULL on the wire), and neither does a plan from another generation.
+-- Runs on every acceptance and repeated delivery, but writes one row for each plan. The mark moves
+-- only once a row is stored, so a refused one is tried again.
 local function onWorkflowPlanAccepted()
     local self = BBB
     if type(self.WorkflowPlanState) ~= "function" then return end
     local state = self:WorkflowPlanState()
     if type(state) ~= "table" then return end
-    -- An acceptance ends the "refused since the last acceptance" span, so the apply-fault
-    -- marks end with it. Peek only.
+    -- These marks count refusals since the last acceptance, so they end here.
     local held = peekStore(self)
     if held and ((type(held.faultMarks) == "table" and next(held.faultMarks) ~= nil)
         or held.faultMarkSeq ~= nil) then
@@ -800,17 +701,11 @@ local function onWorkflowPlanAccepted()
     end
 end
 
--- ── plan_rejected — the plan-state sweep ─────────────────────────────────────
+-- ── The plan was refused or has expired ─────────────────────────────────────
 --
--- Reads WorkflowPlan.lua's plan state once and writes the rejection evidence it implies,
--- at boot and on every /bbb tasks read:
---   * the APPLY-TIME fault: one row per (reason, sequence, ref) between acceptances. A
---     refusal that cannot name its sequence or ref writes no row (both are required on
---     the wire); the player still sees the fault in chat and /bbb tasks.
---   * EXPIRY: exactly one plan_rejected(expired) row per plan sequence, however many reads
---     observe it, through a persisted watermark that advances only on a successful write.
---     "clockless" is not an expiry.
--- An expiry no read observes writes nothing.
+-- One row for each refusal and one for each expired plan, however often this runs. A refusal
+-- without a sequence or ref writes none, because the wire requires both. A missing clock is not an
+-- expiry.
 function BBB:CaptureWorkflowPlanReceipts()
     if type(self.WorkflowPlanState) ~= "function" then return end
     local state = self:WorkflowPlanState()
@@ -818,18 +713,14 @@ function BBB:CaptureWorkflowPlanReceipts()
     local generation = self:CollectionGeneration()
     if not generation then return end
 
-    -- The fault row's origin is the REFUSED chunk's own ref (lastRejectedDeviceRef), never
-    -- the resident plan's; a chunk that names none writes no row.
+    -- The refused chunk's own ref, never the resident plan's.
     local reason, faultSeq = state.lastRejectedReason, state.lastRejectedSequence
     if REASON_SETS.plan_rejected[reason] and validSafeInteger(faultSeq)
         and type(state.lastRejectedDeviceRef) == "string" then
-        -- The mark key is the receipt identity: reason, sequence and ref (a renewal
-        -- restarts sequences at 1). Unambiguous with the ref last; the sequence renders
-        -- through %.0f, never tostring.
+        -- The ref belongs in the key, because sequences start again at 1 under a new one.
         local key = reason .. ":" .. ("%.0f"):format(faultSeq)
             .. ":" .. state.lastRejectedDeviceRef
         local held = peekStore(self)
-        -- Scoped to the offending sequence (see markFault).
         local marked = held and faultMarked(held, faultSeq, key)
         if not marked then
             local ok = self:StoreWorkflowReceipt("plan_rejected",
@@ -862,8 +753,7 @@ function BBB:CaptureWorkflowPlanReceipts()
     end
 end
 
--- Whether a task kind is one of the note kinds (Actions.lua's ACTION_NOTE_KINDS, read at
--- call time), the only ones the player acknowledges. Unpublished, nothing is.
+-- Only a note is acknowledged; other work is done by doing it.
 local function isNoteKind(kind)
     local list = BBB.ACTION_NOTE_KINDS
     if type(list) ~= "table" then return false end
@@ -873,9 +763,8 @@ local function isNoteKind(kind)
     return false
 end
 
--- Has this (taskUid, revision) been acknowledged this generation? Answered from the rows:
--- task_acknowledged is protected, so within a generation the row is the durable record.
--- Disk-borne rows are shape-checked first.
+-- Only queued rows count. Once one is delivered, a repeated answer is stored again and the website
+-- recognises it as a repeat.
 local function alreadyAcknowledged(store, uid, revision)
     for _, row in ipairs(store.rows) do
         if type(row) == "table" and row.event == "task_acknowledged"
@@ -886,12 +775,8 @@ local function alreadyAcknowledged(store, uid, revision)
     return false
 end
 
--- Has the player answered this task revision? The DISPLAY question (UI/ViewTasks.lua):
--- true for a standing row or a delivered answer's mark. Read-only, through the peek, and
--- read as the next touch will leave the store, so the answer does not flip when it runs.
--- Not the /bbb tasks ack duplicate check, which reads the rows alone. Two answers: whether
--- the player answered, and whether the helper has delivered it. false, false for anything
--- that is not a uid and a whole revision.
+-- Whether the player answered this revision, and whether that answer was delivered. For display: it
+-- writes nothing, and it already takes prunes into account that have not run yet.
 function BBB:WorkflowTaskAcknowledged(taskUid, revision)
     if type(taskUid) ~= "string" or not validSafeInteger(revision) then
         return false, false
@@ -900,33 +785,30 @@ function BBB:WorkflowTaskAcknowledged(taskUid, revision)
     if not store or type(store.rows) ~= "table" then return false, false end
     local marks = store.ackMarks
     if type(marks) == "table" and marks[taskUid] == revision then return true, true end
-    local stamp = uploadedStamp(self, store)
-    if not reclaimDue(store, stamp) then stamp = nil end
+    local stamp, prior = dueStamps(self, store)
     local floor = floorDue(self, store)
     local answered = false
     for _, row in ipairs(store.rows) do
         if type(row) == "table" and row.event == "task_acknowledged"
             and row.taskUid == taskUid and row.taskRevision == revision then
-            -- The reclamation runs first and marks what it takes, whatever the floor says.
-            if stamp ~= nil and deliveredUnder(row, stamp) then return true, true end
+            -- Delivered rows are pruned first and leave a mark, whatever the floor says.
+            if deliveredUnderAny(row, stamp, prior) then return true, true end
             if not (floor ~= nil and fencedBy(row, floor)) then answered = true end
         end
     end
     return answered, false
 end
 
--- ── task_acknowledged — the `/bbb tasks ack <number>` action ─────────────────
+-- ── /bbb tasks ack <number> ─────────────────────────────────────────────────
 --
--- The player acknowledges a rendered task by the DISPLAY number /bbb tasks printed,
--- resolved against the same validated, display-ordered records, so the number read and
--- the task acknowledged cannot drift. Every arm prints what happened and what to do next.
--- Through BBB:WorkflowTasks, so the read-time choke applies: an expired plan offers nothing.
+-- The number is the one `/bbb tasks` printed. `shown` means a press in the Tasks section, whose own
+-- row answers the player.
 function BBB:AcknowledgeWorkflowTask(indexArg, shown)
     if not self.Print then return end
-    -- The acknowledge attempt IS a read of the plan state.
+    -- An expiry is recorded when something reads the plan, and this does.
     self:CaptureWorkflowPlanReceipts()
     local index = tonumber(indexArg)
-    -- A number past 32 bits is none the list holds, nor one the client's %d can say.
+    -- The client's `%d` cannot print a larger number.
     if not index or index < 1 or index ~= math.floor(index) or index >= 2 ^ 31 then
         self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_USAGE",
             "Acknowledge which task? Type /bbb tasks ack"
@@ -938,7 +820,6 @@ function BBB:AcknowledgeWorkflowTask(indexArg, shown)
     if type(state) ~= "table" then return end
     local status = state.status
     if status == "none" then
-        -- /bbb tasks's own sentence, the no-lane and standalone variants included.
         if type(self.WorkflowPlanNoneText) == "function" then
             self:Print(self:WorkflowPlanNoneText())
         end
@@ -963,9 +844,7 @@ function BBB:AcknowledgeWorkflowTask(indexArg, shown)
             "There is no task %d on your list. /bbb tasks shows the numbers.", index))
         return
     end
-    -- A task_acknowledged row is the player's answer to a note, and the website reads it
-    -- as the task done: an action task is done by doing it, so it takes no answer here,
-    -- as the window offers Acknowledge only on a note.
+    -- The website takes an acknowledgement as "done", so only a note can get one.
     if not isNoteKind(task.kind) then
         self:Print(BBB.FormatLabel("CMD_TASKS_ACK_NOT_NOTE",
             "Task %d is something to do, not a note to acknowledge. The window's Tasks"
@@ -973,8 +852,8 @@ function BBB:AcknowledgeWorkflowTask(indexArg, shown)
         return
     end
     if not self:TaskSyncAllowed() then
-        -- Off only where the desktop app's own policy says so; no policy, or one this
-        -- account era cannot read, is not a switch the player turned (UI/ViewTasks.lua).
+        -- Say "turn on" only when the desktop app reported it off: a missing policy is not the
+        -- player's choice.
         local policy = BBB.appInfo
         if type(policy) == "table" and policy.taskSyncEnabled == false then
             self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_SYNC_OFF",
@@ -998,14 +877,13 @@ function BBB:AcknowledgeWorkflowTask(indexArg, shown)
     local details = self:WorkflowReceiptStamps(task.taskUid, task.revision)
     local ok = details ~= nil and self:StoreWorkflowReceipt("task_acknowledged", details)
     if ok then
-        -- A press on the Tasks section is answered by its own row.
         if not shown then
             self:Print(BBB.FormatLabel("CMD_TASKS_ACK_OK",
                 "Task %d acknowledged. /reload or log out to sync.", index))
         end
     else
-        -- Reachable: a legacy plan has no sequence, a clock can fail, a store can be
-        -- unreadable.
+        -- This can happen: an old plan has no sequence, the clock can be missing, the store can be
+        -- damaged.
         self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_FAILED",
             "The acknowledgement could not be recorded")
             .. BBB.LocaleLabel("CMD_FAULT_REPORT",
@@ -1013,22 +891,17 @@ function BBB:AcknowledgeWorkflowTask(indexArg, shown)
     end
 end
 
--- Registered with WorkflowPlan.lua's acceptance seam at FILE LOAD: plans are accepted
--- only once SavedVariables are open, long after every file is sourced.
+-- At load is early enough: plans are accepted only once SavedVariables are open.
 if type(BBB.SetWorkflowPlanAcceptObserver) == "function" then
     BBB:SetWorkflowPlanAcceptObserver(onWorkflowPlanAccepted)
 end
 
--- The queue cap this lane ENFORCES, as a number. Published separately from
--- WorkflowReceiptCapacity because that one walks receiptStore, which creates and heals the
--- store; a diagnostic must not. One derivation (queueCap) for both.
+-- For diagnostics. `WorkflowReceiptCapacity` creates and repairs the store, which a readout must
+-- not do.
 function BBB:WorkflowReceiptQueueCap()
     return queueCap(self)
 end
 
--- The readings WorkflowReceiptCapacity and its peek both answer with, spelled once.
-
--- The revoked arm's reading.
 local function revokedCapacity(self)
     local held = peekStore(self)
     local rows = held and type(held.rows) == "table" and #held.rows or 0
@@ -1036,13 +909,11 @@ local function revokedCapacity(self)
         droppable = false, full = false }
 end
 
--- No store can be read at all.
 local function unreadableCapacity()
     return { rows = 0, cap = 0, ceiling = MAX_WORKFLOW_RECEIPT_ROWS,
         droppable = false, full = false }
 end
 
--- The one derivation over the rows a reader holds: the counts and the predicate.
 local function capacityOver(self, rows)
     local cap = queueCap(self)
     local held = #rows
@@ -1052,19 +923,14 @@ local function capacityOver(self, rows)
         cap = cap,
         ceiling = MAX_WORKFLOW_RECEIPT_ROWS,
         droppable = droppable,
-        -- At the cap with nothing the ladder may take: a protected newcomer would still be
-        -- admitted, but a surface about to CREATE money rows stops here.
+        -- A protected row would still fit, but a surface about to handle gold stops here.
         full = held >= cap and not droppable,
     }
 end
 
--- Whether this queue can still take a money row, and the numbers behind the answer:
--- `{ rows, cap, ceiling, droppable, full }`. A queue full of protected rows makes the
--- money surfaces stop arming and ask for a /reload (which lets the helper drain), the one
--- branch that neither drops evidence nor grows the file. `full` is false where no store
--- can be read (nothing is captured, and one lane must not gate another) and on a revoked
--- lane (the store refuses new rows anyway, and a reload cannot help); that arm reads
--- through the peek.
+-- Whether the queue can still take the result of an action with gold. On `full` the surfaces stop
+-- and ask for a /reload, after which the desktop app can empty the queue. It is false when nothing
+-- can be recorded anyway (no store, or sharing is off), because a /reload would not help.
 function BBB:WorkflowReceiptCapacity()
     if type(self.TaskSyncAllowed) == "function" and not self:TaskSyncAllowed() then
         return revokedCapacity(self)
@@ -1074,10 +940,8 @@ function BBB:WorkflowReceiptCapacity()
     return capacityOver(self, store.rows)
 end
 
--- The same answer, READ-ONLY: nothing created, reset, healed or walked, for a view that
--- only repaints (the gate's walk minted a store on every repaint). The same five fields
--- in every state, mirroring the gate's answers; a held store is counted through
--- survivingRows, so a pending acknowledgement or floor reads as applied.
+-- The same without creating, repairing or pruning anything, for views that repaint. Prunes that
+-- have not run yet are counted as done.
 function BBB:WorkflowReceiptCapacityPeek()
     if type(self.TaskSyncAllowed) == "function" and not self:TaskSyncAllowed() then
         return revokedCapacity(self)

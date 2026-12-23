@@ -1,23 +1,5 @@
--- IdentityRepair.lua — Retail and WoW Forever only (no other manifest lists this file).
--- The keys the local stores are written under, taken from the known realm
--- (BBB:GetKnownRealmName) so that none is ever the realm placeholder, and the repair of
--- what an earlier build wrote under that placeholder: a market key "UnknownRealm-<Faction>",
--- a character key "<REGION or local>/UnknownRealm/<Name>", a data key
--- "<REGION>/UnknownRealm-<Faction>", a roster or registry row under such a key, or a
--- schematics stamp with no owner. The pass runs once the world has loaded with the realm
--- known, and again whenever the upload realm names itself late (BBB.OnRealmSettled).
--- Each store's own file owns its repair (STORE_REPAIRS); each is idempotent, touches only
--- the placeholder shapes (and the own scan's id key, ScanPrices.lua), leaves a store it
--- cannot read alone, and never writes over what the real key already holds.
---
--- The pass has two halves. What this session held while no realm was known lands under the
--- known realm, save guided buying's rows, which take a market only once the identity is
--- established (below), never a realm only known. What an earlier build left under the
--- placeholder moves only on an established identity (`ctx.legacy`): the upload realm is the
--- known realm and the faction is one, since a move is one way and a key no reading vouches
--- for would strand it. A placeholder key names no realm and no character, so each move also
--- needs the account's own records to say who could have written it (`ctx.marketDecidable`
--- and the rest, read once a pass and only where a placeholder row is there to move).
+-- Retail and WoW Forever: keys for the local stores from the known realm, and the repair of rows
+-- once saved under the placeholder "UnknownRealm".
 local _, BBB = ...
 
 local PLACEHOLDER = "UnknownRealm"
@@ -43,9 +25,8 @@ local function knownRealm(self)
     return realm
 end
 
--- The character's faction where it names a market: Alliance or Horde, and Neutral on
--- Retail, where a Pandaren is neutral until it picks a side. An unreadable faction is
--- none, never the "Neutral" a sentence shows for it.
+-- Neutral only on Retail, where a Pandaren has no side until it picks one. An unreadable faction is
+-- nil, never the "Neutral" a sentence shows.
 local function factionOf(self)
     local faction = text(ask(self, "GetUploadFaction"))
     if faction == "Alliance" or faction == "Horde" then return faction end
@@ -53,22 +34,18 @@ local function factionOf(self)
     return nil
 end
 
---- This character's market key, `<Realm>-<Faction>` from the known realm, or nil while no
---- realm or faction is known. A local store's key; never an upload's.
+--- From the known realm, so for local stores only and never for an upload.
 function BBB:KnownMarketKey()
     local realm, faction = knownRealm(self), factionOf(self)
     if not (realm and faction) then return nil end
     return realm .. "-" .. faction
 end
 
---- GetRealmKey's shape from the known realm (with the faction where the house is
---- faction-split), or nil.
 function BBB:KnownRealmKey()
     if self.IS_CLASSIC then return self:KnownMarketKey() end
     return knownRealm(self)
 end
 
---- GetCharacterKey's shape, `<REGION>/<Realm>/<Name>`, from the known realm, or nil.
 function BBB:KnownCharacterKey()
     local key = text(ask(self, "GetCharacterKey"))
     if key then return key end
@@ -96,8 +73,7 @@ local function profileTable(self, section, name)
     return nil
 end
 
--- The realm a stored row or key names, normalized, or nil where it names none: the
--- placeholder is no realm, so a row an earlier build wrote under it is never a candidate.
+-- The placeholder is no realm, so it answers nil.
 local function realRealm(value)
     if type(value) ~= "string" then return nil end
     local ok, realm = pcall(BBB.PlausibleRealmName, value)
@@ -107,7 +83,6 @@ end
 
 local FACTIONS = { Alliance = true, Horde = true, Neutral = true }
 
--- A market-keyed store's key, `<Realm>-<Faction>` or a bare realm: its realm and faction.
 local function keyParts(key)
     if type(key) ~= "string" then return nil, nil end
     local realm, faction = key:match("^(.+)%-(%a+)$")
@@ -115,12 +90,10 @@ local function keyParts(key)
     return realRealm(key), nil
 end
 
--- How long a roster row an earlier build wrote under the placeholder stands for a character
--- of the account: one not captured since is a deleted character's, or one whose client
--- still answers the placeholder and so never writes a real row to replace it.
+-- A placeholder roster row not captured for this long is a deleted character's, or one whose client
+-- never names its realm.
 local PLACEHOLDER_ROW_SECONDS = 30 * 24 * 60 * 60
 
--- A roster or registry key an earlier build wrote under the placeholder.
 local function placeholderRow(key, r)
     if type(key) == "string" and (key:find("^[^/]*/" .. PLACEHOLDER .. "/")
         or key:find("^[^/]*/" .. PLACEHOLDER .. "%-") or key:find("^[^/]*/" .. PLACEHOLDER .. "$")) then
@@ -129,8 +102,7 @@ local function placeholderRow(key, r)
     return type(r) == "table" and r.normalizedRealm == PLACEHOLDER
 end
 
--- Whether a placeholder row was captured within PLACEHOLDER_ROW_SECONDS of `now`; a pass
--- with no clock cannot tell, and keeps it.
+-- With no clock the row counts as fresh and is kept.
 local function placeholderFresh(r, field, now)
     if type(now) ~= "number" then return true end
     local at = tonumber(type(r) == "table" and r[field])
@@ -138,8 +110,6 @@ local function placeholderFresh(r, field, now)
     return now - at < PLACEHOLDER_ROW_SECONDS
 end
 
--- The faction a placeholder market key names, and whether it is one: "UnknownRealm-<Faction>"
--- or, where the key carries no faction, "UnknownRealm".
 local function placeholderMarket(key)
     if key == PLACEHOLDER then return true, nil end
     local faction = type(key) == "string" and key:match("^" .. PLACEHOLDER .. "%-(%a+)$") or nil
@@ -147,21 +117,12 @@ local function placeholderMarket(key)
     return false, nil
 end
 
--- What the account's records say about who could have written a placeholder row, read in
--- one walk over the roster, the realm registry, the keys of every store kept per market,
--- guided buying's rows and the warehouse's character keys:
---   seen         a roster or registry row of this region and game version names a realm, so
---                the records are kept on this install and their silence is evidence;
---   sameFaction  another realm stands beside this one for this faction (a record whose
---                faction cannot be told, or a neutral house's, counts for every faction);
---   anyFaction   another realm stands beside this one at all;
---   namesake     a character of this name stands on another realm or region;
---   outageSame   another character wrote under the placeholder too, for this faction (as
---                above), and its rows can still say so: a roster row under the placeholder
---                captured within PLACEHOLDER_ROW_SECONDS, or a guided-buying row, which
---                leaves at its own retention;
---   outageAny    such a character, of any faction;
---   otherName    any row names a character of another name.
+-- What the account's records say about who could have written a placeholder row:
+-- - `seen`: rows here do name realms, so their silence is evidence.
+-- - `sameFaction`, `anyFaction`: another realm is on record; an unknown or neutral faction counts
+--   for both.
+-- - `namesake`: a character of this name exists on another realm.
+-- - `outageSame`, `outageAny`: another character recently wrote under the placeholder too.
 local function evidence(ctx)
     local e = rawget(ctx, "evidence")
     if e then return e end
@@ -249,28 +210,26 @@ local function evidence(ctx)
     return e
 end
 
--- The account-wide answers a store's repair reads, each false off an established identity
--- and computed on first use.
+-- Moving an older row cannot be undone, so each answer is false off an established identity
+-- (`ctx.legacy`) or where another character could have written the row.
 local decide = {}
 
--- A key "UnknownRealm-<Faction>" is this market's: no other realm of the faction, and no
--- other character of it wrote under the placeholder while its rows can still say so.
+-- No other realm of this faction, and no other character of it that wrote under the placeholder.
 function decide.marketDecidable(ctx)
     if not (ctx.faction and ctx.region and ctx.version) then return false end
     local e = evidence(ctx)
     return e.seen and not e.sameFaction and not e.outageSame
 end
 
--- A neutral house's placeholder market is this realm's: no other realm at all, and no other
--- character wrote under the placeholder.
+-- A neutral house belongs to no faction, so no other realm at all may be on record.
 function decide.realmDecidable(ctx)
     if not (ctx.region and ctx.version) then return false end
     local e = evidence(ctx)
     return e.seen and not e.anyFaction and not e.outageAny
 end
 
--- An install no desktop app ever wrote keeps no roster or registry, so there this
--- character's own established identity is the evidence for the rows that carry its name.
+-- Without the desktop app there is no roster or registry, so this character's own established
+-- identity is the evidence for rows that carry its name.
 local function ownEstablished(ctx)
     if ask(ctx.addon, "IsStandalone") ~= true then return false end
     local state = ask(ctx.addon, "IdentityState")
@@ -278,18 +237,14 @@ local function ownEstablished(ctx)
     return realm == "first-hand" or realm == "recalled"
 end
 
--- A character key "<...>/UnknownRealm/<Name>", or a claim's bare `character`, is this
--- character's: no character of this name stands anywhere else.
 function decide.nameDecidable(ctx)
     if not (ctx.name and ctx.region and ctx.version) then return false end
     local e = evidence(ctx)
     return (e.seen or ownEstablished(ctx)) and not e.namesake
 end
 
--- A stamp that names no owner is this character's: the roster names it and no one else,
--- and no row anywhere names another character. Read on its own, stopping at a second
--- character: an account of several keeps such stamps for good, and this is asked at every
--- login.
+-- A stamp without an owner is this character's only where the account knows no other. Stops at the
+-- second character, since this is asked at every login.
 function decide.ownerDecidable(ctx)
     if not (ctx.name and ctx.region and ctx.version) then return false end
     local mine = false
@@ -314,7 +269,7 @@ local DECIDE = { __index = function(ctx, key)
     return value
 end }
 
--- What every store repair is handed, or nil while no realm is known.
+-- Nil while no realm is known.
 local function context(self)
     local realm = knownRealm(self)
     if not realm then return nil end
@@ -345,8 +300,7 @@ end
 
 -- ── The stores this file repairs itself ─────────────────────────────────────
 
--- The scanners' last visit: a diagnostic record each visit replaces, so a placeholder
--- key is cleared rather than guessed.
+-- Each visit replaces this diagnostic record, so a placeholder key is cleared, not guessed.
 local function repairLastVisit(self)
     local scanner = globalTable(self, "scanner")
     local visit = scanner and scanner.lastVisit
@@ -359,9 +313,8 @@ local function repairLastVisit(self)
     return 1
 end
 
--- The remembered auctioning terms, a re-creatable cache: this faction's placeholder market,
--- and on WoW Forever the neutral house's, moves to the real one where that holds none, and
--- is dropped where it does; a placeholder another character could have written stays.
+-- A cache the client can fill again: where the real key already holds terms, the placeholder's are
+-- dropped.
 local function repairTerms(self, ctx)
     if ctx.legacy ~= true then return 0 end
     local store = globalTable(self, "auctioningTerms")
@@ -384,11 +337,8 @@ local function repairTerms(self, ctx)
     return count
 end
 
--- The roster row and the realm registry row a client that answered the placeholder as its
--- realm left: re-created under the real key by every session, so once this character's
--- real rows stand they only offer the desktop app a realm that does not exist. Another
--- character's goes when that character's own login finds its real row standing, or once
--- PLACEHOLDER_ROW_SECONDS pass with no capture of it.
+-- Placeholder rows would only offer the desktop app a realm that does not exist. Each goes once its
+-- own character's real row stands, or after `PLACEHOLDER_ROW_SECONDS` without a capture.
 local function repairRoster(self, ctx)
     local count = 0
     local characters = globalTable(self, "characters")
@@ -423,8 +373,8 @@ end
 
 -- ── The pass ────────────────────────────────────────────────────────────────
 
--- Each store's own repair, looked up by name and contained: `fn(self, ctx)` answers how
--- many entries it moved, re-keyed or dropped.
+-- Each is `fn(self, ctx)` and answers how many entries it changed. It must be safe to run again and
+-- never overwrite what the real key holds.
 local STORE_REPAIRS = {
     "AHBuyRepairRealmRows",         -- AHBuy.lua: purchase claims and pending attempts
     "LogisticsRepairRealmKey",      -- Logistics.lua: the skip list
@@ -441,7 +391,7 @@ local OWN_REPAIRS = {
     { name = "roster", fn = repairRoster },
 }
 
--- `settling` holds while the realm edge's chain runs behind a pass that just ran.
+-- `settling`: the hooks behind `OnRealmSettled` are running, and the pass has just run.
 local state = { runs = 0, legacyRuns = 0, faults = 0, world = false, settling = false,
     counts = {} }
 
@@ -451,8 +401,7 @@ local function tally(name, count)
     end
 end
 
--- Answers whether a realm was known, and whether the identity was established enough for
--- what an earlier build left.
+-- Answers whether a realm was known, and whether older rows could be moved.
 local function run(self)
     local ctx = context(self)
     if not ctx then return false, false end
@@ -472,14 +421,12 @@ local function run(self)
     return true, ctx.legacy == true
 end
 
---- Run the pass now. Answers false while no realm is known.
 function BBB:RepairIdentityStores()
     return (run(self))
 end
 
--- The recovery of what the game showed (MailHistory.lua) books held buyer invoices
--- against guided buying's claims, so every run of it, at the login and at the realm edge,
--- finds the claims an earlier build stamped with the placeholder re-keyed first.
+-- Recovery matches kept invoices against guided buying's claims, so placeholder claims must be
+-- re-keyed first.
 local recover = BBB.RecoverKeptObservations
 if callable(recover) then
     function BBB:RecoverKeptObservations(...)
@@ -488,9 +435,7 @@ if callable(recover) then
     end
 end
 
--- Kept so a file loaded before this one keeps its hook, and replaceable the same way by
--- one loaded after it. The repair runs first, so every hook chained before it reads the
--- repaired keys.
+-- Chained: the repair runs first, so the hooks set before this file read repaired keys.
 local previousSettled = BBB.OnRealmSettled
 function BBB.OnRealmSettled(self)
     pcall(run, self or BBB)
@@ -501,9 +446,7 @@ function BBB.OnRealmSettled(self)
     end
 end
 
--- Once per session after the world has loaded, at the first loading screen that finds the
--- identity established; until then each loading screen lands what this session held and
--- tries again, and the realm edge covers a session that names its realm later.
+-- Every loading screen tries again until one finds the identity established.
 local create = rawget(_G, "CreateFrame")
 if callable(create) then
     local ok, frame = pcall(create, "Frame")

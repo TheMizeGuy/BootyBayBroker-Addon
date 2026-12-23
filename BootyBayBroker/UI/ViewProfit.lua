@@ -1,26 +1,23 @@
--- UI/ViewProfit.lua — the Ledger's Profit view on Retail and WoW Forever: this character's
--- realised profit for one week or one month, as Ledger.lua's BBB:LedgerProfit answers it from
--- the character's own records (each sale matched to what its units cost; no market price is
--- read anywhere here). UI/ViewLedger.lua owns the section and its header and shows this pane in
--- its place while its Profit chip stands chosen. The Share press puts one line in the chat box
--- for the player to send, as the game puts a link there; it sends nothing itself.
+-- UI/ViewProfit.lua — the Ledger's Profit view on Retail and WoW Forever: what this character's trading
+-- earned over the range chosen beside it, as BBB:LedgerProfit (LedgerProfit.lua) answers it from the
+-- character's own records; no market price is read anywhere here. The four tiles are one sum, what the
+-- sales brought less what the goods cost and the deposits lost, over the list of goods sold.
+-- UI/ViewLedger.lua owns the section and its header and shows this pane in its place while its Profit
+-- chip stands chosen. The Share press puts one line in the chat box for the player to send, as the game
+-- puts a link there; it sends nothing itself.
 
 local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
 
--- Captured as a FUNCTION: UI files load before the locale table exists.
+-- Captured as a function: UI files load before the locale table exists.
 local label = BBB.LocaleLabel
 
--- Everything this file keeps, in one table.
 local P = {
-    PERIODS = { "week", "lastweek", "month", "lastmonth" },
-    period = "week",
-    TILES = { "profit", "spent", "cut", "gains" },
+    TILES = { "sold", "cost", "lost", "profit" },
     TILE_PAD = 8,
     TILE_MIN = 120,
-    HEAD_HEIGHT = 22,
     LIST_MIN = 22 + 3 * 20,
     NAME_BYTES = 96,
     text = {},
@@ -30,52 +27,46 @@ local T = P.text
 -- ── Words ───────────────────────────────────────────────────────────────────
 
 function T.chip() return label("UI_PROFIT_CHIP", "Profit") end
-function T.week() return label("UI_PROFIT_WEEK", "This week") end
-function T.lastweek() return label("UI_PROFIT_LAST_WEEK", "Last week") end
-function T.month() return label("UI_PROFIT_MONTH", "This month") end
-function T.lastmonth() return label("UI_PROFIT_LAST_MONTH", "Last month") end
 function T.share() return label("UI_PROFIT_SHARE", "Share") end
 function T.shareTip() return label("UI_PROFIT_SHARE_TIP", "Puts this line in your chat box to send.") end
 function T.shareNoChat() return label("UI_PROFIT_SHARE_NO_CHAT", "Open your chat box, then press again.") end
-function T.shareNothing() return label("UI_PROFIT_SHARE_NOTHING", "No sale matched to a cost in this period.") end
-function T.tileProfit() return label("UI_PROFIT_TILE_PROFIT", "Profit") end
-function T.tileSpent() return label("UI_PROFIT_TILE_SPENT", "Spent") end
-function T.tileCut() return label("UI_PROFIT_TILE_CUT", "House's cut") end
-function T.tileGains() return label("UI_PROFIT_TILE_GAINS", "Gains") end
-function T.returnText(percent) return BBB.FormatLabel("UI_PROFIT_RETURN", "%s return", percent) end
-function T.noCost() return label("UI_PROFIT_NO_COST", "No cost on record") end
-function T.purchases(n)
-    if n == 1 then return BBB.FormatLabel("UI_PROFIT_PURCHASES_ONE", "%d purchase", n) end
-    return BBB.FormatLabel("UI_PROFIT_PURCHASES", "%d purchases", n)
+function T.shareNothing() return label("UI_PROFIT_SHARE_NOTHING", "No sale in this period has a cost on record.") end
+function T.soldFor() return label("UI_PROFIT_SOLD_FOR", "Sold for") end
+function T.cost() return label("UI_PROFIT_COL_COST", "Cost") end
+function T.lost() return label("UI_PROFIT_LOST", "Deposits lost") end
+function T.profit() return label("UI_PROFIT_TILE_PROFIT", "Profit") end
+function T.cameBack() return label("UI_PROFIT_CAME_BACK", "Came back") end
+function T.cancelled() return label("UI_LEDGER_KIND_CANCEL", "Cancelled") end
+function T.afterCut() return label("UI_PROFIT_AFTER_CUT", "after the house's cut") end
+function T.notCounted(money) return BBB.FormatLabel("UI_PROFIT_NOT_COUNTED", "%s not counted", money) end
+function T.tipCut(money) return BBB.FormatLabel("UI_PROFIT_TIP_CUT", "The house kept %s.", money) end
+function T.tipCost()
+    return label("UI_PROFIT_TIP_COST", "What the goods you sold had cost you. Looted goods cost nothing.")
 end
-function T.deposits(money) return BBB.FormatLabel("UI_PROFIT_DEPOSITS", "Deposits %s", money) end
-function T.depositsBack(money)
-    return BBB.FormatLabel("UI_PROFIT_DEPOSITS_BACK", "Deposits back %s", money)
-end
-function T.losses(n)
-    if n == 1 then return BBB.FormatLabel("UI_PROFIT_LOSSES_ONE", "%d loss", n) end
-    return BBB.FormatLabel("UI_PROFIT_LOSSES", "%d losses", n)
+function T.tipLost()
+    return label("UI_PROFIT_TIP_LOST", "What the house kept for auctions that ran out or were cancelled.")
 end
 function T.tipProfit()
-    return label("UI_PROFIT_TIP_PROFIT", "Sales after the cut, less what the units sold cost you.")
-end
-function T.tipGains()
-    return label("UI_PROFIT_TIP_GAINS", "Items that sold for more than they cost you; losses sold for less.")
+    return label("UI_PROFIT_TIP_PROFIT",
+        "What your sales brought, less what the goods cost you and the deposits lost.")
 end
 function T.tipUnmatched(money)
-    return BBB.FormatLabel("UI_PROFIT_TIP_UNMATCHED", "Not counted: %s from units with no cost on record.",
+    return BBB.FormatLabel("UI_PROFIT_TIP_UNMATCHED", "Not counted: %s from goods with no cost on record.",
         money)
+end
+function T.tipBefore(range, money)
+    return BBB.FormatLabel("UI_PROFIT_TIP_BEFORE", "%s before that: %s", range, money)
 end
 function T.tipUsed(n)
     return BBB.FormatLabel("UI_PROFIT_TIP_USED", "Units gone with no sale: %d", n)
 end
 function T.emptyTitle() return label("UI_PROFIT_EMPTY_TITLE", "No sales in this period") end
 function T.emptyText()
-    return label("UI_PROFIT_EMPTY", "Your sales show here, matched to what the items cost you.")
+    return label("UI_PROFIT_EMPTY", "Sales show here once their mail is read at a mailbox.")
 end
-function T.metaText(span, n)
-    if n == 1 then return BBB.FormatLabel("UI_PROFIT_META_ONE", "%s · %d sale", span, n) end
-    return BBB.FormatLabel("UI_PROFIT_META_MANY", "%s · %d sales", span, n)
+function T.metaText(range, n)
+    if n == 1 then return BBB.FormatLabel("UI_PROFIT_META_ONE", "%s · %d sale", range, n) end
+    return BBB.FormatLabel("UI_PROFIT_META_MANY", "%s · %d sales", range, n)
 end
 function T.metaFrom(meta, day)
     return BBB.FormatLabel("UI_PROFIT_META_FROM", "%s · records from %s", meta, day)
@@ -88,12 +79,10 @@ end
 function T.shareLinePlain(span, money)
     return BBB.FormatLabel("UI_PROFIT_SHARE_LINE_PLAIN", "BootyBayBroker · %s: %s profit", span, money)
 end
-function T.colBrought() return label("UI_PROFIT_COL_BROUGHT", "Brought") end
-function T.colCost() return label("UI_PROFIT_COL_COST", "Cost") end
 function T.colReturn() return label("UI_PROFIT_COL_RETURN", "Return") end
 function T.fromMore(word, n) return BBB.FormatLabel("UI_PROFIT_FROM_MORE", "%s +%d", word, n) end
 
--- Where a sale's units came from, by the model's origin word.
+-- By the origin words `BBB:LedgerProfit` gives.
 P.FROM = {
     shopping = function() return label("UI_PROFIT_FROM_SHOPPING", "Shopping") end,
     watch = function() return label("UI_PROFIT_FROM_WATCH", "Watch") end,
@@ -108,28 +97,39 @@ P.FROM = {
     unpriced = function() return label("UI_PROFIT_FROM_UNPRICED", "Bought, no price") end,
     none = function() return label("UI_PROFIT_FROM_NONE", "No record") end,
 }
--- The order an item's origins are named in where two hold as many units.
+-- The order in which origins that hold as many units are named.
 P.FROM_ORDER = { "shopping", "watch", "watch_deals", "market_deals", "house", "frame", "vendor",
     "crafted", "looted", "mailed", "unpriced", "none" }
 
-P.CHIP_TEXT = { week = T.week, lastweek = T.lastweek, month = T.month, lastmonth = T.lastmonth }
-P.TILE_TEXT = { profit = T.tileProfit, spent = T.tileSpent, cut = T.tileCut, gains = T.tileGains }
+P.TILE_TEXT = { sold = T.soldFor, cost = T.cost, lost = T.lost, profit = T.profit }
 
--- The list's columns. A narrow window drops Brought, then Cost, then From, each said on the
--- row's hover; Item, Sold and Profit never drop.
+-- The largest amount the list holds in a money column, which takes its room from that, as the trades' do.
+function P.most(key)
+    local most = nil
+    for _, row in ipairs(P.pane and P.pane.provider and P.pane.provider.rows or {}) do
+        local copper = P.pane.provider:figure(row, key)
+        if copper ~= nil then most = math.max(most or 0, math.abs(copper)) end
+    end
+    return most
+end
+
+-- The list's columns. A narrow window drops Came back, then Sold for, then Cost, then From, each said on
+-- the row's hover; Item, Sold and Profit never drop. Profit keeps the kit's spare coin room, for a loss's sign.
 P.COLUMNS = {
     { key = "item", titleId = "ITEM", width = 118, min = 118, flex = true, cell = "item",
         priority = 1 },
     { key = "sold", titleKey = "UI_PROFIT_COL_SOLD", titleFallback = "Sold", width = 44,
         cell = "num", justify = "RIGHT", priority = 1, sample = "99999" },
+    { key = "back", titleKey = "UI_PROFIT_CAME_BACK", titleFallback = "Came back", width = 44,
+        cell = "num", justify = "RIGHT", priority = 5, sample = "99999" },
     { key = "from", titleKey = "UI_PROFIT_COL_FROM", titleFallback = "From", width = 96,
         cell = "text", priority = 2, maxWidth = 150 },
-    { key = "brought", titleKey = "UI_PROFIT_COL_BROUGHT", titleFallback = "Brought",
-        cell = "money", priority = 4 },
+    { key = "brought", titleKey = "UI_PROFIT_SOLD_FOR", titleFallback = "Sold for",
+        cell = "money", figures = function() return P.most("brought") end, coinRoom = 1, priority = 4 },
     { key = "cost", titleKey = "UI_PROFIT_COL_COST", titleFallback = "Cost", cell = "money",
-        priority = 3 },
+        figures = function() return P.most("cost") end, coinRoom = 1, priority = 3 },
     { key = "profit", titleKey = "UI_PROFIT_COL_PROFIT", titleFallback = "Profit", cell = "money",
-        priority = 1 },
+        figures = function() return P.most("profit") end, priority = 1 },
 }
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
@@ -177,8 +177,7 @@ local function textHeight(region, minimum)
     return value
 end
 
--- Money as the window draws it: coins, the magnitude; `signed` leads a loss with a minus and
--- a gain with a plus.
+-- `signed` leads with a plus or a minus; without it only the magnitude is drawn.
 local function money(copper, signed)
     if type(copper) ~= "number" or not callable(BBB.FormatMoneyIcons) then return nil end
     local ok, text = pcall(BBB.FormatMoneyIcons, BBB, copper < 0 and -copper or copper)
@@ -188,7 +187,7 @@ local function money(copper, signed)
     return text
 end
 
--- Money as chat carries it: letters, never coin art; signed the same way.
+-- Chat gets letters, never coin art.
 local function chatMoney(copper)
     if type(copper) ~= "number" or not callable(BBB.FormatChatMoney) then return nil end
     local ok, text = pcall(BBB.FormatChatMoney, BBB, copper < 0 and -copper or copper)
@@ -198,8 +197,7 @@ local function chatMoney(copper)
     return text
 end
 
--- A whole percent, rounded half away from zero; past 999 it reads ">999%", so a line that
--- carries one keeps its length. A return is never under -100%: no sale brings less than nothing.
+-- Past 999 it reads ">999%", so a line that carries one keeps its length.
 function P.percent(ratio)
     if type(ratio) ~= "number" or ratio ~= ratio or ratio == -math.huge then return nil end
     local whole = ratio < 0 and -math.floor(-ratio * 100 + 0.5) or math.floor(ratio * 100 + 0.5)
@@ -207,15 +205,16 @@ function P.percent(ratio)
     return ("%d%%"):format(whole)
 end
 
--- The return on what the sold units cost, or nil where nothing sold had a cost.
+-- The return on what the goods sold cost: of the whole profit where every one of them cost all it is, else of
+-- what those that did earned. Nil where none did.
 function P.returnOf(model)
-    if type(model) ~= "table" or (model.matchedCost or 0) <= 0 then return nil end
-    return P.percent(model.realised / model.matchedCost)
+    local cost = type(model) == "table" and model.paid or 0
+    if cost <= 0 then return nil end
+    return P.percent((model.free == 0 and model.profit or model.earned) / cost)
 end
 
 -- ── Dates ───────────────────────────────────────────────────────────────────
 
--- A day in the player's own language, in the Dashboard's words for it ("Nov 25").
 P.MONTH_DAY = {
     function(day) return BBB.FormatLabel("UI_DASH_DATE_JAN", "Jan %s", day) end,
     function(day) return BBB.FormatLabel("UI_DASH_DATE_FEB", "Feb %s", day) end,
@@ -237,7 +236,7 @@ local function dayWords(date)
     return render(tostring(date.day))
 end
 
--- The period's span: "Nov 25 – Dec 1", or "Nov 1 – 30" inside one month.
+-- "Nov 25 – Dec 1", or "Nov 1 – 30" inside one month.
 function P.spanText(model)
     local period = type(model) == "table" and model.period or nil
     if type(period) ~= "table" then return nil end
@@ -253,20 +252,18 @@ function P.spanText(model)
     return T.span(first, last)
 end
 
---- The line the Share press puts in the chat box, or nil where the period matched no sale to
---- a cost (a profit of nothing is no line to send).
+--- The line the Share press puts in the chat box, or nil where no unit sold has a known cost (a profit of
+--- nothing is no line to send). It gives no return where looted goods, or any made of them, are in the sum.
 function P.shareLine(model)
-    if type(model) ~= "table" or (model.matchedCost or 0) <= 0 then return nil end
-    local span, figure = P.spanText(model), chatMoney(model.realised)
+    if type(model) ~= "table" or (model.known or 0) <= 0 then return nil end
+    local span, figure = P.spanText(model), chatMoney(model.profit)
     if span == nil or figure == nil then return nil end
-    local percent = P.returnOf(model)
+    local percent = model.free == 0 and P.returnOf(model) or nil
     if percent ~= nil then return T.shareLine(span, figure, percent) end
     return T.shareLinePlain(span, figure)
 end
 
--- Put `text` in the chat box the way the Market's Share does (UI/MarketItem.lua's
--- UI.PutInChatLine): the open chat line, else one opened. Never a send. Answers whether the
--- client took it.
+-- Never a send. Answers whether the client took the text.
 function P.toChat(text)
     if not callable(UI.PutInChatLine) then return false end
     local ok, took = pcall(UI.PutInChatLine, text)
@@ -275,14 +272,14 @@ end
 
 -- ── The model on screen ─────────────────────────────────────────────────────
 
-function P.read(periodId)
+function P.read(seconds)
     if not callable(BBB.LedgerProfit) then return nil end
-    local ok, model = pcall(BBB.LedgerProfit, BBB, periodId)
+    local ok, model = pcall(BBB.LedgerProfit, BBB, seconds)
     if ok and type(model) == "table" then return model end
     return nil
 end
 
--- Names arriving from the client repaint the pane once, on the next frame, while it shows.
+-- A burst of arriving names repaints the pane once, on the next frame.
 function P.refreshSoon()
     if P.pending then return end
     local timer = rawget(_G, "C_Timer")
@@ -290,29 +287,31 @@ function P.refreshSoon()
         P.pending = nil
         local pane = P.pane
         local ok, shown = call(pane, "IsShown")
-        if ok and shown then pane:Refresh() end
+        if ok and shown then pane:Refresh(nil, true) end
     end
     if type(timer) ~= "table" or not callable(timer.After) then return run() end
     P.pending = true
     if not pcall(timer.After, 0, run) then P.pending = nil end
 end
 
--- An item's words: the client's for its id, else the kept name, else "Item <id>".
-function P.itemText(itemId, stored)
-    if itemId ~= nil and callable(UI.ItemName) then
+-- A good's words: the client's for its id, else the kept name, else "Item <id>".
+function P.itemText(good)
+    if good.itemId ~= nil and callable(UI.ItemName) then
         P.arrived = P.arrived or function() P.refreshSoon() end
-        local ok, name = pcall(UI.ItemName, itemId, P.arrived)
+        local ok, name = pcall(UI.ItemName, good.itemId, P.arrived)
         if ok and type(name) == "string" and name ~= "" then return name end
     end
-    if type(stored) == "string" and stored ~= "" and callable(BBB.SafeEcho) then
-        local ok, safe = pcall(BBB.SafeEcho, stored, P.NAME_BYTES)
+    local kept = good.itemName
+    if type(kept) == "string" and kept ~= "" and callable(BBB.SafeEcho) then
+        local ok, safe = pcall(BBB.SafeEcho, kept, P.NAME_BYTES)
         if ok and type(safe) == "string" then return safe end
     end
-    if itemId ~= nil then return BBB.FormatLabel("MAIL_HISTORY_ITEM_FALLBACK", "Item %d", itemId) end
+    if good.itemId ~= nil then
+        return BBB.FormatLabel("MAIL_HISTORY_ITEM_FALLBACK", "Item %d", good.itemId)
+    end
     return P.FROM.none()
 end
 
--- An item's origins, most units first, as `{ origin, units }`.
 function P.origins(from)
     local list = {}
     for i, origin in ipairs(P.FROM_ORDER) do
@@ -328,7 +327,6 @@ function P.origins(from)
     return list
 end
 
--- The From cell: the origin most units came from, and how many others there are.
 function P.fromText(from)
     local list = P.origins(from)
     if #list == 0 then return nil end
@@ -344,7 +342,7 @@ local function memo(cache, index, key, value)
     return cache:Set(index, key, type(value) == "string" and value or tostring(value))
 end
 
-function P.makeProvider()
+function P.makeProvider(kit)
     local provider = { columns = P.COLUMNS, cache = UI.RowCache(P.COLUMNS), rows = {},
         index = {} }
 
@@ -360,18 +358,21 @@ function P.makeProvider()
             local row = self.rows[i]
             memo(self.cache, i, "item", row.itemText)
             memo(self.cache, i, "sold", row.units)
+            memo(self.cache, i, "back", self:figure(row, "back"))
             memo(self.cache, i, "from", P.fromText(row.from))
             self.index[i] = i
         end
         return #self.rows
     end
 
-    -- A row's figure for a money column; Profit and Cost only where some units had a cost.
+    -- A row's figure for a column, nil where the record has none: what a good that never sold brought,
+    -- what units with no cost on record cost and earned.
     function provider:figure(record, key)
-        if key == "brought" then return record.proceeds end
-        if record.matched <= 0 then return nil end
-        if key == "cost" then return record.cost end
-        if key == "profit" then return record.realised end
+        if key == "sold" then return record.units end
+        if key == "back" then return record.cameBack > 0 and record.cameBack or nil end
+        if key == "brought" then return record.sales > 0 and record.proceeds or nil end
+        if key == "cost" then return record.known > 0 and record.cost or nil end
+        if key == "profit" then return record.profit end
         return nil
     end
 
@@ -379,14 +380,12 @@ function P.makeProvider()
         local id, cells = self.index[i], row.cells
         local record = id ~= nil and self.rows[id] or nil
         if cells == nil or record == nil then return end
-        if cells.item ~= nil then
-            if record.itemId ~= nil then
-                cells.item:SetItem(record.itemId, nil, self.cache:Get(id, "item"))
-            else
-                cells.item:SetItem(nil, nil, self.cache:Get(id, "item"), true)
-            end
-        end
+        if cells.item ~= nil then kit.bindItem(cells.item, record, self.cache:Get(id, "item")) end
         if cells.sold ~= nil then cells.sold:SetNumber(record.units) end
+        if cells.back ~= nil then
+            local back = self:figure(record, "back")
+            if back ~= nil then cells.back:SetNumber(back) else cells.back:SetUntrusted(nil) end
+        end
         if cells.from ~= nil then cells.from:SetUntrusted(self.cache:Get(id, "from")) end
         for _, key in ipairs({ "brought", "cost", "profit" }) do
             local cell = cells[key]
@@ -405,32 +404,35 @@ function P.makeProvider()
         local rows = self.rows
         return self.cache:SortIndex(self.index, key, dir ~= "desc",
             (key ~= "item" and key ~= "from") and function(i)
-                if key == "sold" then return rows[i].units end
                 return provider:figure(rows[i], key)
             end or nil)
     end
 
     function provider:RowAtOrdinal(ordinal) return self.rows[tonumber(ordinal) or 0] end
 
-    -- Under the item's own tooltip: a figure a narrow window dropped, the return, and where
-    -- every unit sold came from.
+    -- Under the item's own tooltip: a figure a narrow window dropped, what auctions of it that did not sell
+    -- cost, the return, and where every unit sold came from.
     function provider:hoverLines(id, _, write)
         local record = self.rows[id]
         if record == nil then return end
         local list = P.pane and P.pane.list or nil
-        local function dropped(key)
-            if list == nil or not callable(list.ColumnShown) then return false end
+        local function dropped(key, words, figure)
+            if figure == nil or list == nil or not callable(list.ColumnShown) then return end
             local ok, shown = pcall(list.ColumnShown, list, key)
-            return ok and shown == false
+            if ok and shown == false then write:Pair(words, figure) end
         end
-        if dropped("brought") then write:Pair(T.colBrought(), money(record.proceeds)) end
-        if record.matched > 0 then
-            if dropped("cost") then write:Pair(T.colCost(), money(record.cost)) end
-            local percent = record.cost > 0 and P.percent(record.realised / record.cost) or nil
-            if percent ~= nil then write:Pair(T.colReturn(), percent) end
-        end
+        dropped("brought", T.soldFor(), money(self:figure(record, "brought")))
+        dropped("cost", T.cost(), money(self:figure(record, "cost")))
+        dropped("back", T.cameBack(), record.cameBack > 0 and tostring(record.cameBack) or nil)
+        if record.cancelled > 0 then write:Pair(T.cancelled(), tostring(record.cancelled)) end
+        if record.lost > 0 then write:Pair(T.lost(), money(record.lost)) end
+        local percent = record.paid > 0 and P.percent(record.earned / record.paid) or nil
+        if percent ~= nil then write:Pair(T.colReturn(), percent) end
         for _, entry in ipairs(P.origins(record.from)) do
             write:Pair(P.FROM[entry.origin](), tostring(entry.units))
+        end
+        if record.known > 0 and record.proceeds > record.brought then
+            write:Text(T.tipUnmatched(money(record.proceeds - record.brought)))
         end
     end
 
@@ -463,26 +465,41 @@ local function buildTile(card, key, index)
     return cell
 end
 
--- A tile's hover: what its figure means, and for Profit what each press earned and the units
--- that left with no sale (what units with no cost brought is the note under the list's).
+-- A tile's hover: what its figure means, then the figures behind it. Profit's carries the return, the time
+-- before, what goods from each place earned and the units that left with no sale.
 function P.tileTip(key)
-    local model = P.pane and P.pane.model or nil
-    if key == "gains" then return T.tipGains() end
-    if key ~= "profit" then return nil end
-    local lines = { T.tipProfit() }
-    if model ~= nil then
-        for _, origin in ipairs(P.FROM_ORDER) do
-            local held = model.byOrigin and model.byOrigin[origin] or nil
-            local figure = held and money(held.realised, true) or nil
-            if figure ~= nil then lines[#lines + 1] = P.FROM[origin]() .. ": " .. figure end
+    local pane = P.pane
+    local model = pane and pane.model or nil
+    local lines = {}
+    local function say(line) lines[#lines + 1] = line end
+    if key == "sold" then
+        if model ~= nil and model.cut > 0 then say(T.tipCut(money(model.cut))) end
+    elseif key == "cost" then
+        say(T.tipCost())
+    elseif key == "lost" then
+        say(T.tipLost())
+        if model ~= nil and model.cancelledCopper > 0 then
+            say(T.cancelled() .. ": " .. money(model.cancelledCopper))
         end
-        if (model.used or 0) > 0 then lines[#lines + 1] = T.tipUsed(model.used) end
+    else
+        say(T.tipProfit())
+        if model ~= nil then
+            local percent = P.returnOf(model)
+            if percent ~= nil then say(T.colReturn() .. ": " .. percent) end
+            if model.before ~= nil then say(T.tipBefore(pane.range.text(), money(model.before, true))) end
+            for _, origin in ipairs(P.FROM_ORDER) do
+                local held = model.byOrigin[origin]
+                if held ~= nil then say(P.FROM[origin]() .. ": " .. money(held.realised, true)) end
+            end
+            if model.unmatched > 0 then say(T.tipUnmatched(money(model.unmatched))) end
+            if model.used > 0 then say(T.tipUsed(model.used)) end
+        end
     end
-    return table.concat(lines, "\n")
+    return #lines > 0 and table.concat(lines, "\n") or nil
 end
 
--- The tiles across the card's width: four in a row where each keeps P.TILE_MIN and its figure
--- whole, two by two where not, and the smaller number face where even two cut a figure.
+-- Four in a row where each tile keeps its width and its figure whole, else two by two, with the
+-- smaller number face where even two cut a figure.
 function P.layoutCard(card, width)
     if card == nil or type(width) ~= "number" or width <= 0 then return end
     local gap = space("sm", 4)
@@ -569,56 +586,38 @@ function P.buildCard(host)
     return card
 end
 
--- The tiles' figures and sub-lines from the model, or every one cleared.
+-- The tiles' figures, which add up: Sold for, less Cost, less Deposits lost, less what is not counted, is
+-- Profit. Nil for one nothing on record stands behind; where goods sold and what none of them cost is known,
+-- neither is the profit.
+function P.figures(model)
+    local ended = model.cameBack + model.cancelled
+    local nothing = model.sales == 0 and ended == 0 and model.lost == 0
+    local unknown = nothing or (model.sales > 0 and model.known == 0)
+    return { sold = not nothing and model.proceeds or nil, cost = not unknown and model.matchedCost or nil,
+        lost = not nothing and (model.lost > 0 or ended == 0) and model.lost or nil,
+        profit = not unknown and model.profit or nil }
+end
+
 function P.paintCard(card, model)
     if card == nil then return end
-    local cells = card.cells
-    if model == nil then
-        for _, key in ipairs(P.TILES) do
-            local cell = cells[key]
-            if cell ~= nil then
+    local figures = model ~= nil and P.figures(model) or {}
+    local subs = {}
+    if model ~= nil then
+        subs.sold = model.cut > 0 and T.afterCut() or nil
+        subs.lost = model.cameBack > 0 and T.cameBack() .. ": " .. tostring(model.cameBack) or nil
+        subs.profit = model.unmatched > 0 and T.notCounted(money(model.unmatched)) or nil
+    end
+    for _, key in ipairs(P.TILES) do
+        local cell = card.cells[key]
+        if cell ~= nil then
+            if model == nil then
                 clear(cell.value)
-                clear(cell.sub)
+            elseif key == "profit" and figures.profit ~= nil then
+                cell.value:SetSignedCopper(figures.profit)
+            else
+                cell.value:SetCopper(figures[key])
             end
-        end
-        return
-    end
-    local profit = cells.profit
-    if profit ~= nil then
-        if (model.matchedCost or 0) > 0 then
-            profit.value:SetSignedCopper(model.realised)
-            local percent = P.returnOf(model)
-            writeText(profit.sub, percent and T.returnText(percent) or nil)
-        else
-            profit.value:SetCopper(nil)
-            writeText(profit.sub, model.sales > 0 and T.noCost() or nil)
-        end
-    end
-    if cells.spent ~= nil then
-        cells.spent.value:SetCopper(model.spent)
-        if model.purchases > 0 then
-            writeText(cells.spent.sub, T.purchases(model.purchases))
-        else
-            clear(cells.spent.sub)
-        end
-    end
-    if cells.cut ~= nil then
-        cells.cut.value:SetCopper(model.cut)
-        local deposits = model.deposits or 0
-        if deposits > 0 then
-            writeText(cells.cut.sub, T.deposits(money(deposits)))
-        elseif deposits < 0 then
-            writeText(cells.cut.sub, T.depositsBack(money(-deposits)))
-        else
-            clear(cells.cut.sub)
-        end
-    end
-    if cells.gains ~= nil then
-        writeText(cells.gains.value, tostring(model.gains))
-        if model.gains + model.losses > 0 then
-            writeText(cells.gains.sub, T.losses(model.losses))
-        else
-            clear(cells.gains.sub)
+            if subs[key] ~= nil then writeText(cell.sub, subs[key]) else clear(cell.sub) end
         end
     end
 end
@@ -627,20 +626,40 @@ end
 
 local function widgetsReady()
     return callable(UI.Frame) and callable(UI.Stack) and callable(UI.List)
-        and callable(UI.RowCache) and callable(UI.ChipGroup) and callable(UI.Panel)
+        and callable(UI.RowCache) and callable(UI.Panel)
         and callable(UI.Label) and callable(UI.MoneyText) and callable(UI.Button)
-        and callable(UI.TextBlock)
 end
 
---- Build the Profit pane into `parent` (the Ledger section's container), hidden: the period
---- chips and the Share press, the card, the list of items sold and a note. `pane:Refresh()`
---- reads the model again and paints it; `pane:Clear()` empties every figure;
---- `pane:MetaText()` is the header's meta while the pane shows. nil where the kit cannot build.
-function BBB.ProfitBuildPane(parent)
-    if type(parent) ~= "table" or not widgetsReady() then return nil end
+-- A good's key in the Ledger's own list, for its sales and purchases there: its sale's, else the first the
+-- list holds rows under of its own name, its item's (a post files a version under that) and its item's id.
+-- Nil where the Ledger holds no row of it.
+function P.rowKey(good)
+    if good.rowKey ~= nil then return good.rowKey end
+    local ok, summary = call(BBB, "LedgerSummary")
+    local held = ok and type(summary) == "table" and summary.itemsByKey or {}
+    if good.itemName ~= nil and held[good.itemName] ~= nil then return good.itemName end
+    if good.itemId == nil then return nil end
+    local named, name = false, nil
+    if callable(UI.ItemName) then named, name = pcall(UI.ItemName, good.itemId) end
+    if named and name ~= nil and held[name] ~= nil then return name end
+    local key = "i:" .. good.itemId
+    return held[key] ~= nil and key or nil
+end
+
+--- Build the Profit pane into `parent` (the Ledger section's container), hidden: the full Ledger's banner,
+--- the card, and the list of goods. `kit`: what it draws and does with that is the section's own.
+--- `pane:Refresh(range, force)` reads the model over `range` (`{ seconds, text }`, the last one for nil)
+--- and paints it, unless what stands still holds and nothing forces it; `pane:Clear()` empties every
+--- figure; `pane.share` is the press the section's header shows beside it and puts away with it;
+--- `pane:MetaText()` is that header's meta while the pane shows. nil where the kit cannot build.
+function BBB.ProfitBuildPane(parent, kit)
+    if type(parent) ~= "table" or type(kit) ~= "table" or not callable(kit.bindItem) or not widgetsReady() then
+        return nil
+    end
     local pane = UI.Frame(parent, {})
     if pane == nil then return nil end
     P.pane = pane
+    pane.range = { text = T.chip }
     local stack = UI.Stack(pane, { gap = "sm", scroll = true, scrollBand = "auto",
         point = { { "TOPLEFT", pane, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0 } } })
@@ -649,89 +668,84 @@ function BBB.ProfitBuildPane(parent)
     pane.stack = stack
     local host = stack:Host()
 
-    local head = UI.Frame(host, { height = P.HEAD_HEIGHT,
-        point = { "TOPLEFT", host, "TOPLEFT", 0, 0 } })
-    pane.head = head
-    local specs = {}
-    for i, id in ipairs(P.PERIODS) do specs[i] = { id = id, text = P.CHIP_TEXT[id] } end
-    pane.chips = UI.ChipGroup(head, { chips = specs, selected = P.period, height = P.HEAD_HEIGHT,
-        point = { "LEFT", head, "LEFT", 0, 0 },
-        onSelect = function(id) BBB:SetLedgerProfitPeriod(id) end })
-    if pane.chips ~= nil then
-        pane.chips:Select(P.period, true)
-        call(pane.chips, "Layout")
+    pane.banner = callable(kit.buildBanner) and kit.buildBanner(host) or nil
+    if pane.banner ~= nil then
+        function pane.banner:SetTextWidth(width) kit.layoutBanner(width) end
+        stack:Add(pane.banner, { measure = true, gap = 0 })
     end
-    pane.share = UI.Button(head, { kind = "secondary", fit = true, height = P.HEAD_HEIGHT,
+
+    pane.share = UI.Button(kit.shareHost or pane, { kind = "secondary", fit = true, height = 22,
         key = "UI_PROFIT_SHARE", fallback = T.share(),
-        point = { "RIGHT", head, "RIGHT", 0, 0 },
         onClick = function() P.pressShare() end })
     if pane.share ~= nil and callable(UI.AttachTooltip) then
         pcall(UI.AttachTooltip, pane.share, { captionFn = T.share,
             bodyFn = function() return P.shareTip() end })
     end
-    stack:Add(head, { height = P.HEAD_HEIGHT })
 
     pane.card = P.buildCard(host)
     if pane.card ~= nil then stack:Add(pane.card, { measure = true, gap = "md" }) end
 
-    pane.provider = P.makeProvider()
+    pane.provider = P.makeProvider(kit)
     pane.list = UI.List(host, { height = P.LIST_MIN, stateFill = true,
         emptyState = { titleResolver = T.emptyTitle, becauseResolver = T.emptyText },
-        sort = { key = "profit", dir = "desc", markOnly = true } })
-    if pane.list ~= nil then
-        pane.listSpec = { fill = true, min = P.LIST_MIN, gap = "md" }
-        stack:Add(pane.list, pane.listSpec)
-    end
+        sort = { key = "profit", dir = "desc", markOnly = true },
+        -- A press on a good opens its own trades, so no row stays chosen here.
+        onSelectionChanged = function(owner)
+            if pane.quiet then return end
+            local ok, ids = call(owner, "Selection")
+            local good = ok and type(ids) == "table" and pane.provider:RowAtOrdinal(ids[1]) or nil
+            if good == nil then return end
+            pane.quiet = true
+            call(owner, "SetSelection", {})
+            pane.quiet = nil
+            local key = P.rowKey(good)
+            if key ~= nil and callable(kit.openGood) then kit.openGood(key) end
+        end })
+    if pane.list ~= nil then stack:Add(pane.list, { fill = true, min = P.LIST_MIN, gap = "md" }) end
 
-    pane.note = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.low",
-        point = { "TOPLEFT", host, "TOPLEFT", 0, 0 } })
-    stack:Add(pane.note, { measure = true, gap = "sm" })
-
-    function pane:Refresh()
-        local model = P.read(P.period)
-        pane.model = model
-        if pane.chips ~= nil then pane.chips:Select(P.period, true) end
+    function pane:Refresh(range, force)
+        if range ~= nil and range ~= self.range then self.range, force = range, true end
+        if not force and self.model ~= nil and callable(BBB.LedgerProfitStands)
+            and BBB:LedgerProfitStands(self.model) then
+            return false
+        end
+        local model = P.read(self.range.seconds)
+        self.model = model
         local rows = {}
         for i, item in ipairs(model and model.items or {}) do
             local shown = {}
             for key, value in pairs(item) do shown[key] = value end
-            shown.itemText = P.itemText(item.itemId, item.itemName)
+            shown.versionName, shown.versionLink, shown.versionTail = BBB:LedgerVersion(item.itemId, item.version)
+            shown.itemText = shown.versionName or P.itemText(item)
             rows[i] = shown
         end
-        pane.provider:Fill(rows)
-        if pane.list ~= nil then pcall(pane.list.SetProvider, pane.list, pane.provider) end
-        P.paintCard(pane.card, model)
-        if model ~= nil and (model.unmatched or 0) > 0 then
-            local words = T.tipUnmatched(money(model.unmatched))
-            call(pane.note, "SetResolver", function() return words end)
-        else
-            clear(pane.note)
-        end
+        self.provider:Fill(rows)
+        if self.list ~= nil then pcall(self.list.SetProvider, self.list, self.provider) end
+        P.paintCard(self.card, model)
         P.shareRefused = nil
-        call(pane.share, "SetUIEnabled", P.shareLine(model) ~= nil)
-        pane:Layout()
+        call(self.share, "SetUIEnabled", P.shareLine(model) ~= nil)
+        self:Layout()
         return true
     end
 
-    -- Every figure emptied: hidden regions keep their text, which a frame walk still reads.
+    -- A hidden region keeps its text, so every figure is emptied.
     function pane:Clear()
-        pane.model = nil
-        pane.provider:Fill({})
-        if pane.list ~= nil then pcall(pane.list.SetProvider, pane.list, pane.provider) end
-        P.paintCard(pane.card, nil)
-        clear(pane.note)
+        self.model = nil
+        self.provider:Fill({})
+        if self.list ~= nil then pcall(self.list.SetProvider, self.list, self.provider) end
+        P.paintCard(self.card, nil)
+        if callable(BBB.LedgerProfitDone) then pcall(BBB.LedgerProfitDone, BBB) end
     end
 
-    -- The stack hands the card its width before it measures it, and the list its size.
     function pane:Layout()
-        call(pane.stack, "Reflow")
+        call(self.stack, "Reflow")
     end
 
     function pane:MetaText()
-        local model = pane.model
-        local span = P.spanText(model)
-        if span == nil then return nil end
-        local meta = (model.sales or 0) == 0 and span or T.metaText(span, model.sales)
+        local model = self.model
+        if model == nil then return nil end
+        local meta = self.range.text()
+        if model.sales > 0 then meta = T.metaText(meta, model.sales) end
         local from = dayWords(model.period.heldFrom)
         if from ~= nil then return T.metaFrom(meta, from) end
         return meta
@@ -739,11 +753,12 @@ function BBB.ProfitBuildPane(parent)
 
     call(pane, "SetScript", "OnSizeChanged", function() pane:Layout() end)
     call(pane, "Hide")
+    call(pane.share, "Hide")
     return pane
 end
 
--- What the Share press's hover says: its line, else why there is none, and after a press the
--- client took nothing from, how to have it take one.
+-- The line the press would put, or why there is none. After a press the client took nothing from,
+-- how to have it take one.
 function P.shareTip()
     local line = P.shareLine(P.pane and P.pane.model or nil)
     if line == nil then return T.shareNothing() end
@@ -751,8 +766,6 @@ function P.shareTip()
     return T.shareTip() .. "\n" .. line
 end
 
--- The Share press: the period's line into the chat box, answered on the press's own hover
--- where the client took none.
 function P.pressShare()
     local line = P.shareLine(P.pane and P.pane.model or nil)
     if line == nil then return false end
@@ -765,21 +778,11 @@ function P.pressShare()
     return false
 end
 
---- Choose the period the Profit view reads ("week", "lastweek", "month", "lastmonth"): a
---- PLAYER press, never stored. Answers whether it was one.
-function BBB:SetLedgerProfitPeriod(id)
-    if P.CHIP_TEXT[id] == nil then return false end
-    P.period = id
-    if P.pane ~= nil then P.pane:Refresh() end
-    if callable(self.NotifyLedgerProfitMeta) then pcall(self.NotifyLedgerProfitMeta, self) end
-    return true
-end
-
--- What UI/ViewLedger.lua and the suites read.
 BBB.UI.Profit = {
     chipText = T.chip,
     shareLine = P.shareLine,
     toChat = P.toChat,
     spanText = P.spanText,
-    period = function() return P.period end,
+    figures = P.figures,
+    money = money,
 }

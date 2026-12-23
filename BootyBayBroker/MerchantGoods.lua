@@ -1,18 +1,12 @@
--- MerchantGoods.lua — Retail and WoW Forever only: what merchants sell without limit, and what
--- they ask for one (`BBB:MerchantPriceFor`). Three sources, in this order: what a merchant last
--- asked this character (VendorHistory.lua's record); what one asked another of the player's
--- characters of this faction (`global.merchantGoods`, below); on WoW Forever, the reagents every
--- city's suppliers and innkeepers keep, at the game's list price (MerchantGoodsData_Camelot.lua).
--- Goods a merchant holds a counted number of, or will not sell this character, are in none of
--- them. It buys nothing, and nothing uploads, exports or shares what it keeps.
+-- MerchantGoods.lua — Retail and WoW Forever only: what merchants sell without limit, and what one
+-- of it costs (`BBB:MerchantPriceFor`).
 local _, BBB = ...
 
 local MERCHANT_GOODS_MAX = 300
--- How long a higher price outlives a newer, lower one: a standing's discount is not the price
--- another character is asked, one a game patch lowered is.
+-- A lower price replaces a higher one only after this long: it may be one character's reputation
+-- discount, which the others do not get, and not a patch that lowered the price.
 local HIGHER_KEPT_SECONDS = 30 * 86400
 local VERSION = 1
--- Whole numbers under this stay exact and are written without an exponent.
 local MAX_WHOLE = 2 ^ 52
 local SIDES = { Alliance = true, Horde = true }
 
@@ -25,13 +19,12 @@ local function whole(value)
 end
 
 -- ── What the player's other characters were asked ───────────────────────────
--- `global.merchantGoods`, one string for each faction: `item:copper:when` joined by commas, newest
--- first, the highest price any character of it was asked and when. Kept by faction alone, as
--- trainers' fees are: a merchant asks the same on every realm.
+-- `global.merchantGoods` holds one string for each faction: `item:copper:when`, comma-separated,
+-- newest first. The realm is left out because a merchant asks the same on every realm.
 
 local G = { side = nil, text = nil, goods = nil }
 
--- This character's faction, kept once the game names it; nil for one still neutral.
+-- Not kept while it is nil: a neutral character may still choose a side.
 function G.faction()
     if G.side == nil then
         local read = rawget(_G, "UnitFactionGroup")
@@ -43,7 +36,7 @@ function G.faction()
     return G.side
 end
 
--- The store, made only by a write; nil where it holds a shape this build did not write.
+-- nil also where the stored table has another version or shape, so it is never overwritten.
 function G.store(create)
     local g = BBB.db and BBB.db.global
     if type(g) ~= "table" then return nil end
@@ -53,8 +46,7 @@ function G.store(create)
     return store
 end
 
--- One side's goods, `{ [item] = { copper, at } }`, read again only where its string changed.
--- Shared: read it, never change it.
+-- Returns the shared cache, `{ [item] = { copper, at } }`: never change it.
 function G.read(text)
     if type(text) ~= "string" then return {} end
     if G.text ~= text then
@@ -69,9 +61,8 @@ function G.read(text)
     return G.goods
 end
 
---- What a merchant asked, kept for this side's other characters: `offers` holds each item's price
---- for one in copper, or false for goods he holds a counted number of, which leave. VendorHistory.lua
---- hands over the prices as his window closes and the counted goods as soon as it sees them.
+--- `offers` maps an item to the copper asked for one, or to false for goods the merchant has a
+--- limited number of, which are removed from the store.
 function BBB:MerchantGoodsSeen(offers)
     if type(offers) ~= "table" or next(offers) == nil then return end
     local faction = G.faction()
@@ -111,11 +102,10 @@ end
 
 -- ── The answer ──────────────────────────────────────────────────────────────
 
---- What a merchant asks for one of `itemId`, of goods he sells without limit: `copper, at,
---- source`. "seen" is this character's own reading, else another's of its side (a fourth value,
---- true), `at` when it was read; "shipped" the game's list price, with no `at`. nil for everything
---- else. A price this character kept from before the stock was read counts only for goods on the
---- shipped list.
+--- Returns `copper, at, source` for goods sold without limit, else nil. The source is "seen" (with
+--- a fourth value, true, when another character saw it) or "shipped", the game's list price, which
+--- has no `at`. An older record does not say whether the stock was limited, so it counts only for
+--- goods on the shipped list.
 function BBB:MerchantPriceFor(itemId)
     local id = whole(BBB.PlainValue(itemId))
     if id == nil then return nil end
@@ -124,7 +114,7 @@ function BBB:MerchantPriceFor(itemId)
     if callable(self.VendorPriceFor) then
         local copper, at, endless = self:VendorPriceFor(id)
         if copper ~= nil and (endless or listed ~= nil) then return copper, at, "seen" end
-        -- Kept for learning alone: he had a few, or will not sell it to this character yet.
+        -- A teaching item he had a few of, or would not sell this character yet.
         if endless == false then return nil end
     end
     local store = G.store(false)

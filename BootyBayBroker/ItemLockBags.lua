@@ -1,35 +1,14 @@
--- ItemLockBags.lua — the item lock in Blizzard's bag windows, Retail and WoW Forever
--- (`_Mainline.toc` alone lists it). A padlock button of ours on the bag window's tool row,
--- left of its search box (on its money row where it shows no search box), turns the lock mode
--- on and off; while it is on, a frame of ours over each occupied slot's button in Blizzard's
--- bag windows takes the click and toggles that stack's lock at once (another addon's bag
--- window is ItemLockReach.lua's; a bag that is not carried is not reached). The mode ends on the second press,
--- the window's close, combat, a window that mutes it, the gamepad interface or the lock
--- switched off; every choice stands. A held stack carries a padlock inside its button; while a
--- merchant is open a held stack takes no right-click (a cover of ours stops it: outside the
--- mode the merchant cover, in it the pick cover, or the merchant cover where no pick cover
--- stands) and cannot ride the cursor (it springs back); while a spell that destroys what it
--- targets (Disenchant, Prospecting, Milling) waits for an item a held stack takes no click at
--- all (the guard); dragged out of the bags it goes back before the game's delete question can
--- be answered; and neither Sell All Junk nor the accept of its open question takes a press
--- while it would sell a held stack. Not a price surface: nothing here reads a price, so it
--- draws with prices off.
--- The padlock stands in the button's top-right corner, where neither build's item button
--- anchors anything (the count is bottom-right; the junk coin, the upgrade arrow and the
--- crafting-quality pip top-left).
--- The padlock is drawn on the ARTWORK layer, under the search's dimming overlay, so a
--- search dims it with the item and asks no repaint.
---
--- NOTHING IS WRITTEN ONTO A BLIZZARD FRAME: a key set from addon code taints the button the
--- player's clicks use items through. The padlock is the button's own CreateTexture, the covers
--- frames of ours parented to the button and the mode's button a frame of ours under two plain
--- frames of ours on the bag window, each kept here, keyed weakly.
+-- ItemLockBags.lua: the item lock in Blizzard's own bag windows, on Retail and WoW Forever: the
+-- padlocks, the lock mode, and the covers that keep a held stack from being sold or destroyed by a
+-- click. ItemLockReach.lua does the same for other addons' bags. Write no key onto a Blizzard
+-- frame: that taints the button the player's clicks use items through. Our state for each button
+-- stays here in weak-keyed tables.
 
 local _, BBB = ...
 
 local B = {
-    -- The padlock's parts in units from its own bottom-left corner: left, bottom, right,
-    -- top, sublevel, ink and whether it is the shackle's.
+    -- Left, bottom, right, top (in units from the padlock's bottom-left corner), sublevel, ink, and
+    -- whether the part belongs to the shackle.
     PARTS = {
         { 0, 0, 12, 8, 3, "edge" },          -- the body's outline
         { 2, 7, 10, 15, 3, "edge", true },   -- the shackle's outline
@@ -38,25 +17,19 @@ local B = {
         { 5, 8, 7, 12, 6, "edge", true },    -- the shackle's opening
         { 5, 2, 7, 5, 6, "edge" },           -- the keyhole
     },
-    -- The flash: a light over the body and under its keyhole, so the lock still reads while
-    -- it is lit; at rest unseen.
+    -- The flash lies over the body and under the keyhole, so the lock still reads while it is lit.
     FLASH = { 1, 1, 11, 7, 5 },
     WIDTH = 12, HEIGHT = 15,
-    -- From the button's right and top edges, in units.
+    -- From the button's top-right corner, in units: neither client's item button draws anything
+    -- there.
     INSET = 2,
     FLASH_IN = 0.08, FLASH_OUT = 0.35,
-    -- In the mode, the stack under the pointer: what a click there makes (a padlock at GHOST
-    -- alpha) or undoes (the shackle lifted LIFT units).
+    -- Under the pointer in the mode: the alpha of the padlock a click would add, and how far the
+    -- shackle lifts on one a click would remove.
     GHOST = 0.45, LIFT = 3,
-    -- The mode's button: a square of SIZE units. On the tool row its right edge stands GAP
-    -- left of the search box, centred on it, where Blizzard stands its own 18-unit search
-    -- icon (ContainerFrame.xml's SearchBoxIcon), clear of the box's left cap, which hangs 5
-    -- units past it; its hit rectangle stops CLEAR units short of the top, where the window's
-    -- portrait button (50 x 40) reaches. On the money row it stands INSET in from the left
-    -- end. Its glyph's parts in units from the glyph's bottom-left corner (left, bottom,
-    -- right, top, ink: the body's or the keyhole's), the glyph centred in the square. DIM is
-    -- its alpha while a press can start nothing; the pulse runs its outline between PULSE_LOW
-    -- and full over PULSE seconds and back.
+    -- The mode's button, in units. GAP is its distance left of the search box, clear of the box's
+    -- left cap. CLEAR keeps its hit rectangle below the window's portrait button. INSET is used on
+    -- the money row. Each GLYPH part is left, bottom, right, top, ink.
     TOGGLE = {
         SIZE = 18, GAP = 7, INSET = 3, WIDTH = 10, HEIGHT = 12, DIM = 0.45,
         CLEAR = { merged = 3, backpack = 1 },
@@ -69,30 +42,25 @@ local B = {
             { 4, 2, 6, 4, "hole" },     -- the keyhole
         },
     },
-    -- The pick cover's outline, one unit wide: the two corners each edge runs between and
-    -- the measure that sets its width.
+    -- The two corners each edge runs between, and the setter for its width.
     PICK_EDGES = {
         { "TOPLEFT", "TOPRIGHT", "SetHeight" }, { "BOTTOMLEFT", "BOTTOMRIGHT", "SetHeight" },
         { "TOPLEFT", "BOTTOMLEFT", "SetWidth" }, { "TOPRIGHT", "BOTTOMRIGHT", "SetWidth" },
     },
-    -- An outline's four sides, from a frame's own corners: the corner and the measure that
-    -- sets its width.
+    -- The corner each side starts from, and whether it runs along the width or the height.
     SIDES = { { "TOPLEFT", "w" }, { "BOTTOMLEFT", "w" }, { "TOPLEFT", "h" }, { "TOPRIGHT", "h" } },
     FRAMES_DEFAULT = 13, MAX_FRAMES = 32, MAX_BUTTONS = 400, SLOT_CEILING = 400,
-    -- The game's question frames, StaticPopup1 onwards (GameDialog.xml makes four), read up to.
+    -- How many StaticPopupN frames are looked for; the game makes four.
     MAX_DIALOGS = 16,
-    -- The windows in which the mode stands down and its button starts nothing: each gives a
-    -- click on a bag item a meaning of its own.
+    -- While one of these is open a click on a bag item has a meaning of its own, so the mode stands
+    -- down.
     MUTING_FRAMES = { "AuctionHouseFrame", "AuctionFrame", "MailFrame", "TradeFrame" },
-    -- Their open and close edges, each asking a repaint on the next frame.
     MUTING_EVENTS = { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "MAIL_SHOW", "MAIL_CLOSED",
         "TRADE_SHOW", "TRADE_CLOSED" },
-    -- The input style's change, registered only where the client confirms it.
     STYLE_EVENT = "INPUT_DEVICE_INTERFACE_TRANSITION",
-    -- The buttons a merchant cover lets through once it may: all but the right, which sells.
+    -- What a merchant cover lets through: all but the right button, which sells.
     PASSED = { "LeftButton", "MiddleButton", "Button4", "Button5" },
-    -- Enum.ItemQuality.Poor: what Sell All Junk takes (ContainerFrameItemButtonMixin's
-    -- UpdateJunkItem).
+    -- `Enum.ItemQuality.Poor`, the quality Sell All Junk takes.
     POOR = 0,
     padlocks = setmetatable({}, { __mode = "k" }),  -- button -> its parts, or false
     laid = setmetatable({}, { __mode = "k" }),      -- button -> the ratio and look laid at
@@ -116,45 +84,40 @@ local B = {
     at = {},          -- "bag:slot" -> the button lit for it at the last walk
     hookedJunk = {},  -- a junk setter's name -> the function hooked
     walk = 0,
-    -- Bumped by a merchant's show and by combat's end: a refused pass-through is asked
-    -- again once a chance.
+    -- Raised when a merchant opens and when combat ends: a refused pass-through is asked for again
+    -- once per value.
     chance = 0,
     pending = false,
-    -- The mode: on, and the bag window whose button turned it on.
+    -- `choosing`: the mode is on. `host`: the bag window whose button turned it on, false when none
+    -- did, nil while the mode is off.
     choosing = false,
     host = nil,
-    -- The mode's last refusal from the lock ("readonly" or "cap"), which spares the next
-    -- clicks a chat line each.
+    -- "readonly" or "cap" after the lock refused, so further clicks do not repeat its chat line.
     refused = nil,
-    -- A spring-back waits for the next frame, and the route it will take: "delete" once the
-    -- delete question asked in that frame.
+    -- Whether a spring-back waits for the next frame, and its route: "delete" once the delete
+    -- question was asked.
     springing = false,
     springRoute = nil,
-    -- From PLAYER_REGEN_DISABLED to PLAYER_REGEN_ENABLED, which the client sends before its
-    -- lockdown starts and after it ends.
+    -- The client sends PLAYER_REGEN_DISABLED before its lockdown starts and PLAYER_REGEN_ENABLED
+    -- after it ends.
     fighting = false,
-    -- The last walk's readings: the input style ("mouse", "gamepad" or "unknown"), whether
-    -- merchant covers stand and whether a spell waits for an item target.
+    -- Read at the last walk. `style` is "mouse", "gamepad" or "unknown"; `targeted` means a
+    -- destroying spell waits for an item.
     style = "mouse",
     coverNow = false,
     targeted = false,
-    -- A walk ran in this frame (cleared on the next): Blizzard's pass then paints its window
-    -- alone.
+    -- A walk already ran in this frame, so Blizzard's paint pass repaints only its own window.
     walked = false,
-    -- The slot the last pickup or split that filled an empty cursor took from: the cursor's
-    -- own read names no slot for a split's part.
+    -- The slot the item on the cursor came from: the client names none for part of a split stack.
     source = nil,
-    -- The bag item button under the pointer while the mode is on.
     hover = nil,
-    -- The button was hovered or pressed this session, or a lock was seen: its first-run pulse
-    -- stops for the session.
+    -- Ends the button's first-run pulse for the session.
     noticed = false,
-    -- B.told's listeners, and whether a bag window showed the mode's button at the last walk.
     heard = {},
     toggleShown = false,
-    -- The (bag, slot) the game last asked its sell cursor for, until the pointer leaves it.
+    -- The bag and slot the game last asked its sell cursor for.
     asked = nil,
-    -- Which reading decided the guard at the last read of the spell's target (B.targetRead).
+    -- Why the guard stands or not, from `B.targetRead`, for the trace.
     targetWhy = "none",
 }
 
@@ -170,7 +133,6 @@ local function emptied(list)
     return list
 end
 
--- The lock's trace (ItemLockTrace.lua), resolved at call time: absent or off it costs nothing.
 function B.trace(kind, ...)
     local t = BBB.ItemLockTrace
     if type(t) == "table" and callable(t.note) then pcall(t.note, kind, ...) end
@@ -181,8 +143,7 @@ function B.traceRect(tag, name, frame)
     if type(t) == "table" and callable(t.rect) and frame ~= nil then pcall(t.rect, tag, name, frame) end
 end
 
--- A client answer through the secret predicate: ok and the plain value, or false where it
--- raised, was absent or answered a secret.
+-- Returns ok and the plain value, or false where the client answered with a secret.
 function B.plain(value)
     if type(value) == "nil" then return true, nil end
     local held = BBB.PlainValue(value)
@@ -198,7 +159,7 @@ function B.ask(name, ...)
     return B.plain(value)
 end
 
--- Whether the named frame reads shown: true, false, or nil where it cannot be read.
+-- True, false, or nil where it cannot be read.
 function B.frameShown(name)
     local frame = rawget(_G, name)
     if type(frame) ~= "table" then return false end
@@ -210,7 +171,7 @@ function B.frameShown(name)
     return value == true
 end
 
--- A merchant window that cannot be read counts as open: its covers stand.
+-- A merchant window that cannot be read counts as open, so the covers stay up.
 function B.merchantShown() return B.frameShown("MerchantFrame") ~= false end
 
 function B.held(bag, slot)
@@ -219,8 +180,7 @@ function B.held(bag, slot)
         and containers.playerHeld(bag, slot) == true
 end
 
--- Whether (bag, slot) holds a lock's own stack, the one its padlock is drawn on. The padlock
--- is display alone, so a read that fails draws none; the covers read B.held, which fails closed.
+-- For drawing only, so a failed read shows no padlock. The covers ask `B.held`, which fails closed.
 function B.own(bag, slot)
     local lock = BBB.ItemLock
     if type(lock) ~= "table" or not callable(lock.own) then return false end
@@ -228,8 +188,8 @@ function B.own(bag, slot)
     return ok and own == true
 end
 
--- Whether the put-back is issuing its own pickups; a read that raised is not, so the
--- spring-back still runs.
+-- Whether the lock is moving stacks back itself. A failed read counts as no, so the spring-back
+-- still runs.
 function B.returning()
     local lock = BBB.ItemLock
     if type(lock) ~= "table" or not callable(lock.returning) then return false end
@@ -237,8 +197,7 @@ function B.returning()
     return ok and busy == true
 end
 
--- The input style (InputUtil.IsGamepadUIEnabled's reading): "gamepad", "mouse", or
--- "unknown" where it raised or answered a secret. A client with no style is the mouse's.
+-- "unknown" where the read failed or was secret; a client without input styles is a mouse client.
 function B.styleRead()
     local style = rawget(_G, "C_InputInterfaceStyle")
     local enum = rawget(_G, "Enum")
@@ -254,7 +213,6 @@ function B.styleRead()
     return value == kinds.Gamepad and "gamepad" or "mouse"
 end
 
--- The (bag, slot) a button shows, or nil.
 function B.slotOf(button)
     if type(button) ~= "table" or not callable(button.GetBagID) or not callable(button.GetID) then
         return nil
@@ -271,8 +229,7 @@ function B.slotOf(button)
     return b, s
 end
 
--- Whether `bag` is a carried container (Containers.lua `carriedBags`): the keyring and the
--- bank's are not, and the lock never holds a stack there.
+-- The keyring and the bank's bags are not carried, and the lock never holds a stack there.
 function B.carried(bag)
     local containers = BBB.Containers
     if type(containers) ~= "table" or not callable(containers.carriedBags) then return false end
@@ -284,22 +241,19 @@ function B.carried(bag)
     return false
 end
 
--- The interface's own sounds (UI/Material.lua UI.Sound), silent where the player turned them off.
 function B.sound(key)
     local ui = BBB.UI
     if type(ui) == "table" and callable(ui.Sound) then pcall(ui.Sound, key) end
 end
 
--- A global the client publishes, called with `...`; nothing where it is absent or raised.
 function B.call(name, ...)
     local fn = rawget(_G, name)
     if callable(fn) then pcall(fn, ...) end
 end
 
--- ── D6: the button and the mode ────────────────────────────────────────────
+-- ── The button and the mode ────────────────────────────────────────────────
 
--- Whether a window that gives a click on a bag item a meaning of its own reads shown, or
--- cannot be read.
+-- A window that cannot be read counts as open.
 function B.muted()
     for _, name in ipairs(B.MUTING_FRAMES) do
         if B.frameShown(name) ~= false then return true end
@@ -307,8 +261,8 @@ function B.muted()
     return false
 end
 
--- Whether the frame, or the button a cover of ours stands over, is the button for (bag, slot)
--- in one of Blizzard's bag windows on screen.
+-- Whether the frame, or the button under one of our covers, shows this slot in a Blizzard bag
+-- window on screen.
 function B.listed(frame, bag, slot)
     local button = B.owners[frame] or frame
     if type(button) ~= "table" then return false end
@@ -323,12 +277,10 @@ function B.listed(frame, bag, slot)
     return false
 end
 
--- Whether a click on the frame in the mode toggles the lock of (bag, slot).
 function B.reaches(frame, bag, slot)
     return not B.muted() and B.listed(frame, bag, slot)
 end
 
--- Whether the lock is switched on (ItemLock.lua enabled); off, the mode is not offered.
 function B.on()
     local lock = BBB.ItemLock
     if type(lock) ~= "table" or not callable(lock.enabled) then return true end
@@ -336,7 +288,6 @@ function B.on()
     return not ok or on ~= false
 end
 
--- Whether (bag, slot) holds a stack.
 function B.occupied(bag, slot)
     local api = rawget(_G, "C_Container")
     if type(api) ~= "table" or not callable(api.GetContainerItemInfo) then return false end
@@ -346,19 +297,16 @@ function B.occupied(bag, slot)
     return plain and type(value) == "table"
 end
 
--- Whether the mode's button stands at all: the lock on and the mouse's interface.
 function B.offered()
     return B.on() and B.style == "mouse"
 end
 
--- Whether a press may start the mode now: no window that mutes it and combat known to be off.
--- Where it may not, the button stands dimmed.
+-- The button is dimmed while this is false.
 function B.ready()
     return not B.muted() and B.calm()
 end
 
--- Whether the cursor holds anything (GetCursorInfo, else CursorHasItem); a read that cannot be
--- made plain holds something.
+-- A cursor that cannot be read counts as holding something.
 function B.cursorBusy()
     local info = rawget(_G, "GetCursorInfo")
     if callable(info) then
@@ -372,7 +320,6 @@ function B.cursorBusy()
     return not ok or has ~= false
 end
 
--- A bag window's money row where the window and the row read on screen, else nil.
 function B.moneyRow(window)
     if type(window) ~= "table" then return nil end
     local money = rawget(window, "MoneyFrame")
@@ -380,13 +327,12 @@ function B.moneyRow(window)
     return money
 end
 
--- Where the window offers the mode's button: "tool" and the search box where the box is the
--- window's and on screen (ContainerFrameMixin:UpdateSearchBox gives it to the backpack or
--- the merged bag), else "money" and the money row, else nil.
+-- "tool" and the search box, or "money" and the money row, or nil. The client puts its one search
+-- box in the backpack or the merged bag.
 function B.place(window)
     if type(window) ~= "table" or not B.visible(window) then return nil end
-    -- The mode's button only where the window stands on the screen (BBB.OnScreen): one a bag
-    -- addon keeps shown out of sight would hide it, and with it the Done frame's cue.
+    -- A bag addon can keep Blizzard's window shown but out of sight, where nobody could see the
+    -- button.
     if not BBB.OnScreen(window, false) then return nil end
     local box = rawget(_G, "BagItemSearchBox")
     if type(box) == "table" and callable(box.GetParent) and B.visible(box) then
@@ -405,8 +351,6 @@ function B.label(key, fallback)
     return ok and type(text) == "string" and text or fallback
 end
 
--- The mode's button's hover, above it so it covers no item: what a press does now, or why
--- it does nothing.
 function B.tip(button)
     local tip = rawget(_G, "GameTooltip")
     if type(tip) ~= "table" or not callable(tip.SetOwner) or not callable(tip.AddLine)
@@ -444,8 +388,6 @@ function B.untip(button)
     if type(tip) == "table" and callable(tip.Hide) then pcall(tip.Hide, tip) end
 end
 
--- A plain frame of ours over the parent, made shown and mouse-free; nil where the client
--- cannot make it.
 function B.holder(parent)
     local create = rawget(_G, "CreateFrame")
     if not callable(create) then return nil end
@@ -455,7 +397,6 @@ function B.holder(parent)
     return frame
 end
 
--- Four one-unit sides along the frame's edges, each a texture on the layer.
 function B.sides(frame, layer, sublevel)
     local list = {}
     for i = 1, 4 do
@@ -466,11 +407,9 @@ function B.sides(frame, layer, sublevel)
     return list
 end
 
--- The mode's button for the window, made on first need; nil where the client cannot make it.
--- It hangs under three plain frames of ours on the window, so it stands four levels over the
--- window, two over the money row's coins, and rises with the window when the window is raised:
--- no level is set by hand. Each frame made here is hidden at once, so one left unfinished takes
--- no click.
+-- Three nested plain frames lift the button above the money row's coins and rise with the window,
+-- without setting a frame level. Each frame is hidden as soon as it is made, so an unfinished one
+-- takes no click.
 function B.toggleFor(window)
     local made = B.toggles[window]
     if made ~= nil then return made or nil end
@@ -530,7 +469,6 @@ function B.toggleFor(window)
     return button
 end
 
--- The first-run pulse: the outline between PULSE_LOW and full and back, looping.
 function B.pulseGroup(ring)
     if not callable(ring.CreateAnimationGroup) then return nil end
     local ok, group = pcall(ring.CreateAnimationGroup, ring)
@@ -544,13 +482,10 @@ function B.pulseGroup(ring)
     return group
 end
 
--- The window's kind for the record and for the portrait button's reach.
 function B.kindOf(window)
     return window == rawget(_G, "ContainerFrameCombinedBags") and "merged" or "backpack"
 end
 
--- The button laid on the window's tool row or money row. Its hit rectangle on the tool row
--- stops where the window's portrait button reaches.
 function B.placeToggle(button, window, kind, anchor)
     if B.anchored[button] == anchor then return end
     pcall(button.ClearAllPoints, button)
@@ -559,13 +494,15 @@ function B.placeToggle(button, window, kind, anchor)
         pcall(button.SetPoint, button, "RIGHT", anchor, "LEFT", -t.GAP, 0)
         local clear = t.CLEAR[B.kindOf(window)] or 0
         if callable(button.SetHitRectInsets) then
-            -- Keep the 20-unit target below the portrait, with the artwork centred on Search.
+            -- Keeps the 20-unit target below the portrait while the artwork stays centred on the
+            -- search box.
             pcall(button.SetHitRectInsets, button, -1, -1, clear, -2 - clear)
         end
     else
         pcall(button.SetPoint, button, "LEFT", anchor, "LEFT", t.INSET, 0)
         if callable(button.SetHitRectInsets) then
-            -- The 13-unit money row has four units above it and three below. Grow left, away from the coins.
+            -- The money row is 13 units high with four free above and three below. Grow left, away
+            -- from the coins.
             pcall(button.SetHitRectInsets, button, -2, 0, -1.5, -0.5)
         end
     end
@@ -579,13 +516,12 @@ function B.placeToggle(button, window, kind, anchor)
     B.traceRect(which, "sort", rawget(_G, "BagItemAutoSortButton"))
 end
 
--- One physical pixel of the frame, in units.
+-- One physical pixel, in the frame's units.
 function B.pixel(frame)
     local ratio = B.ratio(frame)
     return math.max(math.floor(ratio + 0.5), 1) / ratio
 end
 
--- An outline's four sides laid along the frame's edges, one pixel wide.
 function B.laySides(sides, frame, size)
     local line = B.pixel(frame)
     for i, side in ipairs(B.SIDES) do
@@ -600,9 +536,7 @@ function B.laySides(sides, frame, size)
     end
 end
 
--- The plate, its outline and the glyph laid from the button's bottom-left corner: the glyph's
--- origin snapped to a whole physical pixel once and each part laid from it on whole pixels, one
--- unit right and down while the button is held. Again only when the ratio or the press moved.
+-- Snapped to whole physical pixels, and moved one unit right and down while pressed.
 function B.layToggle(button, art)
     local ratio = B.ratio(button)
     local down = B.pressed[button] == true
@@ -626,9 +560,7 @@ function B.layToggle(button, art)
     B.laid[button] = key
 end
 
--- Whether the button pulses: out of combat, where a press may start the mode, until its first
--- hover or press this session or a lock seen, which ends it for the session however many locks
--- stand after.
+-- A first hover, a press or any stored lock ends the pulse for the session.
 function B.pulsing()
     if B.noticed or B.choosing or not B.ready() then return false end
     if B.lockCount() ~= 0 then
@@ -638,10 +570,6 @@ function B.pulsing()
     return true
 end
 
--- The plate is the kit's dark surface with a muted edge and the glyph is the accent's gold,
--- the padlock a held stack wears; under the pointer the glyph brightens and the edge lights;
--- in the mode the plate fills with the accent and the glyph turns dark; where a press starts
--- nothing the whole button is dimmed.
 function B.paintToggle(button)
     local art = B.art[button]
     if not art then return end
@@ -699,8 +627,6 @@ function B.paintToggle(button)
     end
 end
 
--- Each window's button laid where it offers one and shown while the mode is offered, every
--- other one hidden.
 function B.paintToggles(offered)
     local shown = {}
     if offered then
@@ -729,9 +655,8 @@ function B.paintToggles(offered)
     end
 end
 
--- The mode off, its covers hidden (left standing with `keep`, where a failed walk could not
--- cover the held stacks under them) and its button and its open hover at rest now; the caller
--- repaints the rest.
+-- `keep` leaves the pick covers up after a failed walk, which could not cover the held stacks under
+-- them.
 function B.quit(why, keep)
     local was = B.choosing
     B.choosing, B.host, B.refused = false, nil, nil
@@ -755,13 +680,12 @@ function B.quit(why, keep)
     if was then B.told("mode") end
 end
 
--- Whoever listens (ItemLockReach.lua): told "mode" when the mode turns on or off, "button" when
--- whether a bag window of Blizzard's shows the mode's button changes, "lock" on a lock's change.
+-- Tells ItemLockReach.lua: "mode" when the mode turns on or off, "button" when the mode's button
+-- appears or goes, "lock" when a lock changes.
 function B.told(what)
     for _, fn in ipairs(B.heard) do pcall(fn, what) end
 end
 
--- Whether a bag window of Blizzard's shows the mode's button now.
 function B.buttonShown()
     for window, button in pairs(B.toggles) do
         if button and B.visible(button) and BBB.OnScreen(window, false) then return true end
@@ -769,21 +693,17 @@ function B.buttonShown()
     return false
 end
 
--- The mode off, and the bags as they stand without it, the merchant's covers back.
 function B.stop(why)
     B.quit(why)
     B.run()
 end
 
--- Whether the mode may start now: the lock on, combat known to be off, the mouse's interface,
--- no window that mutes it and nothing on the cursor.
 function B.may()
     return B.on() and B.calm() and B.styleRead() == "mouse" and not B.muted()
         and not B.cursorBusy()
 end
 
--- The mode on. `host` is the bag window whose button turned it on, or false for none (the
--- mode then ends by every other path but that window's close).
+-- `host` is the bag window whose button turned the mode on; with false, no window's close ends it.
 function B.begin(host, why)
     B.choosing, B.host, B.refused = true, host, nil
     B.hostGone = nil
@@ -794,8 +714,6 @@ function B.begin(host, why)
     B.told("mode")
 end
 
--- A press of the mode's button on the window: on where it may start (never in combat, nor
--- where combat cannot be read, nor with anything on the cursor), off where it is on.
 function B.choose(window)
     if B.choosing then
         B.stop("press")
@@ -806,8 +724,7 @@ function B.choose(window)
     if button and B.tipOwner == button then B.tip(button) end
 end
 
--- The pick cover over the button, made on demand: it takes either mouse button, passes the
--- hover to the button under it and wears an accent outline.
+-- Takes both mouse buttons and lets the hover through to the button under it.
 function B.pick(button)
     local pick = B.picks[button]
     if pick ~= nil then return pick or nil end
@@ -840,7 +757,6 @@ function B.pick(button)
     return frame
 end
 
--- The outline one unit wide, snapped to whole physical pixels, again only when the ratio moved.
 function B.layPick(pick)
     local ratio = B.ratio(pick)
     if B.laid[pick] == ratio then return end
@@ -858,9 +774,8 @@ function B.layPick(pick)
     B.laid[pick] = ratio
 end
 
--- A click the pick cover took, the left or right button released over it: the lock of the
--- stack it was shown for toggles at once. A pooled button dealt another stack before the
--- repaint toggles nothing; the repaint in the same call covers each stack's own button.
+-- The client reuses bag buttons for other stacks, so a click counts only for the stack the cover
+-- was shown for.
 function B.pickClick(pick, mouseButton, upInside)
     if (mouseButton ~= "LeftButton" and mouseButton ~= "RightButton") or upInside == false then
         return
@@ -876,9 +791,8 @@ function B.pickClick(pick, mouseButton, upInside)
     if B.walk == before then B.run() end
 end
 
--- One toggle in the mode, with its sound: what the lock did, or why it did nothing. Once the
--- store refused as read-only nothing more is asked, and once it refused at the cap only a held
--- stack is, until one is released, so each refusal's chat line is said once.
+-- After a refusal the lock is not asked again, so its chat line is said once. At the cap a held
+-- stack can still be released, and that clears the refusal.
 function B.press(bag, slot)
     local lock = BBB.ItemLock
     if type(lock) ~= "table" or not callable(lock.toggle) then return nil end
@@ -900,8 +814,7 @@ function B.press(bag, slot)
     return done or why
 end
 
--- How many locks the store holds, or nil where it cannot say; IL.count where it answers, which
--- builds no list.
+-- Nil where the store cannot say. `count` comes first because `entries` builds a list.
 function B.lockCount()
     local lock = BBB.ItemLock
     if type(lock) ~= "table" then return nil end
@@ -914,7 +827,7 @@ function B.lockCount()
     return ok and type(list) == "table" and #list or nil
 end
 
--- A lock released anywhere (Settings' Unlock among them) ends the cap's refusal.
+-- A lock released anywhere, Settings included, ends the refusal at the cap.
 function B.capFreed()
     if B.refused ~= "cap" then return end
     local now = B.lockCount()
@@ -926,10 +839,8 @@ function B.hidePick(button)
     if pick then pcall(pick.Hide, pick) end
 end
 
--- What the module offers the rest of the addon (Settings' Locked items tab): start the mode on
--- the first bag window on screen that offers its button, end it, and whether it is on. With no
--- bag window open a start does nothing and answers false. And the input style now, for the
--- auction dock (UI/AHDock.lua).
+-- For Settings and the auction dock. `startMode` answers false where no bag window offers the
+-- button.
 BBB.ItemLockBags = {
     style = function() return B.styleRead() end,
     startMode = function()
@@ -952,9 +863,9 @@ BBB.ItemLockBags = {
     choosing = function() return B.choosing == true end,
 }
 
--- ── D7: the padlock ─────────────────────────────────────────────────────────
+-- ── The padlock ────────────────────────────────────────────────────────────
 
--- Physical pixels per unit of the button (the kit's own reading), else 1.
+-- Physical pixels per unit.
 function B.ratio(button)
     local theme = BBB.UI and BBB.UI.Theme
     if type(theme) == "table" and callable(theme.pixelRatio) then
@@ -975,7 +886,6 @@ function B.part(button, sublevel, layer)
     return made
 end
 
--- The flash's animation: up and back down, ending unseen.
 function B.flashGroup(flash)
     if not callable(flash.CreateAnimationGroup) then return nil end
     local ok, group = pcall(flash.CreateAnimationGroup, flash)
@@ -992,7 +902,8 @@ function B.flashGroup(flash)
     return group
 end
 
--- The button's padlock, made on first need; nil where the client cannot make it whole.
+-- Nil where the client cannot make every part. The parts sit on ARTWORK, under the bag search's
+-- dimming overlay, so a search dims them with the item.
 function B.padlock(button)
     local lock = B.padlocks[button]
     if lock ~= nil then return lock or nil end
@@ -1014,9 +925,7 @@ function B.padlock(button)
     return lock
 end
 
--- Lay the parts at the button's pixel ratio from its top-right corner, each edge on a
--- whole physical pixel from that corner, the shackle lifted by `lift` units; again only when
--- the ratio or the lift moved.
+-- Every edge lands on a whole physical pixel, counted from the button's top-right corner.
 function B.lay(button, lock, lift)
     local ratio = B.ratio(button)
     local key = ratio .. ":" .. lift
@@ -1044,15 +953,14 @@ function B.hidePadlock(button)
     end
 end
 
--- The padlock on the button: as a lock wears it, or in the mode under the pointer "open" (its
--- shackle lifted: a click unlocks) or "ghost" (faint: a click locks).
+-- `look` is nil for a lock, "open" where a click unlocks, or "ghost" where a click locks.
 function B.showPadlock(button, look)
     if not B.ink(button, look) then return false end
     B.lit[button] = true
     return true
 end
 
--- The padlock drawn on the frame as `look`, which no walk takes back.
+-- Draws the padlock without marking it lit, so no walk takes it back.
 function B.ink(button, look)
     local lock = B.padlock(button)
     if not lock then return false end
@@ -1069,7 +977,6 @@ function B.ink(button, look)
     return true
 end
 
--- A brief brighten of the padlock on the button: the answer to a stopped click.
 function B.flash(button)
     if button and B.lit[button] then B.play(button) end
 end
@@ -1082,17 +989,15 @@ function B.play(frame)
     if callable(group.Play) then pcall(group.Play, group) end
 end
 
--- The padlock on the button lit for (bag, slot) at the last walk, where that button still shows
--- (bag, slot): a pooled button dealt elsewhere since flashes nothing.
+-- The client may have given the button another slot since the last walk; then nothing flashes.
 function B.flashAt(bag, slot)
     local button = B.at[bag .. ":" .. slot]
     local b, s = B.slotOf(button)
     if b == bag and s == slot then B.flash(button) end
 end
 
--- ── D13: the merchant cover and the guards ──────────────────────────────────
+-- ── The merchant cover and the guards ──────────────────────────────────────
 
--- The GUID of the stack in (bag, slot), or nil.
 function B.guidAt(bag, slot)
     local api, item = rawget(_G, "ItemLocation"), rawget(_G, "C_Item")
     if type(api) ~= "table" or not callable(api.CreateFromBagAndSlot) or type(item) ~= "table"
@@ -1108,10 +1013,8 @@ function B.guidAt(bag, slot)
     return value
 end
 
--- A click a cover took, the right button or one it does not let through released over it: it
--- flashes the padlock. Only for the stack it was shown for: a pooled button dealt another slot
--- before the repaint hides its cover, does nothing and repaints in the same call, so the held
--- stack is not left uncovered for a frame.
+-- The client may have given the button another stack since the cover was shown. Then hide the cover
+-- and repaint in this call, so no held stack stays uncovered for a frame.
 function B.answer(cover, mouseButton, upInside)
     if upInside == false or (type(mouseButton) ~= "nil" and mouseButton ~= "LeftButton"
         and mouseButton ~= "RightButton") then
@@ -1131,8 +1034,7 @@ function B.answer(cover, mouseButton, upInside)
     B.flash(button)
 end
 
--- A cover over the button, made on demand into the table given: it takes clicks, passes the
--- hover to the button under it and answers through B.answer.
+-- Takes the clicks and lets the hover through to the button under it.
 function B.coverIn(list, button)
     local cover = list[button]
     if cover ~= nil then return cover or nil end
@@ -1156,25 +1058,22 @@ function B.coverIn(list, button)
     return frame
 end
 
--- The button's merchant cover: it takes the right button, and the others once that restricted
--- call is allowed; until then it takes them all.
+-- Takes every button until the client allows the pass-through, then only the right one.
 function B.cover(button) return B.coverIn(B.covers, button) end
 
--- The button's guard while a destroying spell waits for an item target: it takes every button,
--- since a left click there uses the item on the spell (ContainerFrameItemButton_OnClick).
+-- Takes every button: while a spell waits for an item, a left click uses the item on it.
 function B.guard(button) return B.coverIn(B.guards, button) end
 
--- Whether combat is known to be off.
+-- False where combat cannot be read.
 function B.calm()
     if B.fighting then return false end
     local ok, fighting = B.ask("InCombatLockdown")
     return ok and fighting == false
 end
 
--- Whether the cover lets the other buttons through. SetPassThroughButtons is restricted in
--- combat, where the client blocks the call (ADDON_ACTION_BLOCKED, heard inside it) and returns
--- normally, so it is made out of combat only, it passes only where no block was heard, and a
--- refusal is asked again once a chance.
+-- `SetPassThroughButtons` is restricted in combat: the client blocks it, fires ADDON_ACTION_BLOCKED
+-- inside the call and still returns normally. So it is called only out of combat and trusted only
+-- when no block was heard.
 function B.passing(cover)
     if B.passes[cover] then return true end
     if not callable(cover.SetPassThroughButtons) or B.tried[cover] == B.chance
@@ -1189,7 +1088,6 @@ function B.passing(cover)
     return B.passes[cover] == true
 end
 
--- A blocked call, heard inside our own: it is that call's.
 function B.heardBlock()
     if B.asking then B.blocked = true end
 end
@@ -1216,12 +1114,10 @@ function B.hideGuards()
     end
 end
 
--- The spells whose item target destroys the item, DestroyAdapter.lua's METHOD_SPELLS
--- (Disenchant, Prospecting, Milling). Every other spell's target (an enchant, Feed Pet, Pick
--- Lock) passes to the held stack.
+-- Disenchant, Prospecting and Milling, as in DestroyAdapter.lua's METHOD_SPELLS. Other spells that
+-- target an item may reach a held stack.
 B.DESTROY_SPELLS = { 13262, 31252, 51005 }
 
--- The client's reading of the current spell, read as DestroyAdapter.lua reads it.
 function B.currentSpellReader()
     local ns = rawget(_G, "C_Spell")
     if type(ns) == "table" and callable(ns.IsCurrentSpell) then return ns.IsCurrentSpell end
@@ -1229,14 +1125,9 @@ function B.currentSpellReader()
     return callable(f) and f or nil
 end
 
--- Whether the guard stands now, and which reading decided, read in an order where a read that
--- fails never blocks ordinary use: a targeting cursor (SpellIsTargeting) plainly down stands none
--- ("none"), and one that cannot be read stands none either ("unread-targeting": nothing says a
--- spell waits). With it plainly up, an item target (SpellCanTargetItem, SpellCanTargetItemID,
--- which ContainerFrameItemButton_OnClick asks before it uses the item) plainly refused by both
--- stands none ("none"); else one of B.DESTROY_SPELLS plainly current guards ("destroy"), all of
--- them plainly not current stand none ("other"), and a current spell that cannot be read guards
--- ("unread"), which so stands only while a targeting cursor is certainly up.
+-- Whether the guard stands, and why. A targeting cursor that cannot be read sets no guard, so a
+-- failed read never blocks ordinary use. Once the cursor is surely up, a spell that cannot be read
+-- does set one.
 function B.targetRead()
     if not callable(rawget(_G, "SpellIsTargeting")) then return false, "unread-targeting" end
     local read, cursor = B.ask("SpellIsTargeting")
@@ -1270,8 +1161,7 @@ function B.targetRead()
     return false, "other"
 end
 
--- The reading now; a targeting cursor that cannot be read is told to the trace once each time
--- it starts.
+-- Traces an unreadable targeting cursor once each time it starts.
 function B.targeting()
     local on, why = B.targetRead()
     if why == "unread-targeting" and B.targetWhy ~= why then B.trace("target", "read", why) end
@@ -1281,8 +1171,7 @@ end
 
 -- ── Sell All Junk ───────────────────────────────────────────────────────────
 
--- Whether the client leaves the bag out of Sell All Junk (the bag menu's flag:
--- GetBackpackSellJunkDisabled, GetBagSlotFlag ExcludeJunkSell); a read that fails does not.
+-- The bag menu can leave a bag out of the sale. A failed read counts as included.
 function B.junkExcluded(bag)
     local api = rawget(_G, "C_Container")
     if type(api) ~= "table" then return false end
@@ -1303,12 +1192,11 @@ function B.junkExcluded(bag)
     return plain and value == true
 end
 
--- Whether a held grey may stand: the lock on, and a lock stored or none that can be counted.
+-- Whether any lock may stand; a count that cannot be read counts as one.
 function B.locking() return B.on() and B.lockCount() ~= 0 end
 
--- Whether a grey the player keeps (Bag space's Keep) holds the junk sale back: a kept list that
--- reads and is not empty, and the merchant panel's own Sell all there for the other greys
--- (VendorHistory.lua). With the lock on or off, and whether or not that panel is open.
+-- Whether a grey the player marked Keep holds back Blizzard's sale. Only where the merchant panel's
+-- own Sell all is there to sell the other greys.
 function B.keeping()
     if not callable(BBB.VendorSellsJunk) or not callable(BBB.VendorSellKeptKnown)
         or not callable(BBB.BagSpaceKept) then
@@ -1320,11 +1208,9 @@ function B.keeping()
     return ok and sells == true
 end
 
--- The carried stacks Sell All Junk may not take, being locked or, marked `kept`, the player's to
--- keep: poor quality with a sale value (ContainerFrameItemButtonMixin:UpdateJunkItem), outside a
--- bag the player left out. Each { bag, slot, name, kept }. While any lock may stand it fails
--- closed: a bag, slot or quality it cannot read is listed as a held grey with no name (and no
--- slot where the bag was not read). A kept grey is only ever one that reads.
+-- The greys Blizzard's Sell All Junk would take although they are locked or, with `kept`, marked
+-- Keep. While any lock may stand, a bag, slot or quality that cannot be read is listed too, without
+-- a name.
 function B.heldJunk()
     local list, locks, keeps = {}, B.locking(), B.keeping()
     if not locks and not keeps then return list end
@@ -1373,7 +1259,6 @@ function B.heldJunk()
     return list
 end
 
--- Whether the player keeps the item a container answer names.
 function B.kept(info)
     local id = BBB.PlainValue(info.itemID)
     if id == nil then return false end
@@ -1381,7 +1266,6 @@ function B.kept(info)
     return ok and known == true
 end
 
--- A stack's name for the junk cover's hover, from its container answer.
 function B.nameOf(info)
     local item = rawget(_G, "C_Item")
     local id = BBB.PlainValue(info.itemID)
@@ -1393,9 +1277,8 @@ function B.nameOf(info)
     return type(link) == "string" and link or ""
 end
 
--- A cover of ours over a button that would sell every carried grey, made hidden: it takes the
--- press and the hover, flashes the padlocks of the locked stacks it would sell and names every
--- stack that holds it back. `where` names the button for the trace.
+-- A cover over a button that would sell every grey: a press flashes the locked stacks, the hover
+-- names what holds the sale back.
 function B.junkFrame(button, where)
     local create = rawget(_G, "CreateFrame")
     if not callable(create) then return nil end
@@ -1414,7 +1297,6 @@ function B.junkFrame(button, where)
     return frame
 end
 
--- The cover over Blizzard's Sell All Junk button, made on first need.
 function B.junkCover(button)
     if B.junk ~= nil then return B.junk or nil end
     B.junk = B.junkFrame(button, "button") or false
@@ -1432,9 +1314,8 @@ function B.junkAnswer(where)
     end
 end
 
--- The game's Sell All Junk question (MerchantFrame_OnSellAllJunkButtonClicked's
--- GENERIC_CONFIRMATION, its data naming the merchant's own confirm or its text) on screen now,
--- `extra` (a dialog frame in its own show) among them where it is one.
+-- Finds the open Sell All Junk question. The game asks it through its shared GENERIC_CONFIRMATION,
+-- so its data is what tells it apart. `extra` is a dialog still in its own OnShow.
 function B.junkQuestions(extra)
     local out, seen = {}, {}
     local confirm = rawget(_G, "MerchantFrame_OnSellAllJunkButtonConfirmed")
@@ -1456,7 +1337,7 @@ function B.junkQuestions(extra)
         pcall(each, function(dialog) pcall(visit, dialog) end)
         return out
     end
-    -- No list of the shown dialogs: every question frame on screen, by name and as hooked.
+    -- Without the client's list of shown dialogs, look through the frames by name and those hooked.
     for i = 1, B.MAX_DIALOGS do
         local dialog = rawget(_G, "StaticPopup" .. i)
         if type(dialog) ~= "table" then break end
@@ -1468,17 +1349,14 @@ function B.junkQuestions(extra)
     return out
 end
 
--- A dialog's accept button (GameDialogMixin:GetButton1), or nil.
 function B.acceptOf(dialog)
     if not callable(dialog.GetButton1) then return nil end
     local ok, button = pcall(dialog.GetButton1, dialog)
     return ok and type(button) == "table" and button or nil
 end
 
--- The cover over a Sell All Junk question's accept, made on first need. An open question is
--- covered, not hidden: StaticPopup_Hide runs the dialog's OnHide (StaticPopup_OnHide, then
--- StaticPopup_CollapseTable's write to the shared shownDialogFrames list) in the caller's
--- taint, which Blizzard's own comment there names.
+-- Cover an open question, never hide it: `StaticPopup_Hide` would write the game's shared dialog
+-- list from our tainted code.
 function B.acceptCover(button)
     local cover = B.accepts[button]
     if cover ~= nil then return cover or nil end
@@ -1487,12 +1365,8 @@ function B.acceptCover(button)
     return cover or nil
 end
 
--- Every frame the game shows a question in, its show and hide heard from load. A
--- GENERIC_CONFIRMATION takes only a frame of StaticPopup_Show's pool (StaticPopup.lua's
--- dialogFrames: it has no reserved frame), which every non-reserved dialog joins at its own load
--- through StaticPopup_AddDialog (GameDialogMixin:OnLoad): StaticPopup1 to 4 of GameDialog.xml,
--- before any addon. StaticPopup_Show hides the frame it takes where it shows and then calls its
--- Show, so its OnShow runs on every show, however the question was opened.
+-- The game reuses a few popup frames and calls Show for every question, so OnShow is heard however
+-- one was opened.
 function B.hookDialog(dialog)
     if type(dialog) ~= "table" or not callable(dialog.HookScript) or B.hooked[dialog] then return end
     B.hooked[dialog] = { dialog = true }
@@ -1500,8 +1374,7 @@ function B.hookDialog(dialog)
     pcall(dialog.HookScript, dialog, "OnHide", function(self) pcall(B.dialogGone, self) end)
 end
 
--- A question frame hidden takes its accept's cover with it, so the frame's next question
--- starts bare until its own show asks.
+-- The frame is reused, so its next question must start without this cover.
 function B.dialogGone(dialog)
     local accept = B.acceptOf(dialog)
     local cover = accept and B.accepts[accept]
@@ -1511,7 +1384,7 @@ function B.dialogGone(dialog)
     end
 end
 
--- StaticPopup1 onwards as they stand, and any frame joining the pool later.
+-- The frames that exist now, and any that join the pool later.
 function B.hookDialogs()
     for i = 1, B.MAX_DIALOGS do
         local dialog = rawget(_G, "StaticPopup" .. i)
@@ -1535,7 +1408,6 @@ function B.junkTip(cover)
     if callable(tip.ClearLines) then pcall(tip.ClearLines, tip) end
     local reason = { BBB.PaletteRGB("token", "accent", 0.91, 0.69, 0.29) }
     local mid = { BBB.PaletteRGB("token", "text.mid", 0.73, 0.71, 0.66) }
-    -- The locked stacks under their word, then the kept ones under theirs.
     local locked, kept = {}, {}
     for _, stack in ipairs(B.heldJunk()) do
         local names = stack.kept and kept or locked
@@ -1550,7 +1422,7 @@ function B.junkTip(cover)
     if #locked > 0 or #kept == 0 then group(B.label("ITEM_LOCK_REASON", "Locked"), locked) end
     if #kept > 0 then
         group(B.label("VENDOR_DOCK_KEPT", "Kept"), kept)
-        -- The game's button does nothing here: which press sells the rest.
+        -- Blizzard's button does nothing here, so say which one sells the rest.
         pcall(tip.AddLine, tip, B.label("ITEM_LOCK_JUNK_KEPT", "Sell all in BootyBayBroker skips it."),
             mid[1], mid[2], mid[3])
     end
@@ -1558,14 +1430,9 @@ function B.junkTip(cover)
     B.tipOwner = cover
 end
 
--- While Sell All Junk would sell a locked stack or one the player keeps, a cover stands over the
--- accept of each of its questions on screen (`extra`, a frame in its own show, among them),
--- whatever the merchant session reads, and over its button while a merchant may be open. The
--- button's cover is its child, so it leaves and comes back with the button (the Buyback tab
--- hides it).
+-- Covers the button only while a merchant may be open, but an open question's accept always. The
+-- button's cover is its child, so it hides with the button on the Buyback tab.
 function B.paintJunk(extra)
-    -- With no lock that stands and nothing kept, no grey is held back: whatever stands comes
-    -- down and nothing is read.
     if not B.locking() and not B.keeping() then
         if B.junk then
             pcall(B.junk.Hide, B.junk)
@@ -1608,10 +1475,8 @@ function B.paintJunk(extra)
     end
 end
 
--- Whether a merchant's session may be open for Sell All Junk: its window may show, or the game
--- says the player deals with a merchant (C_PlayerInteractionManager), as with a bag addon that
--- hides the window and keeps the session, where SellAllJunkItems still sells. A reading that
--- cannot be made plain may be open.
+-- A bag addon may hide the merchant window and keep the session, where Sell All Junk still sells. A
+-- read that fails counts as open.
 function B.junkSession()
     if B.merchantShown() then return true end
     local manager, enum = rawget(_G, "C_PlayerInteractionManager"), rawget(_G, "Enum")
@@ -1626,8 +1491,7 @@ function B.junkSession()
     return not plain or value == true
 end
 
--- Where the junk lane's paint fails while any lock may stand, its covers stand: over the
--- button and over each question's accept it can find. A kept grey alone covers nothing then.
+-- When painting fails while a lock may stand, the covers go up anyway.
 function B.junkFallback(extra)
     if pcall(B.paintJunk, extra) or not B.locking() then return end
     local button = rawget(_G, "MerchantSellAllJunkButton")
@@ -1641,8 +1505,7 @@ function B.junkFallback(extra)
     end
 end
 
--- The bag menu's Sell All Junk exclusion, heard once per setter: the covers follow a bag let
--- back into the sale.
+-- Follows a bag the player lets back into the sale from the bag menu.
 function B.hookJunk()
     local hook = rawget(_G, "hooksecurefunc")
     local ns = rawget(_G, "C_Container")
@@ -1657,8 +1520,8 @@ end
 
 -- ── The walk ────────────────────────────────────────────────────────────────
 
--- On screen: IsVisible where the frame has it, since a window a bag addon holds under a
--- hidden parent answers IsShown and is on nobody's screen.
+-- `IsVisible`, because a window that a bag addon keeps under a hidden parent still answers
+-- `IsShown`.
 function B.visible(frame)
     if type(frame) ~= "table" then return false end
     local read = frame.IsVisible
@@ -1668,7 +1531,6 @@ function B.visible(frame)
     return ok and BBB.PlainValue(answer) == true
 end
 
--- Blizzard's bag windows: the merged bag and the pooled ContainerFrameN.
 function B.frames()
     local out = {}
     local count = tonumber(rawget(_G, "NUM_CONTAINER_FRAMES"))
@@ -1682,14 +1544,14 @@ function B.frames()
     return out
 end
 
--- A window on screen that enumerates its item buttons. A window Blizzard has not sized is
--- left: its GetBagSize writes the size, and a write from here would taint it.
+-- Skips a window Blizzard has not sized yet: its `GetBagSize` writes the size, and from here that
+-- write would taint it.
 function B.onScreen(frame)
     return B.visible(frame) and callable(frame.EnumerateValidItems)
         and type(frame.size) == "number"
 end
 
--- Each item button the frame lists, to visit until it answers true; true where one did.
+-- Stops, and answers true, at the first button for which `visit` does.
 function B.eachButton(frame, visit)
     local ok, iterator, state, index = pcall(frame.EnumerateValidItems, frame)
     if not ok or not callable(iterator) then return false end
@@ -1702,10 +1564,8 @@ function B.eachButton(frame, visit)
     return false
 end
 
--- Which cover of ours stands over the button for the stack it shows now ("pick", "guard" or
--- "cover"), or nil: what the refusal cursor asks, so it is never shown where a click still
--- reaches the game (a stack no cover stands on). Another addon's button is answered by
--- ItemLockReach.lua's roaming covers (B.foreignCover, where that file loaded).
+-- Which of our covers takes a click on the stack this button shows now, or nil. `B.foreignCover` is
+-- ItemLockReach.lua's answer for other addons' buttons.
 function B.coveredFor(button)
     if type(button) ~= "table" then return nil end
     local bag, slot = B.slotOf(button)
@@ -1723,14 +1583,11 @@ function B.coveredFor(button)
     return nil
 end
 
--- Whether held stacks wear the merchant's cover now: a merchant that may be open and an
--- interface not known to be the gamepad's (a style that cannot be read keeps them).
+-- An input style that cannot be read keeps the covers.
 function B.covering()
     return B.merchantShown() and B.style ~= "gamepad"
 end
 
--- The item button's hover, heard once per button: in the mode the stack under the pointer
--- shows what a click there does.
 function B.hookHover(button)
     local landed = B.hooked[button]
     if landed or not callable(button.HookScript) then return end
@@ -1746,13 +1603,7 @@ function B.hookHover(button)
     end)
 end
 
--- One button as its slot stands now: a pick cover where the mode is on and it holds a carried
--- stack; a padlock where it holds a lock's own stack, open under the pointer in the mode, and a
--- faint one over a free stack under the pointer there; and over a held stack with no pick cover
--- the guard while a spell waits for an item target, else the merchant cover at a merchant (in
--- the mode too, failing closed where the pick cover could not be made or the slot not read).
--- What stops a click comes first and the look after it, each part of the look protected, so
--- a look that fails leaves the stack covered.
+-- What stops a click comes before the look, so a failed look still leaves the stack covered.
 function B.paintButton(button, cover)
     B.hookHover(button)
     local bag, slot = B.slotOf(button)
@@ -1781,7 +1632,6 @@ function B.paintButton(button, cover)
     end
 end
 
--- The guard or the merchant cover over a held stack with no pick cover, else neither.
 function B.coverButton(button, bag, slot, bare, cover)
     if not bare then
         B.hideCover(button)
@@ -1812,8 +1662,7 @@ function B.paintWindow(frame, cover)
     end)
 end
 
--- A button whose paint raised: at a merchant or under a destroying spell's target its stack is
--- covered as a held one is, read or not.
+-- Painting failed, so the stack is covered as if it were held.
 function B.failButton(button, cover)
     B.stamp[button] = B.walk
     local frame = B.targeted and B.guard(button) or (cover and B.cover(button)) or nil
@@ -1824,7 +1673,7 @@ function B.failButton(button, cover)
     pcall(frame.Show, frame)
 end
 
--- Why the mode cannot stand now, or nil. A mode no bag window turned on has no host to lose.
+-- Why the mode must end now, or nil.
 function B.unfit()
     if not B.on() then return "lock_off" end
     if B.style ~= "mouse" then return "gamepad" end
@@ -1858,7 +1707,7 @@ function B.paint()
             B.paintWindow(frame, cover)
         end
     end
-    -- What this walk did not light goes dark, its covers with it.
+    -- Whatever this walk did not light or cover is hidden.
     for button in pairs(B.lit) do
         if B.stamp[button] ~= B.walk then B.hidePadlock(button) end
     end
@@ -1876,10 +1725,9 @@ function B.paint()
     B.rewatch()
 end
 
--- The game's questions that delete the item on the cursor (GameDialogDefs.lua).
+-- The game's questions that delete the item on the cursor.
 B.DELETE_QUESTIONS = { "DELETE_ITEM", "DELETE_GOOD_ITEM", "DELETE_QUEST_ITEM", "DELETE_GOOD_QUEST_ITEM" }
 
--- Whether one of the delete questions is on screen.
 function B.deleteAsked()
     local visible = rawget(_G, "StaticPopup_Visible")
     if not callable(visible) then return false end
@@ -1890,8 +1738,8 @@ function B.deleteAsked()
     return false
 end
 
--- The switch turned on in the middle of a visit: what the merchant's open, a destroying spell's
--- target and the delete question would have done had it been on then.
+-- The lock was switched on in the middle of a visit: do what the merchant's opening, a waiting
+-- spell and the delete question would have done.
 function B.switchedOn()
     if B.merchantShown() then
         B.merchantOpened()
@@ -1901,8 +1749,7 @@ function B.switchedOn()
     if B.deleteAsked() then B.springSoon("delete") end
 end
 
--- The lock switched off: the mode ends and every frame of ours comes down, once; until it is on
--- again a walk reads nothing.
+-- Takes everything down once. Until the lock is on again a walk reads nothing.
 function B.rest()
     if B.choosing then B.quit("lock_off") end
     for button in pairs(B.lit) do B.hidePadlock(button) end
@@ -1918,9 +1765,8 @@ function B.rest()
     B.rewatch()
 end
 
--- The walk now. One that fails leaves no padlock and ends the mode, but never takes a
--- merchant cover, a guard or the junk cover away while its cause may stand: it fails closed.
--- A recovery that fails too ends the mode and leaves every cover where it stood.
+-- A failed walk drops the padlocks and ends the mode, but keeps every cover whose cause may still
+-- stand. If the recovery fails too, all covers stay.
 function B.run()
     B.pending = false
     if pcall(B.paint) then return end
@@ -1939,9 +1785,8 @@ function B.recover()
     if B.choosing then B.quit("paint_failed", merchant or targeting) else B.rewatch() end
 end
 
--- After a failed walk at a merchant or under a destroying spell's target: each stack that may be
--- held takes the guard (under the target) or the merchant cover, and a pick cover goes only from
--- a stack now covered or read free.
+-- After a failed walk, covers every stack not known to be free. A pick cover goes only once another
+-- cover stands or the stack reads free.
 function B.fallback(targeting)
     for _, frame in ipairs(B.frames()) do
         pcall(function()
@@ -1969,9 +1814,7 @@ function B.fallbackButton(button, targeting)
     if pcall(frame.Show, frame) then B.hidePick(button) end
 end
 
--- Marks this frame as one whose walk painted a window, so Blizzard's paint pass later in it
--- paints only its own; the mark goes on the next. A walk that painted no window marks none,
--- and arms nothing.
+-- Without a timer to clear it on the next frame, the mark is not set.
 function B.walkedNow()
     if B.walked then return end
     B.walked = true
@@ -1980,7 +1823,6 @@ end
 
 function B.nextFrame() B.walked = false end
 
--- Whether one of Blizzard's bag windows is on screen.
 function B.bagsShown()
     for _, frame in ipairs(B.frames()) do
         if B.visible(frame) then return true end
@@ -1988,13 +1830,11 @@ function B.bagsShown()
     return false
 end
 
--- A repaint where one of Blizzard's bag windows is on screen.
 function B.requestShown()
     if B.on() and B.bagsShown() then B.request() end
 end
 
--- Repaint on the next frame, however many callers ask before it; a walk that runs before
--- then answers them all.
+-- Repaints on the next frame, once for all callers; a walk that runs sooner answers them.
 function B.request()
     if B.pending then return end
     B.pending = true
@@ -2005,12 +1845,9 @@ function B.later()
     if B.pending then B.run() end
 end
 
--- Blizzard's paint pass on one window: the walk in that pass, since a pooled button it
--- dealt another slot would carry the last slot's padlock and cover until the next frame; a
--- window whose pass follows another walk in the same frame paints its own buttons now and
--- leaves the rest to the next frame's walk, unless the input style or the spell's target moved
--- since that walk, which every window's covers read: then every window is walked now. Off, a
--- pass paints nothing; the first after the switch walks, which takes the bags down.
+-- Runs inside Blizzard's paint pass: a reused button would otherwise wear its last slot's cover
+-- until the next frame. After a walk in the same frame only this window is painted, unless the
+-- input style or the spell's target changed, which every window's covers depend on.
 function B.repaint(frame)
     if not B.on() then
         if not B.resting then B.run() end
@@ -2025,10 +1862,8 @@ function B.repaint(frame)
     end
 end
 
--- While a merchant may be open, the mode is on or a guard stands, the input style and the
--- spell's target are read every frame, so turning the gamepad interface on or off moves the
--- covers at once and a guard never outlives its spell by more than a frame; in the mode so
--- are a window that mutes it and the host's place, either of which ends it.
+-- Runs every frame while it matters, so a change of input style moves the covers and a guard ends
+-- with its spell, each within a frame.
 function B.watchStyle()
     if B.styleRead() ~= B.style or B.targeting() ~= B.targeted
         or (B.choosing and (B.muted() or (B.host ~= false and B.place(B.host) == nil))) then
@@ -2045,7 +1880,6 @@ function B.rewatch()
     B.watch(B.on() and (B.choosing or B.targeted or B.merchantShown()))
 end
 
--- The merchant shut: every merchant cover goes now, then the walk.
 function B.merchantGone()
     B.hideCovers()
     if B.junk then pcall(B.junk.Hide, B.junk) end
@@ -2053,9 +1887,9 @@ function B.merchantGone()
     if B.on() then B.request() end
 end
 
--- ── D14: the spring-back ────────────────────────────────────────────────────
+-- ── The spring-back ────────────────────────────────────────────────────────
 
--- The (bag, slot) an ItemLocation names, or nil for none (a worn item's) or a secret.
+-- Nil for a worn item, which has no bag, and for a secret.
 function B.bagSlot(location)
     if type(location) ~= "table" or not callable(location.GetBagAndSlot) then return nil end
     local ok, bag, slot = pcall(location.GetBagAndSlot, location)
@@ -2066,15 +1900,14 @@ function B.bagSlot(location)
     return b, s
 end
 
--- Whether the cursor reads empty, plainly.
+-- False where the cursor cannot be read.
 function B.cursorEmpty()
     if not callable(rawget(_G, "CursorHasItem")) then return false end
     local ok, has = B.ask("CursorHasItem")
     return ok and has == false
 end
 
--- The slot the item on the cursor came from: the cursor's own read where it names one, else
--- (a split's part, which names none) the slot the pickup that filled the cursor named.
+-- The cursor names no slot for part of a split stack; then use the slot its pickup named.
 function B.cursorSource(bag, slot)
     if B.cursorEmpty() then return nil end
     local cursor = rawget(_G, "C_Cursor")
@@ -2091,8 +1924,7 @@ function B.cursorSource(bag, slot)
     return nil
 end
 
--- A held stack on the cursor goes back where it came from, read again when it runs: while a
--- merchant may be open, and for the delete question wherever it is asked.
+-- Puts a held stack on the cursor back: at a merchant, or anywhere for the delete question.
 function B.springBack(route, bag, slot)
     if (route ~= "delete" and not B.merchantShown()) or B.returning() then return end
     local b, s = B.cursorSource(bag, slot)
@@ -2107,11 +1939,9 @@ function B.springBack(route, bag, slot)
     B.flashAt(b, s)
 end
 
--- The spring-back on the next frame, for a cursor filled any way the post-hooks below do not
--- see and for the delete question: CURSOR_CHANGED and DELETE_ITEM_CONFIRM are heard inside the
--- client's own call, where clearing the cursor is not done. The flag stands until the run is
--- over, so the run's own clear asks for no second; the delete question asked while one waits
--- turns the waiting one into the delete question's, which runs wherever it is asked.
+-- Waits a frame because CURSOR_CHANGED and DELETE_ITEM_CONFIRM fire inside the client's own call,
+-- where the cursor must not be cleared. The flag stays up until the run ends, so its own clear asks
+-- for no second one.
 function B.springSoon(route)
     if not B.on() then return end
     route = route or "soon"
@@ -2133,13 +1963,11 @@ function B.springSoon(route)
     end
 end
 
--- A held stack the player picks up or splits at a merchant goes back once the client's call
--- has returned, before anything else the same input does can drop it on the merchant. The
--- slot the call names is kept while the cursor holds what it took.
+-- Hooked so a held stack goes back before the same input can drop it on the merchant.
 B.PICKUPS = { "PickupContainerItem", "SplitContainerItem" }
 
--- A split always takes from its own slot onto an empty cursor (Blizzard opens the split window
--- only then); a pickup names the cursor's source only where the cursor was empty before it.
+-- A split always starts with an empty cursor; a pickup names the source only if the cursor was
+-- empty before it.
 function B.pickedUp(name, bag, slot)
     if not B.on() then
         B.source = nil
@@ -2170,9 +1998,8 @@ function B.hookPickups()
     end
 end
 
--- The game's coin cursor over a stack at a merchant (ShowContainerSellCursor, asked from the
--- item button's OnEnter and OnUpdate): kept for the button under the pointer, which our hover
--- hook names after the game's own OnEnter has run.
+-- The game asks for its coin cursor from the button's OnEnter, before our hover hook runs, so the
+-- slot is kept for that hook.
 function B.sellCursor(bag, slot)
     if not B.on() then
         B.asked = nil
@@ -2183,10 +2010,8 @@ function B.sellCursor(bag, slot)
     if callable(B.foreignHover) then pcall(B.refuseCursor, B.foreignHover()) end
 end
 
--- Whether the game shows its coin cursor over a bag item now: never while a spell targets or
--- the dress-up modifier is held (ContainerFrameItemButtonMixin:OnEnter), and the refusal is not
--- drawn over an item on the cursor or the merchant's repair cursor (InRepairMode). A reading that
--- cannot be made plain answers no, so the game's own cursor stands.
+-- The game shows no coin while a spell targets or the dress-up modifier is held. A read that fails
+-- answers no, so the game's cursor stays.
 function B.coinCursorShows()
     if B.cursorBusy() then return false end
     if callable(rawget(_G, "InRepairMode")) then
@@ -2207,11 +2032,7 @@ function B.coinCursorShows()
     return true
 end
 
--- Over a stack the game just asked its coin cursor for, where a cover of ours stands
--- (B.coveredFor): the refusal cursor the merchant shows for a purchase it refuses
--- (MerchantFrame.lua's BUY_ERROR_CURSOR) over a merchant cover or guard, and none at all over
--- the mode's pick cover. Anywhere else, and wherever the game shows no coin now, the game's
--- cursor stands.
+-- Shows the merchant's refusal cursor over a covered stack and the plain cursor over a pick cover.
 function B.refuseCursor(button)
     local asked = B.asked
     if not asked or type(button) ~= "table" or not B.coinCursorShows() then return end
@@ -2227,12 +2048,8 @@ end
 
 -- ── Hooks and events ────────────────────────────────────────────────────────
 
--- Blizzard's paint pass, the window's show (the pass can wait there on item data, with the
--- buttons already dealt), its hide and its re-deal of a window already shown
--- (ContainerFrameMixin:UpdateItemSlots, which ContainerFrame_GenerateFrame calls before the
--- show and OpenBag_Individual's forced open on a shown window with no show at all), each
--- hooked once. The hide of the window whose button turned the mode on ends the mode unless the
--- window is back by the next frame.
+-- OnShow is hooked too, because the paint pass can wait on item data after the buttons were given
+-- their slots. So is `UpdateItemSlots`, which can change the slots of a window already shown.
 function B.hook(frame)
     if type(frame) ~= "table" then return end
     local landed = B.hooked[frame]
@@ -2285,8 +2102,8 @@ function B.hookMerchant()
     end
 end
 
--- The covers stand in the frame the merchant opens, before any click can reach a stack. With the
--- lock off only the junk sale's do, for a grey the player keeps.
+-- Covers go up in the frame the merchant opens, before a click can land. With the lock off only the
+-- junk sale is covered, for greys marked Keep.
 function B.merchantOpened()
     B.chance = B.chance + 1
     B.wasOn = B.on()
@@ -2303,9 +2120,7 @@ function B.merchantOpened()
     B.run()
 end
 
--- The host's hide ends the mode on the next frame where the host is not back: a bag equipped
--- or removed closes the merged bag and opens it again in one call
--- (ContainerFrameSettingsManager:OnBagContainerUpdate).
+-- Waits a frame: equipping or removing a bag closes the merged bag and opens it again in one call.
 function B.windowHidden(window)
     if B.choosing and window == B.host then
         B.hostGone = window
@@ -2322,9 +2137,7 @@ function B.hostCheck()
     if not B.visible(gone) then B.stop("close") else B.run() end
 end
 
--- A bag event at a merchant or under a spell's target: the covers move with the stacks in that
--- event, before any click of the next frame can reach a held stack whose button last showed
--- another.
+-- Covers move in this event, before a click can reach a held stack in its new slot.
 function B.bagsMoved()
     if B.on() and (B.coverNow or B.targeted or B.choosing) then
         B.run()
@@ -2337,30 +2150,25 @@ B.EVENTS = {
     MERCHANT_SHOW = B.merchantOpened,
     MERCHANT_CLOSED = B.merchantGone,
     BAG_UPDATE_DELAYED = function() B.bagsMoved() end,
-    -- A spell's item target that came with no CURRENT_SPELL_CAST_CHANGED is read here too.
+    -- Also catches a spell's target that came without CURRENT_SPELL_CAST_CHANGED.
     CURSOR_CHANGED = function()
         if not B.on() then return end
         if B.cursorEmpty() then B.source = nil end
         B.springSoon("soon")
         if B.targeting() ~= B.targeted and (B.merchantShown() or B.bagsShown()) then B.run() end
     end,
-    -- Dragged out of the bags, a held stack goes back before the game's question can be
-    -- answered: each delete dialog hides itself once the cursor is empty (GameDialogDefs.lua).
+    -- Each delete question hides itself once the cursor is empty.
     DELETE_ITEM_CONFIRM = function() B.springSoon("delete") end,
-    -- A spell that waits for an item target (Blizzard's bag hears the same event to open the
-    -- bags for it, ContainerFrame.lua's CURRENT_SPELL_CAST_CHANGED): the guards stand at once
-    -- where it destroys.
     CURRENT_SPELL_CAST_CHANGED = function()
         if B.on() and B.targeting() ~= B.targeted then B.run() end
     end,
     ADDON_ACTION_BLOCKED = function() B.heardBlock() end,
-    -- Combat ends the mode before the lockdown starts; no restricted call is made after it.
-    -- Outside the mode its button dims.
+    -- Fires before the lockdown starts, so ending the mode makes no restricted call in combat.
     PLAYER_REGEN_DISABLED = function()
         B.fighting = true
         if B.choosing then B.stop("combat") else B.requestShown() end
     end,
-    -- A pass-through refused in combat is set now, and the button is lit again.
+    -- Asks again for the pass-throughs refused in combat.
     PLAYER_REGEN_ENABLED = function()
         B.fighting = false
         B.chance = B.chance + 1
@@ -2373,17 +2181,13 @@ B.EVENTS = {
 }
 for _, event in ipairs(B.MUTING_EVENTS) do B.EVENTS[event] = B.requestShown end
 
--- Events not every client publishes, each with its handler: registered, and so heard, only
--- where the client confirms it. Without the bag menu's flag event the junk cover repaints on
--- the menu's own setters (B.hookJunk) and the other events.
+-- Not every client has these events, so each is registered only where the client confirms it.
 B.CONFIRMED_EVENTS = {
-    -- A bag let back into Sell All Junk (or left out) from the bag menu.
     BAG_SLOT_FLAGS_UPDATED = function() B.paintJunk() end,
     [B.STYLE_EVENT] = B.requestShown,
 }
 
--- What the client says of the event (C_EventUtils.IsEventValid): true or false where it
--- answers plainly, nil where it publishes no such call, the call raised or it answered a secret.
+-- True or false, or nil where the client cannot say.
 function B.eventValid(event)
     local utils = rawget(_G, "C_EventUtils")
     if type(utils) ~= "table" or not callable(utils.IsEventValid) then return nil end
@@ -2405,7 +2209,7 @@ do
                 local handler = B.EVENTS[event]
                 if handler then pcall(handler, ...) end
             end)
-            -- Every client publishes these: each is registered unless the client denies it.
+            -- Every client has these, so only a plain "no" leaves one out.
             for event in pairs(B.EVENTS) do
                 if B.eventValid(event) ~= false then pcall(frame.RegisterEvent, frame, event) end
             end
@@ -2422,7 +2226,7 @@ do
     B.hookPickups()
     B.hookJunk()
     B.hookDialogs()
-    -- A Keep or Stop keeping, and the merchant panel's own switch, move no bag.
+    -- Neither marking a grey Keep nor the merchant panel's switch fires a bag event.
     local space = BBB.BagSpace
     if type(space) == "table" and callable(space.onKeptChange) then
         space.onKeptChange(function() pcall(B.paintJunk) end)
@@ -2440,9 +2244,8 @@ do
             if on and B.wasOn ~= true then pcall(B.switchedOn) end
             B.wasOn = on
             if B.choosing and not on then B.stop("lock_off") end
-            -- What is held at a merchant or under a spell's target is covered in the call that
-            -- changed it, whoever changed it; elsewhere the next frame's walk paints it. A walk
-            -- this call already ran painted it.
+            -- At a merchant, under a waiting spell or in the mode, the covers change in this same
+            -- call; elsewhere on the next frame.
             if B.walk == walk then
                 pcall(B.paintJunk)
                 if on and (B.coverNow or B.targeted or B.choosing) then
@@ -2458,5 +2261,5 @@ do
     end
 end
 
--- The lock under another addon's bags (ItemLockReach.lua) takes this file's private table.
+-- Private to ItemLockReach.lua.
 BBB._itemLockBagsShared = B

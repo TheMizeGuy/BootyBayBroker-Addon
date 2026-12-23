@@ -1,11 +1,5 @@
--- UI/Market.lua — the Market browser's model: every item an open price source holds for
--- this realm, listed through BBB:PricedItemIds and read through BBB:ItemPriceQuote into
--- six parallel numeric arrays, built in budgeted turns behind the view on screen (or,
--- before the first show, behind the open window) and swapped in one step. The arrays only order and filter: every row on screen re-reads its
--- own quote when it is bound, so a closed source, the kill switch or a newer chunk leaves
--- the screen on the next repaint by construction. Names are the client's own, read for
--- the session by a bounded warmer and never stored. The frames (UI/MarketFrames.lua) take
--- this file's names off `BBB._marketShared` as they load; nothing else is published.
+-- The Market browser's model: every item an open price source prices, in arrays that only order and
+-- filter. Each row on screen reads its own quote again when it is bound.
 
 local _, BBB = ...
 
@@ -25,60 +19,54 @@ local S = {}   -- the sort permutations
 local P = {}   -- the provider's methods, copied onto each provider
 local R = {}   -- the filters' fact reader
 
--- Every bound is read through StoredBound when it is used, so AppData.lua and a test can
--- move it.
+-- Read at each use, so `AppData.lua` can move a bound.
 local function bound(value, shipped)
     return BBB.StoredBound(value, shipped)
 end
 
 -- ── Vocabulary ──────────────────────────────────────────────────────────────
 
--- Source codes: a row's leading figure came from a finite delivery, a continuous one, the
--- player's own sweep or a guildmate's.
+-- Where a row's leading figure came from. A continuous delivery dates each row apart.
 local DELIVERED, CONTINUOUS, SCAN, PEER = 1, 2, 3, 4
 local SOURCE_NAMES = { "delivered", "continuous", "scan", "peer" }
 
--- A column key the frames declare, and the field its order is read from.
 local SORT_FIELD = { item = "name", buyout = "buyout", market = "market",
     auctions = "auctions", updated = "age", price = "price" }
 local SORT_KEYS = { "item", "buyout", "market", "auctions", "updated", "price" }
--- Every field a column orders by, in the order they are made ahead (S.prepare).
+-- Every column's order, in the order `S.prepare` makes them.
 local PREP_FIELDS = { "auctions", "buyout", "market", "price", "age", "name" }
 
 local RING_SIZE = 64
--- The rows a turn may walk over already-named items when the client offers no clock.
+-- The rows a turn may walk when the client offers no clock.
 local BULK_STEPS_PER_TURN = 4096
--- Moves a slice of the merge sort makes where no clock answers.
+-- The moves one slice of the merge sort makes when the client offers no clock.
 local SORT_MOVES_PER_SLICE = 4000
--- Under a clock the row and move counts above stand this many times over, a ceiling no
--- client's budget reaches, so a clock that misreads still ends the turn.
+-- With a clock the counts above stand this many times over, so a clock that misreads still ends the
+-- turn.
 local CLOCKED_CEILING = 16
 -- The turns one call may run inline on a client with no timer.
 local INLINE_TURN_CAP = 4096
--- An id validate() reads when the model holds no row: any id answers the open bits.
+-- Any id answers which sources are open; this one is asked when the model holds no row.
 local PROBE_ITEM = 25
 -- An item's quality byte once its second read found nothing either: drawn plain.
 local QUALITY_UNREAD = 255
 -- An item key's units per class: a key below it names no class.
 local CLASS_STEP = 16384
--- Every quality's bit (0 to 8) set: the modern house's quality filters all ticked.
+-- Bits 0 to 8: every quality ticked.
 local QUALITY_ALL = 511
--- M.facts' field values: a required level and an expansion the record did not say, and
--- the two-bit states of usable, uncollected and upgrade.
+-- `M.facts` field values: a required level and an expansion the client did not give, then the
+-- two-bit states.
 local LEVEL_UNREAD, EXPAC_UNREAD = 255, 15
 local UNKNOWN, NO, YES, UNREADABLE = 0, 1, 2, 3
 
 -- ── The search fold ─────────────────────────────────────────────────────────
 --
--- The kit's (UI.SearchFold), which Watch's finder folds with too, so a name matches in
--- both alike. UI/Widgets.lua loads first on every manifest.
+-- Shared with Watch's finder, so a name matches in both alike.
 M.fold = UI.SearchFold
 
--- The name order's key: the fold with each Latin letter's accent taken off (and the
--- ligatures written out), so Étoffe files under e. A name the strip leaves unchanged keys
--- by its fold; any other by the stripped form, a NUL, then its fold, which orders by
--- (stripped, folded) against both kinds byte for byte: the strip only writes ASCII where
--- the fold held a lead byte above every ASCII one.
+-- The name order's key: the name without accents, so Étoffe files under e. A name the strip changes
+-- is keyed by the stripped form, a NUL, then the accented form, which still sorts correctly, byte
+-- for byte, against names the strip leaves alone.
 local COLLATE = {}
 do
     local char = string.char
@@ -103,26 +91,17 @@ end
 
 -- ── The model ───────────────────────────────────────────────────────────────
 
--- The provenance of a source's newest or oldest row, in the fields BBB:PriceAgeText reads.
+-- The fields `BBB:PriceAgeText` reads, for a source's newest or oldest row.
 local function newStamp()
     return { source = false, asOf = false, fromScan = false, fromPeer = false,
         peerFrom = false, fetchedAt = false }
 end
 
--- One array set: the live model, or the build filling behind it. `false` is absent.
--- `folded` is each row's folded name where known, filled as the rows are read and by
--- every search that finds a name the column still lacks; `nameGen` is the count of names
--- learned when its name order was made. `withMarket` and `withAuctions` count the rows
--- carrying a market value and an auction count: a column none carries orders nothing.
--- `withSold` and `withTrend` count the rows whose quote carries a sales high end or a
--- trend above zero, and `trendAlone` those of them with no auction count, so the detail
--- band holds room for the rows it may draw; nothing else of those display-only cells is
--- read here.
--- `class` is each row's item key (M.keyOf), false where unread; `keyRows` counts the rows
--- per key, and `classKeys[class + 1]` lists the keys of each class, made at the swap.
--- `everyMinute` counts the rows a continuous source dates (their words move each
--- minute); `rowNewest` / `rowOldest` bound the finite delivered rows' own stamps, which
--- date their market values and counts whichever figure leads.
+-- One array set: the live model, or the build filling behind it. `false` is absent. `nameGen` is
+-- `M.nameGen` when the name order was made. `trendAlone` counts rows with a sales or trend figure
+-- but no auction count. `classKeys[class + 1]` lists each class's keys. `everyMinute` counts rows a
+-- continuous source dates, whose words move every minute. `rowNewest` and `rowOldest` bound the
+-- delivered rows' own stamps, whichever figure leads the row.
 function M.newSet()
     return {
         n = 0, high = 0, nameGen = false,
@@ -148,9 +127,8 @@ M.state = "idle"
 M.dirty = true
 M.building, M.first, M.phase = false, false, 0
 M.cursor, M.total = 1, 0
--- The model's generation (a swap, a close, a release), the names learned this session and
--- every change to an order the views read (the live set's): a view narrows only from one
--- built under all three.
+-- Counters: the model's swaps, closes and releases (`gen`), the names learned this session
+-- (`nameGen`), and every change to the live set's orders (`permGen`).
 M.gen, M.nameGen, M.permGen = 0, 0, 0
 M.needKeys, M.keyAt = {}, 1
 M.mounts = {}
@@ -160,7 +138,7 @@ M.registered = false
 M.armed, M.inTurn, M.rearm, M.inlining = false, false, false, false
 M.tickArmed, M.tickDue, M.tickGen = false, false, 0
 M.hiddenAt = false
--- The idle release's own timer: the hide stamp it was armed for, and its generation.
+-- The idle release's own timer: the hide it was armed for, and its generation.
 M.idleFor, M.idleGen = false, 0
 M.sawClosed = false
 M.t0, M.budget = false, 2
@@ -168,45 +146,40 @@ M.t0, M.budget = false, 2
 -- header click can ask for run in the same budgeted turns, so a first show finds them
 -- standing. `warmOn` from the window's open (M.warm) until its close (M.cool) or a turn
 -- finds it closed; `warming` while such a turn runs; `warmTooLarge` once an enumeration
--- listed a market the idle release would let go, which only a show builds.
+-- listed a market past M.readyMost, which only a show builds.
 M.warmOn, M.warming, M.warmTooLarge = false, false, false
--- What the enumeration a warm-up stood down on answered, its ids left in the scratch for
--- the show: `n` false while none is held.
+-- What the enumeration of a warm-up that stood down answered, kept for the show; `n` is false while
+-- none is held. Its ids stay in `M.scratch`.
 M.held = { n = false, d = false, s = false, p = false, ls = false, lp = false, from = false }
--- The build's own CPU off the profiling clock: the enumeration and each turn's build
--- slice summed (a build spread over frames reports its work, not the wall time), the
--- open slice's start, and the last swapped build's total. False where no clock answers.
+-- The build's own CPU time in milliseconds, summed over its slices; false where no clock answers.
 M.spent, M.sliceAt, M.buildMs = false, false, false
--- Session names, their fold, their name-order key where it differs from the fold
--- (M.collate), and each item's class, subclass, inventory slot and quality as one number:
--- (((class + 1) * 256 + subclass) * 64 + slot) * 256 + quality + 1, the key above the
--- low byte 0 where unread and the quality byte 0 where unread (QUALITY_UNREAD once read
--- twice for nothing). Every part keeps its range, so the whole stays under 2^30.
+-- `meta` packs (((class + 1) * 256 + subclass) * 64 + slot) * 256 + quality + 1, under 2^30; a
+-- class or a quality not read is 0. `keys` holds a name's order key only where it differs from its
+-- fold.
 M.names, M.folded, M.keys, M.meta, M.classless = {}, {}, {}, {}, {}
--- Each item's filter facts as one number (M.pack), read only while a filter asks for
--- them: absent until the item's record is read.
+-- What Names.lua saved of an item the client has not named yet, folded: false where nothing.
+M.saved = {}
+-- Each item's filter facts, packed by `M.pack`; absent until its record is read.
 M.facts = {}
--- Bumped when an item is classed after its row was counted: every node's count and
--- accept set is made again from the recounted keys.
+-- Bumped when an item is classed after its row was counted, so every node's count and accept set is
+-- made again.
 M.keyGen = 0
--- Per node the frames hand over: its count and accept set as of a model and key
--- generation. Weak keys, so a tree the frames let go takes its entries with it.
+-- Weak keys, so a tree the frames let go takes its entries with it.
 M.nodeMemo = setmetatable({}, { __mode = "k" })
--- Each key's stamp from the last walk that counted it, so overlapping tuples count it once.
+-- Marks the keys a tally has counted, so overlapping tuples count a key once.
 M.seen, M.seenStamp = {}, 0
--- The Updated cell's bare phrase per (source, own scan, stamp basis, whole minutes), the
--- guildmate a peer phrase names, and the compact subline per (figure word, phrase).
+-- Phrases kept so a bind builds no string: the Updated phrases, the guildmate a peer phrase names,
+-- and the compact sublines by figure word and phrase.
 M.intern, M.internFrom = {}, {}
 M.sublines = { {}, {} }
--- A row's hover strings per item, and the bag line per count, dropped with the phrases:
--- a wheel tick under a resting pointer re-says a hover it said before without building.
+-- Kept so a wheel tick under a resting pointer builds no string again.
 M.hovers, M.hoverN, M.bagLines = {}, 0, {}
 M.slot = ""
--- One quote table per reader: a nil answer leaves `into` holding the last item, so no
--- reader may share another's.
+-- One quote table per reader: a nil answer leaves the last item's values in it, so readers must not
+-- share one.
 M.BUILD, M.BIND, M.CHECK, M.HOVER = {}, {}, {}, {}
--- Each source's rows and its newest and oldest row's provenance (quote-shaped, for
--- BBB:PriceAgeText), false where it holds no dated row.
+-- `stamp` and `oldest` are the provenance of a source's newest and oldest row, false where it holds
+-- no dated row.
 M.perSource = {
     delivered = { rows = 0, stamp = false, oldest = false },
     continuous = { rows = 0, stamp = false, oldest = false },
@@ -216,18 +189,15 @@ M.perSource = {
     trendAlone = 0,
 }
 M.newestStamp = false
--- What the next swap's rows can lead from, before any row is read: the sources the last
--- enumeration found open and able to lead, the guildmate it named, whether this edition's
--- delivery dates each row apart, and those answers as one key. Kept across a release, so a
--- rebuild plans by them until its own enumeration answers.
+-- What the next swap's rows can lead from, before any row is read (`M.sourcesAhead`). Kept across a
+-- release, so a rebuild plans by it until its own enumeration answers.
 M.aheadKnown, M.aheadD, M.aheadS, M.aheadP, M.aheadDated = false, false, false, false, false
 M.aheadFrom, M.aheadKey = false, false
--- The kinds of source the last swap's rows led from, and the key of the enumeration they
--- stood under: while it answers the same, they are what the next swap's rows lead from.
+-- The sources the last swap's rows led from, trusted while the enumeration still answers `ledKey`.
 M.ledKey, M.ledFrom, M.ledD, M.ledC, M.ledS, M.ledP = false, false, false, false, false, false
 
--- The drawn text of a cell, through the label's own resolver: a hoisted reader of one
--- slot, so a bind hands an interned string over without building anything.
+-- One shared resolver reads `M.slot`, so a bind hands over an interned string without building a
+-- closure.
 M.slotText = function() return M.slot end
 
 function M.draw(region, text)
@@ -237,7 +207,6 @@ function M.draw(region, text)
     M.slot = ""
 end
 
--- The client's frame clock, or nil.
 function M.frameNow()
     local clock = _G.GetTime
     if type(clock) ~= "function" then return nil end
@@ -246,7 +215,6 @@ function M.frameNow()
     return nil
 end
 
--- The profiling clock a turn is budgeted by, or nil where the client offers none.
 function M.clockNow()
     local clock = _G.debugprofilestop
     if type(clock) ~= "function" then return nil end
@@ -275,7 +243,6 @@ end
 
 -- ── Mounts ──────────────────────────────────────────────────────────────────
 
--- On screen: every ancestor shown (IsVisible), IsShown only where the client lacks it.
 function M.visible(list)
     if type(list) ~= "table" then return false end
     local probe = list.IsVisible
@@ -293,15 +260,19 @@ function M.visibleProvider()
     return nil
 end
 
--- The Deals view's list stands in its mount's table while it shows (DL.mount): the model
--- keeps working, ticking and held behind it as behind the table.
+-- The lists that stand in a mount's table while they show (M.standIn: Deals and Starred): the model
+-- keeps working, ticking and held behind them as behind the table.
+M.standIns = {}
 function M.anyVisible()
-    return M.visibleProvider() ~= nil or (M.dealsList ~= nil and M.visible(M.dealsList))
+    if M.visibleProvider() ~= nil then return true end
+    for k = 1, #M.standIns do
+        if M.visible(M.standIns[k]) then return true end
+    end
+    return false
 end
 
 -- ── The warm-up ─────────────────────────────────────────────────────────────
 
--- A Market is one click away: the window shown, the shell on. The window is its one host.
 function M.hostOpen()
     local shell = UI.ShellEnabled
     if type(shell) ~= "function" or not shell() then return false end
@@ -309,7 +280,16 @@ function M.hostOpen()
     return frame ~= nil and M.visible(frame)
 end
 
--- A warm-up turn may run: one started, the kill switch on, a market the session keeps,
+-- The most rows a market may have to be made ready behind the open window, every column's order
+-- with it: on Retail and WoW Forever past the idle release's floor, which lets it go once the
+-- window has closed.
+function M.readyMost()
+    local most = bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000) - 1
+    if BBB.FIRST_OPEN ~= true then return most end
+    return math.max(most, bound(BBB.MARKET_READY_MAX_ROWS, 20000))
+end
+
+-- A warm-up turn may run: one started, the kill switch on, a market it makes ready,
 -- no fight on, its host still open. A fight holds the build where it stands until the
 -- window's word at its end; a host found closed ends it until the next open starts one.
 function M.warmAllowed()
@@ -319,19 +299,16 @@ function M.warmAllowed()
     return false
 end
 
--- What a warm-up turn has to do: a build owed or under way, or an order to make ahead.
 function M.warmWork()
     if M.dirty or M.building then return true end
     return S.prepareOwed()
 end
 
--- The window opened, or a fight it stood through ended (its edges call this through the
--- frames): the model is made ready behind it. A model never built, switched off or
--- raised is read again, as a show reads it.
+-- Called as the window opens, and when a fight it stood through ends.
 function M.warm()
     M.warmOn = true
     if M.anyVisible() or not M.warmAllowed() then return false end
-    -- A source moving mid-warm-up is heard, as it is once a mount is attached.
+    -- So a source that moves during the warm-up is heard.
     M.register()
     if not M.building and (M.state == "idle" or M.state == "off" or M.state == "error") then
         M.dirty = true
@@ -342,11 +319,14 @@ end
 -- The window closed (its hide calls this through the frames): the warm-up ends with it.
 -- A model no Market showed is kept as a shown one is, stamped hidden from here, so the
 -- idle release (M.idleExpired, asked by a source's notice and by a show) lets it go, the
--- ids a warm-up holds for a show with it. Answers whether it stamped one.
+-- ids a warm-up holds for a show with it; one the window kept ready waits from this close.
+-- Answers whether it stamped one.
 function M.cool()
+    local kept = M.warmOn and BBB.FIRST_OPEN == true and M.heldRows() <= M.readyMost()
     M.warmOn = false
     if M.anyVisible() then return false end
     if M.hiddenAt then
+        if kept then M.hiddenAt = M.frameNow() or M.hiddenAt end
         M.armIdle()
         return false
     end
@@ -356,8 +336,7 @@ function M.cool()
     return M.hiddenAt ~= false
 end
 
--- One warm-up turn: the build and the orders, under the plain budget, nothing that asks
--- the client for an item or reads a filter's fact (those wait for a Market on screen).
+-- Never asks the client for an item or a filter's fact: those wait for a Market on screen.
 function M.warmTurn()
     M.t0 = M.clockNow() or false
     M.budget = bound(BBB.MARKET_WORK_BUDGET_MS, 2)
@@ -377,9 +356,8 @@ function M.notify(reason, provider, id)
     for k = 1, #fns do pcall(fns[k], reason, provider, id) end
 end
 
--- The rows on screen rebound in place; the list says a resting pointer's hover again
--- from the rebound row (the client fires no OnEnter for a row whose figures moved
--- under it).
+-- `Refresh` also redraws a resting pointer's hover: the client fires no `OnEnter` for a row whose
+-- figures moved under it.
 function M.refreshVisible()
     local mounts = M.mounts
     for k = 1, #mounts do
@@ -390,8 +368,7 @@ function M.refreshVisible()
     end
 end
 
--- A rebuild started behind a standing model: the rows on screen re-read their quotes now,
--- and the frames hear it so whatever else they draw from a quote follows.
+-- A rebuild started behind a standing model: the rows on screen read their quotes again now.
 function M.requote()
     if M.state ~= "open" then return end
     M.refreshVisible()
@@ -458,7 +435,7 @@ end
 
 -- ── The turn: ring names, the build slice, bulk names, under one clock ──────
 
--- A live sort job counts only through a mount still waiting for its order.
+-- A sort job alone is no work: it counts only while a mount waits for its order.
 function M.workRemains()
     if M.dirty or M.building or M.sawClosed or W.landed then return true end
     if M.state == "open" and M.liveSortOwed() then return true end
@@ -495,7 +472,7 @@ function M.runTurn()
     if not M.building then S.prepare() end
 end
 
--- A raise inside a turn ends the build; a model already standing keeps standing.
+-- A raise ends the build, but a model already standing keeps standing.
 function M.fail()
     S.dropJob()
     M.disarmTick()
@@ -508,14 +485,13 @@ function M.fail()
     M.notify("error")
 end
 
--- No follow-up stays owed past a close or a raise: the next swap rebuilds every view.
+-- No follow-up outlives a close or a raise: the next swap rebuilds every view.
 function M.forgetNames()
     W.followOwed = false
     local mounts = M.mounts
     for k = 1, #mounts do mounts[k].namesStale = false end
 end
 
--- With a Market on screen the full turn; with none, a warm-up turn while a host is open.
 function M.turn()
     M.armed = false
     if M.inTurn then return end
@@ -534,7 +510,7 @@ function M.turn()
     end
 end
 
--- Without a timer the turns run here, under a cap, as Scanner.lua's degraded mode does.
+-- For a client with no timer; the cap ends the call.
 function M.inline()
     if M.inlining then return end
     M.inlining = true
@@ -557,7 +533,7 @@ function M.arm()
     end
     if M.inlining then return true end
     if not M.anyVisible() then
-        -- A warm-up turn only where a timer runs it: it never runs inline.
+        -- A warm-up turn runs only on a timer, never inline.
         if not (M.warmWork() and M.warmAllowed()) then return false end
         M.armed = BBB.ClientAfter(0, M.turn) and true or false
         return M.armed
@@ -593,7 +569,6 @@ function M.clearKeys(set)
     set.classStale = false
 end
 
--- The per-class key lists are emptied in place and refilled at the next swap.
 function M.clearClassKeys(set)
     for _, keys in pairs(set.classKeys) do
         for k = #keys, 1, -1 do keys[k] = nil end
@@ -609,8 +584,7 @@ function M.dropPerms(set)
     if set == M.live then M.permGen = M.permGen + 1 end
 end
 
--- Phase 0: the enumeration, synchronous, then the build starts over the new ids. Nil
--- drops the model into the closed state now.
+-- Phase 0: the enumeration, in one go, then the build starts over the new ids.
 function M.phase0()
     M.dirty, M.sawClosed = false, false
     if M.switchedOff() then return M.close("off") end
@@ -621,8 +595,8 @@ function M.phase0()
         ok, n, openD, openS, openP, leadS, leadP, from = pcall(BBB.PricedItemIds, BBB, M.scratch)
     end
     if not ok or type(n) ~= "number" then return M.close("closed") end
-    -- A market the idle release would let go is built only for a Market on screen.
-    local large = n >= bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000)
+    -- A market too large to make ready is built only for a Market on screen.
+    local large = n > M.readyMost()
     if M.warming and large then
         local held = M.held
         held.n, held.d, held.s, held.p = n, openD, openS, openP
@@ -630,7 +604,7 @@ function M.phase0()
         return M.standDown()
     end
     M.warmTooLarge = large
-    -- A scan the enumeration proves leads no row is not planned for.
+    -- A scan that is open but leads no row is not planned for.
     M.aheadKnown, M.aheadD = true, openD == true
     M.aheadS, M.aheadP = openS == true and leadS ~= false, openP == true and leadP ~= false
     M.aheadFrom = openP == true and type(from) == "string" and from or false
@@ -654,7 +628,7 @@ function M.phase0()
     if n == 0 then M.timedStep() end
 end
 
--- A warm-up's enumeration listed a market too large to keep unseen: the model stays as it
+-- A warm-up's enumeration listed a market too large to make ready: the model stays as it
 -- stood and marked, a build under way stops where it is, the ids wait in the scratch for
 -- the show (M.held), and no warm-up runs again until a show's enumeration says the market
 -- fits.
@@ -667,10 +641,9 @@ function M.standDown()
     for k = 1, #mounts do M.clearWorking(mounts[k]) end
 end
 
--- The held enumeration, once, for a show's build: answered as PricedItemIds answers,
--- after `true`, while no source has moved since and a probe still reads the open bits it
--- listed under (a window can close by its own deadline, unannounced). Else false, and
--- the caller enumerates.
+-- The held enumeration, used once: `true`, then what `PricedItemIds` answered. False, so the caller
+-- enumerates, when a probe reads other sources open: one can close by its own deadline with no
+-- notice.
 function M.takeHeld()
     local held = M.held
     local n = held.n
@@ -685,14 +658,12 @@ function M.takeHeld()
     return true, n, held.d, held.s, held.p, held.ls, held.lp, held.from
 end
 
--- One slice of the build, its CPU added to the build's.
 function M.timedStep()
     M.sliceAt = M.clockNow() or false
     M.buildStep()
     M.clockOut()
 end
 
--- The open slice ends: what it took joins the build's total.
 function M.clockOut()
     local at = M.sliceAt
     M.sliceAt = false
@@ -701,9 +672,7 @@ function M.clockOut()
     if now ~= nil and now >= at then M.spent = M.spent + (now - at) end
 end
 
--- The client's equip-location words (GetItemInfoInstant's fourth answer) by
--- Enum.InventoryType, each the word C_Item.GetItemInventorySlotKey gives its number; ""
--- and the modern clients' non-equip word are IndexNonEquipType.
+-- `Enum.InventoryType` by the equip-location word `GetItemInfoInstant` answers.
 M.INVTYPE = {
     [""] = 0, INVTYPE_NON_EQUIP_IGNORE = 0,
     INVTYPE_HEAD = 1, INVTYPE_NECK = 2, INVTYPE_SHOULDER = 3, INVTYPE_BODY = 4,
@@ -718,9 +687,7 @@ M.INVTYPE = {
     INVTYPE_EQUIPABLESPELL_DEFENSIVE = 33, INVTYPE_EQUIPABLESPELL_WEAPON = 34,
 }
 
--- Class, subclass and inventory slot from the client's own data at first sight, so the
--- category counts are exact at the swap; quality waits for the name. The slot is the
--- same answer's equip location: only a word the table does not name costs a second call.
+-- Read at first sight, so the category counts are exact at the swap; quality waits for the name.
 function W.instantClass(id)
     local ns = _G.C_Item
     local read = type(ns) == "table" and ns.GetItemInfoInstant or nil
@@ -740,7 +707,6 @@ function W.instantClass(id)
     return classID, subclassID, slot
 end
 
--- The client's Enum.InventoryType for an item, or 0 (IndexNonEquipType).
 function W.inventoryType(id)
     local ns = _G.C_Item
     local read = type(ns) == "table" and ns.GetItemInventoryTypeByID or nil
@@ -752,8 +718,7 @@ function W.inventoryType(id)
     return 0
 end
 
--- An item's key off its meta: ((class + 1) * 256 + subclass) * 64 + slot, or false where
--- its class was not read.
+-- An item's key, ((class + 1) * 256 + subclass) * 64 + slot, or false while its class is not read.
 function M.keyOf(meta)
     if meta == nil or meta < CLASS_STEP * 256 then return false end
     return floor(meta / 256)
@@ -786,7 +751,6 @@ function M.positive(cell)
     return type(cell) == "number" and cell > 0
 end
 
--- One row of phase 1, read off the build's quote.
 function M.addRow(set, id, q)
     local n = set.n + 1
     set.n = n
@@ -855,8 +819,8 @@ function M.copyStamp(st, q)
     st.fromScan, st.fromPeer, st.peerFrom = q.fromScan, q.fromPeer, q.peerFrom or false
 end
 
--- Phase 1: one quote per enumerated id, by the clock every 32 rows, else a row count.
--- Answers true once every id is read. A nil quote means every source closed mid-build.
+-- Phase 1: one quote per id. True once every id is read. A nil quote means every source closed
+-- mid-build.
 function M.quoteSlice()
     local set, scratch, total = M.next, M.scratch, M.total
     local perTurn = bound(BBB.MARKET_ROWS_PER_TURN, 256)
@@ -902,8 +866,8 @@ function M.collectKeys()
 end
 
 function M.buildStep()
-    -- Under a clock each order and the swap start a turn of their own: none is cut by the
-    -- budget, so none may follow work that already spent some of it.
+    -- A small set's order and the swap cannot be cut short by the budget, so each starts a turn of
+    -- its own.
     local clocked = M.t0 and M.total > 0
     if M.phase == 1 then
         if not M.quoteSlice() then return end
@@ -923,9 +887,8 @@ function M.buildStep()
             M.keyAt = M.keyAt + 1
         end
         if clocked and sorted then return end
-        -- The sources as the swap finds them: none open closes the model, and one that
-        -- opened or closed since the first row was read reads the market again. A build
-        -- with no row to quote takes its open bits here.
+        -- The sources are asked again before the swap: none open closes the model, and one that
+        -- opened or closed since the first row starts the build over.
         local q = BBB:ItemPriceQuote(set.n > 0 and set.ids[1] or PROBE_ITEM, M.CHECK)
         if q == nil then return M.close("closed") end
         if not set.opened then
@@ -952,9 +915,8 @@ function M.anchor(p)
     if ok and type(selection) == "table" and #selection > 0 then p.held = selection end
 end
 
--- A view redone in the order it already stands in (names landed): the selected row keeps
--- its slot where it is on screen, else the first visible item stays first, with one
--- repaint. A hidden mount is only redone.
+-- Rebuilds a view in its own order without moving what the player sees: the selected row keeps its
+-- place on screen, else the first visible item stays first.
 function M.redoInPlace(p)
     local list = p.list
     if not M.visible(list) then return M.rebuildView(p) end
@@ -982,7 +944,6 @@ function M.redoInPlace(p)
     else
         pcall(list.Refresh, list)
     end
-    -- The view the model re-masked on its own: what the frames count from it moved.
     M.notify("names")
 end
 
@@ -996,8 +957,8 @@ function M.holds(id)
     return false
 end
 
--- The same provider handed back (the list re-issues its filter and its sort), the first
--- visible item scrolled to, and a selected item that left the data dropped and reported.
+-- Hands the list the same provider, so it sets its filter and sort again, then returns the player
+-- to the place `M.anchor` took. A selected item that left the data is dropped and reported.
 function M.restore(p)
     local list = p.list
     if type(list.Provider) ~= "function" or list:Provider() ~= p then return end
@@ -1038,9 +999,7 @@ function M.fillPerSource()
     M.newestStamp = newest
 end
 
--- A source the enumerator answers closed leaves the counts at once, so between a trigger
--- and its swap the stamp names only a source still open, and the rows with no buyout
--- are only those an open source leads; the rest stand as filled.
+-- Run before the rebuild, so that until its swap no count or stamp names a source that closed.
 function M.dropClosedSources(openD, openS, openP)
     local live, open = M.live, M.state == "open"
     local newest, at, marketOnly = false, false, 0
@@ -1060,9 +1019,8 @@ function M.dropClosedSources(openD, openS, openP)
     M.newestStamp = newest
 end
 
--- Bridge.lua and ScanPrices.lua grant the open-ended provenance on WoW Forever alone, where
--- the delivery dates each row apart and the sweep has no window: before any row is read,
--- the edition is what says the rows will carry it.
+-- The edition says this before any row is read: only on WoW Forever does the delivery date each row
+-- apart, and only there has the player's own sweep no time limit.
 function M.datedEdition()
     local read = BBB.GetGameVersion
     if type(read) ~= "function" then return false end
@@ -1070,11 +1028,9 @@ function M.datedEdition()
     return ok and version == "forever"
 end
 
--- What the next swap's rows can lead from, before any row is read: a finite delivery, a
--- continuous one (each row dated apart), the player's own sweep, a guildmate's, whether
--- that sweep is open-ended, and the guildmate's name (false where none leads). The kinds
--- the last swap's rows led from while the enumeration answers as it did then, else the
--- kinds it found able to lead. Nil before any enumeration answered.
+-- Whether the next rows can lead from a finite delivery, a continuous one, the player's own scan or
+-- a guildmate's, whether that scan has no time limit, and the guildmate's name or false. Nil before
+-- any enumeration answered.
 function M.sourcesAhead()
     if not M.aheadKnown then return nil end
     local dated, from = M.aheadDated, M.aheadFrom
@@ -1088,7 +1044,6 @@ function M.sourcesAhead()
     return d, c, sweep, peer, sweep and dated, peer and from or false
 end
 
--- Phase 3: the build becomes the model in one step.
 function M.swap()
     M.clockOut()
     M.buildMs = M.spent
@@ -1124,8 +1079,7 @@ function M.swap()
     M.ledD, M.ledC = live.rows[DELIVERED] > 0, live.rows[CONTINUOUS] > 0
     M.ledS, M.ledP = live.rows[SCAN] > 0, live.rows[PEER] > 0
     W.countsDirty = true
-    -- The ring holds rows bound before the swap; the restore's binds queue the rows on
-    -- screen again.
+    -- The ring holds rows bound before the swap; the restore queues those on screen again.
     W.clearRing()
     for k = 1, #mounts do
         local p = mounts[k]
@@ -1134,7 +1088,6 @@ function M.swap()
         M.noteReading(p)
     end
     for k = 1, #mounts do M.restore(mounts[k]) end
-    -- With every name known there is no walk to start over.
     if W.namesPending() > 0 then W.resetBulk() end
     -- Names that landed after the build read them leave its name order owed.
     if M.nameOrderStale() and M.wanted("name") then W.followOwed = true end
@@ -1142,7 +1095,6 @@ function M.swap()
     if M.anyVisible() then M.armTick() end
 end
 
--- No source open (or the kill switch): the model empties at once and says why.
 function M.close(state)
     S.dropJob()
     M.disarmTick()
@@ -1175,8 +1127,7 @@ function M.close(state)
     M.notify("closed")
 end
 
--- Everything a re-open can rebuild goes: the arrays, views, permutations, names and folds.
--- Each mount's place is taken first, off the view about to go, and the rebuild's swap
+-- Drops everything a re-open can rebuild. Each mount's place is taken first, and the next swap
 -- returns the player to it.
 function M.release()
     local mounts = M.mounts
@@ -1190,7 +1141,7 @@ function M.release()
     M.live, M.next = M.newSet(), M.newSet()
     M.scratch = {}
     M.names, M.folded, M.keys, M.meta, M.classless = {}, {}, {}, {}, {}
-    M.facts = {}
+    M.saved, M.facts = {}, {}
     M.seen = {}
     M.clearIntern()
     S.tmp = {}
@@ -1212,29 +1163,31 @@ function M.release()
     M.notify("released")
 end
 
--- Only a model this large is released; a smaller one is kept for the session. Its size
--- counts the ids a warm-up listed and holds for a show (the scratch) as well.
+-- Rows the model holds: a closed one zeroes its counts and keeps its columns, so the high mark,
+-- with the ids a warm-up listed and holds for a show (the scratch).
+function M.heldRows()
+    return math.max(M.live.n, M.live.high, M.next.high, #M.scratch)
+end
+
+-- Only a model this large is released; a smaller one is kept for the session, and on Retail and
+-- WoW Forever one the open window makes ready until that window closes.
 function M.idleExpired()
     if not M.hiddenAt then return false end
     local now = M.frameNow()
     if now == nil then return false end
-    -- A closed model zeroes its counts and keeps its columns, so its size is the high mark.
-    return now - M.hiddenAt >= bound(BBB.MARKET_IDLE_RELEASE_SECONDS, 300)
-        and math.max(M.live.n, M.live.high, M.next.high, #M.scratch)
-            >= bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000)
+    local rows = M.heldRows()
+    if now - M.hiddenAt < bound(BBB.MARKET_IDLE_RELEASE_SECONDS, 300)
+        or rows < bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000) then
+        return false
+    end
+    return not (M.warmOn and BBB.FIRST_OPEN == true and rows <= M.readyMost() and M.hostOpen())
 end
 
--- On Retail and WoW Forever, one timer a hide, armed only for a model the idle rule could
--- let go: it frees memory and decides nothing else. Its wake releases the model only where
--- the idle time has passed since the stamp, no Market is on screen and the window is
--- closed; a wake before its time (a harness draining every timer at once) does nothing and
--- arms nothing.
+-- On Retail and WoW Forever, one timer for each hide. A wake before its time (a test draining every
+-- timer) does nothing and arms nothing.
 function M.armIdle()
     if BBB.FIRST_OPEN ~= true or not M.hiddenAt or M.idleFor == M.hiddenAt then return end
-    if math.max(M.live.n, M.live.high, M.next.high, #M.scratch)
-        < bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000) then
-        return
-    end
+    if M.heldRows() < bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000) then return end
     local now = M.frameNow()
     if now == nil then return end
     local wait = bound(BBB.MARKET_IDLE_RELEASE_SECONDS, 300) - (now - M.hiddenAt)
@@ -1254,10 +1207,8 @@ end
 
 -- ── Triggers ────────────────────────────────────────────────────────────────
 
--- A price source moved. With no mount on screen the model is only marked, and the show
--- runs the enumeration before its list binds, unless the window is open, where the
--- warm-up's next turn rebuilds it. Never the enumeration inside a listener: a ruleset
--- change notifies before it settles. A held enumeration is stale from here.
+-- Only marks and arms: never the enumeration inside a listener, because a ruleset change notifies
+-- before it settles.
 function M.trigger()
     M.clearIntern()
     M.held.n = false
@@ -1283,10 +1234,14 @@ function M.register()
     if type(BBB.RegisterScanSnapshotListener) == "function" then
         pcall(BBB.RegisterScanSnapshotListener, BBB, M.onSourcesChanged)
     end
+    -- What the Deals judge a scan's goods by comes after its prices, on WoW Forever.
+    if type(BBB.RegisterScanLevelsListener) == "function" then
+        pcall(BBB.RegisterScanLevelsListener, BBB, M.onSourcesChanged)
+    end
 end
 
--- One quote's open bits against the model's: nil closes the model now, a changed bit
--- rebuilds it, and equal bits leave the caller its plain repaint.
+-- Compares which sources one quote finds open with those the model was built on. Only "ok" leaves
+-- the caller a plain repaint.
 function M.validate()
     if M.switchedOff() then
         if M.state ~= "off" or M.building then M.close("off") end
@@ -1325,13 +1280,12 @@ function M.validate()
     return M.dirty and "dirty" or "ok"
 end
 
--- A mount came on screen: the enumeration runs now if anything moved; a build paused
--- while hidden resumes unless the open bits moved; a clean model arms nothing.
+-- A build paused while hidden resumes, unless a source opened or closed since.
 function M.onShown(p)
     if p.detached or not M.visible(p.list) then return end
-    -- Ids a warm-up listed for a show are this show's while they stand (M.takeHeld).
+    -- Ids a warm-up holds are this show's to use, so they hold off the idle release.
     if M.held.n == false and M.idleExpired() then M.release() end
-    -- A hover said before the hide names the age it had then.
+    -- A hover built before the hide names the age it had then.
     if M.hiddenAt then M.clearHovers() end
     M.hiddenAt = false
     if M.switchedOff() then
@@ -1351,10 +1305,10 @@ function M.onShown(p)
             M.requote()
         end
     end
-    -- A mount joining a first build stands the same working state, never its empty one.
+    -- A mount that joins a first build shows the working state too, never its empty one.
     if M.building and M.first then M.showWorking(p) end
-    -- Names that landed while it was hidden: its search is redone now, its name order by
-    -- the next follow-up.
+    -- Names landed while it was hidden: its search is redone now, its name order at the next
+    -- follow-up.
     if M.state == "open" then
         if p.sortField == "name" and M.nameOrderStale() then W.followOwed = true end
         if p.namesStale then M.redoInPlace(p) end
@@ -1372,14 +1326,10 @@ end
 
 -- ── The age tick ────────────────────────────────────────────────────────────
 --
--- At the earliest moment any phrase the model draws changes: once a minute while a
--- continuous source dates a row, and at each finite stamp's own next age rung (each
--- source's leading rows, and the delivered rows' own stamp behind their market values
--- and counts); a source holding more than one stamp ticks once a minute, since the rungs
--- between its newest and oldest are not known. The interned phrases drop and the visible
--- rows rebind. A timer cannot be cancelled, so each arm carries a generation and a wake
--- whose generation was overtaken does nothing; an earlier due than the armed one arms
--- again.
+-- Fires when the earliest phrase the model draws changes. A source with more than one stamp ticks
+-- once a minute, since the changes between its newest and oldest are not known. A timer cannot be
+-- cancelled, so each arm carries a generation, and a wake whose generation was overtaken does
+-- nothing.
 
 -- Seconds until `stamp`'s words next change, or nil.
 function M.rungIn(stamp, now)
@@ -1421,20 +1371,18 @@ function M.armTick()
     end
 end
 
--- Every wake still in flight does nothing.
 function M.disarmTick()
     M.tickGen = M.tickGen + 1
     M.tickArmed, M.tickDue = false, false
 end
 
--- A tick that wakes before its time (a harness draining every timer at once) does
--- nothing and arms nothing.
+-- A wake before its time (a test draining every timer) does nothing and arms nothing.
 M.tick = function()
     M.tickArmed = false
     local now, due = M.frameNow(), M.tickDue
     if now and due and now < due - 0.5 then return end
     M.tickDue = false
-    -- The ages moved whether or not a Market is on screen: no phrase outlives its minute.
+    -- Cleared even with no Market on screen, so no phrase outlives its minute.
     M.clearIntern()
     if M.state ~= "open" or not M.anyVisible() then return end
     W.expire()
@@ -1448,11 +1396,9 @@ end
 
 local SOURCE_CODE = { delivered = DELIVERED, continuous = CONTINUOUS, scan = SCAN, peer = PEER }
 
--- BBB:PriceAgeText(q, nil, true, true) for the leading figure: the bare phrase, since the
--- Updated header and the subline's figure word already say what the age dates. Built once
--- per every input it reads: the source, whether it is the player's own scan, which stamp
--- dates it, whose scan a peer row is, and the whole minutes of its age (the still form
--- counts no finer).
+-- The bare phrase, since the column header or the subline already says what the age dates. The key
+-- holds what the phrase reads: the source, own scan or not, which stamp and the whole minutes. A
+-- guildmate's name is checked apart.
 function M.phraseFor(q)
     local source = q.source
     local code = SOURCE_CODE[source]
@@ -1477,9 +1423,7 @@ function M.phraseFor(q)
     return phrase or nil
 end
 
--- Whether a row's leading figure is a day old or more: its Updated age (or its compact
--- subline) then keeps the metadata ink while a fresher row's takes the column caption's
--- (FirstOpen.lua), so the old rows read at a glance; the words still say the age.
+-- Rows a day old or more are drawn in quieter ink, so they show at a glance.
 M.AGED_SECONDS = 86400
 
 function M.aged(q)
@@ -1490,7 +1434,6 @@ function M.aged(q)
     return now - stamp >= M.AGED_SECONDS
 end
 
--- The compact subline: the figure's word and its phrase, once per pair.
 function M.sublineFor(which, phrase)
     local memo = M.sublines[which]
     local held = memo[phrase or ""]
@@ -1509,12 +1452,12 @@ end
 
 -- ── The permutations ────────────────────────────────────────────────────────
 --
--- One ascending order per field per set, absent values last, ties by item id: a total
--- order, so every correct sort answers the same permutation. Descending is the present
--- block read backwards, then the absent block.
+-- One ascending order per field and set, absent values last, ties by item id: a total order, so
+-- `table.sort` and the sliced sort answer the same permutation. Descending reads the present block
+-- backwards, then the absent block.
 
--- What the comparator reads, pointed at a set's arrays only while it sorts them, then at
--- one empty table so a swap or a release leaves no set reachable through them.
+-- The comparator's arrays, reset to `S.NONE` after each use so that no released set stays
+-- reachable.
 S.NONE = {}
 S.vals, S.ids = S.NONE, S.NONE
 S.tmp = {}
@@ -1527,8 +1470,6 @@ S.before = function(a, b)
     return va < vb
 end
 
--- Row `i`'s folded name, or false: the set's column first, else the session's, written
--- back so the next read stays on the column.
 function S.foldedAt(set, i)
     local dense = set.folded
     local f = dense[i]
@@ -1539,14 +1480,12 @@ function S.foldedAt(set, i)
     return f
 end
 
--- Row `i`'s name-order key (M.collate's, else the fold), or false.
 function S.keyAt(set, i)
     local f = S.foldedAt(set, i)
     if not f then return false end
     return M.keys[set.ids[i]] or f
 end
 
--- The values `field` orders by: a column of the set, or one written into `into`.
 function S.values(set, field, into)
     if field == "buyout" or field == "market" or field == "auctions" or field == "age" then
         return set[field]
@@ -1566,7 +1505,7 @@ function S.values(set, field, into)
     return into
 end
 
--- `nameGen`: the names learned when a name order's values were read.
+-- `nameGen`: `M.nameGen` when the name order's values were read.
 function S.finish(set, field, perm, nameGen)
     local vals, n = S.vals, set.n
     local cut = n + 1
@@ -1582,8 +1521,7 @@ function S.finish(set, field, perm, nameGen)
     if set == M.live then M.remember(field) end
 end
 
--- The live set keeps the order its mounts read and the one before it; a set the session
--- keeps (S.prepares) keeps every order.
+-- A set too large for `S.prepares` keeps two orders, or as many as its mounts read.
 function M.remember(field)
     local order = M.live.order
     for k = #order, 1, -1 do
@@ -1625,11 +1563,10 @@ function S.start(set, field)
         nameGen = M.nameGen }
 end
 
--- THE NAME RE-SORT. Names landing reorder a name sort: the order is made again in slices
--- under the turn's clock at every size, the old one kept on screen as `staleName`
--- meanwhile. Its first stage copies the old order (nearly sorted, so the insertion runs
--- are cheap) and reads each row's folded name into the job's own values; its arrays
--- rotate with the set's, so a re-sort in steady state builds nothing.
+-- The name re-sort. Names landing reorder a name sort, so it is made again in slices while the old
+-- order stays on screen as `staleName`. It starts from the old order, which is nearly sorted, so
+-- the insertion runs are cheap. Its arrays rotate with the set's, so a steady state allocates
+-- nothing.
 function S.newNameJob()
     return { field = "name", set = false, n = 0, src = {}, dst = {}, vals = {},
         stage = 0, lo = 1, width = 32, merging = false, i = 0, j = 0, k = 0, mid = 0, hi = 0,
@@ -1658,8 +1595,7 @@ function S.startName(set)
     M.permGen = M.permGen + 1
 end
 
--- The re-sort's order stands: the order it replaced becomes the job's scratch while names
--- still arrive, and the scratch goes once no row waits for a name and no re-sort is due.
+-- The replaced order becomes the next re-sort's scratch while names still arrive.
 function S.recycle(set, job)
     local spare = rawequal(job.result, job.src) and job.dst or job.src
     local old = set.perm.staleName
@@ -1672,7 +1608,7 @@ function S.recycle(set, job)
     job.src, job.dst = spare, old or {}
 end
 
--- Every job ends here. A re-sort abandoned before its order stood puts the old one back.
+-- Every job ends here. A re-sort dropped before its order stood puts the old one back.
 function S.dropJob()
     local job = S.job
     S.job = nil
@@ -1692,8 +1628,8 @@ function S.dropJob()
     end
 end
 
--- One slice of the bottom-up merge sort: 32-row insertion runs, then merges of doubling
--- width, by the turn's clock or a move count. Answers true when the order is complete.
+-- One slice of a bottom-up merge sort: insertion runs of 32 rows, then merges of doubling width.
+-- True when the order is complete.
 function S.step(job)
     S.vals, S.ids = job.vals, job.set.ids
     local before, n = S.before, job.n
@@ -1776,9 +1712,8 @@ function S.step(job)
     return true
 end
 
--- The order of `field` on `set`: at once where the set is small, else a job carried
--- across turns while the previous order stays on screen. `stepNow` lets the caller spend
--- the turn's budget on it. Answers true when the order stands.
+-- Made at once where the set is small, else carried across turns while the previous order stays on
+-- screen; `stepNow` spends the turn's budget on it. True when the order stands.
 function S.ensure(set, field, stepNow)
     if set.perm[field] ~= nil then return true end
     local job = S.job
@@ -1798,9 +1733,8 @@ function S.ensure(set, field, stepNow)
         S.finish(set, field, perm, M.nameGen)
         return true
     end
-    -- The build's order takes the slicer first; the live one waits for the swap. A live
-    -- order a mount still waits for is finished before another starts, so one mount's
-    -- request never restarts another's.
+    -- The build's order goes first, and a live order a mount waits for is finished before another
+    -- starts, so mounts never restart each other's job.
     if job ~= nil and set == M.live and (job.set ~= set or M.wanted(job.field)) then
         return false
     end
@@ -1823,7 +1757,7 @@ end
 
 -- ── Orders made ahead ───────────────────────────────────────────────────────
 --
--- On a set the session keeps (below the idle release's floor), every column's order is
+-- On a set small enough (M.readyMost), every column's order is
 -- made in turns no mount's own work needs, so a first header click finds it standing:
 -- one order a field, at most six a set, gone with the set at a swap, a close or a
 -- release. Always by the slicer under the turn's clock (the same total order table.sort
@@ -1831,11 +1765,9 @@ end
 -- when names landed after it while no mount reads it.
 
 function S.prepares(set)
-    return set == M.live and M.state == "open" and set.n > 0
-        and set.n < bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000)
+    return set == M.live and M.state == "open" and set.n > 0 and set.n <= M.readyMost()
 end
 
--- The next field owed an order, or nil.
 function S.nextPrep()
     local live = M.live
     if not S.prepares(live) then return nil end
@@ -1852,7 +1784,6 @@ function S.nextPrep()
     return nil
 end
 
--- Whether any mount sorts by `field` or stands in its order.
 function M.reads(field)
     local mounts = M.mounts
     for k = 1, #mounts do
@@ -1861,7 +1792,7 @@ function M.reads(field)
     return false
 end
 
--- Owed only where S.prepare can act on it, so no turn is armed for work it would refuse.
+-- True only where `S.prepare` can act, so no turn is armed for work it would refuse.
 function S.prepareOwed()
     if M.inlining or M.building or M.liveSortOwed() then return false end
     local job = S.job
@@ -1869,8 +1800,6 @@ function S.prepareOwed()
     return job == nil and S.nextPrep() ~= nil
 end
 
--- One slice of the order under way, else of the next one owed. Never while a build runs
--- or a mount waits for an order of its own, and never on a turn already over its clock.
 function S.prepare()
     if M.inlining or M.building or M.state ~= "open" or M.liveSortOwed() then return end
     if M.t0 and M.over() then return end
@@ -1878,7 +1807,7 @@ function S.prepare()
     if job == nil then
         local field = S.nextPrep()
         if field == nil then return end
-        -- A name order no mount reads, made before names it now lacks landed, goes.
+        -- No mount reads this name order, and names landed after it was made.
         if field == "name" then live.perm.name, live.cut.name = nil, nil end
         S.start(live, field)
         job = S.job
@@ -1889,7 +1818,6 @@ function S.prepare()
     S.ensure(live, job.field, true)
 end
 
--- Whether any mount sorts by `field`.
 function M.wanted(field)
     local mounts = M.mounts
     for k = 1, #mounts do
@@ -1898,9 +1826,8 @@ function M.wanted(field)
     return false
 end
 
--- Every mount waiting for `field`'s order, now made: its view rebuilt on it. A name order
--- made again as names landed keeps the player's place; a new order lands where the header
--- click left the list.
+-- A name order made again keeps the player's place; a new order lands where the header click left
+-- the list.
 function M.redraw(field)
     local mounts = M.mounts
     for k = 1, #mounts do
@@ -1919,9 +1846,7 @@ function M.redraw(field)
     end
 end
 
--- The live job first, while a mount still sorts by its field (else it is dropped), then
--- each mount still waiting: a mount whose order waits behind the job is skipped, never
--- allowed to end the pass before the job is stepped.
+-- The job is stepped first: a mount that waits behind it must not end the pass before that.
 function S.continueLive()
     local live = M.live
     local job = S.job
@@ -1929,7 +1854,7 @@ function S.continueLive()
         if live.perm[job.field] ~= nil then
             S.dropJob()
         elseif not M.wanted(job.field) then
-            -- An order no mount waits for any more is finished as one made ahead.
+            -- No mount waits for this order any more, so it is finished as one made ahead.
             if job ~= S.nameJob and S.prepares(live) then job.prep = true else S.dropJob() end
         elseif S.ensure(live, job.field, true) then
             M.redraw(job.field)
@@ -1949,11 +1874,10 @@ end
 -- ── Views ───────────────────────────────────────────────────────────────────
 
 function M.filtering(p)
-    return p.linkId or p.node or p.text ~= "" or p.fOn or p.idSet
+    return p.linkId or p.node or p.text ~= "" or p.fOn
 end
 
--- Row `i`'s item key (M.keyOf), or false: the set's column first, else the item's meta
--- once its class was read late, written back.
+-- An item may be classed after its row was read, so a late key is written back to the column.
 function S.classAt(set, i)
     local key = set.class[i]
     if key then return key end
@@ -1964,11 +1888,9 @@ end
 
 -- ── Nodes: the client's category tuples over the item keys ──────────────────
 --
--- A node is a table whose `filters` list holds { classID, subClassID, inventoryType }
--- tuples, a nil field matching anything: an item is under the node when one tuple
--- matches its key. Nothing else of the node is read.
+-- A node's `filters` holds { classID, subClassID, inventoryType } tuples, a nil field matching
+-- anything. An item is under the node when one tuple matches its key.
 
--- The keys each class holds, off the row counts: what a node's count and mask walk.
 function M.indexKeys(set)
     M.clearClassKeys(set)
     local byClass = set.classKeys
@@ -1983,7 +1905,6 @@ function M.indexKeys(set)
     end
 end
 
--- The row counts made again from the dense column after an item was classed late.
 function M.recountKeys(set)
     local rows, classAt = set.keyRows, S.classAt
     for key in pairs(rows) do rows[key] = nil end
@@ -2005,8 +1926,8 @@ function M.memoOf(node)
     return e
 end
 
--- The live keys one of `node`'s tuples matches, each once: their rows summed, and each
--- marked in `accept` where one is given.
+-- The rows under every live key one of `node`'s tuples matches; the keys are marked in `accept`
+-- where one is given.
 function M.tally(node, accept)
     local filters = node.filters
     if type(filters) ~= "table" then return 0 end
@@ -2048,8 +1969,8 @@ function M.countFor(node)
     return e.count
 end
 
--- `node`'s accept set over the live keys (key -> true), one table per node made again in
--- place for each model and key generation, so every mount holding the node shares it.
+-- `node`'s accept set, shared by every mount that holds the node and refilled in place when the
+-- model or the keys move.
 function M.compile(node)
     local live = M.live
     if live.classStale then M.recountKeys(live) end
@@ -2064,8 +1985,7 @@ function M.compile(node)
     return accept
 end
 
--- The order a view reads: its sort's, else the order it already stood in while that sort
--- is made, else the set's own.
+-- The sort's order, else the one the view stood in while that is made, else the set's own.
 function M.permFor(p, previous)
     local set = M.live
     local field = p.sortField
@@ -2080,32 +2000,82 @@ function M.permFor(p, previous)
     return set.perm[field], set.cut[field]
 end
 
--- Whether `p`'s view may be narrowed from itself: a search (no digits, link or quotes)
--- that contains the one the view was built with, under the same node and filters
--- (none of them asking for a fact), model, names, order and direction. Arriving names
--- only add matches, and a name that matched the old search (or an item classed late
--- under a node) marked the view stale.
+-- Whether the new search only narrows the one the view was built with, so its own rows are enough
+-- to read. Landing names can only add matches, and they mark the view stale.
 function M.narrows(p)
     local text = p.text
     return text ~= "" and p.builtText ~= "" and not (p.digitsId or p.linkId or p.namesStale)
-        and not (p.exact or p.builtExact or p.fOn or p.idSet or p.builtIdSet) and p.builtF == p.fGen
+        and not (p.exact or p.builtExact or p.fOn) and p.builtF == p.fGen
         and p.node == p.builtNode
         and p.viewGen == M.gen and p.builtPerm == M.permGen
         and p.builtOrder == p.orderField and p.builtDir == p.sortDir
         and find(text, p.builtText, 1, true) ~= nil
 end
 
--- The view: the order's rows (the permutation ascending, or its present block backwards
--- then its absent block, or the set's own order) read through the filter: a linked item
--- alone, else the node's accept set (a row with no
--- key matches no node), the text in the folded name (the whole name under quotes) or the
--- id, then the player's filters (the quality and the level range inline, M.admit where a
--- filter reads a tooltip fact or the expansion). A row with no name yet matches no text. A
--- row whose fact is not read yet is left out and, while it can still be read, kept in
--- `p.unread` in the view's own order, which the reader walks from the top; a row decided
--- by an answer an event made stale keeps that answer and is kept in `p.recheck`, read
--- again after them. The walk reads the set's dense columns and calls nothing per row but
--- that predicate.
+-- A name saved in an earlier session, for the search alone: the item stays asked of the client,
+-- whose answer brings its quality too.
+function M.savedFold(id)
+    local folded = M.saved[id]
+    if folded == nil then
+        local name = type(BBB.SavedItemName) == "function" and BBB:SavedItemName(id) or nil
+        folded = name ~= nil and M.fold(name) or false
+        M.saved[id] = folded
+    end
+    return folded
+end
+
+-- The first row the words name whole, moved to the view's top and its place in the order kept
+-- (`wholeAt`), so the view can be narrowed from itself (M.putBack).
+function M.liftWhole(p, n, text)
+    local view, live = p.view, M.live
+    local ids, dense, byId = live.ids, live.folded, M.folded
+    for k = 1, n do
+        local i = view[k]
+        local id = ids[i]
+        if (dense[i] or byId[id] or M.saved[id]) == text then
+            for j = k, 2, -1 do view[j] = view[j - 1] end
+            view[1] = i
+            p.wholeId, p.wholeAt = id, k
+            return
+        end
+    end
+end
+
+function M.putBack(p)
+    local view, at = p.view, p.wholeAt
+    local first = view[1]
+    for k = 1, at - 1 do view[k] = view[k + 1] end
+    view[at] = first
+    p.wholeId, p.wholeAt = false, false
+end
+
+-- Whether an item is named exactly `words`: a name this session read, or a saved one.
+function M.knows(words)
+    local want = type(words) == "string" and M.fold(words) or ""
+    if want == "" then return false end
+    for _, folded in pairs(M.folded) do
+        if folded == want then return true end
+    end
+    if type(BBB.SavedItemNameIds) ~= "function" or type(BBB.SavedItemName) ~= "function" then
+        return false
+    end
+    local ids = {}
+    for k = 1, BBB:SavedItemNameIds(ids) do
+        local name = BBB:SavedItemName(ids[k])
+        -- The fold shortens a name by its accents alone.
+        local over = name ~= nil and #name - #want or -1
+        if (over == 0 or over > 0 and over <= #want and find(name, "[\128-\255]"))
+            and M.fold(name) == want then
+            return true
+        end
+    end
+    return false
+end
+
+-- A row with no name yet matches no text. A row whose filter fact is not read yet is left out and
+-- kept in `p.unread`, which the reader walks from the top. One decided by an answer an event made
+-- stale keeps that answer and is kept in `p.recheck`. The loop visits every row, so its tests are
+-- written inline. With `p.lift` the item the words name whole comes first (M.liftWhole).
 function M.rebuildView(p)
     if R.moved > 0 then R.markStale() end
     local view, n = p.view, 0
@@ -2113,19 +2083,21 @@ function M.rebuildView(p)
     local previous = p.orderField
     p.orderField = p.sortField
     local text, exact = p.text, p.exact
-    local linkId, node, fOn, idSet = p.linkId, p.node, p.fOn, p.idSet
-    local searchOnly = text ~= "" and not (linkId or node or fOn or idSet)
+    local linkId, node, fOn = p.linkId, p.node, p.fOn
+    local searchOnly = text ~= "" and not (linkId or node or fOn)
     local pre, un, rn = 0, 0, 0
     if M.state == "open" and set.n > 0 and not p.detached then
         local perm, cut = M.permFor(p, previous)
         local ids, dense, byId = set.ids, set.folded, M.folded
+        local saved = p.lift and text ~= "" and W.namesPending() > 0 and M.savedFold or nil
         if M.narrows(p) then
+            if p.wholeAt then M.putBack(p) end
             for k = 1, p.viewN do
                 local i = view[k]
                 local f = dense[i]
                 if not f then
                     f = byId[ids[i]]
-                    if f then dense[i] = f end
+                    if f then dense[i] = f elseif saved then f = saved(ids[i]) end
                 end
                 if f and find(f, text, 1, true) then
                     n = n + 1
@@ -2160,7 +2132,7 @@ function M.rebuildView(p)
                     local f = dense[i]
                     if not f then
                         f = byId[ids[i]]
-                        if f then dense[i] = f end
+                        if f then dense[i] = f elseif saved then f = saved(ids[i]) end
                     end
                     if exact then
                         kept = f == text
@@ -2168,9 +2140,7 @@ function M.rebuildView(p)
                         kept = (f and find(f, text, 1, true)) or (digitsId and ids[i] == digitsId)
                     end
                 elseif mode == 3 then
-                    if idSet and not idSet[ids[i]] then
-                        kept = false
-                    elseif linkId then
+                    if linkId then
                         kept = ids[i] == linkId
                     else
                         if accept then
@@ -2180,7 +2150,7 @@ function M.rebuildView(p)
                             local f = dense[i]
                             if not f then
                                 f = byId[ids[i]]
-                                if f then dense[i] = f end
+                                if f then dense[i] = f elseif saved then f = saved(ids[i]) end
                             end
                             if exact then
                                 kept = f == text
@@ -2237,6 +2207,8 @@ function M.rebuildView(p)
         end
     end
     for k = n + 1, p.viewHigh do view[k] = nil end
+    p.wholeId, p.wholeAt = false, false
+    if p.lift and text ~= "" and not linkId then M.liftWhole(p, n, text) end
     local unread, recheck = p.unread, p.recheck
     for k = un + 1, p.unreadN do unread[k] = nil end
     for k = rn + 1, p.recheckN do recheck[k] = nil end
@@ -2246,11 +2218,10 @@ function M.rebuildView(p)
     p.preN = fOn and pre or n
     p.builtText = (text ~= "" and not linkId) and text or ""
     p.builtExact, p.builtF = exact, p.fGen
-    p.builtNode, p.builtIdSet = node, idSet or false
+    p.builtNode = node
     p.builtPerm, p.builtOrder, p.builtDir = M.permGen, p.orderField, p.sortDir
     p.namesStale = false
-    -- The new view's unnamed rows go first in line; with every name known there is no
-    -- line to rejoin.
+    -- The new view's unnamed rows go first in line.
     if M.visible(p.list) and W.namesPending() > 0 then
         W.resetBulk()
         if W.hasWork() then M.arm() end
@@ -2288,9 +2259,8 @@ function P.state()
     return M.stateOf()
 end
 
--- One quote per bound row into the bind's own table, then the kit's allocation-free
--- binders; a nil answer draws every figure as the muted glyph and closes the model on the
--- next turn. No string is built here.
+-- Runs for every row on screen, so it builds no string. A nil quote draws every figure as missing
+-- and closes the model on the next turn.
 function P.bind(self, row, index)
     W.burst = false
     local i = self.view[index]
@@ -2303,7 +2273,7 @@ function P.bind(self, row, index)
     if cell ~= nil and type(cell.BindItem) == "function" then
         local meta = M.meta[id] or 0
         local low = meta % 256
-        -- A name whose quality was unreadable when it landed: read once more, here.
+        -- The quality could not be read when the name landed: read once more here.
         if low == 0 and name ~= nil then
             low = W.qualityByte(id)
             if low == 0 then low = QUALITY_UNREAD end
@@ -2347,9 +2317,8 @@ function P.bind(self, row, index)
     end
 end
 
--- The compact subline in the room the frames gave its mount: where the figure's word and
--- the phrase do not both fit, the phrase alone, the row's only attribution. Each text is
--- measured once per mount and room, on the region that draws it.
+-- Where the figure's word and the phrase do not both fit, the phrase stands alone: it is the row's
+-- only attribution. Each text is measured once per mount and room.
 function M.drawSubline(p, region, which, phrase)
     local text = M.sublineFor(which, phrase)
     local room = p.subRoom
@@ -2366,8 +2335,7 @@ function M.drawSubline(p, region, which, phrase)
     M.draw(region, fitted)
 end
 
--- The frames' word of a mount's subline room (nil or 0 for none): the fitted texts are
--- measured again and the rows on screen redrawn.
+-- The room the frames give a mount's subline; nil or 0 for no limit.
 function M.sublineWidth(p, width)
     if type(p) ~= "table" or type(p.subFit) ~= "table" then return false end
     if type(width) ~= "number" or width ~= width or width <= 0 then width = false end
@@ -2380,8 +2348,7 @@ function M.sublineWidth(p, width)
     return true
 end
 
--- The rebuilt view, ordered by the permutation and read through the current filter.
--- Idempotent: the list re-issues both on every hand-back.
+-- Idempotent: the list sets its sort and filter again at every hand-back.
 function P.sort(self, key, dir)
     local field = SORT_FIELD[key]
     if field == nil then return false end
@@ -2395,14 +2362,13 @@ function P.sort(self, key, dir)
     return true
 end
 
--- The spaces around the words are no part of the search. Words in quotes ask for the
--- whole name, as both houses read them.
+-- Words in quotes ask for the whole name, as both auction houses read them.
 function P.setFilter(self, text)
     text = type(text) == "string" and match(text, "^%s*(.-)%s*$") or ""
     if text == self.rawText and self.viewGen == M.gen and not self.namesStale then return true end
     self.rawText = text
-    -- A curly quote's lead byte opens it and its last byte closes it: only then is the
-    -- house asked.
+    -- 226 is a curly quote's first byte and 157 the closing one's last: only then is the house
+    -- asked.
     local curly = byte(text, 1) == 226 or byte(text, -1) == 157
     local whole = M.dequote(text, curly and M.curlyQuotes())
     self.exact = whole ~= nil and whole ~= ""
@@ -2418,14 +2384,11 @@ end
 
 -- ── The player's filters ────────────────────────────────────────────────────
 --
--- The running client's own auction-house filters (UI/MarketFilters.lua names them), held
--- per mount in `p.f` and applied over the held rows in the view's one mask pass. Each is a
--- fact read off the client for this character, never an auction query.
+-- The running client's own auction house filters, held per mount in `p.f` and applied to rows
+-- already held, never by an auction query.
 
--- An item's facts as one number under 2^28, exact in a double on both interpreters: the
--- required level (8 bits, LEVEL_UNREAD where the record did not say), the item level
--- (10), the expansion (4, EXPAC_UNREAD), then usable, uncollected and upgrade, two bits
--- each (UNKNOWN, NO, YES, UNREADABLE).
+-- An item's facts in one number under 2^28: required level (8 bits), item level (10), expansion
+-- (4), then usable, uncollected and upgrade (2 each).
 function M.pack(level, ilvl, expac, usable, uncollected, upgrade)
     return ((((level * 1024 + ilvl) * 16 + expac) * 4 + usable) * 4 + uncollected) * 4 + upgrade
 end
@@ -2435,13 +2398,10 @@ function M.unpackFacts(facts)
         floor(facts / 16) % 4, floor(facts / 4) % 4, facts % 4
 end
 
--- Each quality's bit in the modern set.
 M.QBIT = { [0] = 1, 2, 4, 8, 16, 32, 64, 128, 256 }
 
--- The mask's verdict for one row: 1 listed, 0 a fact read off the client fails it, 2 a
--- fact it needs is not read yet (left out while it is read), 3 the client could not say
--- one (left out, not waited for). A failing fact outranks one unread. A quality not read
--- yet passes both rarity filters: it is read at the row's next bind.
+-- 1 listed; 0 a fact fails it; 2 a fact is not read yet; 3 the client cannot say one. A failing
+-- fact outranks an unread one. A quality not read yet passes, since the row's next bind reads it.
 function M.admit(f, meta, facts, current)
     local low = (meta or 0) % 256
     if low > 0 and low <= 9 then
@@ -2491,9 +2451,8 @@ function M.admit(f, meta, facts, current)
     return verdict
 end
 
--- The expansion the house's own filter means, or nil where the client does not say: the
--- realm's (GetServerExpansionLevel), else the client's current one, else the expansion
--- the account plays (GetExpansionLevel). MF-10 reads which the house compares with.
+-- The realm's expansion, else the client's, else the account's; nil where none answers. Which of
+-- them the house's own filter compares with is not known.
 function M.expansionNow()
     local level = M.wholeLevel(_G.GetServerExpansionLevel)
     if level == nil then level = M.wholeLevel(_G.LE_EXPANSION_LEVEL_CURRENT) end
@@ -2501,7 +2460,6 @@ function M.expansionNow()
     return level
 end
 
--- A whole expansion level from a client function or constant, or nil.
 function M.wholeLevel(source)
     local level = source
     if type(source) == "function" then
@@ -2513,10 +2471,8 @@ function M.wholeLevel(source)
     return nil
 end
 
--- The words inside a quoted search, or nil, as DequoteString reads them: an opening
--- straight quote, left curly quote or left guillemet, and a closing straight quote, right
--- curly quote or right guillemet. The modern house's own parse turns guillemets into
--- straight quotes and reads no curly ones, so `curly` is the legacy house.
+-- The words inside a quoted search, or nil. The modern house turns guillemets into straight quotes
+-- and reads no curly ones, so `curly` is for the legacy house.
 function M.dequote(text, curly)
     local a, b, c = byte(text, 1, 3)
     local open = 0
@@ -2528,7 +2484,7 @@ function M.dequote(text, curly)
         open = 2
     end
     if open == 0 then return nil end
-    -- The bytes read by position, so an unquoted search allocates nothing.
+    -- The bytes are read by position, so an unquoted search allocates nothing.
     local n = #text
     local room = n - open
     local z, y, x = byte(text, n), byte(text, n - 1), byte(text, n - 2)
@@ -2544,8 +2500,7 @@ function M.dequote(text, curly)
     return slice(text, open + 1, n - close)
 end
 
--- Whether this client's house reads curly quotes: the legacy one, and any the ladder
--- cannot name.
+-- The legacy house reads curly quotes, and a house that cannot be named is taken for it.
 function M.curlyQuotes()
     local read = BBB.AuctionGeneration
     if type(read) ~= "function" then return true end
@@ -2553,7 +2508,7 @@ function M.curlyQuotes()
     return not (ok and generation == "modern")
 end
 
--- A level box's number: a whole level from 0 (unset) to the box's three digits.
+-- 0 is unset; the box holds three digits.
 function M.levelOf(value)
     value = tonumber(value)
     if value == nil or value ~= value or value <= 0 then return 0 end
@@ -2561,8 +2516,8 @@ function M.levelOf(value)
     return floor(value)
 end
 
--- Qualities the client offers no filter for stay ticked, so a set filters only by the
--- ones the player can untick (UI.MarketFilterSet's own list, where it answers).
+-- A quality the client offers no filter for stays ticked, so a set filters only by those the player
+-- can untick.
 function M.offeredOnly(set)
     if set == QUALITY_ALL then return set end
     local resolve = UI.MarketFilterSet
@@ -2586,7 +2541,6 @@ function M.offeredOnly(set)
     return set
 end
 
--- The house the client's filter set is for ("legacy" or "modern"), or nil.
 function M.filterHouse()
     local resolve = UI.MarketFilterSet
     if type(resolve) ~= "function" then return nil end
@@ -2595,11 +2549,8 @@ function M.filterHouse()
     return nil
 end
 
--- The player's filters for this mount, copied and held to the client's own rules (on the
--- modern house a floor over a set ceiling comes down to it, as
--- LevelRangeFrameMixin:FixLevelRange does; the legacy house's boxes go as typed, and an
--- inverted range admits nothing), then the view re-masked from its top. The same filters
--- again redo nothing.
+-- On the modern house a floor above the ceiling comes down to it, as in its own level boxes. On the
+-- legacy house an inverted range stands and admits nothing. The same filters again redo nothing.
 function P.setFilters(self, f)
     if type(self) ~= "table" or type(self.f) ~= "table" then return false end
     if type(f) ~= "table" then f = {} end
@@ -2627,10 +2578,8 @@ function P.setFilters(self, f)
     return M.remask(self)
 end
 
--- What the mask pass decides inline, once per change: a quality pass per meta low byte
--- (an unread quality passes), and the required level's bounds over the packed facts (its
--- top bits: a level is within [min, max] where the number is within [lo, hi)). Only a
--- filter on a tooltip fact or the expansion takes the predicate's call per row.
+-- Worked out once per change, so the mask pass stays cheap: a pass per quality byte (an unread one
+-- passes), and the bounds [`fLo`, `fHi`) that hold the required level in the packed facts.
 function M.noteFilters(p)
     local f = p.f
     p.fOn = f.minLevel > 0 or f.maxLevel > 0 or f.rarity >= 0 or f.qualities ~= QUALITY_ALL
@@ -2648,9 +2597,8 @@ function M.noteFilters(p)
     R.watch()
 end
 
--- The filters standing apart from the client's defaults, in the order its own pane or
--- menu lists them (the legacy rarity before usable, the modern quality set last), into
--- the mount's own list, answered with their count.
+-- In the order the client's own pane or menu lists them: the legacy rarity before usable, the
+-- modern quality set last.
 function M.filtersActive(p)
     if type(p) ~= "table" or type(p.f) ~= "table" then return nil, 0 end
     local out, f, n = p.fIds, p.f, 0
@@ -2686,9 +2634,7 @@ function M.filtersActive(p)
     return out, n
 end
 
--- The rows a mount's filters still wait on (a fact not read yet, the item named or its
--- name still loading), the rows decided, and the rows the search and category keep:
--- what the stamp's hover and the working state say.
+-- The rows the filters still wait on, the rows decided, and the rows the search and category keep.
 function M.filterReading(p)
     if type(p) ~= "table" or not p.fOn or M.state ~= "open" or p.detached then
         return 0, 0, 0
@@ -2699,10 +2645,8 @@ function M.filterReading(p)
     return pending, total - pending, total
 end
 
--- What leaves a mount's view empty under the player's filters, for the words that say
--- so: nil (rows listed, a held link, or no filter standing), "reading" (rows still read
--- may list), "search" (the search or category leave nothing before the filters),
--- the one filter that stands alone, or "filters".
+-- What leaves the view empty under the filters: nil, "reading" (unread rows may still list),
+-- "search" (nothing was left to filter), the one filter that stands alone, or "filters".
 function M.filterBlame(p)
     if type(p) ~= "table" or not p.fOn or p.linkId or p.viewN > 0 or M.state ~= "open" then
         return nil
@@ -2714,9 +2658,8 @@ function M.filterBlame(p)
     return "filters"
 end
 
--- The reading's working state, in the list's own card, which shows a state only while it
--- holds no row: it stands while every row the filters keep is still read and goes as the
--- first ones list. Never over the first build's own.
+-- The list shows a state only while it holds no row, so this one goes as the first row lists. Never
+-- over the first build's own.
 function M.noteReading(p)
     local pending, done, total = M.filterReading(p)
     local model = p.reading
@@ -2734,8 +2677,8 @@ function M.noteReading(p)
     if want then
         pcall(p.list.SetState, p.list, "working", model)
     else
-        -- Handed back with the frames' own state painted in the same step: a filter that
-        -- left nothing says so, never the list's empty words.
+        -- The notice lets the frames paint their own state in the same step, so a filter that left
+        -- nothing says so instead of the list's empty words.
         pcall(p.list.SetState, p.list, nil)
         M.notify("facts", p)
     end
@@ -2752,10 +2695,8 @@ function M.money(copper)
     return nil
 end
 
--- Tooltip.lua's own predicate: with the player's tooltip line on, and the key the player
--- chose for it held (TooltipKeyHeld, always where none is chosen), the item tooltip the row
--- shows carries the figures and the last-seen line the player's row switches show, with
--- their ages. Unreadable answers false, as there.
+-- Must match `Tooltip.lua`'s own test: whether the item tooltip under the hover already carries the
+-- figures. Unreadable answers false, as there.
 M.tooltipOn = function(addon)
     local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
     if not preference or not preference.enabled then return false end
@@ -2768,7 +2709,7 @@ function M.tooltipDraws()
     return ok and on or false
 end
 
--- Whether that tooltip, the key up, holds the min buyout and its age alone (Tooltip.lua).
+-- Whether that tooltip, with its key up, still holds the min buyout and its age.
 function M.tooltipKeeps()
     local read = BBB.TooltipKeepsBuyout
     if type(read) ~= "function" then return false end
@@ -2776,8 +2717,7 @@ function M.tooltipKeeps()
     return ok and kept == true
 end
 
--- Whether the item tooltip under the hover put this item's auction count on its age row
--- (Tooltip.lua TooltipCountsAuctions).
+-- Whether that tooltip already shows this item's auction count.
 function M.tooltipCounts(id)
     local read = BBB.TooltipCountsAuctions
     if type(read) ~= "function" then return false end
@@ -2787,8 +2727,7 @@ end
 
 local HOVER_MEMO = 64
 
--- One item's hover strings, made again when any figure or stamp its quote carries moved:
--- the auctions and the row's age always, the figures only once a hover draws them.
+-- Made again when any figure or stamp moves; the money strings only once a hover draws them.
 function M.hoverFor(id, q, all)
     local e = M.hovers[id]
     local buyout, market, auctions, seen = q.buyout or false, q.market or false,
@@ -2824,7 +2763,7 @@ function M.hoverFor(id, q, all)
         e.buyoutAge = buyout and BBB:PriceAgeText(q, nil, true) or false
         e.marketText = market and M.money(market) or false
         e.marketAge = market and BBB:PriceAgeText(q, "market", true) or false
-        -- The tooltip's last-seen line drops where no age can be stated.
+        -- As in the tooltip, no last-seen line without an age.
         local money = seen and e.rowAge and M.money(seen)
         e.seen = money and BBB.FormatLabel("TOOLTIP_LAST_SEEN", "last seen %s", money) or false
     end
@@ -2845,18 +2784,29 @@ end
 -- tooltip under the hover draws each figure the player's switches show and none they
 -- hide, so only the auctions and the bags are added, and the auctions only where that
 -- tooltip did not count them. A min buyout it keeps without its key is not said again either.
+-- Whether the item comes in versions its one held figure does not tell apart.
+function M.anyVariant(id)
+    local rule = BBB.MarketDeals
+    return type(rule) == "table" and rule.versionsDiffer(BBB, id) == true
+end
+
 function P.hoverLines(self, id, index, write)
     local q = BBB:ItemPriceQuote(id, M.HOVER)
     if q ~= nil then
-        local all = not M.tooltipDraws()
+        local all, any = not M.tooltipDraws(), M.anyVariant(id)
         local e = M.hoverFor(id, q, all)
         if all and e.buyoutText and not M.tooltipKeeps() then
-            write:Pair(label("SHOP_LOWEST_BUYOUT", "Min buyout"), e.buyoutText)
+            write:Pair(any and UI.OpenOnCapital(label("TOOLTIP_ANY_VARIANT_MIN_BUYOUT",
+                "min buyout each, any variant")) or label("SHOP_LOWEST_BUYOUT", "Min buyout"), e.buyoutText)
             write:Age(e.buyoutAge or nil)
         end
         if all and e.marketText then
-            write:Pair(label("SHOP_MARKET_VALUE", "Market value"), e.marketText)
+            write:Pair(any and UI.OpenOnCapital(label("TOOLTIP_MARKET_LABEL_ANY_VARIANT",
+                "market value each, any variant")) or label("SHOP_MARKET_VALUE", "Market value"), e.marketText)
             write:Age(e.marketAge or nil)
+        end
+        if any and not all then
+            write:Text(label("MARKET_HOVER_ANY_VARIANT", "These are the cheapest variant's prices."))
         end
         if e.count and not M.tooltipCounts(id) then
             write:Pair(label("MARKET_COL_AUCTIONS", "Auctions"), e.count)
@@ -2888,7 +2838,6 @@ function M.attach(list, columns, opts)
     if type(working) ~= "table" then
         working = { titleResolver = UI.ListLoadingTitle, progress = {} }
     end
-    -- The working state while the filters' facts are read: the frames' own words.
     local reading = opts.reading
     if type(reading) ~= "table" then
         reading = { titleResolver = UI.ListLoadingTitle }
@@ -2900,6 +2849,7 @@ function M.attach(list, columns, opts)
         view = {}, viewN = 0, viewHigh = 0, viewGen = -1,
         sortKey = "auctions", sortDir = "desc", sortField = "auctions", orderField = false,
         rawText = "", text = "", digitsId = false, linkId = false,
+        lift = opts.whole == true, wholeId = false, wholeAt = false,
         node = false, accept = false,
         working = working, workingShown = false, namesStale = false, detached = false,
         anchorId = false, held = false, subRoom = false, subFit = {},
@@ -2959,19 +2909,16 @@ function M.progress()
     return M.total, M.total, false
 end
 
--- Whether a source has moved that the rows on screen do not show yet.
+-- A source has moved that the rows on screen do not show yet.
 function M.behind()
     return M.dirty or M.building
 end
 
--- The last swapped build's CPU in milliseconds, or nil where no clock answered.
 function M.lastBuildMs()
     return M.buildMs or nil
 end
 
--- What the model holds, in counts: an interpreter's bytes a slot are not known in game.
--- The row slots of the live set and the set kept behind it, the orders held on both, and
--- the names learned this session.
+-- Counts of row slots, orders and names, since the game does not tell how many bytes they take.
 function M.footprint()
     local live, back = M.live, M.next
     local orders, names = 0, 0
@@ -2981,18 +2928,28 @@ function M.footprint()
     return live.high + back.high, orders, names
 end
 
--- `variant`, a WoW Forever price variant the item page names (one the player carries).
+-- `variant` names a WoW Forever price variant.
 function M.detailQuote(id, into, variant)
     if type(into) ~= "table" then return nil end
     return BBB:ItemPriceQuote(id, into, variant)
 end
 
--- The view held to the ids `set` holds (a table of id -> true), or (nil) to none: the
--- Starred view. A new set is a new table, so the view is built again from the model.
-function M.setIdSet(p, set)
-    if type(p) ~= "table" then return false end
-    p.idSet = type(set) == "table" and set or false
-    return M.remask(p)
+-- What the goblin house asked for the item, for its page alone: copper, when, how many units stood
+-- listed, and whether the player's scan read it.
+function M.blackwater(id)
+    local read = BBB.BlackwaterPrice
+    if type(read) ~= "function" then return nil end
+    local ok, copper, at, units, scanned = pcall(read, BBB, id)
+    if not ok then return nil end
+    return copper, at, units, scanned
+end
+
+-- The versions of the item an open source prices (WoW Forever), ascending into `into`; how many.
+function M.versionIds(id, into)
+    local read = BBB.PriceVariantIds
+    if type(read) ~= "function" then return 0 end
+    local ok, n = pcall(read, BBB, id, into)
+    return ok and tonumber(n) or 0
 end
 
 function M.counts(p)
@@ -3008,14 +2965,12 @@ function M.idAt(p, index)
     return P.idFor(p, index)
 end
 
--- The quality an item's row is drawn in, or nil where none was read.
 function M.qualityOf(id)
     local low = (M.meta[id] or 0) % 256
     if low == 0 or low == QUALITY_UNREAD then return nil end
     return low - 1
 end
 
--- A node or linked-item change re-masks the view and starts it at its top.
 function M.remask(p)
     M.rebuildView(p)
     local list = p.list
@@ -3023,8 +2978,6 @@ function M.remask(p)
     return true
 end
 
--- The view held to a node's items, or (nil) to every category. The accept set is left to
--- the rebuild: a new node rebuilds in full, and the node already held keeps its own.
 function M.setNode(p, node)
     if type(p) ~= "table" then return false end
     p.node = type(node) == "table" and node or false
@@ -3036,9 +2989,8 @@ function M.nodeOf(p)
     return p.node or nil
 end
 
--- A shift-clicked link: the view holds that item alone until the box's raw contents
--- change, whatever the list re-issues. The link's bracketed words are never the item's
--- name: a random suffix or another language's client wrote them.
+-- Holds the view to a linked item. Only the id is used: a random suffix or another language's
+-- client may have written the link's words.
 function M.setLinkFilter(p, id)
     if type(p) ~= "table" then return false end
     id = tonumber(id)
@@ -3048,22 +3000,19 @@ function M.setLinkFilter(p, id)
     return M.remask(p)
 end
 
--- A linked item's name from the client's own cache, else the warmer's to ask for.
 function M.seedName(id)
     if id == nil or M.names[id] ~= nil then return end
     local own = W.cachedName(id)
     if own == nil then return end
     M.learn(id, own)
-    -- A link's item may not be a row: the counts are made again.
+    -- The item may not be a row, so the counts are made again.
     W.countsDirty = true
 end
 
--- `fn(reason, provider, id)` after each change the frames draw from: "progress" (the
--- first build moved), "refresh" (a rebuild started behind the standing model and the
--- rows on screen re-read their quotes), "swap", "closed", "error", "released", "tick"
--- (the ages moved), "names" (session names landed, or a view they reached was re-masked
--- after them), "facts" (the filters' reading handed the provider's list back) and "gone"
--- (a selected item left the data: the provider and the id).
+-- `fn(reason, provider, id)`. The reasons: "progress" (the first build or a reading moved),
+-- "refresh" (a rebuild started and the rows on screen read their quotes again), "swap", "closed",
+-- "error", "released", "tick" (the ages moved), "names", "facts" (the filters' reading handed the
+-- list back) and "gone" (a selected item left the data; the only one with an id).
 function M.onChange(fn)
     if type(fn) ~= "function" then return false end
     for k = 1, #M.changeFns do
@@ -3075,11 +3024,9 @@ end
 
 -- ── The name warmer ─────────────────────────────────────────────────────────
 --
--- Visible rows first (a fixed ring bind fills without allocating), then the order on
--- screen, then the rest of the model; a bounded number of cached reads and of load asks a
--- turn, a bounded number unanswered at once; the two answer events heard only while an
--- ask is out, on a frame of the Market's own; a refused load never asked again, and an
--- unanswered one asked once more. Nothing here writes SavedVariables.
+-- Visible rows first, then the order on screen, then the rest, with caps on cached reads, on asks
+-- in a turn and on asks in flight. A refused load is never asked again, an unanswered one once
+-- more. Nothing here is saved.
 
 W.ring = {}
 for k = 1, RING_SIZE do W.ring[k] = 0 end
@@ -3091,13 +3038,13 @@ W.bulkStage, W.bulkCursor, W.bulkBlocked = 3, 1, false
 W.burst = false
 W.followOwed, W.lastFollow = false, false
 W.lastExpire = false
--- The model generation each ask was made under: an answer to an ask from before the last
--- swap cannot tell which count its row is in, and has the counts made again.
+-- The model generation each ask was made under: an answer from before the last swap cannot tell
+-- which count its row is in.
 W.askGen = {}
--- Names settled since the turn last said so (the "names" notice runs once a turn).
+-- Set as names settle, so the "names" notice runs once a turn.
 W.landed = false
--- The live rows' names: waiting, known, refused. Moved one row at a time as each settles
--- and counted afresh only after a swap, a close, a release or a seeded name.
+-- The live rows by the state of their name, moved one at a time as each settles and counted afresh
+-- only when `countsDirty` is set.
 W.countsDirty = true
 W.pending, W.known, W.failedN = 0, 0, 0
 W.readsLeft, W.asksLeft, W.visits = 0, 0, 0
@@ -3106,7 +3053,8 @@ function W.cap()
     return bound(BBB.MARKET_NAMES_IN_FLIGHT, 200)
 end
 
--- The client's name for a cached item, never asking for one that is not.
+-- Reads the cache alone where the client can say what it holds. The `GetItemInfo` fallback may ask
+-- the server.
 function W.cachedName(id)
     local ns = _G.C_Item
     if type(ns) == "table" then
@@ -3126,8 +3074,8 @@ function W.cachedName(id)
     return nil
 end
 
--- Where the client has GetItemQualityByID, its nil means the item is not cached, and
--- GetItemInfo (which builds a link to say so) would answer nothing either.
+-- A nil from `GetItemQualityByID` means the item is not cached, and `GetItemInfo` would answer
+-- nothing either.
 function W.quality(id)
     local ns = _G.C_Item
     local read = type(ns) == "table" and ns.GetItemQualityByID or nil
@@ -3158,11 +3106,9 @@ function M.learn(id, name)
     -- The order keeps the accents the search leaves out.
     M.keys[id] = M.collate(plain) or plain ~= folded and plain or nil
     M.nameGen = M.nameGen + 1
-    -- The asks it took matter only while the item is unnamed.
     W.tries[id] = nil
-    -- A name can only add matches: a view whose search (and node) it matches is redone at
-    -- the follow-up, and no other; so is a view whose filters wait on unread rows, since
-    -- a named item's facts can now be read.
+    -- A name can only add matches, so only a view whose search it matches is redone, or one whose
+    -- filters wait on unread rows, since a named item's facts can now be read.
     if R.recordsWanted and M.facts[id] == nil then R.readRecord(id) end
     if M.state == "open" then
         local key = M.keyOf(M.meta[id])
@@ -3179,9 +3125,8 @@ function M.learn(id, name)
             end
         end
     end
-    -- An item whose instant record was missing at first sight is classed now its data
-    -- landed: the key counts are made again, and every view held to a node is redone at
-    -- the follow-up.
+    -- The item's class was missing at first sight and can be read now, so the key counts and every
+    -- view held to a node are made again.
     if M.classless[id] then
         M.classless[id] = nil
         M.noteClass(id)
@@ -3204,8 +3149,7 @@ function M.learn(id, name)
     W.landed = true
 end
 
--- The low byte of an item's meta: its quality plus one, or 0 where it could not be read
--- (read once more at the item's next bind, then QUALITY_UNREAD for good).
+-- The quality plus one, or 0 where it could not be read.
 function W.qualityByte(id)
     local quality = W.quality(id)
     if type(quality) == "number" and quality >= 0 and quality < QUALITY_UNREAD - 1
@@ -3215,8 +3159,7 @@ function W.qualityByte(id)
     return 0
 end
 
--- One live row's name settled under the standing model (`current`): its count moves
--- from waiting to `to`, "known" or "failed". Otherwise the counts are made again.
+-- `current`: the ask was made under the standing model. Otherwise the counts are made again.
 function W.settled(to, current)
     W.landed = true
     if W.countsDirty then return end
@@ -3228,7 +3171,7 @@ function W.settled(to, current)
     if to == "known" then W.known = W.known + 1 else W.failedN = W.failedN + 1 end
 end
 
--- An ask taken out of flight; true when it was made under the standing model.
+-- True when the ask was made under the standing model.
 function W.unask(id)
     W.inflight[id] = nil
     W.inflightN = W.inflightN - 1
@@ -3242,8 +3185,7 @@ function W.unask(id)
     return current
 end
 
--- An ask unanswered past the timeout: given up on its second try, else free to be asked
--- once more. Answers true when it will be asked again.
+-- Given up on the second try. True when the item will be asked again.
 function W.timedOut(id)
     local current = W.unask(id)
     if M.names[id] ~= nil then return false end
@@ -3276,8 +3218,7 @@ function W.listen(on)
     W.listening = on
 end
 
--- Listening and in flight before the client is asked: a client that answers inside the
--- call finds the ask already out.
+-- Listening and marked in flight first: a client may answer inside the call.
 function W.ask(id)
     W.listen(true)
     W.asksLeft = W.asksLeft - 1
@@ -3295,8 +3236,7 @@ function W.ask(id)
     end
 end
 
--- One item's name: read where cached, else asked where the caps allow. "stop" ends the
--- turn's names, "wait" holds the item for capacity. Every id visited is a live row.
+-- "stop" ends the turn's names; "wait" holds the item for capacity.
 function W.visit(id)
     if W.readsLeft <= 0 then return "stop" end
     W.visits = W.visits + 1
@@ -3317,9 +3257,7 @@ function W.eligible(id)
     return id ~= nil and M.names[id] == nil and not W.failed[id] and W.inflight[id] == nil
 end
 
--- A bound row with no name: into the ring, deduped by a scan of its slots. A row whose
--- ask went unanswered past the timeout is taken out of flight here, on its next paint,
--- and asked once more (or given up).
+-- Called as an unnamed row is bound. An ask that timed out is freed here, on the row's next paint.
 function W.want(id)
     if W.ringN >= RING_SIZE or id == nil or M.names[id] ~= nil or W.failed[id] then return end
     local at = W.inflight[id]
@@ -3369,7 +3307,6 @@ function W.resetBulk()
     W.bulkStage, W.bulkCursor, W.bulkBlocked = 1, 1, false
 end
 
--- The order on screen, then the whole model, reading or asking each unnamed item once.
 function W.bulkPass()
     if W.bulkStage == 3 or M.state ~= "open" then return end
     local p = M.visibleProvider()
@@ -3378,7 +3315,7 @@ function W.bulkPass()
     while W.bulkStage ~= 3 do
         local id, at = nil, nil
         if W.bulkStage == 1 then
-            -- The view on screen, then the rows its filters wait on, in its order.
+            -- The view on screen, then the rows its filters wait on.
             if p == nil or W.bulkCursor > p.viewN + p.unreadN then
                 W.bulkStage, W.bulkCursor = 2, 1
             else
@@ -3397,7 +3334,6 @@ function W.bulkPass()
                 local outcome = W.visit(id)
                 if outcome == "named" then
                     named = true
-                    -- The row's place is in hand: its folded name joins the dense column.
                     live.folded[at] = M.folded[id]
                 elseif outcome == "stop" then
                     break
@@ -3426,9 +3362,7 @@ function W.hasWork()
     return W.bulkStage ~= 3 and not W.bulkBlocked
 end
 
--- An ask left unanswered past the timeout is asked once more, then given up; checked
--- inside the turns, at every build and on the age tick. The walk starts over, so every
--- freed item is asked again and not only the rows on screen.
+-- The walk starts over, so every freed item is asked again and not only the rows on screen.
 function W.expire(force)
     if W.inflightN <= 0 then return end
     local now = M.frameNow()
@@ -3443,8 +3377,7 @@ function W.expire(force)
     if retry then W.resetBulk() end
 end
 
--- Nothing on screen: no ask stays out. The timed-out ones settle, the rest are forgotten
--- with their tries kept, and the next show asks them again.
+-- Nothing is on screen, so no ask stays out. The tries are kept, and the next show asks again.
 function W.forgetAsks()
     W.expire(true)
     if W.inflightN > 0 then
@@ -3481,7 +3414,7 @@ W.onEvent = function(_, _, itemID, success)
     M.arm()
 end
 
--- Names landed: each mount on screen repaints once per burst (a turn or a bind ends it).
+-- Each mount repaints once per burst of names; a turn or a bind ends the burst.
 function M.invalidateVisible()
     if W.burst then return end
     W.burst = true
@@ -3494,15 +3427,12 @@ function M.invalidateVisible()
     end
 end
 
--- Once a turn after names settled: a name order now misses names, so the follow-up is
--- owed wherever a mount sorts by name, and the frames hear it once however many answers
--- came.
+-- Runs once a turn, however many answers came.
 function M.namesMoved()
     W.landed = false
     if M.state == "open" then
         if M.wanted("name") then W.followOwed = true end
-        -- A row the filters wait on whose name was given up leaves their reading at the
-        -- next re-mask, as a row whose name landed joins it.
+        -- A row whose name was given up leaves the filters' reading at the next re-mask.
         local mounts = M.mounts
         for k = 1, #mounts do
             local p = mounts[k]
@@ -3516,7 +3446,6 @@ function M.namesMoved()
     M.notify("names")
 end
 
--- The live name order misses names learned since it was made.
 function M.nameOrderStale()
     local live = M.live
     return live.perm.name ~= nil and live.nameGen ~= M.nameGen
@@ -3533,12 +3462,9 @@ function W.followDue()
     return now ~= nil and now - W.lastFollow >= bound(BBB.MARKET_NAME_RESORT_SECONDS, 1)
 end
 
--- The name order and every name search on screen redone, at most once per throttle while
--- names or filter facts arrive, and once when the warmer drains, the reader finishes its
--- rows or an event moves a fact: the name order as a sliced job under the turn's clock (a
--- mount sorted by name is redrawn when it stands), a view only where a landed name
--- matched its search or its filters waited on a fact. A hidden mount keeps its mark and
--- is redone when it shows; a re-sort waits while another order is being made.
+-- Redoes the name order and the stale views, at most once per `MARKET_NAME_RESORT_SECONDS` while
+-- answers arrive and at once when they stop. A hidden mount keeps its mark and is redone when it
+-- shows.
 function W.followUp()
     if not W.followDue() then return end
     local job = S.job
@@ -3596,48 +3522,36 @@ end
 
 -- ── The filters' fact reader ────────────────────────────────────────────────
 --
--- The facts a filter reads that no column holds, per item for the session: the item's
--- record (required level, item level, expansion) and what its tooltip tells this
--- character (usable, uncollected), with the upgrade measured from them. Read only while a
--- filter asks for one, over the rows the visible mount's filters wait on, in its view's
--- order from the top: at most MARKET_TOOLTIP_READS_PER_TURN tooltips and
--- MARKET_ITEM_READS_PER_TURN records a turn, inside the turn's clock. Only a named item
--- is read, its data cached so its tooltip is whole; one read for nothing is read once
--- more, then given up for the session (MARKET_TOOLTIP_TRIES). An event that can move a
--- tooltip fact marks it stale on every item holding an answer for it: the mask keeps that
--- answer while the reader reads the item again, and a view is redone only where a read
--- changed one.
+-- Reads what a filter needs and no column holds: the item's record, and what its tooltip tells this
+-- character. Only a named item is read, since its data is cached and its tooltip whole. An answer
+-- an event made stale stands until it is read again, and a view is redone only where a read changed
+-- one.
 
 R.frame, R.listening = false, false
 R.recordsWanted, R.tipsWanted = false, false
 -- A follow-up owed at once: the reader finished its rows, or an event moved a fact.
 R.followNow = false
--- An event moved a fact the mounts read since the last walk. A walk an event preceded reads
--- no answered row again, for at most HOLD_TURNS walks in a row, so a burst of events costs
--- one pass after its last and a stream that never pauses still reads a turn's budget at
--- least every HOLD_TURNS + 1 turns; a row not read yet is read whatever came before.
+-- After an event, at most `HOLD_TURNS` walks in a row skip the rows already answered, so a burst of
+-- events costs one pass after its last and an endless stream still gets one. A row not read yet is
+-- read whatever came before.
 R.held, R.heldTurns, R.HOLD_TURNS = false, 0, 30
--- The facts the events moved since the last walk marked them, and per item the facts
--- moved since it was last read, as bits: 1 usable, 2 uncollected, 4 the upgrade.
+-- Facts as bits: 1 usable, 2 uncollected, 4 the upgrade. `moved` since the last marking; `stale`
+-- per item since it was last read.
 R.moved, R.stale = 0, {}
--- What a re-read must answer, reused (R.wants).
 R.want = {}
 R.tries = {}
--- The equipped item level per equipment slot (0 empty, false unreadable), read again
--- after the equipment moved.
+-- The equipped item level per slot: 0 empty, false unreadable.
 R.equip, R.equipRead = {}, false
--- The client's ranged slot (false where it has none), asked once.
+-- Whether the client has a ranged slot; nil until asked.
 R.ranged = nil
 R.tip = nil
 R.TIP_NAME = "BootyBayBrokerMarketScanTooltip"
--- No item tooltip is this long; a count claiming more is not walked further.
+-- No item tooltip is this long, so a larger count is not believed.
 R.MAX_LINES = 64
 
--- The events, and the facts each moves: 1 usable (and the upgrade measured from it),
--- 2 uncollected, 3 both, 4 the equipped levels an upgrade is measured against. A
--- collection moves both: the known line it can change is drawn in the client's red. The
--- profession window's own list update is not one: it fires while the window is open, and
--- the skill and recipe events already move what it would.
+-- The facts each event moves: 1 usable, 2 uncollected, 3 both, 4 the equipped levels. A collection
+-- moves both, because its known line is drawn in the client's red. The profession window's list
+-- update is left out: it fires while the window is open, and the skill and recipe events cover it.
 R.EVENTS = { "PLAYER_LEVEL_UP", "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED",
     "PLAYER_EQUIPMENT_CHANGED", "TRANSMOG_COLLECTION_UPDATED", "NEW_MOUNT_ADDED",
     "NEW_PET_ADDED", "NEW_TOY_ADDED" }
@@ -3645,9 +3559,8 @@ R.MOVES = { PLAYER_LEVEL_UP = 1, SKILL_LINES_CHANGED = 1, NEW_RECIPE_LEARNED = 3
     PLAYER_EQUIPMENT_CHANGED = 4, TRANSMOG_COLLECTION_UPDATED = 3, NEW_MOUNT_ADDED = 3,
     NEW_PET_ADDED = 3, NEW_TOY_ADDED = 3 }
 
--- Enum.InventoryType to the equipment slots an item of it goes in: both rings, both
--- trinkets, a one-hand weapon either hand. A ranged type goes in the ranged slot where
--- the client has one, else the main hand.
+-- `Enum.InventoryType` to the equipment slots it goes in. A ranged type goes in the ranged slot
+-- where the client has one, else the main hand.
 R.SLOTS = { [1] = { 1 }, [2] = { 2 }, [3] = { 3 }, [4] = { 4 }, [5] = { 5 }, [6] = { 6 },
     [7] = { 7 }, [8] = { 8 }, [9] = { 9 }, [10] = { 10 }, [11] = { 11, 12 },
     [12] = { 13, 14 }, [13] = { 16, 17 }, [14] = { 17 }, [16] = { 15 }, [17] = { 16 },
@@ -3655,9 +3568,8 @@ R.SLOTS = { [1] = { 1 }, [2] = { 2 }, [3] = { 3 }, [4] = { 4 }, [5] = { 5 }, [6]
 R.RANGED = { [15] = true, [25] = true, [26] = true, [28] = true }
 R.RANGED_SLOT, R.MAIN_HAND = { 18 }, { 16 }
 
--- What the mounts' filters ask for. The events are heard from the first filter that asks
--- for a tooltip fact for the rest of the session: a fact read while nothing listened
--- could not be trusted.
+-- Once heard, the events stay heard for the session: a fact read while nothing listened could not
+-- be trusted.
 function R.watch()
     local records, tips = false, false
     local mounts = M.mounts
@@ -3686,15 +3598,12 @@ function R.listen(on)
     if not frame then return end
     local method = on and frame.RegisterEvent or frame.UnregisterEvent
     if type(method) ~= "function" then return end
-    -- Each under its own pcall: a client that does not know one refuses it alone.
+    -- Each under its own `pcall`: a client that does not know an event refuses that one alone.
     local events = R.EVENTS
     for k = 1, #events do pcall(method, frame, events[k]) end
     R.listening = on
 end
 
--- An event that can move a fact: the fact is marked stale before the next mask, and each
--- mount whose filters read it is redone at the follow-up, which queues its rows to be
--- read again.
 R.onEvent = function(_, event)
     local moves = R.MOVES[event]
     if moves == nil then return end
@@ -3734,8 +3643,7 @@ function R.union(a, b)
     return a
 end
 
--- The moved facts marked stale in one walk, before any mask reads them, on every item
--- holding an answer for one: the answer stands until the item is read again.
+-- Runs before a mask reads the facts. The old answer stands until the item is read again.
 function R.markStale()
     local moved, stale = R.moved, R.stale
     R.moved = 0
@@ -3749,7 +3657,7 @@ function R.markStale()
     end
 end
 
--- `known` with the facts `bits` names unknown; usable takes the upgrade measured from it.
+-- Usable takes the upgrade with it, which is measured from it.
 function R.cleared(known, bits)
     local low = known % 64
     local usable, uncollected, upgrade = floor(low / 16), floor(low / 4) % 4, low % 4
@@ -3759,7 +3667,6 @@ function R.cleared(known, bits)
     return known - low + usable * 16 + uncollected * 4 + upgrade
 end
 
--- What a re-read answers: the filters' facts and every fact the mark names.
 function R.wants(f, bits)
     local want = R.want
     want.usable = f.usable or R.has(bits, 1)
@@ -3768,9 +3675,8 @@ function R.wants(f, bits)
     return want
 end
 
--- A stale item read again from `probe` (its facts with the moved ones unknown) for what
--- `want` names. Where the client cannot answer yet the last answers stand and the mark
--- stays, so the item's next re-mask queues it again.
+-- Where the client cannot answer yet, the last answers and the mark stay, so the next re-mask
+-- queues the item again.
 function R.reread(id, known, probe, want)
     local packed = R.readTip(id, probe, want)
     if R.tipOwed(want, packed) then
@@ -3781,8 +3687,7 @@ function R.reread(id, known, probe, want)
     return packed
 end
 
--- The first mount on screen whose filters still wait on rows or, unless `held`, have rows
--- to read again, in the mounts' order.
+-- `held` passes over mounts that only have stale rows to read again.
 function R.next(held)
     if M.state ~= "open" or not R.recordsWanted then return nil end
     local mounts = M.mounts
@@ -3800,20 +3705,17 @@ function R.hasWork()
     return R.next() ~= nil
 end
 
--- One read of the item `id` that came to nothing: true once it has had its tries.
+-- True once the item has had its tries.
 function R.spent(id)
     local tries = (R.tries[id] or 0) + 1
     R.tries[id] = tries
     return tries >= bound(BBB.MARKET_TOOLTIP_TRIES, 2)
 end
 
--- Each mount on screen whose filters wait on rows, from where the last turn stopped:
--- records first, then a tooltip where its filters need one, under the turn's budgets and
--- clock, which is read before the first row (the warmer or a rebuild may have spent it).
--- Only a tooltip scan spends the tooltip budget. A fact read for one mount settles the
--- same item in every other, so each mount still waiting is redone at the follow-up. Then,
--- on a walk not held (R.held), the rows standing on a stale answer are read again under the
--- same budgets.
+-- The clock is read before the first row, since the warmer or a rebuild may have spent it. Only a
+-- tooltip scan spends the tooltip budget. A fact read for one mount settles the item in every
+-- other, so each mount still waiting is redone. Stale rows come last, on a walk not held
+-- (`R.held`).
 function R.pass()
     local held = R.held and R.heldTurns < R.HOLD_TURNS
     R.heldTurns = held and R.heldTurns + 1 or 0
@@ -3850,7 +3752,6 @@ function R.pass()
                 local mark = nil
                 if known ~= nil and wantTip then mark = stale[id] end
                 if mark ~= nil then
-                    -- Its moved facts are read again with the rest, in the same scan.
                     local probe, want = R.cleared(known, mark), R.wants(f, mark)
                     if R.scanOwed(want, probe) then
                         if tips <= 0 then
@@ -3884,7 +3785,7 @@ function R.pass()
             any = true
             p.namesStale = true
             W.followOwed = true
-            -- The last waiting row read: the view is redone now, not at the next beat.
+            -- The last waiting row was read: the view is redone now, not at the next beat.
             if p.unreadAt > p.unreadN then R.followNow = true end
             M.noteReading(p)
         end
@@ -3917,7 +3818,7 @@ function R.pass()
             p.namesStale = true
             W.followOwed = true
         end
-        -- The last row read again: a view a read changed in this walk is redone now.
+        -- The last stale row was read: a view that changed is redone now.
         if p.namesStale and p.recheckN > 0 and p.recheckAt > p.recheckN then
             R.followNow = true
         end
@@ -3932,9 +3833,7 @@ function R.pass()
     M.notify("progress")
 end
 
--- The item's record off the client: its required level, item level (the effective one
--- where the client says it) and expansion. Nil while it may still be read; a record the
--- client keeps refusing is stored unread.
+-- Nil while the record may still be read; one the client keeps refusing is stored as unread.
 function R.readRecord(id)
     local ns = _G.C_Item
     local info = (type(ns) == "table" and ns.GetItemInfo) or _G.GetItemInfo
@@ -3953,7 +3852,7 @@ function R.readRecord(id)
     return packed
 end
 
--- A whole number from 0 to `top`, or nil; above `top` it is `top` where `clamp` says so.
+-- Above `top` it is `top` with `clamp`, else nil.
 function R.whole(value, top, clamp)
     if type(value) ~= "number" or value ~= value or value < 0 then return nil end
     value = floor(value)
@@ -3961,7 +3860,6 @@ function R.whole(value, top, clamp)
     return value
 end
 
--- The effective item level the client gives an item or a link, or nil.
 function R.effectiveLevel(item)
     local ns = _G.C_Item
     local read = type(ns) == "table" and ns.GetDetailedItemLevelInfo or nil
@@ -3972,7 +3870,6 @@ function R.effectiveLevel(item)
     return nil
 end
 
--- Whether a tooltip fact the filters need is still unknown.
 function R.tipOwed(f, known)
     local usable = floor(known / 16) % 4
     if (f.usable or f.upgrades) and usable == UNKNOWN then return true end
@@ -3980,14 +3877,12 @@ function R.tipOwed(f, known)
     return f.upgrades and known % 4 == UNKNOWN
 end
 
--- Whether a tooltip must be scanned for a fact the filters need: usable (an upgrade is
--- measured from it) or uncollected still unknown.
+-- The upgrade is measured from usable, so it needs the same scan.
 function R.scanOwed(f, known)
     return ((f.usable or f.upgrades) and floor(known / 16) % 4 == UNKNOWN)
         or (f.uncollected and floor(known / 4) % 4 == UNKNOWN) or false
 end
 
--- Usable and uncollected off one tooltip read, then the upgrade measured from them.
 function R.readTip(id, known, f)
     local low = known % 64
     local usable, uncollected, upgrade = floor(low / 16), floor(low / 4) % 4, low % 4
@@ -4011,7 +3906,7 @@ function R.readTip(id, known, f)
     return packed
 end
 
--- A string that may be read, or nil: comparing a secret value raises.
+-- Nil for a secret value too: comparing one raises.
 function R.words(value)
     local isSecret = _G.issecretvalue
     if type(isSecret) == "function" then
@@ -4022,7 +3917,7 @@ function R.words(value)
     return value
 end
 
--- The client's own red (RED_FONT_COLOR), within 0.05 a channel.
+-- The client draws a requirement this character does not meet in `RED_FONT_COLOR`.
 function R.redRGB(r, g, b)
     if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then return false end
     local want = _G.RED_FONT_COLOR
@@ -4034,7 +3929,6 @@ function R.redRGB(r, g, b)
     return math.abs(r - wr) <= 0.05 and math.abs(g - wg) <= 0.05 and math.abs(b - wb) <= 0.05
 end
 
--- A tooltip data line's side: red where it holds words drawn in the client's red.
 function R.redSide(text, color)
     if R.words(text) == nil or text == "" or type(color) ~= "table" then return false end
     local r, g, b = color.r, color.g, color.b
@@ -4042,7 +3936,6 @@ function R.redSide(text, color)
     return R.redRGB(r, g, b)
 end
 
--- The same of a line on the hidden tooltip.
 function R.redRegion(region)
     if type(region) ~= "table" or type(region.GetText) ~= "function"
         or type(region.GetTextColor) ~= "function" then
@@ -4053,11 +3946,9 @@ function R.redRegion(region)
     return R.redRGB(region:GetTextColor())
 end
 
--- The item's tooltip for this character: whether a line is drawn in the client's red (a
--- requirement this character does not meet), whether it shows the client's
--- appearance-unknown line, and whether its known line (nil where the client has no such
--- words). Nil where the tooltip cannot be read: no first line, or the client still
--- retrieving the item. C_TooltipInfo where the client has it, else a hidden tooltip.
+-- What the item's tooltip tells this character: a red line (an unmet requirement), the
+-- appearance-unknown line, and the known line (nil where the client has no such words). Nil where
+-- there is no first line or the client is still retrieving the item.
 function R.scanTooltip(id)
     local unknownWords = R.words(_G.TRANSMOGRIFY_TOOLTIP_APPEARANCE_UNKNOWN)
     local knownWords = R.words(_G.ITEM_SPELL_KNOWN)
@@ -4117,7 +4008,7 @@ function R.scanTooltip(id)
     return red, appearance, learnt
 end
 
--- The private tooltip, built on first use: its lines are globals named after it.
+-- Named, because a tooltip's lines are reached as globals named after it.
 function R.privateTip()
     if R.tip ~= nil then return R.tip or nil end
     R.tip = false
@@ -4128,9 +4019,8 @@ function R.privateTip()
     return R.tip or nil
 end
 
--- Uncollected: the tooltip says this character lacks its appearance, or the item teaches
--- something (a recipe, a mount, a companion, a toy) its tooltip does not call known.
--- Anything else is collected or not collectable, as the client's own filter leaves it out.
+-- Its appearance is unknown, or it teaches something its tooltip does not call known. Anything else
+-- is left out, as in the client's own filter.
 function R.uncollected(id, appearance, learnt)
     if appearance then return YES end
     if not R.teaches(id) then return NO end
@@ -4151,8 +4041,7 @@ function R.teaches(id)
     return ok and answer ~= nil
 end
 
--- An upgrade: usable, equipped in a slot, and above the lowest level equipped in the slots
--- its type goes in, an empty slot counting 0.
+-- Above the lowest level equipped in the slots its type goes in, an empty slot counting 0.
 function R.upgrade(id, known, usable)
     if usable ~= YES then return usable end
     local key = M.keyOf(M.meta[id])
@@ -4184,7 +4073,6 @@ function R.hasRanged()
     return R.ranged
 end
 
--- The level equipped in `slot`: 0 empty, false where the client cannot say.
 function R.equipped(slot)
     local equip = R.equip
     if not R.equipRead then
@@ -4217,16 +4105,15 @@ function R.readEquipped(slot)
     return level or false
 end
 
--- Every fact goes with the model's names; the events stay heard for the filters still set.
+-- The events stay heard for the filters still set.
 function R.release()
     R.tries = {}
     R.moved, R.stale = 0, {}
     R.equipRead = false
 end
 
--- The selected item's market value by day for its band, and whether this realm's delivery
--- holds any line, so the band holds room for one only where one can draw. Display only:
--- no row, order, filter or figure of the model reads either.
+-- Display only: no row, order or filter reads it. `M.byDayHeld` says whether the realm has any such
+-- line, so the detail band keeps room only where one can draw.
 function M.byDay(id, into)
     if type(into) ~= "table" then return nil end
     local ok, series, endDay = pcall(BBB.PriceMarketByDay, BBB, id, into)
@@ -4241,20 +4128,25 @@ end
 
 -- ── Deals (Retail and WoW Forever) ──────────────────────────────────────────
 --
--- The Deals view's rows: each held item's quote, read in slices of the model's own rows,
--- judged by MarketDeals.lua on the player's own half alone. A view over held prices like
--- the rest of the Market: no auction query, no press that moves money. A pass starts when
--- the view asks, whenever the model swaps, when the minimum changes and as the name walk brings
--- in item data the last pass lacked (what a merchant pays is part of it); between swaps a row
--- the freshness floor has passed leaves at that instant. Nothing here is saved.
+-- Each held item's quote, judged by `MarketDeals.lua` on the player's own prices alone, in slices
+-- over the model's rows. No auction query, and no press that moves money. A pass runs when the view
+-- asks, at each swap and when the minimum changes; items whose data had not loaded are judged again
+-- as it lands. Between swaps a row leaves as soon as one of its figures is too old.
 
+-- `list` and `n` are the ids the pass under way walks: the model's own, or the ones the last pass
+-- could not judge (`owed`, each id with why it made no row, so its count can be taken back).
+-- `fresh` counts the items whose min buyout is young enough to judge, the last of them until
+-- `freshEnds`: with none the list says the prices are old, whatever they would have paid. `less`
+-- counts the ones that earn something under the player's minimum, and `lifted` lists them while he
+-- asks for them (DL.lift). `next*` fill behind the ones on screen.
 local DL = { rows = {}, next = {}, state = "idle", gen = 0, wanted = false, cursor = 1,
-    stale = 0, nextStale = 0, q = {}, pq = {}, own = {}, fns = {}, sortKey = "profit",
-    sortDir = "desc", armed = false, paid = nil, paidGen = nil, wakeGen = 0, wakeArmed = false,
-    wakeAt = nil, unread = 0, nextUnread = 0, passedAt = false, loadGen = 0, loadArmed = false,
-    loadOver = false, again = false }
--- Seconds between two passes while item data lands, and how long a list with no row says it is
--- still finding deals for want of that data.
+    list = {}, n = 0, owed = {}, nextOwed = {}, stale = 0, nextStale = 0, fresh = 0, nextFresh = 0,
+    freshEnds = 0, less = 0, nextLess = 0, lifted = false,
+    q = {}, vq = {}, mq = {}, versions = {}, fns = {}, sortKey = "profit", sortDir = "desc",
+    armed = false, paid = nil, paidGen = nil, wakeGen = 0, wakeArmed = false, wakeAt = nil,
+    passedAt = false, loadGen = 0, loadArmed = false, loadOver = false, again = false, held = false }
+-- Seconds between two passes while item data lands, and how long an empty list says it is still
+-- finding deals.
 DL.BEAT_SECONDS, DL.LOAD_SECONDS = 3, 30
 
 function DL.rule()
@@ -4262,7 +4154,6 @@ function DL.rule()
     return type(rule) == "table" and type(rule.judge) == "function" and rule or nil
 end
 
--- Whether this client offers Deals: the rule loaded (Retail and WoW Forever).
 function DL.offered()
     return DL.rule() ~= nil and not M.switchedOff()
 end
@@ -4272,7 +4163,6 @@ function DL.tell(reason)
     for k = 1, #DL.fns do pcall(DL.fns[k], reason) end
 end
 
--- The vendor history's generation, false where it cannot be read.
 function DL.historyGeneration()
     if type(BBB.VendorHistoryGeneration) ~= "function" then return false end
     local ok, generation = pcall(BBB.VendorHistoryGeneration, BBB)
@@ -4280,10 +4170,9 @@ function DL.historyGeneration()
     return false
 end
 
--- What a merchant last paid this character for one of each item (its plain version), from
--- one walk of the vendor history, newest sale first, a sale bought back or proved by the
--- money alone left out (BBB:VendorLastPaid's rule): made again only when the history
--- moves, so a pass reads the history once however many items it judges.
+-- What a merchant last paid this character for one of each plain item; the newest sale comes first.
+-- Sales bought back or proved by the money alone are left out, as in `BBB:VendorLastPaid`. Made
+-- again only when the history moves.
 function DL.paidIndex()
     local generation = DL.historyGeneration()
     if DL.paid ~= nil and DL.paidGen == generation then return DL.paid end
@@ -4304,8 +4193,7 @@ function DL.paidIndex()
     return index
 end
 
--- What the item data says a merchant pays for one, read only for an item the client
--- holds: a read of any other would ask the server.
+-- Read only for an item the client holds: reading any other would ask the server.
 function DL.dataPrice(id)
     local items = _G.C_Item
     local cached = type(items) == "table" and items.IsItemDataCachedByID or nil
@@ -4319,9 +4207,8 @@ function DL.dataPrice(id)
     return math.floor(data)
 end
 
--- What a merchant pays for one, and whether a sale of this character's proved it: Watch
--- Deals' own rule, the lower of the item data's figure and what a merchant last paid
--- this character, proven, else the item data's alone.
+-- The lower of the item data's figure and what a merchant last paid this character, as Watch Deals
+-- reckons it. The second answer says whether a sale proved it.
 function DL.vendorOf(id)
     local data = DL.dataPrice(id)
     if data == nil then return nil, false end
@@ -4330,57 +4217,217 @@ function DL.vendorOf(id)
     return data, false
 end
 
--- Whether a sale of this character's proves what a merchant pays for the item.
 function DL.vendorProven(id)
     return DL.paidIndex()[id] ~= nil
 end
 
--- The item's version kind (MarketDeals.lua's reading over the model's own class read).
+-- What a merchant asks for one of an item, of goods he sells without limit, or nil: Shopping leaves such
+-- goods to him, so no deal may cost as much.
+function DL.merchant(id)
+    if type(BBB.MerchantPriceFor) ~= "function" then return nil end
+    local ok, copper = pcall(BBB.MerchantPriceFor, BBB, id)
+    return ok and copper or nil
+end
+
 function DL.kindOf(id)
     local rule = DL.rule()
     if rule == nil or type(rule.kindOf) ~= "function" then return nil end
     return rule.kindOf(BBB, id, W.instantClass)
 end
 
+-- Whether the client holds the item's data: a read of any other would ask the server.
+function DL.cached(id)
+    local items = _G.C_Item
+    local read = type(items) == "table" and items.IsItemDataCachedByID or nil
+    if type(read) ~= "function" then return true end
+    local ok, held = pcall(read, id)
+    return ok and BBB.PlainValue(held) == true
+end
+
+-- What one of a material is sure to bring (MarketDeals.lua R.sure), read once a pass.
+function DL.material(rule, ctx, id)
+    local held = ctx.materials[id]
+    if held == nil then
+        local unit, last = rule.sure(BBB:ItemPriceQuote(id, DL.mq), ctx)
+        held = unit and { unit, last } or false
+        ctx.materials[id] = held
+    end
+    if held then return held[1], held[2] end
+    return nil
+end
+
+-- A good's full stack, nil while the client does not hold its data.
+function DL.stackOf(id)
+    local items = _G.C_Item
+    local read = type(items) == "table" and items.GetItemMaxStackSizeByID or nil
+    if type(read) ~= "function" then return nil end
+    local ok, stack = pcall(read, id)
+    return ok and BBB.PlainValue(stack) or nil
+end
+
+-- What breaking a piece of the item down brings, `suffix` its version (0 for the plain one), for
+-- the rule's `item.broken`: false where a material of it has no sure price, nil for a piece that is not broken
+-- down. Every piece one bracket covers gives the same, so a pass asks BBB:DisenchantFigures once a bracket.
+function DL.broken(rule, ctx, item, suffix)
+    if not ctx.disenchants then return nil end
+    local id = item.itemId
+    if not DL.cached(id) then
+        item.unread = true
+        return nil
+    end
+    local link = BBB:ItemVersionString(id, suffix)
+    local bracket, loading = BBB:DisenchantBracket(id, link)
+    if loading then item.unread = true end
+    if type(bracket) ~= "table" then return nil end
+    local held = ctx.brackets[bracket]
+    if held == nil then
+        local made = BBB:DisenchantFigures(id, link)
+        local sure, last = rule.sureNet(made, ctx, function(material)
+            return DL.material(rule, ctx, material)
+        end)
+        held = sure and { net = made.net, sure = sure, at = made.at, endsAt = last } or false
+        ctx.brackets[bracket] = held
+    end
+    return held
+end
+
+-- The deal of an item that comes in versions: each version an open source prices judged on its own
+-- quote (`only` that one, where a row names it), the one the list would put first standing for
+-- the item, whose rows, picks and lines are known by its id. `any` is the item's own quote, the
+-- cheapest of them all.
+DL.WHY_RANK = { own = 0, versions = 0, short = 1, less = 2, stale = 3 }
+
+function DL.judgeVersions(rule, ctx, item, any, only)
+    local id, ids, n = item.itemId, DL.versions, 1
+    item.vendor, item.proven = DL.dataPrice(id), false
+    -- What its materials bring, whatever the version: one that costs as much is not asked for its own.
+    local plain = DL.broken(rule, ctx, item, 0)
+    -- Only a delivery holds a version's market value: without one the cheapest speaks for all.
+    if only == nil and not any.deliveredOpen
+        and any.ownBuyout >= math.max(item.vendor or 0, plain and plain.sure or 0) then
+        return nil, "short"
+    end
+    if only ~= nil then ids[1] = only else n = M.versionIds(id, ids) end
+    local best, why = nil, "own"
+    for k = 1, n do
+        local suffix = BBB:ItemSuffixOfBonus(ids[k])
+        local q = suffix ~= nil and BBB:ItemPriceQuote(id, DL.vq, ids[k]) or nil
+        if q ~= nil and q.variantExact then
+            item.kind, item.suffix, item.variant, item.broken = "version", suffix, ids[k], plain
+            if plain then
+                item.broken = nil
+                if (q.ownBuyout or 0) < plain.sure then item.broken = DL.broken(rule, ctx, item, suffix) end
+            end
+            local row, reason = rule.judge(q, ctx, item)
+            if row ~= nil then
+                if best == nil or rule.before(row, best) then best = row end
+            elseif (DL.WHY_RANK[reason] or 0) > (DL.WHY_RANK[why] or 0) then
+                why = reason
+            end
+        end
+    end
+    -- The walk reads every item once: its decoded rows go with it.
+    if only == nil then BBB:ReleaseVersionPrices(id) end
+    return best, best == nil and why or nil
+end
+
 -- One item's deal under `ctx`, its quote read into `into` and its kind and what a merchant
 -- pays read now: the row, or nil and why not ("unpriced" where no open source prices it).
+-- `variant`: the one version to judge, for an item that comes in them.
 -- `item.unread`: the client holds no data of the item yet, so what a merchant pays is unknown.
-function DL.judge(rule, ctx, id, into, item)
+function DL.judge(rule, ctx, id, into, item, variant)
     item.unread = false
     local q = BBB:ItemPriceQuote(id, into)
     if q == nil then return nil, "unpriced" end
     if not q.ownBuyout then return nil, "own" end
-    item.itemId, item.kind = id, DL.kindOf(id)
-    item.vendor, item.proven = nil, false
+    item.itemId, item.kind, item.suffix, item.variant = id, DL.kindOf(id), nil, nil
+    item.vendor, item.proven, item.broken = nil, false, nil
+    item.stackOf, item.merchant = DL.stackOf, DL.merchant
     if item.kind == "item" or item.kind == "plain" then
         item.vendor, item.proven = DL.vendorOf(id)
-        item.unread = item.vendor == nil and M.names[id] == nil and not W.failed[id]
-            and W.cachedName(id) == nil
+        if item.kind == "plain" then item.broken = DL.broken(rule, ctx, item, 0) end
     end
-    return rule.judge(q, ctx, item)
+    local row, why
+    if item.kind == "versions" then
+        row, why = DL.judgeVersions(rule, ctx, item, q, variant)
+    else
+        row, why = rule.judge(q, ctx, item)
+    end
+    if item.vendor == nil and item.kind ~= "gear" and item.kind ~= "pet" and M.names[id] == nil
+        and not W.failed[id] and W.cachedName(id) == nil then
+        item.unread = true
+    end
+    return row, why
 end
 
--- Shop these' judgment: each of `ids` judged again on what holds now (a fresh context, its
--- quote, its kind, what a merchant pays), never on the pass's reading. Answers the deals in
+-- What a pass, or a press, judges under: the rule's own readings and what it read once. `lifted` where what
+-- pays less than the player's minimum counts too, as the Market's list is asked where nil.
+function DL.context(rule, lifted)
+    if lifted == nil then lifted = DL.lifted end
+    local ctx = rule.context(BBB, nil, lifted)
+    ctx.materials, ctx.brackets = {}, {}
+    return ctx
+end
+
+-- Shop these' judgment: each of `rows`, as the list drew them, judged again on what holds now (a
+-- fresh context, its quote, its kind, what a merchant pays), never on the pass's reading, and the
+-- version a row names as that version. Answers the deals in
 -- the order given and the ids that are none now.
-function DL.judgeNow(ids)
-    local rows, gone = {}, {}
+function DL.judgeNow(rows)
+    local out, gone = {}, {}
     local rule = DL.rule()
-    local ctx = rule ~= nil and not M.switchedOff() and rule.context(BBB) or nil
-    local item = {}
-    for _, id in ipairs(type(ids) == "table" and ids or {}) do
+    local ctx = rule ~= nil and not M.switchedOff() and DL.context(rule) or nil
+    local item, into = {}, {}
+    for _, was in ipairs(type(rows) == "table" and rows or {}) do
         local row = nil
-        if ctx ~= nil then row = DL.judge(rule, ctx, id, DL.pq, item) end
-        if row then rows[#rows + 1] = row else gone[#gone + 1] = id end
+        if ctx ~= nil then row = DL.judge(rule, ctx, was.itemId, into, item, was.variant) end
+        if row then out[#out + 1] = row else gone[#gone + 1] = was.itemId end
     end
-    return rows, gone
+    return out, gone
 end
 
--- Start a pass over the model's rows; a pass under way starts again.
-function DL.start()
+-- The lines an earlier press left on the deals list, judged beside the picks: for each of `lines` the deal
+-- it is now for the units it still asks for, false for one that a listing of the last hour shows to earn nothing, nil
+-- where none says or what the line went by is not known now: a flip's market value, else what the piece breaks into.
+-- One under the player's minimum is still a deal, since he may have asked for such.
+function DL.judgeOld(lines)
+    local out, rule = {}, DL.rule()
+    if rule == nil or M.switchedOff() then return out end
+    local ctx, item, into = DL.context(rule, true), {}, {}
+    for k, line in ipairs(lines) do
+        local id, suffix = line.itemId, line.suffix or 0
+        item.wanted = line.remaining
+        local variant = suffix > 0 and type(BBB.ItemSuffixBonus) == "function" and BBB:ItemSuffixBonus(id, suffix) or nil
+        -- An item the client has not loaded, or a version nothing names, is not judged.
+        if DL.cached(id) and (DL.kindOf(id) == "versions") == (suffix > 0) and (variant ~= nil) == (suffix > 0) then
+            local row, why = DL.judge(rule, ctx, id, into, item, variant)
+            local q, known = variant ~= nil and DL.vq or into, item.broken ~= false
+            if line.capBasis == "market" then known = rule.valued(q, ctx, item.kind) end
+            if known and row ~= nil then
+                out[k] = row
+            elseif known and why == "short" and not item.unread and rule.isFresh(q, ctx) then
+                out[k] = false
+            end
+        end
+    end
+    return out
+end
+
+-- One listed deal judged again on what the house just answered for it (`live`, MarketDeals.lua's
+-- `item.live`), under the player's minimum: the row at those figures, or nil and why not.
+function DL.judgeLive(was, live)
+    local rule = DL.rule()
+    if rule == nil or M.switchedOff() then return nil, "unpriced" end
+    return DL.judge(rule, DL.context(rule, false), was.itemId, {}, { live = live }, was.variant)
+end
+
+-- Start a pass over the model's rows, or over `owed` alone, the items the last one could not
+-- judge; a pass under way starts again. A scan of the player's that just landed judges no good
+-- until its goods are read: rows on screen stand until then (`held`), whose end swaps the model.
+function DL.start(owed)
     local rule = DL.rule()
     if rule == nil then return false end
-    DL.wanted = true
+    DL.wanted, DL.held = true, false
     if M.state ~= "open" or M.switchedOff() then
         -- A model still building is waited for: its swap starts the pass.
         local state = M.state
@@ -4389,15 +4436,37 @@ function DL.start()
         elseif state ~= "closed" and state ~= "error" and state ~= "off" then
             state = "waiting"
         end
-        DL.state, DL.rows, DL.stale = state, {}, 0
+        DL.state, DL.rows, DL.stale, DL.fresh, DL.less, DL.owed = state, {}, 0, 0, 0, {}
         DL.tell("state")
         return true
     end
-    DL.state, DL.cursor, DL.nextStale, DL.nextUnread = "building", 1, 0, 0
-    DL.next = {}
-    DL.ctx = rule.context(BBB)
+    DL.partial = owed ~= nil and DL.passGen == M.gen and DL.from == M.live
+    local ctx = DL.context(rule)
+    if ctx.reading and not DL.partial and #DL.rows > 0 then
+        DL.state, DL.held = "open", true
+        DL.tell("state")
+        return true
+    end
+    DL.state, DL.cursor, DL.next, DL.nextOwed = "building", 1, {}, {}
+    DL.nextStale, DL.nextFresh, DL.nextLess = 0, 0, 0
+    if DL.partial then
+        -- The rows stand; what the owed items counted for is taken back.
+        local list = {}
+        DL.nextStale, DL.nextFresh, DL.nextLess = DL.stale, DL.fresh, DL.less
+        for id, held in pairs(owed) do
+            list[#list + 1] = id
+            if held.why == "stale" then DL.nextStale = DL.nextStale - 1 end
+            if held.why == "less" then DL.nextLess = DL.nextLess - 1 end
+            if held.fresh then DL.nextFresh = DL.nextFresh - 1 end
+        end
+        for k = 1, #DL.rows do DL.next[k] = DL.rows[k] end
+        DL.list, DL.n = list, #list
+    else
+        DL.list, DL.n, DL.freshEnds = M.live.ids, M.live.n, 0
+    end
+    DL.ctx = ctx
     DL.from, DL.passGen = M.live, M.gen
-    -- A history whose generation cannot be read is read again once a pass.
+    -- A history whose generation cannot be read is read again at each pass.
     if DL.paidGen == false then DL.paid = nil end
     DL.tell("state")
     DL.turn()
@@ -4409,45 +4478,67 @@ DL.turnFn = function()
     DL.turn()
 end
 
+-- One item of the pass: its row, or what it counts for.
+function DL.step(rule, ctx, id, item)
+    local row, why = DL.judge(rule, ctx, id, DL.q, item)
+    local q, fresh = DL.q, false
+    if why ~= "unpriced" and why ~= "own" and q.ownBuyout and (q.ownFromScan or not q.packaged) then
+        fresh = rule.isFresh(q, ctx)
+        if fresh then
+            DL.nextFresh = DL.nextFresh + 1
+            DL.freshEnds = math.max(DL.freshEnds, rule.ownStamp(q) + ctx.fresh)
+        end
+    end
+    if row then
+        DL.next[#DL.next + 1] = row
+    elseif why == "stale" then
+        DL.nextStale = DL.nextStale + 1
+    elseif why == "less" then
+        DL.nextLess = DL.nextLess + 1
+    end
+    if item.unread and (DL.WHY_RANK[why] or 0) > 0 then
+        DL.nextOwed[id] = { why = why, fresh = fresh }
+    end
+    return why
+end
+
 -- One slice of the pass: rows while the turn's clock budget and row cap hold, the rest on
 -- the next frame through one timer at a time. An item no open source prices is passed
--- over; a model that closed or a switched-off lane ends the pass.
+-- over; a model that closed or a switched-off lane ends the pass. The view's first pass, with
+-- nothing on screen yet, has a first build's budget.
 function DL.turn()
     while DL.state == "building" do
         if DL.passGen ~= M.gen or DL.from ~= M.live then return DL.start() end
-        local rule, set, ctx = DL.rule(), DL.from, DL.ctx
+        local rule, ctx = DL.rule(), DL.ctx
         local perTurn = bound(BBB.MARKET_DEALS_ROWS_PER_TURN, 600)
         local budget = bound(BBB.MARKET_WORK_BUDGET_MS, 2)
+        if #DL.rows == 0 and not M.inCombat() then
+            budget = math.max(budget, bound(BBB.MARKET_FIRST_BUILD_BUDGET_MS, 4))
+        end
         local t0 = M.clockNow()
         local item, done = {}, 0
-        while DL.cursor <= set.n and done < perTurn do
+        while DL.cursor <= DL.n and done < perTurn do
             if t0 ~= nil and done > 0 then
                 local now = M.clockNow()
                 if now == nil or now < t0 or now - t0 > budget then break end
             end
-            local id = set.ids[DL.cursor]
+            local id = DL.list[DL.cursor]
             DL.cursor, done = DL.cursor + 1, done + 1
-            local row, why = DL.judge(rule, ctx, id, DL.q, item)
-            if row then
-                DL.next[#DL.next + 1] = row
-            elseif why == "stale" then
-                DL.nextStale = DL.nextStale + 1
-            elseif why == "unpriced" and (M.switchedOff() or M.state ~= "open") then
+            if DL.step(rule, ctx, id, item) == "unpriced" and (M.switchedOff() or M.state ~= "open") then
                 return DL.start()
-            end
-            if item.unread and (why == "short" or why == "stale") then
-                DL.nextUnread = DL.nextUnread + 1
             end
         end
-        if DL.cursor > set.n then
-            DL.rows, DL.stale, DL.next = DL.next, DL.nextStale, {}
+        if DL.cursor > DL.n then
+            DL.rows, DL.stale, DL.fresh, DL.next = DL.next, DL.nextStale, DL.nextFresh, {}
+            DL.owed, DL.nextOwed, DL.less = DL.nextOwed, {}, DL.nextLess
             rule.sort(DL.rows, DL.sortKey, DL.sortDir)
             DL.state = "open"
-            DL.unread, DL.passedAt = DL.nextUnread, M.frameNow() or false
-            -- The last of the data came while this pass ran: one more, and never another by itself.
-            if DL.unread > 0 and not DL.again and (W.namesPending()) <= 0 then
+            DL.passedAt = M.frameNow() or false
+            -- The last item data landed during this pass: one more pass, and never another by
+            -- itself.
+            if next(DL.owed) ~= nil and not DL.again and (W.namesPending()) <= 0 then
                 DL.again = true
-                return DL.start()
+                return DL.start(DL.owed)
             end
             DL.armLoadEnd()
             DL.tell("rows")
@@ -4462,17 +4553,19 @@ function DL.turn()
     end
 end
 
--- The model's ages moved: a row the floor has passed leaves, counted as stale.
+-- The model's ages moved: a row past its last second leaves, counted as stale where a scan could
+-- show it again, and once the last young listing has aged the list has none.
 function DL.age()
     local rule = DL.rule()
     if rule == nil or DL.state ~= "open" then return end
     local ok, now = pcall(BBB.ServerNow, BBB)
     if not ok or type(now) ~= "number" then return end
-    local fresh = DL.ctx and DL.ctx.fresh or 3600
     local kept, moved = {}, false
+    if DL.fresh > 0 and now > DL.freshEnds then DL.fresh, moved = 0, true end
     for _, row in ipairs(DL.rows) do
-        if now - row.stamp > fresh then
-            DL.stale, moved = DL.stale + 1, true
+        if now > row.endsAt then
+            if rule.renewable(row, DL.ctx, now) then DL.stale = DL.stale + 1 end
+            moved = true
         else
             kept[#kept + 1] = row
         end
@@ -4484,24 +4577,24 @@ function DL.age()
     DL.armWake()
 end
 
--- The list's own wake at the first instant a listed row passes the freshness floor, so the
--- row leaves then and not at the age words' next tick, which a delivery of one stamp sets
--- at the floor itself. It ages the list and decides nothing else. One at a time: a later
+-- The list's own wake just past the first listed row's last second (with no row, the last young
+-- listing's), so the row leaves then and not at the age words' next tick, which a delivery of one
+-- stamp sets at that second itself. It ages the list and decides nothing else. One at a time: a later
 -- arm or the view left leaves the one in flight doing nothing, and one that wakes before
 -- its time (a harness draining every timer at once) does nothing and arms nothing.
 function DL.armWake()
     local first = nil
     if DL.wanted and DL.state == "open" then
         for _, row in ipairs(DL.rows) do
-            local stamp = row.stamp
-            if type(stamp) == "number" and (first == nil or stamp < first) then first = stamp end
+            if first == nil or row.endsAt < first then first = row.endsAt end
         end
+        if first == nil and DL.fresh > 0 then first = DL.freshEnds end
     end
     if first == nil then
         DL.wakeGen, DL.wakeArmed = DL.wakeGen + 1, false
         return
     end
-    local at = first + (DL.ctx and DL.ctx.fresh or 3600) + 1
+    local at = first + 1
     if DL.wakeArmed and DL.wakeAt == at then return end
     local ok, now = pcall(BBB.ServerNow, BBB)
     local frame = M.frameNow()
@@ -4519,14 +4612,14 @@ function DL.armWake()
     end
 end
 
--- Whether items the last pass could not judge are still being loaded: a list with no row says
--- nothing of itself until then, or until LOAD_SECONDS after the model's first pass.
+-- Items the last pass could not judge are still loading, so an empty list does not yet mean there
+-- are no deals.
 function DL.loading()
-    return DL.unread > 0 and not DL.loadOver and (W.namesPending()) > 0
+    return next(DL.owed) ~= nil and not DL.loadOver and (W.namesPending()) > 0
 end
 
 function DL.armLoadEnd()
-    if DL.unread <= 0 or DL.loadArmed then return end
+    if next(DL.owed) == nil or DL.loadArmed then return end
     DL.loadArmed = true
     local gen = DL.loadGen
     if not BBB.ClientAfter(DL.LOAD_SECONDS, function()
@@ -4538,16 +4631,16 @@ function DL.armLoadEnd()
     end
 end
 
--- Item data landed: the pass is made again, a beat after the last while more is owed and at once
--- when the walk owes none. The rows on screen stand until it ends.
+-- Item data landed: the items owed are judged again, a beat after the last pass while more is
+-- owed and at once when the walk owes none. The rows on screen stand until it ends.
 function DL.onNames()
-    if DL.unread <= 0 or DL.state ~= "open" then return end
+    if next(DL.owed) == nil or DL.state ~= "open" then return end
     local now = M.frameNow()
     if (W.namesPending()) > 0 and now and DL.passedAt and now - DL.passedAt < DL.BEAT_SECONDS then
         return
     end
     DL.again = false
-    DL.start()
+    DL.start(DL.owed)
 end
 
 function DL.onModel(reason)
@@ -4558,40 +4651,78 @@ function DL.onModel(reason)
     elseif reason == "names" then
         DL.onNames()
     elseif reason == "tick" then
-        DL.age()
+        if DL.held then DL.start() else DL.age() end
     end
 end
 M.onChange(DL.onModel)
 
--- The minimum is Watch Deals' setting: a change while the view wants rows starts the pass
--- again under it.
+-- The minimum is Watch Deals' own setting.
 function DL.onPreference(id)
     if id ~= "watch.deals.profit" or not DL.wanted then return end
     local rule = DL.rule()
-    if rule == nil or (DL.ctx ~= nil and DL.ctx.least == rule.minProfit(BBB)) then return end
+    if rule == nil or (DL.ctx ~= nil and DL.ctx.minimum == rule.minProfit(BBB)) then return end
     DL.start()
 end
 if type(BBB.OnPreferenceChanged) == "function" then BBB:OnPreferenceChanged(DL.onPreference) end
 
 -- The Deals view's reads for the frames: the rows in order (fresh copies are not made:
--- the frames only draw them), the pass's state, the rows the floor held back, the
--- minimum in force, a generation that moves whenever any of them does, and DL.loading.
+-- the frames only draw them), the pass's state, the rows held back for their listing's age, the
+-- minimum in force, a generation that moves whenever any of them does, DL.loading, whether no
+-- listing at all is young enough, whether the own scan's goods are still being read, how many
+-- items earn something under the minimum, and whether the rows are held through such a reading.
 function DL.read()
-    return DL.rows, DL.state, DL.stale, DL.ctx and DL.ctx.least or nil, DL.gen, DL.loading()
+    local ctx = DL.ctx
+    return DL.rows, DL.state, DL.stale, ctx and ctx.minimum or nil, DL.gen, DL.loading(),
+        DL.state == "open" and DL.fresh == 0, ctx ~= nil and ctx.reading == true, DL.less, DL.held
 end
 
--- The view is out of sight: no further pass until it asks again.
+-- The player asks for what pays less than his minimum, or leaves the list that shows it.
+function DL.lift(on)
+    on = on == true
+    if DL.lifted == on then return end
+    DL.lifted = on
+    if DL.wanted then DL.start() end
+end
+
 function DL.stop()
-    DL.wanted = false
+    DL.wanted, DL.lifted, DL.held = false, false, false
     if DL.state == "building" then DL.state = "idle" end
     DL.wakeGen, DL.wakeArmed = DL.wakeGen + 1, false
 end
 
--- The frames' Deals list: the model counts it as a shown mount (M.anyVisible), and its hide
--- and show are the model's as the table's are.
-function DL.mount(list)
-    if type(list) ~= "table" or M.dealsList == list then return false end
-    M.dealsList = list
+-- Two lists show the rows: the Market's own ("market") and the auction house's Deals tab ("house").
+-- The first to ask starts the passes and the last to leave ends them; one joining takes the rows
+-- as they stand. What pays less is the Market's own question, and goes with it.
+DL.asked = {}
+function DL.enter(who)
+    local going = next(DL.asked) ~= nil and DL.wanted
+    DL.asked[who] = true
+    if going and who ~= "market" then return true end
+    return DL.start()
+end
+
+function DL.leave(who)
+    DL.asked[who] = nil
+    if next(DL.asked) == nil then return DL.stop() end
+    if who == "market" then DL.lift(false) end
+end
+
+-- The auction house's Deals tab on screen or off it: the model built where no Market ever was.
+function DL.atHouse(shown)
+    if not shown then return DL.leave("house") end
+    M.register()
+    M.validate()
+    return DL.enter("house")
+end
+
+-- A list the frames stand in the table's place: the model counts it as a shown mount
+-- (M.anyVisible), and its hide and show are the model's as the table's are.
+function M.standIn(list)
+    if type(list) ~= "table" then return false end
+    for k = 1, #M.standIns do
+        if M.standIns[k] == list then return false end
+    end
+    M.standIns[#M.standIns + 1] = list
     if type(list.HookScript) == "function" then
         pcall(list.HookScript, list, "OnHide", function() M.onHidden() end)
         pcall(list.HookScript, list, "OnShow", function()
@@ -4616,15 +4747,20 @@ end
 
 BBB._marketShared = {
     dealsOffered = DL.offered,
-    dealsStart = DL.start,
-    dealsStop = DL.stop,
+    dealsStart = function() return DL.enter("market") end,
+    dealsStop = function() return DL.leave("market") end,
+    dealsAtHouse = DL.atHouse,
+    dealsLive = DL.judgeLive,
     dealsRead = DL.read,
     dealsOnChange = DL.onChange,
-    dealsMount = DL.mount,
+    standIn = M.standIn,
     dealsJudge = DL.judgeNow,
+    dealsOld = DL.judgeOld,
+    dealsLift = DL.lift,
     vendorProven = DL.vendorProven,
     vendorData = DL.dataPrice,
-    setIdSet = M.setIdSet,
+    -- What a row's hover says of an item's prices, for a list of the frames' own.
+    hoverLines = function(id, write) return P.hoverLines(nil, id, nil, write) end,
     attach = M.attach,
     detach = M.detach,
     validate = M.validate,
@@ -4636,11 +4772,15 @@ BBB._marketShared = {
     footprint = M.footprint,
     namesPending = W.namesPending,
     detailQuote = M.detailQuote,
+    versionIds = M.versionIds,
+    blackwater = M.blackwater,
+    anyVariant = M.anyVariant,
     byDay = M.byDay,
     byDayHeld = M.byDayHeld,
     counts = M.counts,
     idAt = M.idAt,
     qualityOf = M.qualityOf,
+    knows = M.knows,
     sublineWidth = M.sublineWidth,
     sortKeys = SORT_KEYS,
     setNode = M.setNode,

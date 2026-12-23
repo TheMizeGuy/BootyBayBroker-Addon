@@ -1,9 +1,6 @@
--- ItemLockSort.lua — the put-back, Retail and WoW Forever (`_Mainline.toc` alone lists
--- it): after the game's own sort, each held stack goes back to the slot it was locked in,
--- one plain swap a look, within a window the sort call opens and a hard budget. The game
--- offers no way to exempt a slot from its sort, so putting the stack back is the only way a
--- held stack keeps its slot. It never merges, splits, uses or deletes, and never crosses
--- the bank, mail, a merchant or a trade: two pickups inside the carried bags.
+-- The put-back, Retail and WoW Forever: after the game's own sort each held stack is swapped back
+-- to the slot it was locked in, because the client has no way to exempt a slot from its sort. It
+-- never merges, splits, uses or deletes, and never leaves the carried bags.
 
 local _, BBB = ...
 
@@ -13,9 +10,8 @@ if type(L) ~= "table" then return end
 
 local Containers = BBB.Containers
 
--- Per session and never saved. `seq` orders the asks for a look against the looks made;
--- `prior` is the stacks in use at the last look outside a window, by slot; `calls` counts the
--- container pickups the put-back did not make.
+-- `seq` orders the asks for a look against the looks made. `prior` is the stacks in use at the last
+-- look outside a window, by slot. `calls` counts the container pickups the put-back did not make.
 local S = { window = nil, stood = nil, stoodAt = nil, said = false, streak = 0, chain = 0,
     lastMoveAt = nil, lastPairAt = nil, prevQuiet = false, loot = false, pending = false,
     seq = 0, asked = 0, looked = 0, prior = {}, calls = 0, pairCalls = 0,
@@ -24,14 +20,14 @@ local S = { window = nil, stood = nil, stoodAt = nil, said = false, streak = 0, 
 S.OWN_CALLS = { PickupContainerItem = true, ClearCursor = true }
 S.REFUND_DIALOGS = { "CONFIRM_REFUND_TOKEN_ITEM", "CONFIRM_REFUND_MAX_HONOR",
     "CONFIRM_REFUND_MAX_ARENA_POINTS", "CONFIRM_REFUND_MAX_HONOR_AND_ARENA" }
--- How long after the put-back's own pair a refusal naming it is read as its own.
+-- Seconds after the put-back's last pair in which a refusal can still be its own.
 S.REFUSAL_WINDOW = 1
--- The breaker's longer span, for a re-sort that trails each put-back by more than the
--- short one: this many windows in a row that each moved something, each armed within
--- this many seconds of the put-back's last move.
+-- For something that re-sorts too long after each put-back for `ITEM_LOCK_BREAKER_SECONDS` to
+-- catch: this many windows in a row that moved something, each opened within `CHAIN_SECONDS` of the
+-- last move.
 S.CHAIN_SECONDS = 10
 S.CHAIN_WINDOWS = 6
--- Enum.ItemClass's Container and Quiver, where the client publishes no enum.
+-- For a client that publishes no `Enum.ItemClass`.
 S.BAG_CLASSES = { Container = 1, Quiver = 11 }
 
 if not L.callable(L.trace) then
@@ -41,7 +37,6 @@ if not L.callable(L.trace) then
     end
 end
 
--- A GUID as the trace keeps it, only while there is a trace.
 function S.short(guid)
     if L.callable(L.short) then return L.short(guid) end
     local t = BBB.ItemLockTrace
@@ -73,14 +68,14 @@ function L.pos(stack)
         itemId = stack.itemId }
 end
 
--- Two stacks no drop of one on the other can merge: of other items, as their keys say.
+-- Different items, so a drop of one on the other cannot merge.
 function L.apart(a, b)
     return a.key ~= nil and b.key ~= nil and not L.keysNear(a.key, a.loose, b.key, b.loose)
         and (a.itemId == nil or a.itemId ~= b.itemId)
 end
 
--- A free slot of an ordinary bag, one no live lock calls home where there is one, and none
--- in `avoid` (a slot whose read failed while an item stands there).
+-- Prefers a slot no live lock calls home. `avoid` holds slots that read as empty though an item
+-- stands there.
 function L.freeOrdinary(snap, homes, avoid)
     local spare
     for _, bag in ipairs(snap.order or {}) do
@@ -98,19 +93,17 @@ function L.freeOrdinary(snap, homes, avoid)
     return spare
 end
 
--- Whether a bag takes `stack` for certain: the reagent bag only an item the client reads as a
--- crafting reagent, and never a bag, any other bag as L.fits says.
+-- Stricter than `L.fits`: the reagent bag takes only what the client says is a crafting reagent.
 function S.takes(info, stack)
     if info.reagent then
         return not S.isBag(stack.itemId) and S.itemAnswer("GetItemInfo", 17, stack.itemId) == true
     end
     return L.fits(info, stack)
 end
--- ItemLock.lua homes a lock only where this answers yes.
 L.takes = S.takes
 
--- A free slot of a bag of a special kind the client says takes `stack` (the reagent bag only
--- for an item it reads as a crafting reagent), one no live lock calls home where there is one.
+-- A free slot in a bag of a special kind that takes `stack`. Like `L.freeOrdinary`, it prefers a
+-- slot no live lock calls home and skips those in `avoid`.
 function L.freeFitting(snap, homes, avoid, stack)
     local spare
     for _, bag in ipairs(snap.order or {}) do
@@ -128,15 +121,14 @@ function L.freeFitting(snap, homes, avoid, stack)
     return spare
 end
 
--- A stack its item's stack size fills, as the client answers it: dropped onto, it can only
--- swap. No answer is not full.
+-- A drop onto a full stack can only swap. An unknown stack size counts as not full.
 function S.full(stack)
     local size = S.itemAnswer("GetItemMaxStackSizeByID", 1, stack.itemId)
     if size == nil then size = S.itemAnswer("GetItemInfo", 8, stack.itemId) end
     return L.whole(size) and size >= 1 and L.whole(stack.count) and stack.count >= size
 end
 
--- The `n`th answer the client's item read `name` gives for an item id, plain, or nil.
+-- The `n`th return of a client item call, or nil.
 function S.itemAnswer(name, n, itemId)
     local ns = rawget(_G, "C_Item")
     local fn = type(ns) == "table" and ns[name] or nil
@@ -152,8 +144,8 @@ function L.itemFamily(itemId)
     return L.whole(family) and family or nil
 end
 
--- A bag or a quiver: the client puts one in no bag of a special kind, whatever family it is
--- made for (which is what GetItemFamily answers for it).
+-- The client puts a bag or quiver in no special bag, though `GetItemFamily` answers for it the
+-- family it is made to hold.
 function S.isBag(itemId)
     local class = S.itemAnswer("GetItemInfoInstant", 6, itemId)
     if not L.whole(class) then return false end
@@ -164,9 +156,8 @@ function S.isBag(itemId)
         or class == (classes.Quiver or S.BAG_CLASSES.Quiver)
 end
 
--- Whether the home's bag takes the stack's item: an ordinary bag any; a bag of a special kind
--- no bag; the reagent bag a crafting reagent, or an item the client says nothing about; else
--- a bag whose family shares a bit with the item's. A family that cannot be read takes nothing.
+-- The reagent bag also takes an item the client says nothing about. A family that cannot be read
+-- takes nothing.
 function L.fits(home, stack)
     if home.ordinary then return true end
     if S.isBag(stack.itemId) then return false end
@@ -195,42 +186,42 @@ function L.planOne(r, stack, snap, standing, homes, ctx)
         return { from = from, to = { bag = hb, slot = hs }, tried = r.guid }
     end
     if occupant.guid == nil or ctx.skip[occupant.guid] then return nil end
-    -- A held occupant is moved only out of a home it does not own, and only to a free slot or a
-    -- third stack's place, after which its own move takes it home; it is not marked tried for that.
+    -- A held occupant is moved only out of a home that is not its own. Its own move takes it home
+    -- afterwards, so it is not marked tried.
     local held = standing[occupant.guid]
     if held and held.homeBag == hb and held.homeSlot == hs then return nil end
-    -- Any stack of the same base item may merge with a pickup onto it, so it is sent away.
+    -- A pickup dropped on a stack of the same base item may merge, so that occupant is sent away
+    -- instead.
     local differs = L.apart(occupant, stack)
     local fromBag = snap.bags[stack.bag]
     if not held and differs and fromBag and fromBag.ordinary then
         return { from = from, to = L.pos(occupant), tried = r.guid }
     end
     if ctx.tried[occupant.guid] then return nil end
-    -- The occupant steps out to a free slot of a bag of its own kind before an ordinary one,
-    -- which any stack can take; a slot no live lock calls home before either.
+    -- A slot no lock calls home comes first, then a bag of the occupant's own kind: any stack can
+    -- use an ordinary slot.
     local plain = L.freeOrdinary(snap, homes, ctx.avoid)
     local fit = L.freeFitting(snap, homes, ctx.avoid, occupant)
     local function open(at) return at ~= nil and not homes[L.slotKey(at.bag, at.slot)] end
     local free = (open(fit) and fit) or (open(plain) and plain) or fit or plain
-    -- A held occupant of another item, out of its own home, swaps with the stack whose home it
-    -- fills where the swap puts both home, and in full bags wherever it lands: that merges
-    -- nothing and puts one more lock home. One of the same item swaps where the swap puts both
-    -- home and the occupant is full, since a drop on a full stack can only swap.
+    -- A held occupant swaps directly where that puts both stacks home, or where no ordinary slot is
+    -- free. The drop must not be able to merge: another item or, where both go home, a full stack.
     local mutual = held and held.homeBag == stack.bag and held.homeSlot == stack.slot
     local swaps = differs and (plain == nil or mutual) or mutual and S.full(occupant)
     if swaps and held and fromBag and S.takes(fromBag, occupant) then
         return { from = from, to = L.pos(occupant), tried = r.guid }
     end
     if free == nil then
-        -- No slot takes the occupant: the two trade places wherever each bag takes the other's
-        -- stack and the drop cannot merge, onto another item or onto a full stack.
+        -- No slot takes the occupant: swap where each bag takes the other's stack and the drop
+        -- cannot merge.
         if fromBag and S.takes(fromBag, occupant) then
             if differs or S.full(occupant) then
                 return { from = from, to = L.pos(occupant), tried = r.guid }
             end
             if S.full(stack) then return { from = L.pos(occupant), to = from, tried = r.guid } end
         end
-        -- Else the occupant trades places with a third stack the held stack can trade with next.
+        -- Else the occupant trades places with a third stack, which the held stack can trade with
+        -- next.
         local third = fromBag and L.thirdStack(snap, homes, ctx, standing, stack, occupant, home,
             fromBag)
         if third == nil then return nil end
@@ -240,10 +231,8 @@ function L.planOne(r, stack, snap, standing, homes, ctx)
         detour = true }
 end
 
--- A stack a home's occupant can trade places with where no free slot takes it: held by no live
--- lock and in no live lock's home, of another item than the occupant and the held stack, in a
--- bag that takes the occupant, its own item taken for certain by the home's bag and the held
--- stack's. Neither trade can merge, and the held stack goes home by the second.
+-- The third stack is of another item than both and fits both bags, so neither trade can merge and
+-- the second one brings the held stack home.
 function L.thirdStack(snap, homes, ctx, standing, stack, occupant, home, fromBag)
     for _, bag in ipairs(snap.order or {}) do
         local info = snap.bags[bag]
@@ -263,17 +252,9 @@ function L.thirdStack(snap, homes, ctx, standing, stack, occupant, home, fromBag
     return nil
 end
 
--- The next move of the put-back, pure: `records` the locks, `snap` the bags now, `ctx`
--- { tried, skip, avoid } (GUIDs moved this window, GUIDs a hand pickup named, and slots no
--- detour may take). Answers { from, to, tried, detour } or nil. Only plain swaps: a stack
--- whose home holds its own item, or that stands where the home's occupant may not go, sends
--- the occupant to a free slot first (of a bag of its kind before an ordinary bag; with none that
--- takes it, to a third stack's place by a trade the held stack then makes too), as does
--- a held stack standing in another's home. A stack at its home is never moved, and no move
--- targets a home another live lock stands in, but for two held stacks in each other's homes
--- and, in full bags, a held stack out of its own home.
--- Moves that need no detour go first, so a detour never parks a stack in the home of a lock
--- that could have gone straight there.
+-- The next move, or nil. In `ctx`, `tried` holds GUIDs moved in this window, `skip` those a hand
+-- picked up, and `avoid` slots no detour may take. Moves without a detour go first, or a detour
+-- could park a stack in the home of a lock that could have gone straight there.
 function L.plan(records, snap, ctx)
     ctx = { tried = ctx and ctx.tried or {}, skip = ctx and ctx.skip or {},
         avoid = ctx and ctx.avoid or nil }
@@ -322,7 +303,7 @@ function S.close(window, reason)
     end
 end
 
--- Whether a window is open and may still move: the sort that opened it is still running.
+-- Whether the sort that opened the window may still be running.
 L.sortWindowOpen = function()
     local window = S.window
     if window == nil then return false end
@@ -336,8 +317,8 @@ function S.resume()
     S.stood, S.stoodAt, S.streak, S.chain = nil, nil, 0, 0
 end
 
--- The breaker's stand-down rests and says so once a session; a refusal's lasts until the
--- switch is turned on again.
+-- After the breaker the put-back rests for a while and says so once a session. After a refusal it
+-- stops until the switch is turned on again.
 function S.standDown(reason)
     if S.stood ~= nil then return end
     S.stood, S.stoodAt = reason, L.now()
@@ -360,8 +341,8 @@ function S.live()
     return live
 end
 
--- A pickup that was undone names nothing: the cursor is empty and the stack stands, not
--- in use, in the slot it was picked up from. A move in flight keeps that slot in use.
+-- A pickup was undone where the cursor is empty and the stack is back in its slot and not in use. A
+-- move in flight keeps that slot in use.
 function S.unname()
     if next(L.rehome) == nil or Containers.cursorHeld() then return end
     local api = Containers.readApi()
@@ -374,9 +355,9 @@ function S.unname()
     end
 end
 
--- At the sort's call no hand moves a stack but the one on the cursor, so a name for any other
--- goes: the sort's own move is never read as the hand's. Every slot reads in use inside the
--- call, where S.unname cannot tell a pickup undone from a move in flight.
+-- At the sort's call only the stack on the cursor is in a hand. Any other name goes, or the sort's
+-- move would be read as the player's. `S.unname` cannot tell here, because inside the call every
+-- slot reads as in use.
 function S.dropNames()
     if next(L.rehome) == nil then return end
     local keep
@@ -393,8 +374,7 @@ function S.dropNames()
     end
 end
 
--- The carried totals and the keys in use, with WoW Forever's keyring counted in: the sort
--- may move a key into it, which changes nothing the character carries.
+-- The sort may move a key into WoW Forever's keyring, so the keyring is counted in.
 function S.totals(snap)
     local ring, size = L.keyring(), rawget(_G, "GetKeyRingSize")
     if ring == nil or not L.callable(size) then return snap.totals, snap.busy end
@@ -416,9 +396,8 @@ function S.totals(snap)
     return totals, busy
 end
 
--- A call of the game's sort, whoever made it: the window starts afresh. With no lock
--- carried it reads no slot: the totals a lock pressed mid-sort is held to are read at the
--- first look that finds one.
+-- Runs at every call of the game's sort, whoever made it. With no lock carried it reads no slot;
+-- the first look that finds a lock takes the totals (`unread`).
 function S.arm()
     S.hookButton()
     local now = L.now()
@@ -429,8 +408,8 @@ function S.arm()
     if S.window ~= nil then S.confirm(S.window, nil) end
     if not S.active() then return end
     if now == nil then return end
-    -- A lock a merge made in a window that is over takes its home where that window left it,
-    -- before this sort moves it.
+    -- A lock that a merge made in the last window takes its home where that window left it, before
+    -- this sort moves it.
     if not L.sortWindowOpen() and L.homeAll() then
         L.settleHomes(L.records(), L.young, {}, {}, L.snapshot())
         L.notify()
@@ -477,19 +456,18 @@ function S.arm()
         totals = totals, unread = snap == nil,
     }
     L.trace("arm", clicked and "click" or "call", live, displaced)
-    -- A sort that moves nothing can raise no bag event at all: one look on the next frame finds
-    -- what an earlier sort left out of place (one the switch was off for, say).
+    -- A sort that moves nothing may raise no bag event, and an earlier one may have left something
+    -- out of place, so ask for a look.
     S.ask()
 end
 
--- Where a try left a stack, with the home its lock had then: { bag, slot, homeBag, homeSlot }.
 function S.spot(guid, position)
     local r = L.index().byGuid[guid]
     return { position.bag, position.slot, r and r.homeBag, r and r.homeSlot }
 end
 
--- The player's own press of Blizzard's Clean Up button (ContainerFrame.xml), stamped with the
--- frame's clock in its PreClick: a sort called in that same frame is the press's.
+-- The clock stands still within a frame, so a sort called in the frame of this `PreClick` is the
+-- player's own press of Clean Up.
 function S.hookButton()
     if S.button ~= nil then return end
     local button = rawget(_G, "BagItemAutoSortButton")
@@ -504,8 +482,7 @@ function S.clicked()
     return now ~= nil and S.pressedAt == now
 end
 
--- Whether any settled item's carried total moved since the sort was called: a sort only
--- reorders and merges.
+-- A sort only reorders and merges, so a changed total means that something else moved items.
 function S.totalsMoved(base, totals, busy)
     if base == nil then return false end
     for key, total in pairs(totals) do
@@ -517,8 +494,6 @@ function S.totalsMoved(base, totals, busy)
     return false
 end
 
--- Alive, out of combat, no loot window, and the cursor readable and the player's own empty;
--- else false and why.
 function S.clear()
     local dead = rawget(_G, "UnitIsDeadOrGhost")
     if L.callable(dead) then
@@ -535,8 +510,8 @@ function S.clear()
     return false, "cursor"
 end
 
--- The split window and the refund question close with no event the put-back hears: a look
--- one of them held asks again when it hides.
+-- These dialogs close with no event the put-back hears, so a look one of them held is asked again
+-- when it hides.
 function S.hookHide(frame)
     if type(frame) ~= "table" or S.hooked[frame] then return end
     local ok, hook = pcall(function() return frame.HookScript end)
@@ -546,9 +521,8 @@ function S.hookHide(frame)
     end) or nil
 end
 
--- Blizzard's split window and its refund question each point at a bag slot without
--- marking it in use, and act on whatever stands there at their confirm. A read that
--- fails counts as up.
+-- Blizzard's split window and refund question point at a bag slot without marking it in use, and
+-- act on whatever stands there when confirmed. A read that fails counts as up.
 function S.dialogUp()
     local split = rawget(_G, "StackSplitFrame")
     if type(split) == "table" then
@@ -560,8 +534,8 @@ function S.dialogUp()
             return true
         end
     end
-    -- The refund question, by the dialogs Blizzard raises for it (GameDialogDefs.lua); the
-    -- merchant's refund slot outlives the question, so it is not read.
+    -- The merchant's refund slot outlives the question, so the dialogs themselves are asked for
+    -- (GameDialogDefs.lua).
     local visible = rawget(_G, "StaticPopup_Visible")
     if L.callable(visible) then
         for _, which in ipairs(S.REFUND_DIALOGS) do
@@ -579,8 +553,8 @@ function S.dialogUp()
     return false
 end
 
--- The slot still holds what the plan read, by GUID and count, and is not in use. An empty target
--- that cannot be read, or that the client says an item stands in, answers false, true.
+-- Whether the slot still holds what the plan read. A second `true` means that the target read as
+-- empty but cannot be trusted to be.
 function S.still(position)
     local api = Containers.readApi()
     if api == nil then return false end
@@ -595,7 +569,6 @@ function S.still(position)
     return L.guidAt(position.bag, position.slot) == position.guid
 end
 
--- A move that landed: the window moved, and the breaker counts the window once.
 function S.count(window, at)
     window.moved = true
     window.landed = window.landed + 1
@@ -610,7 +583,6 @@ function S.count(window, at)
     end
 end
 
--- Whether every stack of `snap` stands where `where` (GUID to slot) had it, and no other.
 function S.unchanged(where, snap)
     local n = 0
     for _, stack in ipairs(snap.stacks) do
@@ -622,12 +594,11 @@ function S.unchanged(where, snap)
     return n == where.n
 end
 
--- A drop that emptied the cursor moved nothing until the stack reads where it was dropped.
--- Once the pair's two slots are out of use: there, it counts; with no bag report for their
--- bags since and the bags as they read at the pair, the server turned the swap down, and the
--- stack the move was for is tried where it stands; else the sort moved things since, and the
--- drop landed first. At the sort's call every slot reads in use, so only the stack's GUID in
--- the target counts it there.
+-- A drop that emptied the cursor proves nothing: the server can still turn the swap down. It counts
+-- once the stack reads at the target. If both slots are free again with no bag report and nothing
+-- moved, it was turned down; otherwise the sort moved things afterwards, and the drop landed first.
+-- Without `snap` (at the sort's call, where every slot reads as in use) only the GUID in the target
+-- decides.
 function S.confirm(window, snap)
     local pending = window and window.pending
     if pending == nil then return end
@@ -654,7 +625,6 @@ function S.confirm(window, snap)
     S.count(window, pending.at)
 end
 
--- One move: a pickup of the stack and a pickup of the target in one frame.
 function S.pair(window, move, now, snap)
     local ns = rawget(_G, "C_Container")
     local pickup = type(ns) == "table" and ns.PickupContainerItem or nil
@@ -667,8 +637,7 @@ function S.pair(window, move, now, snap)
         window.again = true
     end
     if not S.still(from) or not okTo then return end
-    -- The stack the move is for: the one picked up, or the target where the occupant is dropped
-    -- on it. It starts where it stands and lands at the pair's other slot.
+    -- The stack the move is for can be the target, when the occupant is dropped on it.
     local mover = move.tried or from.guid
     local start, land = from, to
     if mover == to.guid then start, land = to, from end
@@ -688,7 +657,7 @@ function S.pair(window, move, now, snap)
         end
         window.misses = window.misses + 1
         window.missed[from.guid] = true
-        -- Whatever the pickup put on the empty cursor is ours to put back; nothing else is.
+        -- The cursor was empty before the pickup, so what it holds now is ours to put back.
         if Containers.cursorHeld() then pcall(clear) end
         L.trace("pair2", first, nil, holds)
         return
@@ -730,9 +699,7 @@ function S.issue(window, move, now, snap)
     end
 end
 
--- The GUIDs this window does not move again: each tried stack while it stands where that try
--- left it and, a lock's, that is still its home: moved on since (the sort's next burst), or
--- given another home (a merge by hand), it may be returned again.
+-- A tried stack may move again once the sort has moved it on or its lock has another home.
 function S.tried(window, snap)
     local tried, byGuid = {}, L.index().byGuid
     for guid in pairs(window.tried) do
@@ -745,9 +712,8 @@ function S.tried(window, snap)
     return tried
 end
 
--- The look's move: one for a stack no first pickup missed, else, unless `strict`, one for a
--- stack that missed. A hand pickup's stack, and an item the hand moved in this window while
--- no lock held it, stay.
+-- Stacks whose pickup has not missed go first; `strict` leaves out the others. What a hand moved in
+-- this window stays.
 function S.plan(window, snap, strict)
     local tried, skip = S.tried(window, snap), L.rehome
     if next(window.hand) ~= nil then
@@ -771,13 +737,12 @@ function S.plan(window, snap, strict)
     return L.plan(records, snap, { tried = tried, skip = skip, avoid = window.avoid })
 end
 
--- Whether a stack in use was in use, in that slot, at the last look before the sort's call.
+-- Whether the stack was already in use, in this slot, before the sort's call.
 function S.before(window, stack)
     local guid = stack.guid and window.prior[L.slotKey(stack.bag, stack.slot)] or nil
     return guid ~= nil and guid == stack.guid
 end
 
--- A look: on the bags' settle, and again when what blocked one ends.
 function S.look(snap)
     S.hookButton()
     local window = S.window
@@ -796,21 +761,20 @@ function S.look(snap)
     local totals, busy = S.totals(snap)
     if window.unread then window.totals, window.unread = totals, false end
     if S.totalsMoved(window.totals, totals, busy) then
-        -- After a loading screen the client gives the bags back a few slots at a time: inside
-        -- its grace a read that misses units waits for the next.
+        -- After a loading screen the client gives the bags back a few slots at a time, so missing
+        -- units may only be late.
         if L.callable(L.worldGrace) and L.worldGrace(snap) then return end
         return S.close(window, "totals")
     end
     S.confirm(window, snap)
     if S.window ~= window then return end
-    -- A stack in use before the sort's call counts only until its slot is out of use.
+    -- A stack in use before the sort's call counts as such only until its slot is free.
     for key, guid in pairs(window.prior) do
         local stack = snap.at[key]
         if stack == nil or not stack.inUse or stack.guid ~= guid then window.prior[key] = nil end
     end
-    -- An empty slot a move is filling cannot be read as in use, so a stack in use holds the
-    -- look, not only the two slots a move names; one in use in that slot since before the
-    -- sort's call is not the sort's, and holds only a move onto it (the plan makes none).
+    -- An empty slot that a move is filling does not read as in use, so any stack in use holds the
+    -- look, unless it was in use there before the sort's call.
     for _, stack in ipairs(snap.stacks) do
         if stack.inUse and not S.before(window, stack) then
             L.trace("busy", stack.bag, stack.slot)
@@ -830,15 +794,13 @@ function S.look(snap)
     end
     local misses = window.misses
     S.issue(window, move, now, snap)
-    -- After a miss the next look comes on the next frame where another lock can move.
     if window.misses > misses and S.window == window and S.plan(window, snap, true) then
         S.ask()
     end
 end
 
--- One put-back look on the next frame, coalesced, for a hold that ends with no bag event (a
--- refused drop, a miss, a dialog closing); a look made after the ask answers it. A change in
--- the bags themselves asks the lock's own full look (L.lookSoon). Nothing with no lock stored.
+-- One look on the next frame, however many ask, for a hold that ends with no bag event: a refused
+-- drop, a miss, a dialog closing.
 function S.ask()
     if #L.records() == 0 then return end
     S.seq = S.seq + 1
@@ -861,8 +823,8 @@ function S.ownAddon(name)
     return name:match("^%s*(.-)%s*$"):lower() == tostring(L.addon):lower()
 end
 
--- A refusal naming this addon's pickup, heard during the put-back's pair or just after it
--- with no other container pickup made since: the put-back stands down for the session.
+-- The client names the addon, not the code that called. So a refusal is the put-back's only during
+-- or just after its own pair, with no other container pickup since.
 function S.refusal(addon, action)
     if not S.ownAddon(addon) or type(action) ~= "string" then return end
     -- The client may name the call with a namespace and its parentheses.
@@ -875,10 +837,8 @@ function S.refusal(addon, action)
     end
 end
 
--- A container pickup the put-back did not issue that names a held stack's slot in the
--- carried bags: the hand or another addon's own sort is moving it, and its home is where it
--- lands once it has left that slot. Any other carried stack it names inside a window is the
--- hand's for that window.
+-- A hand or another addon's sort is moving this stack. A held one gets its new home where it lands;
+-- any other is left alone for this window.
 function S.pickedUp(bag, slot)
     if L.returning or #L.records() == 0 then return end
     bag, slot = BBB.PlainValue(bag), BBB.PlainValue(slot)
@@ -894,8 +854,6 @@ function S.pickedUp(bag, slot)
     L.rehome[guid] = { bag = bag, slot = slot }
 end
 
--- The stacks in use at a look outside a window, by slot: what the next sort's call finds in
--- use not of its doing.
 function S.seen(snap)
     local prior = {}
     for _, stack in ipairs(snap.stacks) do
@@ -909,8 +867,7 @@ L.onLook = function(snap)
     S.look(snap)
 end
 
--- Whether the client has a loot window open, as it answers now: the game's loot frame shown, or
--- loot listed (an auto-loot or another addon's loot frame shows none of the game's).
+-- An auto-loot or another addon's loot frame shows no `LootFrame`, so the loot count is asked too.
 function S.lootOpen()
     if L.shown("LootFrame") then return true end
     local count = rawget(_G, "GetNumLootItems")
@@ -921,15 +878,14 @@ function S.lootOpen()
 end
 
 L.onSwitch = function()
-    -- Off with no lock stored no loot window's open or close was heard.
+    -- With the lock off and none stored, loot windows opened and closed unheard.
     S.loot = S.lootOpen()
     if S.stood ~= nil and S.switchOn() and L.enabled() then S.resume() end
     if not S.active() then S.close(S.window, "off") end
 end
 
--- A carried slot freed with no bag event (the sort's unmoved items, the auction house's Sell
--- slot letting its stack go): it is no longer in use before any sort, and inside a window the
--- lock looks again on the next frame.
+-- A slot can be freed with no bag event: by the sort for items it did not move, and by the auction
+-- house's Sell slot letting its stack go.
 function S.unlocked(bag, slot)
     if #L.records() == 0 then return end
     bag, slot = BBB.PlainValue(bag), BBB.PlainValue(slot)
@@ -940,7 +896,7 @@ function S.unlocked(bag, slot)
     if L.sortWindowOpen() and L.callable(L.lookSoon) then L.lookSoon() end
 end
 
--- A bag report for a bag of a pair still unconfirmed: the swap was not turned down quietly.
+-- A bag report for the pair's bags means that the server did not quietly turn the swap down.
 function S.bagUpdate(bag)
     local pending = S.window and S.window.pending
     if pending == nil then return end
@@ -967,8 +923,8 @@ L.sortEvent = function(event, ...)
     elseif event == "BAG_UPDATE" then
         S.bagUpdate(...)
     elseif event == "CURSOR_CHANGED" or event == "CURRENT_SPELL_CAST_CHANGED" then
-        -- Synchronous: heard inside the player's own cursor or cast call, before the client has
-        -- marked the slots in use, so the look waits for the next frame.
+        -- These fire inside the player's own cursor or cast call, before the client marks the slots
+        -- in use, so the look waits for the next frame.
         if S.window ~= nil or next(L.rehome) ~= nil then S.ask() end
     elseif event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_ALIVE"
         or event == "PLAYER_UNGHOST" then
@@ -976,9 +932,9 @@ L.sortEvent = function(event, ...)
     end
 end
 
--- For a bag addon that calls the game's sort through a reference of its own, which the hook below
--- does not hear: the window opens as after the hooked call. `byPlayer` says the call is the
--- player's own press of that addon's button, which the breaker never counts as a re-sort.
+-- For a bag addon that calls the sort through its own reference, which the hook below does not
+-- hear. `byPlayer`: the player pressed that addon's button, which the breaker never counts as a
+-- re-sort.
 BBB.ItemLockSortCalled = function(byPlayer)
     pcall(function()
         if byPlayer == true then S.pressedAt = L.now() end
@@ -986,11 +942,11 @@ BBB.ItemLockSortCalled = function(byPlayer)
     end)
 end
 
--- A pickup the bags sprang back: the stack never left its slot, as S.unname finds.
+-- That pickup moved nothing, so the stack keeps its home.
 L.onSprungBack = function(guid) L.rehome[guid] = nil end
 
--- In the main chunk, so a caller that looks the sort up through C_Container after load
--- reaches the hooked function.
+-- Hooked at load, so that a caller who looks the sort up through `C_Container` later gets the
+-- hooked function.
 do
     pcall(S.hookButton)
     local ns = rawget(_G, "C_Container")

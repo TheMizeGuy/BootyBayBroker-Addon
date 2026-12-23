@@ -1,28 +1,8 @@
--- UI/MarketCategories.lua — the running client's own auction-house category tree for the
--- Market, built once a session from the data file this client's manifest loads
--- (UI/MarketCategories_<client>.lua) by the client's own builder rules: an AddFilter
--- reaches every ancestor, a node the client gives its parent's filter table shares that
--- table, children the client generates come from its own subclass list, and every name is
--- the client's own words. A node whose name the client cannot give is left out, never named
--- here. It reads no price: a node is a set of { class, subclass, slot } tuples, nil a
--- wildcard, and the Market's model counts and filters by them.
---
---   UI.MarketCategoryTree(observed)  the tree, or nil where no data file describes this
---     client, or one of the client's name readers or a whole level of the tree answers no
---     name. The answer is the level-1 nodes in the client's order, with tree.nodeAt(key)
---     and tree.typeName(). A node is { key, level, name, filters, hidden, children,
---     parent }: key is the client's own index path ("2.1.3"; a node left out keeps its
---     siblings' indices), hidden marks the token and a node only an implicit filter
---     narrows. `observed(classID)` lists the subclasses the Market holds for a class:
---     where the client's own list for a category it generates answers nothing and its
---     own gate does not decide, that category takes the whole class and, under it, the
---     subclasses held. Without `observed` the tree is the client's own build.
---   UI.MarketCategoryTreeFill(observed)  under each such category that took no children
---     at the build, the subclasses `observed` now holds, keyed after every child the build
---     made there and listed where the client's own list would stand; the count of nodes
---     added, 0 with no tree.
---   BBB:MarketCategoriesDiff()  beside a house whose own table is loaded, the first place
---     the client's AuctionCategories and this tree part, or nil and why not.
+-- The client's own auction-house category tree for the Market, built once a session from
+-- UI/MarketCategories_<client>.lua by the rules of the client's own builder. A node is { key,
+-- level, name, filters, hidden, children, parent }. `filters` are { classID, subClassID,
+-- inventoryType }, nil a wildcard; `key` is the client's index path ("2.1.3"), in which a node left
+-- out keeps its place. A node the client cannot name is left out, never named here.
 
 local _, BBB = ...
 
@@ -32,17 +12,15 @@ local UI = BBB.UI
 local R = {}   -- every function of the file
 local EMPTY = {}
 
--- The data file describing this client: by the house the client reports running, then
--- its game version.
 local TYPE_FOR = {
     modern = { forever = "camelot", retail = "mainline", mists = "classic_modern" },
     legacy = { ["classic-era"] = "classic_legacy_era", tbc = "classic_legacy_tbc" },
 }
 
--- The client's flag on the token row; no price source holds the token.
+-- The client's flag on the token row. No price source holds the token.
 local TOKEN_FLAG = "WOW_TOKEN_FLAG"
 
--- The house addons that publish AuctionCategories.
+-- The addons that publish `AuctionCategories`.
 local HOUSE_ADDONS = { "Blizzard_AuctionHouseUI", "Blizzard_AuctionUI" }
 
 -- ── Reading the client ──────────────────────────────────────────────────────
@@ -64,7 +42,7 @@ local function named(value)
     return nil
 end
 
--- An item-API reader: the namespace's, else the global the classic clients keep beside it.
+-- The classic clients keep some of these readers as globals.
 function R.itemReader(name)
     local ns = R.global("C_Item")
     local read = type(ns) == "table" and ns[name] or nil
@@ -85,16 +63,16 @@ local function filterString(strings, value)
     return strings[value]
 end
 
--- A node's name from its source, as AuctionCategoryMixin:CreateSubCategory and the data
--- file's global keys read it, or nil.
+-- `kind` is the name source in the data file: g a global string, c an item class, s a subclass, i
+-- an inventory slot, f a filter string.
 function R.nameOf(kind, a, b)
     if kind == "g" then return named(R.global(a)) end
     if kind == "s" then return R.itemName("GetItemSubClassInfo", a, b) end
     if kind == "i" then return R.itemName("GetItemInventorySlotInfo", a) end
     if kind == "c" then return R.itemName("GetItemClassInfo", a) end
     if kind == "f" then
-        -- AUCTION_HOUSE_FILTER_STRINGS exists only while the house's own addon is loaded;
-        -- the global it reads for the value always does.
+        -- `AUCTION_HOUSE_FILTER_STRINGS` exists only while the house's own addon is loaded; the
+        -- global it reads always does.
         local strings = R.global("AUCTION_HOUSE_FILTER_STRINGS")
         if type(strings) == "table" then
             local ok, name = pcall(filterString, strings, a)
@@ -110,7 +88,7 @@ function R.sourceName(source)
     return R.nameOf(source[1], source[2], source[3])
 end
 
--- A filter's class: a number, or the name of the client global that holds it.
+-- A number, or the name of the client global that holds it.
 function R.classOf(class)
     if type(class) == "number" then return class end
     local value = R.global(class)
@@ -122,7 +100,7 @@ local function pack(...)
     return { n = select("#", ...), ... }
 end
 
--- C_AuctionHouse.GetAuctionItemSubClasses: a table the modern builder walks 1..#list.
+-- `C_AuctionHouse.GetAuctionItemSubClasses` answers a table.
 function R.modernList(classID)
     local ns = R.global("C_AuctionHouse")
     local read = type(ns) == "table" and ns.GetAuctionItemSubClasses or nil
@@ -137,7 +115,7 @@ function R.modernList(classID)
     return list
 end
 
--- The legacy global answers varargs, and HasValidSubClasses is its first value.
+-- The legacy global answers varargs.
 function R.legacyList(classID)
     local read = R.global("GetAuctionItemSubClasses")
     if type(read) ~= "function" then return nil end
@@ -151,7 +129,6 @@ function R.legacyList(classID)
     return list
 end
 
--- The subclasses the Market holds for a class, in id order.
 function R.observedList(b, classID)
     if type(b.observed) ~= "function" then return EMPTY end
     local ok, answer = pcall(b.observed, classID)
@@ -167,14 +144,14 @@ function R.observedList(b, classID)
     return list
 end
 
--- The client's own list, through the call its own builder makes, then the other spelling.
+-- The call the client's own builder makes first, then the other one.
 function R.clientList(b, classID)
     if b.legacy then return R.legacyList(classID) or R.modernList(classID) end
     return R.modernList(classID) or R.legacyList(classID)
 end
 
--- The legacy data file holds one expansion's tree: the client's own builder branches on
--- the level, so a client at another level is not described by it.
+-- The legacy data file holds one expansion's tree, and the client's builder branches on the
+-- expansion level, so another level needs another file.
 function R.expansionHolds(expansion)
     if type(expansion) ~= "table" then return true end
     local want = R.global(expansion[1])
@@ -197,10 +174,8 @@ end
 
 -- ── The builder ─────────────────────────────────────────────────────────────
 
--- AuctionCategoryMixin:AddFilter: one tuple appended to the node and every ancestor; the
--- modern builder also clears each one's implicit filter. A tuple with no class is never
--- kept: only a class the client's global did not answer leaves one, and it would match
--- every item.
+-- As the client's `AddFilter`: the tuple also goes to every ancestor, and the modern builder clears
+-- their implicit filters. A tuple with no class would match every item, so it is dropped.
 function R.addFilter(b, node, class, sub, slot)
     if class == nil then return end
     local tuple = { classID = class, subClassID = sub or nil, inventoryType = slot or nil }
@@ -217,8 +192,7 @@ function R.addFilter(b, node, class, sub, slot)
     end
 end
 
--- The node, named now as the client names it at creation; the source kind it was asked of
--- is kept beside the build for the check in R.resolve.
+-- Named at creation, as the client does. `kindOf` is read by `R.tally`.
 function R.create(b, parent, siblings, kind, a, c)
     local node = { name = R.nameOf(kind, a, c), parent = parent }
     siblings[#siblings + 1] = node
@@ -244,7 +218,7 @@ local function bySortIndex(a, z)
     return a.sortIndex < z.sortIndex
 end
 
--- The whole class on the node, unless the node already filters on it.
+-- Unless the node already filters on the whole class.
 function R.wholeClass(b, node, classID)
     for _, f in ipairs(node.filters or EMPTY) do
         if f.classID == classID and f.subClassID == nil and f.inventoryType == nil then return end
@@ -252,8 +226,8 @@ function R.wholeClass(b, node, classID)
     R.addFilter(b, node, classID)
 end
 
--- GenerateSubCategoriesAndFiltersFromSubClass over `list` into `siblings`, with the data
--- file's exclusions and the node it builds after a subclass.
+-- As the client's `GenerateSubCategoriesAndFiltersFromSubClass`, with the data file's exclusions
+-- and the node it builds after a subclass.
 function R.spawn(b, node, g, list, siblings)
     local classID = g[1]
     local skip, after = {}, {}
@@ -268,10 +242,9 @@ function R.spawn(b, node, g, list, siblings)
     end
 end
 
--- The client's own list decides first: a gated list that answers nothing gives the parent
--- the whenEmpty filter (the legacy HasValidSubClasses branch). Only where it answers
--- nothing and no gate decides does the Market's build take the whole class and the
--- subclasses it holds; a category left with none waits for the fill.
+-- The client's own list decides first; a gated list that answers nothing gives the parent the
+-- `whenEmpty` filter. Only an ungated empty list falls back to the whole class and the subclasses
+-- the Market holds, and with none held it waits for the fill.
 function R.generate(b, node, g)
     local classID = g[1]
     local list = R.clientList(b, classID)
@@ -291,7 +264,7 @@ function R.generate(b, node, g)
     R.spawn(b, node, g, list, R.childList(node))
 end
 
--- FindSubCategoryByName (the first child of that name), SetSortIndex, SortSubCategories.
+-- Moves the first child of that name to its index, as the client's builder does.
 function R.sortLast(list, sortLast)
     if not sortLast or not list then return end
     local want = R.sourceName(sortLast[1])
@@ -336,8 +309,8 @@ local function isHidden(node)
     return node.implicitFilter ~= nil or (node.flags ~= nil and node.flags[TOKEN_FLAG] == true)
 end
 
--- Over every node the data built, shown ones only: each name source asked, and the ones
--- that answered. A source that answered none means the client lacks that reader.
+-- Which name sources were asked for shown nodes, and which answered. One that never answered means
+-- the client lacks that reader.
 function R.tally(b, list, asked, answered)
     for _, node in ipairs(list) do
         if not isHidden(node) then
@@ -349,9 +322,8 @@ function R.tally(b, list, asked, answered)
     end
 end
 
--- Keys from the client's own positions (after `skip` earlier siblings), then the nodes no
--- name reached left out, counting per level the shown nodes kept against the levels the
--- data populates, and every node kept.
+-- Gives the keys before it drops unnamed nodes, so siblings keep the client's positions. `skip`
+-- counts earlier siblings.
 function R.settle(list, prefix, level, byKey, levels, skip)
     local kept = {}
     levels.populated[level] = true
@@ -399,15 +371,15 @@ function R.resolve(observed)
     local roots = {}
     for _, spec in ipairs(data.nodes) do R.build(b, spec, nil, roots) end
 
-    -- A tree a reader or a whole level is missing from is not the client's tree: the
-    -- Market keeps its own list rather than show a part of one.
+    -- With a name reader or a whole level missing the tree is only a part, so the Market keeps its
+    -- own list.
     local asked, answered = {}, {}
     R.tally(b, roots, asked, answered)
     for kind in pairs(asked) do
         if not answered[kind] then return nil end
     end
-    -- A fill keys its children after every sibling the build made, named or not, and places
-    -- them after the named siblings built before its entry.
+    -- A later fill keys its children after every sibling the build made, named or not, and lists
+    -- them after the named ones built before its entry.
     for _, wait in ipairs(b.waiting) do
         local list = wait.node.children or EMPTY
         wait.made = #list
@@ -435,9 +407,8 @@ function R.resolve(observed)
     return answer, { legacy = b.legacy, waiting = b.waiting, byKey = byKey }
 end
 
--- Each waiting category whose held subclasses now answer takes them as the build would
--- have, where the build would have put them; the whole class goes with them. A category
--- that took them waits no more, so the same reader adds nothing twice.
+-- Adds the subclasses the Market now holds to each category still waiting, where the build would
+-- have put them. `done` keeps a second fill from adding them twice.
 function R.fill(state, observed)
     local b = { legacy = state.legacy, observed = observed, kindOf = {} }
     local levels = newLevels()
@@ -463,9 +434,9 @@ function R.fill(state, observed)
     return levels.kept
 end
 
--- Built once a session: a node's key is its identity across the Market's mounts, so the
--- tree never changes under them and a fill only adds. A build that raises answers nil
--- like one that resolves nothing, and the Market keeps its own class list.
+-- A node's key is its identity in every Market mount, so the tree is built once and a fill only
+-- adds. nil means the Market keeps its own class list. `observed(classID)` lists the subclasses the
+-- Market holds for a class. The fill answers how many nodes it added.
 local built, memo, waiting = false, nil, nil
 
 function UI.MarketCategoryTree(observed)
@@ -523,8 +494,7 @@ function R.say(key, field, ours, theirs)
     return ("%s %s: %s / %s"):format(key, field, clean(ours), clean(theirs))
 end
 
--- The client's nodes at one level beside ours, depth first; the first difference as a
--- sentence, and the count of the client's nodes walked.
+-- The first difference as a sentence, or nil. `walked.count` counts the client's nodes.
 function R.compare(tree, theirs, ours, prefix, walked)
     local n = type(theirs) == "table" and #theirs or 0
     for i = 1, n do
@@ -535,8 +505,8 @@ function R.compare(tree, theirs, ours, prefix, walked)
         if type(them) ~= "table" then return R.say(key, "node", us and us.name, nil) end
         if not us then return R.say(key, "node", nil, them.name) end
         if us.name ~= them.name then return R.say(key, "name", us.name, them.name) end
-        -- The legacy AddFilter keeps the token's tuple with no class where R.addFilter
-        -- keeps none; the token is never listed, so its name is what is compared.
+        -- The legacy client keeps the token's tuple without a class, which `R.addFilter` drops. The
+        -- token is never listed, so only its name is compared.
         local token = us.flags ~= nil and us.flags[TOKEN_FLAG] == true
         local a, z = R.filterText(us.filters), R.filterText(them.filters)
         if a ~= z and not token then return R.say(key, "filters", a, z) end
@@ -553,8 +523,9 @@ function R.compare(tree, theirs, ours, prefix, walked)
     return nil
 end
 
--- Before the Market builds the session's tree the comparison resolves one of its own and
--- keeps nothing, the data left in place for the Market's build.
+-- The first place this tree and the client's own `AuctionCategories` differ, or nil and why not;
+-- needs the auction house's addon loaded. Run before the Market builds its tree, it resolves one of
+-- its own and puts the data back.
 function BBB:MarketCategoriesDiff()
     local tree = memo
     if not built then

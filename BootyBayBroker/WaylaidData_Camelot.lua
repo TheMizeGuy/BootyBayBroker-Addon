@@ -7,40 +7,41 @@
 --
 -- crates: crate item -> the character level it asks for, the Merchant's Favor its sealed
 -- crate pays and the copper it pays back (each absent where not confirmed), then each
--- bundle in the game's order as item, quantity; odd the bundles whose Favor is unknown.
--- sealed: every sealed crate. camps: by side, where sealed crates are handed in, as the
--- client's map id, the place on it and the area id that names it, near true where the camp
--- stands beside that place. ranks: what every writ of a rank shares, its level, the
--- reputation it pays and the most copper its pouch holds. writs: writ item -> its rank, the
--- item it orders, the quest it starts, how many of the item its quest asks for; a writ
--- whose count no hand-checked row gives ships no row. Every writ without a row of its own
--- asks for 1, by its hand-checked row: "Each asks for a single item, except the one for
--- Crafted Solid Shot (200)" (foreverchanges.pro/merchants-favor); every other order is
--- listed at one (wow.gg/guides/merchants-favor).
+-- bundle in the game's order as item, quantity; odd the bundles whose Favor is unknown;
+-- trades, on a gathered crate, the professions (skill lines) its goods are of. sealed:
+-- every sealed crate. camps: by side, where sealed crates are handed in, as the client's
+-- map id, the place on it and the area id that names it, near true where the camp stands
+-- beside that place. ranks: what every writ of a rank shares, its level, the reputation it
+-- pays and the most copper its pouch holds. writs: writ item -> its rank, the item it
+-- orders, the quest it starts, how many of the item its quest asks for; a writ whose count
+-- no hand-checked row gives ships no row. Every writ without a row of its own asks for 1,
+-- by its hand-checked row: "Each asks for a single item, except the one for Crafted Solid
+-- Shot (200)" (foreverchanges.pro/merchants-favor); every other order is listed at one
+-- (wow.gg/guides/merchants-favor).
 
 local _, BBB = ...
 
 BBB._waylaidData = {
     build = "1.60.1.71542",
     crates = {
-        [248682] = { level = 10, favor = 5, coins = 250, 2447, 20, 765, 20, 2449, 10, 785, 10, 2450, 10 },
-        [248683] = { level = 10, favor = 5, coins = 250, 2770, 20, 2771, 20 },
-        [248684] = { level = 10, favor = 5, coins = 250, 2589, 40, 2318, 20 },
-        [248685] = { level = 10, favor = 5, coins = 250, 10940, 20, 10939, 4, 10978, 6, 11084, 2 },
-        [248686] = { level = 10, favor = 10, coins = 500, 3820, 10, 2453, 10, 3355, 10, 3369, 10, 3356, 10 },
-        [248687] = { level = 10, favor = 10, coins = 500, 2775, 10, 2772, 20 },
-        [248688] = { level = 10, favor = 10, coins = 500, 2592, 20, 4306, 40, 2319, 20 },
-        [248689] = { level = 10, favor = 10, coins = 500, 11083, 20, 11082, 4, 11138, 6, 11139, 2 },
-        [248690] = { level = 20, favor = 15, coins = 750, 3357, 20, 3818, 10, 3821, 10, 3358, 10 },
-        [248691] = { level = 20, favor = 15, coins = 750, 3819, 10, 4625, 10, 8831, 20, 8836, 10 },
-        [248692] = { level = 20, favor = 15, coins = 750, 2776, 10, 3858, 20 },
-        [248693] = { level = 20, favor = 15, coins = 750, 4338, 40, 4234, 20 },
-        [248694] = { level = 20, favor = 15, coins = 750, 11137, 20, 11135, 4, 11177, 6, 11178, 2 },
-        [248695] = { level = 35, favor = 20, 13464, 10, 8838, 20, 8839, 10, 8845, 10, 8846, 10 },
-        [248696] = { level = 35, favor = 20, 13463, 20, 13465, 20, 13466, 20, 13467, 20 },
-        [248697] = { level = 35, favor = 20, 7911, 10, 10620, 20, 11370, 20 },
-        [248698] = { level = 35, favor = 20, 14047, 40, 4304, 20, 8170, 20 },
-        [248699] = { level = 35, favor = 20, 11176, 20, 11175, 4, 14343, 6, 14344, 2 },
+        [248682] = { level = 10, favor = 5, coins = 250, 2447, 20, 765, 20, 2449, 10, 785, 10, 2450, 10, trades = { 182 } },
+        [248683] = { level = 10, favor = 5, coins = 250, 2770, 20, 2771, 20, trades = { 186 } },
+        [248684] = { level = 10, favor = 5, coins = 250, 2589, 40, 2318, 20, trades = { 197, 393 } },
+        [248685] = { level = 10, favor = 5, coins = 250, 10940, 20, 10939, 4, 10978, 6, 11084, 2, trades = { 333 } },
+        [248686] = { level = 10, favor = 10, coins = 500, 3820, 10, 2453, 10, 3355, 10, 3369, 10, 3356, 10, trades = { 182 } },
+        [248687] = { level = 10, favor = 10, coins = 500, 2775, 10, 2772, 20, trades = { 186 } },
+        [248688] = { level = 10, favor = 10, coins = 500, 2592, 20, 4306, 40, 2319, 20, trades = { 197, 393 } },
+        [248689] = { level = 10, favor = 10, coins = 500, 11083, 20, 11082, 4, 11138, 6, 11139, 2, trades = { 333 } },
+        [248690] = { level = 20, favor = 15, coins = 750, 3357, 20, 3818, 10, 3821, 10, 3358, 10, trades = { 182 } },
+        [248691] = { level = 20, favor = 15, coins = 750, 3819, 10, 4625, 10, 8831, 20, 8836, 10, trades = { 182 } },
+        [248692] = { level = 20, favor = 15, coins = 750, 2776, 10, 3858, 20, trades = { 186 } },
+        [248693] = { level = 20, favor = 15, coins = 750, 4338, 40, 4234, 20, trades = { 197, 393 } },
+        [248694] = { level = 20, favor = 15, coins = 750, 11137, 20, 11135, 4, 11177, 6, 11178, 2, trades = { 333 } },
+        [248695] = { level = 35, favor = 20, 13464, 10, 8838, 20, 8839, 10, 8845, 10, 8846, 10, trades = { 182 } },
+        [248696] = { level = 35, favor = 20, 13463, 20, 13465, 20, 13466, 20, 13467, 20, trades = { 182 } },
+        [248697] = { level = 35, favor = 20, 7911, 10, 10620, 20, 11370, 20, trades = { 186 } },
+        [248698] = { level = 35, favor = 20, 14047, 40, 4304, 20, 8170, 20, trades = { 197, 393 } },
+        [248699] = { level = 35, favor = 20, 11176, 20, 11175, 4, 14343, 6, 14344, 2, trades = { 333 } },
         [248702] = { level = 10, favor = 10, coins = 500, 4231, 2, 2996, 20 },
         [248703] = { level = 10, favor = 10, coins = 500, 2840, 20, 3576, 20, 2841, 10 },
         [248704] = { level = 10, favor = 10, coins = 500, 4359, 16, 4361, 16, 4363, 4 },

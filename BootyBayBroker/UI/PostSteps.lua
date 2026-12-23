@@ -1,12 +1,7 @@
--- UI/PostSteps.lua — the price steps a bag row's post price is picked from, on the Auctioning
--- editor's price line (Retail and WoW Forever; docs/addon-design.md decision 110). A step is a
--- price the row's own reading found listed (AHPost.lua's kept ladder, on the row's model), with
--- how many are listed there; a press on one posts the row at exactly that price
--- (BBB.PriceStepPostPrice: matched, never undercut, never in or under the bait the reading
--- passed) through the editor's own take of a price, as "Use this price" does, and the Post
--- press then arms over it after its own final check. The strip draws only where the price line
--- has room beside its controls at their widest, so it moves nothing and covers nothing; it
--- reads no held price and sends nothing.
+-- The price steps on the Auctioning editor's price line (Retail and WoW Forever): prices found
+-- listed in the row's own reading. A press posts at exactly that price, matched and never undercut,
+-- and never in or under the bait the reading passed. The Post press still makes its own final
+-- check.
 
 local _, BBB = ...
 
@@ -18,10 +13,9 @@ local label = BBB.LocaleLabel
 local PostSteps = {}
 UI.PostSteps = PostSteps
 
--- The most steps the line offers: the reading's own, bounded as the Shopping band is.
 PostSteps.MOST = 4
 
--- A chip's inner room beside its words, and the gap between chips.
+-- `PAD` is a chip's inner room beside its words, `GAP` the room between chips.
 PostSteps.PAD = 6
 PostSteps.GAP = 4
 
@@ -56,12 +50,11 @@ local TEXT = {}
 
 function TEXT.lead() return label("AUC_STEPS_LEAD", "Match") end
 
--- Named as listed units: a bare "×20" read as the stack the press posts, which the bar
--- spells the same way.
+-- "listed" is spelled out because a bare "×20" reads as the stack the press posts.
 function TEXT.units(count) return BBB.FormatLabel("AUC_STEP_UNITS", "%d listed", count) end
 
--- In place of the count where only the player's own units stand at the step: "Match" read as
--- the market's price.
+-- In place of the count where only the player's own units stand at the step, which is not the
+-- market's price.
 function TEXT.own() return label("SHOP_STEP_YOURS", "Yours") end
 
 function TEXT.pick(copper, units)
@@ -79,18 +72,15 @@ function TEXT.read(seconds)
     return BBB.FormatLabel("UI_DASH_AUC_READ", "read %s", age)
 end
 
--- The game's own word that a match sells first (its Sell tab's tip), or nil where the client
--- has none.
+-- The game's own tip that a match sells first, or nil where the client has none.
 function TEXT.noUndercut()
     local text = BBB.PlainValue(rawget(_G, "AUCTION_HOUSE_UNDERCUT_TUTORIAL"))
     if type(text) ~= "string" or text == "" or text:find("%", 1, true) then return nil end
     return text
 end
 
---- The steps a row may be posted at, cheapest first, at most PostSteps.MOST: each a step of
---- the row's reading that BBB.PriceStepPostPrice allows, with its price as `post`, and none
---- under `floor` where given. Nil where the row has no reading of the market or the client has
---- no rule.
+--- --- The steps the row may be posted at, cheapest first, with the price as `post` and none under
+--- `floor`. nil where there are none.
 function PostSteps.steps(row, floor)
     if type(row) ~= "table" or type(row.ladder) ~= "table" or not retailOrForever()
         or type(BBB.PriceStepsOfLevels) ~= "function" then
@@ -110,8 +100,7 @@ function PostSteps.steps(row, floor)
     return #out > 0 and out or nil
 end
 
--- The strip on `editor`, built at its first paint: a lead word and the chips, each a press with
--- the step's price in coins and its count beside them.
+-- Built at the first paint: a lead word and the chips.
 function PostSteps.ensure(editor)
     if type(editor) ~= "table" then return nil end
     if editor._postSteps ~= nil then return editor._postSteps end
@@ -130,7 +119,7 @@ function PostSteps.ensure(editor)
         end
     end
     editor._postSteps = strip
-    -- A hidden editor carries no figure: the strip empties with it.
+    -- A hidden editor must carry no figure.
     call(editor, "HookScript", "OnHide", function() PostSteps.clear(editor) end)
     return strip
 end
@@ -150,9 +139,9 @@ function PostSteps.clear(editor)
     strip.shown, strip.floor = 0, nil
 end
 
--- One chip filled for `step` in `form`: "counts" with its count or Yours, "yours" with Yours
--- on a step only the player lists at and the price alone on any other, "bare" with the price
--- alone (a count left off stays on the hover); answers its width.
+-- Answers the chip's width. `form` is "counts" (the count, or Yours), "yours" (Yours where only the
+-- player lists, else the price alone) or "bare" (the price alone). A count left off stays on the
+-- hover.
 local function fillChip(chip, step, uid, form)
     chip._step, chip._uid = step, uid
     call(chip.money, "SetCopper", step.post)
@@ -177,11 +166,9 @@ local function fillChip(chip, step, uid, form)
     return pad + money + gap + count + pad
 end
 
---- The strip painted over `row` (UI/Auctioning.lua's editor paint): `lines` the editor's lines,
---- `width` its width, `take(editor, terms)` the editor's own take of a price, `priceLine` the
---- price line's widest width, `floor` a price no step under is offered at. Draws only on a
---- line of the price's own (two or more lines), between its controls and the estimate at its
---- right end, as many chips as fit whole. Answers how many it drew.
+--- --- `take(editor, terms)` is the editor's own way to take a price and `priceLine` the price
+--- line's widest width. Draws only where the price has a line of its own, and only chips that fit
+--- whole. Answers how many it drew.
 function PostSteps.paint(editor, row, lines, width, take, priceLine, floor)
     local strip = PostSteps.ensure(editor)
     if strip == nil then return 0 end
@@ -217,8 +204,7 @@ function PostSteps.paint(editor, row, lines, width, take, priceLine, floor)
         end
         return placed
     end
-    -- A strip never holds fewer steps for its words: where "N listed" would push off a step
-    -- the price alone keeps, every count gives way, and Yours too where it would cost a step.
+    -- Words never cost a step: where the counts would push one off they give way, and then Yours.
     local placed = lay("counts")
     if #placed < #steps then
         local bare = #lay("bare")
@@ -243,7 +229,7 @@ function PostSteps.paint(editor, row, lines, width, take, priceLine, floor)
         call(spot.chip, "SetWidth", spot.width)
         call(spot.chip, "Show")
     end
-    -- What was filled and did not fit carries nothing.
+    -- A chip that was filled but did not fit is cleared.
     for index = #placed + 1, #strip.chips do
         local chip = strip.chips[index]
         chip._step, chip._uid = nil, nil
@@ -256,14 +242,13 @@ function PostSteps.paint(editor, row, lines, width, take, priceLine, floor)
     return #placed
 end
 
--- The reading's age as of the hover, not the paint: a chip can stand unpainted for minutes.
+-- The age at the hover, not the paint: a chip can stand unpainted for minutes.
 local function ageNow(at)
     if at == nil or type(BBB.AHPostReadingAge) ~= "function" then return nil end
     local ok, age = pcall(BBB.AHPostReadingAge, BBB, at)
     return ok and tonumber(age) or nil
 end
 
--- A chip's hover: what a press posts, how old the reading is, and whose units stand there.
 function PostSteps.hint(editor, chip)
     local step = chip._step
     if type(step) ~= "table" then return nil end
@@ -276,9 +261,8 @@ function PostSteps.hint(editor, chip)
     return table.concat(lines, "\n")
 end
 
---- A chip pressed: the row the editor speaks for is read again, and its price taken only where
---- the step still stands in its reading and over the floor the row now has (AHPost.lua
---- steps.matchFloor), and the rule still allows it. Answers whether it was.
+--- --- Reads the row again and takes the price only where the step still stands in its reading and
+--- over the row's present floor. Answers whether it was taken.
 function PostSteps.pick(editor, chip)
     local strip = type(editor) == "table" and editor._postSteps or nil
     local step = type(chip) == "table" and chip._step or nil

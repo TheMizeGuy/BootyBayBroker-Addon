@@ -1,10 +1,5 @@
--- SettingsFind.lua — the search box beside the Settings title, on Retail and WoW Forever (no
--- other manifest lists this file). While it holds a word the page is one sheet of every tab's
--- rows that say it, each under its heading and working in place: a registry row by its name,
--- its sentence, its hover, its choices and its command, and a group whose controls are the
--- page's own as a whole. It reads the words the page itself shows, so it answers in the
--- player's language, whatever their capitals and accents (UI.SearchFold). UI/Window.lua owns
--- the page and runs the one function this file leaves.
+-- The search box beside the Settings title (Retail and WoW Forever). While it holds a word, the
+-- page is one sheet of every tab's matching rows, each working in place.
 local _, BBB = ...
 
 function BBB._settingsFind(page)
@@ -12,8 +7,8 @@ function BBB._settingsFind(page)
     local find = {}
     grid.find = find
 
-    -- The words a group of the page's own controls draws, past its heading and what the
-    -- registry says of its settings.
+    -- The page's text keys that each group draws besides its heading and its settings. A word
+    -- missing here cannot be found.
     local DRAWN = {
         window = { "reset" }, display = { "access" }, house = { "dockReset" },
         auctioning = { "auctioningNote", "auctioningRules", "hidden", "hiddenShow" },
@@ -44,7 +39,6 @@ function BBB._settingsFind(page)
         end
     end
 
-    -- What was typed as folded words, nil for none.
     local function wordsOf(query)
         local out = {}
         for word in UI.SearchFold(tostring(query or "")):gmatch("%S+") do out[#out + 1] = word end
@@ -59,8 +53,7 @@ function BBB._settingsFind(page)
         return true
     end
 
-    -- Whether one thing in a group of the page's own controls says every word typed, with the
-    -- group's heading.
+    -- One thing in the group must say every word typed, together with the group's heading.
     local function groupSays(name, panel, typed)
         local function one(fill)
             local words = {}
@@ -90,7 +83,7 @@ function BBB._settingsFind(page)
         return one(function() end)
     end
 
-    -- A row's regions as the search leaves them; one with no search is as it is offered.
+    -- `found` is nil outside a search.
     local function show(row)
         local on = row.shown == true and row.found ~= false
         for _, region in ipairs({ row.label or false, row.check or false, row.hint or false,
@@ -122,9 +115,8 @@ function BBB._settingsFind(page)
         return any
     end
 
-    -- The rows and groups that say every word typed, marked for the page's own layout. The page
-    -- runs it again as a setting moves: what the same words have found stays while it is
-    -- offered, so no switch goes from under the pointer that pressed it.
+    -- Runs again as a setting moves. What the same words found stays while it is offered, so no
+    -- switch goes from under the pointer that pressed it.
     function find.scan(section)
         for _, tab in ipairs(grid.SETTINGS_TABS) do
             for _, name in ipairs(tab.groups) do
@@ -157,7 +149,7 @@ function BBB._settingsFind(page)
         for _, row in ipairs(section.prefRows) do row.found = nil end
     end
 
-    -- The search over, its box emptied; the page is laid by whoever ended it.
+    -- The caller lays the page out.
     function find.stop(section)
         if section.finding == nil then return false end
         section.finding = nil
@@ -168,7 +160,6 @@ function BBB._settingsFind(page)
         return true
     end
 
-    -- The page back on the shown tab.
     function find.leave(section)
         if find.stop(section) then lay(section) end
     end
@@ -182,8 +173,7 @@ function BBB._settingsFind(page)
         lay(section)
     end
 
-    -- The box for the title row (UI.SectionHeader's `search`), over the page `sectionOf`
-    -- answers once it is built.
+    -- `sectionOf` answers the page once it is built.
     function find.box(sectionOf)
         return { placeholderKey = "UI_SEARCH_PLACEHOLDER_SHORT", placeholderFallback = "Search",
             onChange = function(query)
@@ -192,8 +182,8 @@ function BBB._settingsFind(page)
             end }
     end
 
-    -- The line that stands for no match. And a press on any tab ends the search, also on the
-    -- one the page already stands on, which its bar does not report.
+    -- A press on the tab already shown ends the search too, and the tab bar does not report that
+    -- one.
     function find.build(section, canvas)
         local none = UI.TextBlock(canvas, { maxLines = 2, font = "body", color = "text.mid" })
         if none ~= nil then

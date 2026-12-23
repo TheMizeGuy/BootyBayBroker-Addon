@@ -1,25 +1,15 @@
--- CraftSchematics.lua — the client reader for crafting, on every flavor: which client API
--- family answers here, one profession row resolved to a recipe key and its bill of
--- materials, and the bounded account-wide store of observed schematics that the
--- materials view and the profession upload arm read.
--- It uploads nothing, registers no events (the profession collector drives the sweep),
--- never opens, filters or narrows the player's profession window, and never reads the
--- modern filtered enumeration, which honours the player's own UI filters.
--- Every read goes through BBB.ClientCall / ClientCallAll, and every count bounding a `for`
--- is shape-checked first: tonumber passes 1/0 and 0/0, and `for i = 1, inf` never ends.
+-- Reads the client's recipes on every edition, and keeps the account's store of what each one makes
+-- and takes. Never opens or filters the player's profession window, and never reads
+-- `GetFilteredRecipeIDs`, which follows the player's own filters.
 
 local _, BBB = ...
 
--- Value ceilings of the stored key and wire grammar (`s:<int4>`, `i:<seven digits>`,
--- quantities 1..1000): a value outside one is a misread, not a large recipe.
+-- The ranges the website accepts. A value outside one is a misread.
 local MAX_SPELL_ID = 2147483647
 local MAX_ITEM_ID = 9999999
 local MAX_QTY = 1000
 
--- ── Shape checks ────────────────────────────────────────────────────────────
-
--- A count the client answered, held to a count's shape: rejects a non-number, NaN, a
--- negative, infinity and a fraction (Mail.lua's readCount idiom).
+-- `tonumber` accepts infinity and NaN, and `for i = 1, inf` never ends.
 local function readCount(value)
     local n = tonumber(value)
     if not n or n ~= n or n < 0 or n >= math.huge or n ~= math.floor(n) then return nil end
@@ -36,14 +26,12 @@ local function readItemId(value) return readBounded(value, MAX_ITEM_ID) end
 local function readQty(value) return readBounded(value, MAX_QTY) end
 local function readSpellId(value) return readBounded(value, MAX_SPELL_ID) end
 
--- How many OTHER items one reagent slot may accept beside its first: a quality slot
--- takes one herb in two or three tiers. A slot answering more is kept to its first
--- tiers, which can only under-count what the player carries, never invent it.
+-- A quality slot takes one material in a few tiers. Dropping any past this can only undercount what
+-- the player carries.
 local MAX_SLOT_ALTERNATIVES = 7
 
--- Both caps live in Constants.lua and are read at call time, so lowering one is a
--- constant change; an unreadable cap answers zero and the store takes nothing.
--- What the saved-file budget bills each at: a field may lower a cap, never raise it.
+-- What the saved-file budget allows. A Constants.lua field may lower a cap, never raise it; an
+-- unreadable one stores nothing.
 local BILLED_SCHEMATICS, BILLED_REAGENTS = 2000, 8
 
 local function schematicCap()
@@ -61,9 +49,8 @@ local function scanCeiling(options)
     return ceiling
 end
 
--- Where in the family's own list this read starts (default the first row). A window is
--- `[startIndex, startIndex + limit - 1]`, so a caller pages a long line without
--- re-reading rows; a window shorter than asked is the end of the list.
+-- A caller reads a long list in pages: `startIndex`, then `limit` rows. A page shorter than asked
+-- is the end.
 local function scanStart(options)
     local first = options and readCount(options.startIndex)
     if not first or first < 1 then return 1 end
@@ -76,8 +63,8 @@ end
 
 -- ── Links ───────────────────────────────────────────────────────────────────
 
--- Through Containers.lua's parser, which refuses an unreadable payload where a local
--- `item:(%d+)` match would truncate it. Base id only: a random suffix is not a material.
+-- Uses the shared parser, which refuses a damaged link where a bare `item:(%d+)` match would cut
+-- its id short.
 local function itemIdFromLink(link)
     local parse = BBB.Containers and BBB.Containers.ParseItemLink
     if type(parse) ~= "function" then return nil end
@@ -86,8 +73,7 @@ local function itemIdFromLink(link)
     return readItemId(id)
 end
 
--- A recipe's own link is a spell (`enchant:` on Classic): the first identity tier, and
--- the only one a compiled task can address.
+-- Classic's recipe links are `enchant:` links that hold a spell id.
 local SPELL_LINK_PATTERNS = { "Henchant:(%d+)", "Hspell:(%d+)" }
 
 local function spellIdFromLink(link)
@@ -100,11 +86,10 @@ local function spellIdFromLink(link)
 end
 
 -- ── The packed schematic ────────────────────────────────────────────────────
--- One ASCII string per schematic, `<resultItemId>:<resultQty>|<id>:<q>,<id>:<q>`, so the
--- store costs two PUC 5.1 constants per row (a numeric form would crowd the 262,143-slot
--- limit past which the whole saved file fails to compile). An empty field is unknown,
--- never zero; a quality slot is `<id>/<id>/<id>:<q>`, every accepted tier, first first,
--- and a tier with a count of its own (`tierQty`) is `<id>*<count>`.
+--
+-- `<resultItemId>:<resultQty>|<id>:<q>,<id>:<q>`. An empty field is unknown, never zero. A quality
+-- slot is `<id>/<id>/<id>:<q>`, and a tier with a count of its own is `<id>*<count>`. One string
+-- per recipe, because a saved file with more than 262,143 constants fails to load.
 local function encodeSchematic(row)
     local parts = {}
     for i = 1, #row.reagents do
@@ -127,8 +112,7 @@ local function encodeSchematic(row)
         table.concat(parts, ","))
 end
 
--- Strict on purpose: the store is read off disk, and a half-parsed row would price the
--- craft cheaper than it is. Anything that does not parse whole is absent.
+-- A row that does not parse whole counts as absent: half a list would price the craft too low.
 local function decodeSchematic(text)
     if type(text) ~= "string" or text == "" then return nil end
     local head, tail = text:match("^([^|]*)|(.*)$")
@@ -178,9 +162,7 @@ local function decodeSchematic(text)
             if #reagents > ceiling then return nil end
         end
     end
-    -- A row that names no result, no quantity and no material carries nothing a
-    -- caller could use, and the writer never produces one: it is a well-formed
-    -- shape with no observation in it, which is the same absence as a missing key.
+    -- A well-formed row that says nothing counts as absent too.
     if not resultItemId and not resultQty and #reagents == 0 then return nil end
     return { resultItemId = resultItemId, resultQty = resultQty, reagents = reagents }
 end
@@ -200,9 +182,8 @@ local function modernIds(api)
     return ids
 end
 
--- Whether this client answers the learnt flag the walk filters on. The modern enumeration
--- includes unlearnt recipes, so a client that cannot say which are learnt cannot be
--- walked. A sample only (this runs on every verdict); the capture settles it exhaustively.
+-- Whether the client says which recipes are learned; without that its list, which holds unlearned
+-- ones too, is useless. Only a sample is asked here, because this runs on every verdict.
 local function learnedIsReadable(api, ids)
     if type(api.GetRecipeInfo) ~= "function" then return false end
     local ceiling = probeRows()
@@ -214,11 +195,9 @@ local function learnedIsReadable(api, ids)
     return false
 end
 
--- BBB:CraftReadFamily(hint) -> family ("modern" | "legacy" | "craft" | "none"), detail
--- (what the verdict was made of, plus `diagnostic` naming any fallback).
--- Decided by liveness, never symbol presence or flavor: the legacy globals stay exported
--- on a modern client (`BBB:AuctionGeneration`). The readiness read is a veto, not a
--- requirement: a client without it is judged by its non-empty enumeration.
+-- Answers "modern", "legacy", "craft" or "none", then the details behind it. Goes by which API
+-- returns recipes, never by which exists or by game version: clients export calls that answer
+-- nothing.
 function BBB:CraftReadFamily(hint)
     local detail = {
         modernPresent = false, modernLive = false,
@@ -254,10 +233,9 @@ function BBB:CraftReadFamily(hint)
 end
 
 -- ── Which profession window is open ─────────────────────────────────────────
--- The one reader for the crafting family. A string is not an open window: a modern client
--- answers `professionID` 0 for none, legacy `GetTradeSkillLine()` answers "UNKNOWN" and
--- 0/0 when shut, and the craft window's `GetCraftDisplaySkillLine()` is asked only once
--- the trade-skill window says it is shut.
+--
+-- With no window open, the modern call answers `professionID` 0 and `GetTradeSkillLine()` answers
+-- "UNKNOWN", 0, 0.
 local CLOSED_LINE_NAME = "UNKNOWN"
 
 local function lineName(value)
@@ -271,8 +249,7 @@ local function positiveId(value)
     return n
 end
 
--- The window's name, then the child line's own name where it differs: Retail names each
--- expansion child ("Khaz Algar Alchemy"), and Professions.lua files recipes on that line.
+-- Also answers the expansion's own name where it differs ("Khaz Algar Alchemy" on Retail).
 local function modernLine()
     local api = rawget(_G, "C_TradeSkillUI")
     if type(api) ~= "table" then return nil end
@@ -296,17 +273,13 @@ local function tupleLine(getter)
     return name
 end
 
--- BBB:CraftOpenLine() -> the name of the profession window this client has open, or
--- nil where no family names one.
 function BBB:CraftOpenLine()
     return (modernLine())
         or tupleLine(_G.GetTradeSkillLine)
         or tupleLine(_G.GetCraftDisplaySkillLine)
 end
 
--- BBB:CraftOpenLineNames() -> `CraftOpenLine`'s answer, and the open window's child line
--- name where a modern client names it apart (nil otherwise). A plan row is on the open
--- window when it names either.
+-- The open window's profession, and its expansion where the client names one apart.
 function BBB:CraftOpenLineNames()
     local name, child = modernLine()
     if name ~= nil then return name, child end
@@ -314,9 +287,8 @@ function BBB:CraftOpenLineNames()
 end
 
 -- ── Which containers are carried ────────────────────────────────────────────
--- BBB:CraftCarriedBags() -> the carried container ids, backpack first: backpack, equipped
--- bag slots and the reagent bag, through Containers.lua's ceilings. A fixed 0..5 read bag
--- 5 on Classic, which is the first bank bag and readable at a banker.
+--
+-- Never a fixed 0 to 5: on Classic, bag 5 is the first bank bag.
 function BBB:CraftCarriedBags()
     local containers = BBB.Containers
     if type(containers) == "table" and type(containers.carriedBags) == "function" then
@@ -327,8 +299,7 @@ end
 
 -- ── One row ─────────────────────────────────────────────────────────────────
 
--- Three identity tiers, and only the first two travel: a localized name fits no ASCII
--- key, so the name tier never reaches the store, the payload or a compiled task.
+-- A name is in the client's language, so an `n:` key never leaves this session.
 local function assignKey(row)
     if row.recipeID then
         row.key, row.keyTier = "s:" .. row.recipeID, "s"
@@ -343,8 +314,6 @@ local function bump(result, field)
     result.skipped[field] = result.skipped[field] + 1
 end
 
--- Whether this row may enter the store, and why not when it may not. One place
--- decides it, so the store, the counters and the surfaces cannot disagree.
 local function storable(row, result)
     if row.tooManyReagents then
         bump(result, "tooManyReagents")
@@ -373,9 +342,8 @@ local function readLegacyReagents(row, index)
         return
     end
     if count > reagentCap() then
-        -- Eight is the widest legal recipe shape the client surfaces; a ninth means
-        -- the read misparsed, and a misparsed material list prices a craft wrongly
-        -- rather than visibly.
+        -- More materials than any real recipe takes: a misread, which would price the craft wrongly
+        -- without showing it.
         row.tooManyReagents = true
         return
     end
@@ -392,9 +360,7 @@ local function readLegacyReagents(row, index)
     end
 end
 
--- What a legacy list row makes. MoP Classic lists enchants here: a verb ("Enchant") with
--- no product link is cast on gear, a row with neither is an unnamed product. One rule for
--- the walk and the overlay's reader, so an enchant is never offered a craft press or stored.
+-- MoP Classic lists enchants here: a row with a verb ("Enchant") and no product is cast on gear.
 local function legacyProduces(row, altVerb)
     if type(altVerb) == "string" and altVerb ~= "" then row.altVerb = altVerb end
     if row.resultItemId then
@@ -416,12 +382,9 @@ local function readLegacyRows(result, ceiling, first)
         if not ok or type(name) ~= "string" or name == "" then
             bump(result, "unreadable")
         elseif skillType == "header" or skillType == "subheader" then
-            -- MoP nests "subheader" categories under a header; neither is a recipe, and
-            -- both count as headers.
             bump(result, "header")
-            -- A shut category hides its recipes and no filter read reports it, so the walk
-            -- counts it (`collapsedHeaders`, outside the partition). An unanswered
-            -- expansion flag is not an open one, as in CraftQueue.lua's `noteCollapsed`.
+            -- A closed category hides its recipes, and no filter call says so. An unanswered flag
+            -- counts as closed.
             if expanded == false or expanded == nil or expanded == 0 then
                 result.collapsedHeaders = (result.collapsedHeaders or 0) + 1
             end
@@ -431,9 +394,7 @@ local function readLegacyRows(result, ceiling, first)
             row.resultQty = madeOk and readQty(minMade) or nil
             row.resultItemId =
                 itemIdFromLink(BBB.ClientCall(_G.GetTradeSkillItemLink, index))
-            -- A product the client named with no made count: the menu costs it and
-            -- never values it as one (the overlay's own reader says the same), because
-            -- a five-flask recipe valued as one flask shows a wrong profit.
+            -- Never assume one: a recipe that makes five would show a wrong profit.
             if row.resultQty == nil and row.resultItemId ~= nil then row.qtyUnknown = true end
             legacyProduces(row, altVerb)
             row.recipeID =
@@ -445,11 +406,8 @@ local function readLegacyRows(result, ceiling, first)
     end
 end
 
--- A slot's per-reagent quantities (`variableQuantities`, both modern clients'
--- CraftingReagentSlotSchematic): Blizzard's form reads a tier's own count through
--- ProfessionsUtil GetQuantityRequired, the slot's `quantityRequired` where the reagent is
--- not named. One tier alone fills the slot at its own count. A one-reagent slot takes its
--- count as the slot's; a tier slot whose counts differ keeps `tierQty` [itemId] = count.
+-- `variableQuantities` gives a tier its own count, and one tier alone fills the slot at that count.
+-- Kept as `tierQty` where the tiers differ.
 local function variableQuantities(entry, slot)
     local list = type(slot) == "table" and slot.variableQuantities or nil
     if type(list) ~= "table" or entry.itemId == nil or entry.qty == nil then return end
@@ -474,11 +432,10 @@ local function variableQuantities(entry, slot)
     entry.tierQty = counts
 end
 
--- A slot is pinned when its allowed set is exactly one item id; anything else makes the
--- recipe several costs, and the flag stops a compiler emitting an executable task for it.
--- A quality slot enters the material list as its first tier with the rest as
--- `alternatives`; an optional or finishing slot (`required == false`) stays out, and
--- `optionalSlot` says one was left out of the cost.
+-- A quality slot is stored as its first tier with the rest as `alternatives`. An optional or
+-- finishing slot is left out of the cost, and `optionalSlot` says so. `hasUnpinnedSlot`: some slot
+-- is optional, or does not take exactly one known item, so the recipe has no single fixed material
+-- list.
 local function readModernSchematic(row, schematic)
     row.reagents = {}
     if type(schematic) ~= "table" then
@@ -535,11 +492,9 @@ local function readModernSchematic(row, schematic)
     end
 end
 
--- What a modern recipe makes: an enchant (the schematic's `recipeType` Enchant, as
--- Blizzard's form decides `isEnchant`; `isEnchantingRecipe` also marks item recipes such
--- as rods, so it is read only where no type is stated) has a cost and nothing to sell;
--- salvage, gathering, dummy and recraft are not crafts from a material list; the rest
--- make an item. Type values come off `Enum` where published, else the documented ones.
+-- What a recipe makes: "target" for an enchant, "none" for salvage, gathering and recrafting, else
+-- "item". `isEnchantingRecipe` also marks recipes that make items, such as rods, so it counts only
+-- where the client gives no `recipeType`.
 local RECIPE_TYPE_FALLBACK = { Salvage = 2, Enchant = 3, Gathering = 4 }
 
 local function recipeTypeValue(name)
@@ -571,9 +526,7 @@ local function modernKind(info, schematic)
     return "item"
 end
 
--- The product's item id where the schematic carried none (`outputItemID` is nilable on
--- both modern clients), through `GetRecipeOutputItemData` as Blizzard's form does. Only
--- for a recipe that makes an item.
+-- The schematic may leave the product out; Blizzard's own form then asks this call.
 local function modernOutputFallback(api, row, kind)
     if row.resultItemId or kind ~= "item" or not row.recipeID then return end
     local output = BBB.ClientCall(api.GetRecipeOutputItemData, row.recipeID)
@@ -587,13 +540,10 @@ local function readModernRow(api, id, info, learned)
     local schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false)
     readModernSchematic(row, schematic)
     local kind = modernKind(info, schematic)
-    -- An enchant keeps its row, unclassified, so the store and the character's
-    -- recipe index still take it: the client answers a recipe's type only while
-    -- its profession is loaded, and the menu costs this row long after.
+    -- Marked now, because the client answers a recipe's type only while its profession is loaded.
     if kind == "target" then row.castsOnTarget = true end
     modernOutputFallback(api, row, kind)
-    -- `quantityMin` is a required schematic field; a product named with no
-    -- count is costed and never valued as one (`readModernRecipe`'s rule).
+    -- Without a made count the recipe is costed but never valued.
     if kind == "item" and row.resultItemId ~= nil and row.resultQty == nil then
         row.qtyUnknown = true
     end
@@ -612,13 +562,11 @@ local function readModernRows(result, api, ids, ceiling, first)
         if not id or type(info) ~= "table" then
             bump(result, "unreadable")
         elseif learned == nil then
-            -- Fail-closed in the direction that loses everything: a client that
-            -- enumerates and cannot say what is learnt stores nothing rather than
-            -- storing somebody else's recipe book.
+            -- Left out: an unknown flag may mean a recipe this character does not know.
             bump(result, "unreadableLearned")
         elseif learned == false then
             bump(result, "unlearnt")
-            -- Kept apart from `rows`, which alone the store, the index and the upload read.
+            -- Kept apart from `rows`, which are what gets stored and uploaded.
             local unlearned = result.unlearned
             if unlearned ~= nil and #unlearned < result.unlearnedRoom then
                 local row, kind = readModernRow(api, id, info, false)
@@ -631,10 +579,7 @@ local function readModernRows(result, api, ids, ceiling, first)
     end
 end
 
--- The separate enchanting API on the oldest clients. An entry whose result does not
--- resolve to an item is target-bound and never stored (unreadable fails closed). One that
--- makes an item reads its materials' ids through `GetCraftReagentItemLink(index, slot)`,
--- as Blizzard's CraftUI does; a slot that does not resolve stops the row.
+-- The separate enchanting window of the oldest clients.
 local function readCraftReagents(row, index)
     row.reagents = {}
     local count = readCount(BBB.ClientCall(_G.GetCraftNumReagents, index))
@@ -675,8 +620,8 @@ local function readCraftRows(result, ceiling, first)
             row.resultItemId = itemIdFromLink(link)
             if row.resultItemId then
                 row.produces = "item"
-                -- TBC's CraftUI reads `GetCraftNumMade`; a count it does not give is
-                -- unknown. Vanilla has no such call and makes one.
+                -- Vanilla has no `GetCraftNumMade` and makes one. Where TBC's call gives no count,
+                -- it is unknown.
                 if type(_G.GetCraftNumMade) == "function" then
                     local madeOk, minMade = BBB.ClientCallAll(_G.GetCraftNumMade, index)
                     row.resultQty = madeOk and readQty(minMade) or nil
@@ -696,9 +641,9 @@ local function readCraftRows(result, ceiling, first)
 end
 
 -- ── The bounded store ───────────────────────────────────────────────────────
--- Account-wide, one entry per schematic: the client publishes a bill of materials only
--- while a profession window is open. Recency is one `<generation>@<characterKey>` string
--- per sweep, so the recency table costs a handful of constants, not one per row.
+--
+-- Account-wide, because the client gives a recipe's materials only while its window is open.
+-- `schematicsSeen[key]` is `<generation>@<characterKey>`: when, and by whom, the row was last read.
 local function professionsSection(create)
     if create then
         if type(BBB.GlobalTable) ~= "function" then return nil end
@@ -722,10 +667,8 @@ local function parseStamp(stamp)
     return readCount(generation), owner
 end
 
--- Retail and WoW Forever stamp a row only with an owner (IdentityRepair.lua's
--- `KnownCharacterKey`). A sweep by a character that cannot be named yet leaves each row's
--- stamp as it was and holds its generation here, key -> generation, for `landStamps` to
--- write once the character is named; meanwhile the rows count as this character's.
+-- On Retail and WoW Forever a row is stamped only once the character's name and realm are known.
+-- Until then its generation waits here for `landStamps`.
 local stampsHeld = {}
 
 local function landStamps(section, owner)
@@ -743,9 +686,8 @@ local function landStamps(section, owner)
     return landed
 end
 
--- Whether this key may be taken to make room, re-read at eviction time: never a row this
--- sweep wrote or refreshed, nor one of the character being captured (else every alt login
--- would evict what the last one stored).
+-- Never a row this read wrote, nor one of this character's; else each login would push out what the
+-- last one stored.
 local function evictable(state, key)
     local generation, owner = parseStamp(state.section.schematicsSeen[key])
     if generation and generation == state.generation then return false end
@@ -754,8 +696,7 @@ local function evictable(state, key)
     return true
 end
 
--- Least-recently-seen first, the key breaking ties so the victim never follows `pairs`
--- order. Built once per capture and re-checked on the way out.
+-- Oldest first, with ties broken by key so the order does not depend on `pairs`.
 local function evictionOrder(state)
     local candidates = {}
     for key in pairs(state.section.schematics) do
@@ -799,8 +740,8 @@ local function storeRow(state, row)
     if state.section.schematics[key] == nil then
         if state.count >= state.cap then
             if not evictOne(state) then
-                -- Full of rows nothing may take: the sticky flag says the store is not a
-                -- complete answer, which stays true after a later sweep fits.
+                -- The store is full of rows that must stay. The flag is never cleared: the store is
+                -- no complete answer any more.
                 state.section.schematicsTruncated = true
                 state.result.truncated = true
                 return false
@@ -817,14 +758,12 @@ local function storeRow(state, row)
     return true
 end
 
--- The store's generation, and the one at which a stored row's bytes last changed as far as this
--- session saw: a capture that writes every row as it stood moves the first (each row's stamp
--- names it) and not the second.
+-- The generation moves on every capture. `since` is the one at which a stored row last really
+-- changed.
 local unchanged = { generation = nil, since = nil }
 
---- The schematic store's generation as a reader of its rows sees it: it moves where a stored
---- row was written, changed or taken, not where a capture wrote each row back as it stood.
---- nil where there is no store.
+--- Moves only when a stored row changed, not when a capture wrote the same rows back. Nil where
+--- there is no store.
 function BBB:CraftSchematicsChangedAt()
     local section = professionsSection(false)
     local now = section and readCount(section.schematicsGeneration) or nil
@@ -834,11 +773,9 @@ end
 
 -- ── The capture ─────────────────────────────────────────────────────────────
 
--- BBB:CaptureCraftSchematics(options) -> result. `options`: `limit`, `startIndex` (to
--- page), `family`, `sawListUpdate`, and `unlearned`, at most how many of a modern
--- window's unlearned recipes to read into `result.unlearned`. The store takes every row
--- with a travelling key and a complete material list; every row still comes back in
--- `result.rows` for the view.
+-- `options`: `limit`, `startIndex`, `family`, `sawListUpdate`, and `unlearned`, how many unlearned
+-- recipes to read at most (`result.unlearned`). Every row read comes back in `result.rows`, stored
+-- or not.
 function BBB:CaptureCraftSchematics(options)
     options = type(options) == "table" and options or {}
     local result = {
@@ -861,9 +798,7 @@ function BBB:CaptureCraftSchematics(options)
         local api = modernNamespace()
         local ids = api and modernIds(api) or {}
         if api then readModernRows(result, api, ids, ceiling, first) end
-        -- The exhaustive half of the learnt probe: a sample that answered
-        -- optimistically is settled here, and the fallback is the same one the
-        -- verdict would have taken.
+        -- The client lists recipes but cannot say which are learned, so fall back to the older API.
         if #result.rows == 0 and #ids > 0 and result.skipped.unreadableLearned > 0 then
             result.diagnostic = "modern_learned_unreadable"
             family = (detail.legacyLive and "legacy")
@@ -876,12 +811,11 @@ function BBB:CaptureCraftSchematics(options)
     elseif family == "craft" then
         readCraftRows(result, ceiling, first)
     end
-    -- `read` plus the walk's four counters (`header`, `unlearnt`, `unreadableLearned`,
-    -- `unreadable`) partition the window: one per index, exactly once.
+    -- `read` plus `header`, `unlearnt`, `unreadableLearned` and `unreadable` count each index once.
     result.read = #result.rows
 
-    -- The storability counters are a subset of `read`, not a continuation: a pager adds
-    -- `read` to the walk's four only (Professions.lua's `UNPRODUCED_REASONS`).
+    -- The other counters are of rows already in `read`; a caller reading in pages must not add
+    -- them.
     local keepable = {}
     for _, row in ipairs(result.rows) do
         if storable(row, result) then keepable[#keepable + 1] = row end
@@ -924,9 +858,8 @@ function BBB:CaptureCraftSchematics(options)
         unchanged.generation, unchanged.since = generation, since
     end
 
-    -- The store is account-wide and the wire object is per character, so exactly
-    -- one snapshot in a batch may carry the block: the character whose sweep last
-    -- wrote it. A sweep that stored nothing does not claim it.
+    -- The store is the account's but each upload is one character's, so only the last character to
+    -- write it uploads it.
     if result.stored > 0 and characterKey then
         section.schematicsOwner = characterKey
     end
@@ -934,11 +867,10 @@ function BBB:CaptureCraftSchematics(options)
 end
 
 -- ── One recipe, read where the player is looking ────────────────────────────
--- CraftOverlay.lua's readers: one recipe by its window's address, read-only. The record:
--- family, ref, name, recipeID, key, learned, produces ("item" | "target" | "unknown" |
--- "none"), outputItemId, outputQty, reagents (required slots only), optionalSlot (an
--- optional or finishing slot was left out), readable, altVerb.
--- No recipe answers nil and "header", "unreadable", "not_enchanting" or "no_family".
+--
+-- A record's `produces` is "item", "target" (an enchant), "unknown" or "none"; `optionalSlot` says
+-- that a slot was left out of `reagents`. With no recipe the readers answer nil and "header",
+-- "unreadable", "not_enchanting" or "no_family".
 
 local function copyAlternatives(list)
     if type(list) ~= "table" then return nil end
@@ -983,9 +915,7 @@ local function readLegacyRecipe(index)
     local row = { index = at, name = name, family = "legacy", learned = true }
     local madeOk, minMade = BBB.ClientCallAll(_G.GetTradeSkillNumMade, at)
     row.resultQty = madeOk and readQty(minMade) or nil
-    -- Every legacy trade skill window says how many one craft makes. Where this one
-    -- did not, the count is unknown, never one: a multi-output recipe valued as one
-    -- item would show a wrong profit.
+    -- Unknown, never one: a recipe that makes several would show a wrong profit.
     if row.resultQty == nil then row.qtyUnknown = true end
     row.resultItemId = itemIdFromLink(BBB.ClientCall(_G.GetTradeSkillItemLink, at))
     row.recipeID = spellIdFromLink(BBB.ClientCall(_G.GetTradeSkillRecipeLink, at))
@@ -995,8 +925,7 @@ local function readLegacyRecipe(index)
     return recordFrom(row, at)
 end
 
--- The craft window serves Enchanting and Beast Training; Blizzard's CraftUI asks
--- `CraftIsEnchanting()` before drawing materials. Fails closed on no answer.
+-- The craft window also shows a hunter's Beast Training. No answer counts as no.
 local function craftIsEnchanting()
     local answer = BBB.ClientCall(_G.CraftIsEnchanting)
     return answer == true or answer == 1
@@ -1015,8 +944,7 @@ local function readCraftRecipe(index)
     row.resultItemId = itemIdFromLink(link)
     if row.resultItemId then
         row.produces = "item"
-        -- TBC reads `GetCraftNumMade`; Vanilla has none and makes one at a time, so the
-        -- count stays unstated there. Where the call exists and does not answer, unknown.
+        -- Vanilla has no such call and makes one at a time.
         if type(_G.GetCraftNumMade) == "function" then
             local madeOk, minMade = BBB.ClientCallAll(_G.GetCraftNumMade, at)
             row.resultQty = madeOk and readQty(minMade) or nil
@@ -1031,8 +959,7 @@ local function readCraftRecipe(index)
     return recordFrom(row, at)
 end
 
--- The level a Retail recipe is read at, where the caller names one: the form's dropdown
--- level, which Blizzard's form reads its schematic at. A positive integer or nil.
+-- The level chosen in the dropdown of Retail's recipe form.
 local function recipeLevelOf(opts)
     local level = type(opts) == "table" and tonumber(opts.recipeLevel) or nil
     if level == nil or level ~= level or level < 1 or level ~= math.floor(level) then
@@ -1052,8 +979,7 @@ local function readModernRecipe(recipeID, opts)
     if type(info) ~= "table" then return nil, "unreadable" end
     local row = { recipeID = id, family = "modern",
         name = type(info.name) == "string" and info.name ~= "" and info.name or nil,
-        -- Exactly true: an unreadable flag is not "learnt" (Retail lists recipes the
-        -- character does not know in the same window).
+        -- Exactly true: Retail lists unlearned recipes too, and an unreadable flag is not a yes.
         learned = info.learned == true }
     local level = recipeLevelOf(opts)
     local schematic
@@ -1070,9 +996,7 @@ local function readModernRecipe(recipeID, opts)
     else
         modernOutputFallback(api, row, kind)
         row.produces = row.resultItemId and "item" or "unknown"
-        -- `quantityMin` is a required schematic field; a product named with no count
-        -- (the field missing, or the schematic unread while the output data named the
-        -- item) is unknown, never one, as in the legacy and craft readers.
+        -- A product with no count is unknown, never one.
         if row.produces == "item" and row.resultQty == nil then row.qtyUnknown = true end
     end
     assignKey(row)
@@ -1085,8 +1009,8 @@ local RECIPE_READERS = {
     modern = readModernRecipe,
 }
 
---- One recipe of the open profession window by its family's address, as the record
---- above, or nil and why. Read-only. `opts.recipeLevel` reads a modern recipe at that level.
+--- `ref` is the recipe's address in its family: a list index, or a spell id for "modern".
+--- `opts.recipeLevel` reads a modern recipe at that level.
 function BBB:CraftReadRecipe(family, ref, opts)
     local reader = RECIPE_READERS[family]
     if reader == nil then return nil, "no_family" end
@@ -1095,9 +1019,7 @@ function BBB:CraftReadRecipe(family, ref, opts)
     return record, reason
 end
 
---- Whether the recipe at a family's address is cast on a target (an enchant) rather than
---- made: the click-time half of `legacyProduces` / `modernKind`, so the craft adapter can
---- refuse one inside the click. False where the client answers nothing.
+--- Asked inside the craft click, to refuse an enchant. False where the client gives no answer.
 function BBB:CraftTargetBound(family, ref)
     if family == "legacy" then
         local at = positiveId(ref)
@@ -1123,8 +1045,8 @@ end
 
 -- ── Accessors ───────────────────────────────────────────────────────────────
 
--- One schematic, decoded. Reads the section without creating it, so a client that never
--- opened a profession window keeps no empty table in its saved file.
+-- Does not create the store, or a client that never opened a profession window would save an empty
+-- table.
 function BBB:CraftSchematicFor(key)
     if type(key) ~= "string" then return nil end
     local section = professionsSection(false)
@@ -1132,13 +1054,9 @@ function BBB:CraftSchematicFor(key)
     return decodeSchematic(section.schematics[key])
 end
 
---- IdentityRepair.lua's pass once the realm is known (`ctx` is its context): this
---- session's held stamps are written with the character's key. On an established identity
---- a stamp an earlier build wrote naming this character under the realm placeholder
---- ("<generation>@<REGION>/UnknownRealm/<Name>"), and the store's owner so named, take its
---- key where no character of the name stands anywhere else; a stamp with no owner at all
---- ("<generation>@") takes it only where the account's roster names this character alone,
---- since any character's sweep could have written it. Answers how many stamps it wrote.
+--- Runs once the realm is known (IdentityRepair.lua) and answers how many stamps it wrote. Old
+--- stamps may name the character under the realm "UnknownRealm", or name nobody. They take this
+--- character's key only where `ctx` says that no other character can be meant.
 function BBB:CraftSchematicsRepairStamps(ctx)
     local owner = type(ctx) == "table" and ctx.character or nil
     if type(owner) ~= "string" or owner == "" then return 0 end
@@ -1165,9 +1083,8 @@ function BBB:CraftSchematicsRepairStamps(ctx)
     return count
 end
 
--- The whole store, decoded, for the upload arm — plus the two facts that travel
--- with it: which character owns the block, and whether the account has observed
--- more schematics than the store can hold.
+-- The whole store, for the upload. `truncated` says the account has seen more recipes than the
+-- store holds.
 function BBB:CraftSchematicStore()
     local out = { count = 0, truncated = false, owner = nil, rows = {} }
     local section = professionsSection(false)

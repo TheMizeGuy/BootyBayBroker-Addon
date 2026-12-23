@@ -1,31 +1,20 @@
--- Inventory.lua — captures bag and last-known bank contents into the character record.
---
--- BAG_UPDATE_DELAYED is debounced so a looting burst collapses to one capture. Bank
--- containers are readable only while the bank frame is open, so BANKFRAME_OPENED captures
--- at once, and a RAM bank cache, refreshed (throttled) on every bag update while the frame
--- is open, is folded into every later bags-only capture.
--- Per item: {itemId, count, unboundCount, bankCount}. Beside the rows: includesBank, `at`
--- (bag read), `bankAt` (last live bank read) and `bankSlots` (that read's width). The
--- first three cross the wire (protocol.rs InventoryCapture), whose accepting schema is
--- strict: changing what one MEANS is a wire change, service first.
+-- Captures a character's bags and bank into its record. The bank can be read only while its frame
+-- is open, so its last reading is folded into every later capture.
 
 local _, BBB = ...
 
 BBB.INVENTORY_DEBOUNCE = BBB.INVENTORY_DEBOUNCE or 30 -- seconds
 BBB.INVENTORY_MAX_ITEMS = BBB.INVENTORY_MAX_ITEMS or 3000
 
--- Smallest gap between two full bank sweeps while the frame is open: BAG_UPDATE_DELAYED
--- fires once per item MOVE during a bank sort, and a full bank is hundreds of slots.
+-- `BAG_UPDATE_DELAYED` fires once per item moved, so sorting a bank would sweep hundreds of slots
+-- each time.
 BBB.BANK_RESCAN_THROTTLE = BBB.BANK_RESCAN_THROTTLE or 0.5 -- seconds
 
--- How long a NARROWER bank read must hold before it replaces the wider reading the rows
--- carry: a bank bag whose container cache has not repopulated after a loading screen
--- (transient) looks exactly like an empty bank-bag slot (permanent), so time tells them
--- apart. A clockless client never adopts the narrowing, which keeps rows.
+-- How long a narrower bank read must last before it replaces a wider one. After a loading screen a
+-- bank bag that has not loaded yet looks just like an empty bank-bag slot; only time tells them
+-- apart.
 BBB.BANK_NARROW_MIN_SEPARATION = BBB.BANK_NARROW_MIN_SEPARATION or 10 -- seconds
 
--- Monotonic seconds: GetTime, then time, then 0, each called only if it is a function and
--- trusted only if it answers a number.
 local function nowSeconds()
     for _, name in ipairs({ "GetTime", "time" }) do
         local probe = _G[name]
@@ -40,21 +29,11 @@ local function nowSeconds()
     return 0
 end
 
--- ALL character-scoped RAM state, in ONE table so claimStateFor resets it as a set: a
--- field surviving a character switch would write one character's bank into another's.
---   pending          — a debounced capture is armed
---   bankOpen         — the bank frame is open, so bank containers are readable
---   bankCache        — last-known bank: { order, items = {[id] = {count, unbound}},
---                      partial, at, slots }, kept across BANKFRAME_CLOSED. `partial`
---                      marks a cache known to miss bank stock; `at` and `slots` are the
---                      live read's time and width.
---   bankRescanAt     — when the last throttled rescan ran; per visit
---   bankRescanArmed  — a rescan is OWED; cleared only by a sweep that installed a cache
---   bankSlotsSeen    — width of the last read this visit installed (the close-path test)
---   bankSlotsSeenMax — the widest bank this character is known to have: the floor
---   bankFirstReadAt  — this visit's first read past the bails: the separation's anchor
---   bankRecheck      — the visit's one re-read of a held-back read (armBankRecheck)
---   overflowWarned   — the cap message is owed once per character
+-- One character's state, replaced as a whole so that one bank cannot reach another's record.
+-- `bankCache.partial` marks a cache known to miss bank stock. `bankRescanArmed` means a sweep is
+-- owed. `bankSlotsSeen` is this visit's last accepted width and `bankSlotsSeenMax` the widest known
+-- for the character. `bankFirstReadAt` starts the wait a narrower read must last, and `bankRecheck`
+-- is that wait's one re-read.
 local function freshState(owner)
     return {
         owner = owner,
@@ -73,8 +52,7 @@ end
 
 local state = freshState(nil)
 
--- Discard RAM state captured under another character; the stored snapshot re-seeds it. A
--- state no character owned yet is this character's own visit, named late: it is kept.
+-- State with no owner yet is this character's own, named late by the client: keep it.
 local function claimStateFor(key)
     if not key or key == state.owner then return end
     if state.owner == nil then
@@ -84,27 +62,23 @@ local function claimStateFor(key)
     state = freshState(key)
 end
 
--- Containers.lua's map, predicates and slot read are resolved at call time, never at
--- load.
+-- `BBB.Containers` is looked up at each call, never at load.
 
--- One slot through Containers.slotItem, raw: a raise reaches this file's handlers. An
--- absent isBound is unknown, and unknown fails toward BOUND: read as unbound it would
--- credit soulbound stock as auctionable.
+-- An unknown binding counts as bound: the other way, soulbound stock would be reported as
+-- auctionable.
 local function slotFacts(bag, slot)
     local itemId, count, isBound, noValue, link = BBB.Containers.slotItem(bag, slot)
     if isBound == nil then isBound = true end
     return itemId, count, isBound, noValue, link
 end
 
--- A held-back narrow read is read again once its separation has passed, at most once per
--- visit: a player standing at an unchanged bank fires no other bank event, so the record
--- would otherwise keep the held reading until one came.
+-- A player standing at an unchanged bank fires no more events, so a read that was held back is
+-- taken again once, when its wait is over.
 local function armBankRecheck(self, delay)
     if state.bankRecheck then return end
     local visit = {}
     state.bankRecheck = visit
     BBB.ClientAfter(delay, function()
-        -- claimStateFor and OnBankOpened replace the token; an installed read answered it.
         if state.bankRecheck ~= visit or not state.bankOpen or state.bankSlotsSeen then
             return
         end
@@ -112,11 +86,9 @@ local function armBankRecheck(self, delay)
     end)
 end
 
--- Rebuild the bank cache from the live containers, installed only once the read is
--- trustworthy: an unreadable container answers 0 slots, and an empty cache over a good
--- one would claim an empty bank as fact. `atClose` (the OnBankClosed flush) also refuses
--- a read narrower than this visit's last installed one, so the flush is safe whether or
--- not the containers still answer there.
+-- Replaces the bank cache only with a read that can be trusted: a container that cannot be read
+-- answers 0 slots, which must not pass for an empty bank. `atClose` also refuses a read narrower
+-- than this visit's last one, since the containers may already have stopped answering.
 local function scanBankIntoCache(self, atClose)
     local items, order = {}, {}
     local localRows, countSlot
@@ -144,29 +116,25 @@ local function scanBankIntoCache(self, atClose)
                 b.count = b.count + count
                 if not bound then b.unbound = b.unbound + count end
             elseif rawId ~= nil or rawCount ~= nil then
-                -- The slot held something unreadable; an empty slot returns nothing.
+                -- An empty slot returns nothing, so this one held something unreadable.
                 scrubbed = scrubbed + 1
             end
         end
     end
-    -- Some container answered: not empty, though not necessarily complete.
+    -- No container answered.
     if slotsSeen == 0 then return end
-    -- Everything returned failed the numeric check: a shape change, not an empty bank.
+    -- Nothing in the bank could be read: the client's answer changed shape, the bank is not empty.
     if kept == 0 and scrubbed > 0 then return end
     if atClose and state.bankSlotsSeen and slotsSeen < state.bankSlotsSeen then return end
-    -- Stamped once per visit, installed or not, so narrow reads cannot defer their own deadline.
+    -- Set once a visit even when the read is refused, so narrow reads cannot put off their own
+    -- deadline.
     if not state.bankFirstReadAt then state.bankFirstReadAt = nowSeconds() end
-    -- Measured against the widest width this character is known to have, so the visit's
-    -- first read, the one most likely to be narrow, is measured too.
     local widest = state.bankSlotsSeenMax
     local partial = (widest ~= nil and slotsSeen < widest) or nil
-    -- MARK, never refuse, except a narrow FIRST read: a narrowing after this visit
-    -- installed a read is newer evidence and installs, marked partial; a narrow first read
-    -- says nothing about the containers that did not answer, and installing it would
-    -- delete their rows, so it waits out BANK_NARROW_MIN_SEPARATION. Refused before any
-    -- counter moves.
+    -- A visit's narrow first read waits, since installing it would delete the rows of containers
+    -- that did not answer yet. After a read was accepted, a narrower one is newer evidence and is
+    -- taken, marked partial.
     if partial and not state.bankSlotsSeen then
-        -- A window: never shortened by an unreadable value; an explicit 0 adopts at once.
         local separation = math.max(0, BBB.StoredBound(BBB.BANK_NARROW_MIN_SEPARATION, 10))
         local waited = nowSeconds() - state.bankFirstReadAt
         if waited < separation then
@@ -176,25 +144,18 @@ local function scanBankIntoCache(self, atClose)
     end
     state.bankSlotsSeen = slotsSeen
     if not widest or slotsSeen > widest then state.bankSlotsSeenMax = slotsSeen end
-    -- `at` is the LIVE read's time (the bag `at` can be far newer), omitted on a
-    -- clockless client; `slots` rides with the rows so the floor can be rebuilt from them.
     state.bankCache = { items = items, order = order, partial = partial,
         slots = slotsSeen, at = self:ServerNow() }
-    -- A close flush can be the last read before the Dashboard's logout snapshot.
-    -- Keep copy identity here, but repaint only when the collector files its counts.
+    -- This may be the last read before logout. The Dashboard is told later, with the capture.
     if not partial and localRows and type(self.DashboardStoreBank) == "function" then
         if self:DashboardStoreBank(localRows, state.bankCache.at) then state.bankCopiesChanged = true end
     end
-    -- An installed sweep answers an owed rescan. Cleared only here, below the bails, so a
-    -- sweep that read nothing leaves the arm for the deferred timer and the close flush.
+    -- Cleared only here, so a sweep that read nothing still leaves one owed.
     state.bankRescanArmed = false
 end
 
--- Rescan the open bank, LEADING-EDGE throttled: the first bag update of a burst sweeps at
--- once and the rest arm one timer. OnBankClosed flushes an armed rescan before it drops
--- bankOpen.
+-- The first bag update of a burst sweeps at once; the rest share one timer.
 local function rescanBankThrottled(self)
-    -- A window: StoredBound with the shipped 0.5, never 0, which would remove the throttle.
     local throttle = math.max(0, BBB.StoredBound(BBB.BANK_RESCAN_THROTTLE, 0.5))
     local last = state.bankRescanAt
     if not last or (nowSeconds() - last) >= throttle then
@@ -204,14 +165,11 @@ local function rescanBankThrottled(self)
     end
     if state.bankRescanArmed then return end
     state.bankRescanArmed = true
-    -- claimStateFor replaces `state` for another character and keeps it for one named
-    -- late, so the callback checks the table it was armed on.
+    -- `state` is replaced when the character changes, so the timer checks the table it was set on.
     local armedState = state
-    -- Unlike the capture debounce, the arm is NOT cleared when the timer does not take:
-    -- it means "a sweep is owed", and OnBankClosed's flush, the one read that cannot be
-    -- retried, depends on it. The leading edge reads the clock, not the arm.
+    -- Stays armed even if the timer cannot be set: the last read as the bank closes depends on it
+    -- and cannot be repeated.
     BBB.ClientAfter(throttle, function()
-        -- Not ours any more, or already answered by a sweep that installed a cache.
         if state ~= armedState or not state.bankRescanArmed then return end
         if not state.bankOpen then
             state.bankRescanArmed = false
@@ -222,11 +180,8 @@ local function rescanBankThrottled(self)
     end)
 end
 
--- Shape rules for the cells seedBankCacheFromStored reads back off disk: the wire's own
--- (protocol InventoryItemTuple, an int4 id and three non-negative int4 cells). A NaN id
--- would raise "table index is NaN" inside a handler that swallows it, every session, and
--- a NaN unbound cell makes PUC 5.1's `math.min(bankCount, nan)` answer bankCount,
--- reporting the whole bank as auctionable. Strings that coerce are accepted.
+-- Saved cells must fit the upload's rules. A NaN id would raise as a table index, and in Lua 5.1
+-- `math.min(bankCount, nan)` answers `bankCount`, which would report the whole bank as auctionable.
 local INT4_MAX = 2 ^ 31 - 1
 
 local function storedItemId(value)
@@ -241,35 +196,30 @@ local function storedCount(value)
     return n
 end
 
--- The bank read time off disk, held to a positive safe integer rather than INT4 (a clock
--- is not a count, and INT4_MAX is 2038); non-finite stamps are refused.
+-- Not held to `INT4_MAX`, which as a time is the year 2038.
 local function storedStamp(value)
     local n = tonumber(value)
     if not n or n <= 0 or n >= 2 ^ 53 or n ~= math.floor(n) then return nil end
     return n
 end
 
--- Rebuild the last-known bank from a STORED capture: bankCache is RAM-only, and a bank
--- cannot change while the character is offline. `bankCount` is exact; the bank's unbound
--- share is not stored, so it is derived as the largest share provably in the bank, which
--- never OVER-reports auctionable stock.
+-- Rebuilds the bank cache from the saved capture, since a bank cannot change while its character is
+-- offline. The bank's unbound share was not saved, so it is the most that must be in the bank:
+-- never too much auctionable stock.
 local function seedBankCacheFromStored(inventory)
     if type(inventory) ~= "table" then return end
-    -- A non-table `items` would raise in ipairs every session; refusing leaves
-    -- includesBank false and the next capture overwrites the record.
     if type(inventory.items) ~= "table" then return end
-    -- The BANK read time, carried with the bank half; absent reads as unstamped.
     local bankAt = storedStamp(inventory.bankAt)
     local bankSlots = storedCount(inventory.bankSlots)
     local items, order = {}, {}
     for _, row in ipairs(inventory.items) do
         local itemId = type(row) == "table" and storedItemId(row[1])
         local bankCount = itemId and storedCount(row[4])
-            -- A repeated id would double the bank count and break the wire's
-            -- bankCount <= count rule, dropping the row.
+            -- A repeated id would count the bank twice, and the website drops a row whose bank
+            -- count exceeds its total.
         if itemId and bankCount and bankCount > 0 and not items[itemId] then
-            -- A PRESENT total the rules refuse makes the bag share unknowable, so no
-            -- unbound share is inferred; an absent one falls back to the bank share.
+            -- A saved total that is invalid leaves the bags' share unknown, so no unbound stock is
+            -- assumed. A missing total is taken to be the bank's count.
             local total = storedCount(row[2])
             local invalidTotal = row[2] ~= nil and not total
             total = total or bankCount
@@ -283,22 +233,21 @@ local function seedBankCacheFromStored(inventory)
             order[#order + 1] = itemId
         end
     end
-    -- A snapshot that claims the bank seeds even an empty one: "seen and empty".
+    -- An empty bank that was read is still a reading.
     if inventory.includesBank then
         state.bankCache = { items = items, order = order, at = bankAt, slots = bankSlots }
         return
     end
-    -- Bank rows without the claim are the INVENTORY_MAX_ITEMS case: the only copy of
-    -- that reading, seeded as `partial` so the claim stays withheld.
+    -- A capture cut off at `INVENTORY_MAX_ITEMS` does not claim the bank, yet its bank rows are the
+    -- only copy left: keep them as partial.
     if #order > 0 then
         state.bankCache = { items = items, order = order, partial = true, at = bankAt,
             slots = bankSlots }
     end
 end
 
--- The stored bank WIDTH for this character, and only the width: EnsureCharacterEntry has
--- not yet decided whether the record is this character's, and seeding rows from it could
--- re-publish a dead character's bank.
+-- Only the width: this record may be a deleted character's of the same name, and its rows must not
+-- be uploaded again.
 local function storedBankSlots(self)
     if type(self.GlobalTable) ~= "function" then return nil end
     local key = self:GetCharacterKey()
@@ -311,24 +260,23 @@ local function storedBankSlots(self)
 end
 
 function BBB:InitInventory()
-    -- A fresh Init missed events, so the bank is believed shut; the cache is kept.
     state.bankOpen = false
-    -- Lifecycle events first, frame-tied ones last and each pcall'd: RegisterEvent raises
-    -- on a retired event, and one retirement must not cost the logout flush.
+    -- `RegisterEvent` raises on an event the client retired, so each is contained and the logout
+    -- one comes first.
 
-    -- Through Collectors' fan-out: Gold registers PLAYER_LOGOUT too.
+    -- `Gold.lua` listens to this too, and AceEvent keeps one handler per event.
     self:AddEventListener("PLAYER_LOGOUT", "FlushInventoryOnLogout")
-    -- Any world entry proves the bank is shut. Shared with Gold, so through the fan-out.
+    -- Any world entry proves the bank is shut.
     self:AddEventListener("PLAYER_ENTERING_WORLD", "OnInventoryEnteringWorld")
     self:RegisterEvent("BAG_UPDATE_DELAYED", "OnBagUpdate")
     pcall(self.RegisterEvent, self, "BANKFRAME_OPENED", "OnBankOpened")
     pcall(self.RegisterEvent, self, "BANKFRAME_CLOSED", "OnBankClosed")
-    -- BankFrame refreshes the main bank container (-1) from this event, not BAG_UPDATE.
+    -- The main bank container (-1) signals its changes with this event, not `BAG_UPDATE`.
     pcall(self.RegisterEvent, self, "PLAYERBANKSLOTS_CHANGED", "OnBankSlotsChanged")
 end
 
--- Logout flush: rescue ONLY a pending capture. An unconditional one on an idle logout
--- would overwrite a bank-inclusive snapshot with a bags-only one.
+-- Only a pending capture: one on every logout could replace a snapshot that includes the bank with
+-- bags alone.
 function BBB:FlushInventoryOnLogout()
     claimStateFor(self:GetCharacterKey())
     if state.pending then self:CaptureInventory() end
@@ -336,23 +284,21 @@ end
 
 function BBB:OnInventoryEnteringWorld(event)
     claimStateFor(self:GetCharacterKey())
-    -- The realm edge's replay (Core.lua) is no world entry: an open bank stays open.
+    -- The late-realm replay is no world entry: an open bank stays open.
     if event ~= "BBB_REALM_SETTLED" then state.bankOpen = false end
-    -- Arm the session's first capture: a session that loots nothing fires no bag event,
-    -- and the logout flush needs `pending`.
+    -- A session that loots nothing fires no bag event, so its first capture is scheduled here.
     self:ScheduleInventoryCapture()
 end
 
 function BBB:OnBagUpdate()
     claimStateFor(self:GetCharacterKey())
-    -- The cache must be current when the frame closes; the containers stop answering there.
+    -- Swept while it can be: the containers stop answering as the frame closes.
     if state.bankOpen then rescanBankThrottled(self) end
     self:ScheduleInventoryCapture()
 end
 
--- The main bank container's own change signal. It arms a capture too: nothing else writes
--- a change confined to that container before the session ends, and the bank rows cannot
--- be re-read without a visit.
+-- A change inside the main bank container alone fires no bag update, so this schedules a capture as
+-- well.
 function BBB:OnBankSlotsChanged()
     claimStateFor(self:GetCharacterKey())
     if state.bankOpen then rescanBankThrottled(self) end
@@ -362,24 +308,20 @@ end
 function BBB:OnBankOpened()
     claimStateFor(self:GetCharacterKey())
     state.bankOpen = true
-    -- Per-visit state: the throttle window, the close-path floor, the separation anchor
-    -- and its re-read (a timer the last visit armed stands down).
     state.bankRescanAt = nil
     state.bankSlotsSeen = nil
     state.bankFirstReadAt = nil
     state.bankRecheck = nil
-    -- The completeness floor is per character, not per visit: it starts from the width
-    -- the rows were read at (the RAM cache, else inventory.bankSlots off disk).
+    -- The widest known width belongs to the character, not to the visit.
     state.bankSlotsSeenMax = (state.bankCache and state.bankCache.slots)
         or storedBankSlots(self)
-    -- No sweep here: CaptureInventory sweeps the open bank itself.
     self:CaptureInventory()
 end
 
 function BBB:OnBankClosed()
     claimStateFor(self:GetCharacterKey())
-    -- Flush a deferred rescan while the containers may still answer. BANKFRAME_CLOSED
-    -- fires twice; flushing before bankOpen drops bounds it to the first.
+    -- The last chance to read the bank. `BANKFRAME_CLOSED` fires twice, so flush before `bankOpen`
+    -- drops.
     if state.bankRescanArmed and state.bankOpen then scanBankIntoCache(self, true) end
     state.bankRescanArmed = false
     state.bankOpen = false
@@ -388,24 +330,23 @@ end
 function BBB:ScheduleInventoryCapture()
     if state.pending then return end
     state.pending = true
-    -- Cleared on the table this timer was ARMED for: claimStateFor replaces `state`.
+    -- `state` may be replaced before the timer fires.
     local armed = state
-    -- StoredBound: C_Timer.After raises on a non-numeric delay with `pending` latched.
+    -- `C_Timer.After` raises on a delay that is no number, which would leave `pending` set for
+    -- good.
     local delay = BBB.StoredBound(BBB.INVENTORY_DEBOUNCE, 30)
     local scheduled = BBB.ClientAfter(delay, function()
         armed.pending = false
         self:CaptureInventory()
     end)
-    -- No timer: capture now and unwind, never unwind alone, or the logout rescue that
-    -- `pending` gates is lost.
+    -- Without a timer, capture now: only a pending capture is saved at logout.
     if not scheduled then
         armed.pending = false
         self:CaptureInventory()
     end
 end
 
--- Whether two stored inventory records hold the same rows and the same bank coverage.
--- The read's own clocks are left out: a capture that found nothing new is not a change.
+-- Leaves out the read times: a capture that found nothing new is no change.
 local function sameInventoryRows(previous, current)
     if type(previous) ~= "table" or type(current) ~= "table" then return false end
     if previous.includesBank ~= current.includesBank
@@ -429,16 +370,15 @@ end
 function BBB:CaptureInventory()
     claimStateFor(self:GetCharacterKey())
 
-    -- The bank cache is refreshed before the bails and the consent gate; it is RAM-only.
+    -- Memory only, so it needs no consent check.
     if state.bankOpen then scanBankIntoCache(self) end
 
-    -- The bag pass runs BEFORE the upsert, which re-stamps capturedAt: bailing after it
-    -- would re-date a stale snapshot past the helper's upload watermark.
+    -- The bags are read before the record is touched: that stamps a new capture time, which would
+    -- make an old snapshot look new to the desktop app.
     local agg = {}   -- itemId -> {itemId, count, unboundCount, bankCount}
     local order = {} -- insertion order of item ids (stable output)
     local unique = 0
     local capped = false
-    -- Read once through StoredBound: comparing a count against a string raises.
     local maxItems = BBB.StoredBound(BBB.INVENTORY_MAX_ITEMS, 3000)
 
     local function rowFor(itemId)
@@ -456,8 +396,8 @@ function BBB:CaptureInventory()
     end
 
     local slotsSeen, kept, scrubbed = 0, 0, 0
-    -- The carried bags only: the keyring, the reagent bank and the Warband tabs (and
-    -- Warband gold) belong to no single character and would inflate every alt alike.
+    -- Not the keyring, the reagent bank or the Warband tabs: they belong to no single character and
+    -- would count on every alt.
     for _, bag in ipairs(BBB.Containers.carriedBags()) do
         local slots = BBB.Containers.numSlots(bag)
         slotsSeen = slotsSeen + slots
@@ -478,18 +418,16 @@ function BBB:CaptureInventory()
         end
     end
 
-    -- Read nothing is not "there is nothing": zero slots (a readable client always has a
-    -- backpack) or every slot failing the numeric check keeps the stored capture
-    -- untouched, so both bails come before the upsert.
+    -- Reading nothing does not mean there is nothing, since a character always has a backpack: keep
+    -- the saved capture.
     if slotsSeen == 0 then return end
     if kept == 0 and scrubbed > 0 then return end
 
     local entry = self:EnsureCharacterEntry()
     if not entry then return end
 
-    -- Live containers win; else the session's first capture seeds from the stored tuple.
     if not state.bankCache then seedBankCacheFromStored(entry.inventory) end
-    -- Bags fold first, so a cap drops bank stock, the half that cannot be re-read.
+    -- Bags first, so that the cap drops bank stock.
     local bankTruncated = false
     if state.bankCache then
         for _, itemId in ipairs(state.bankCache.order) do
@@ -508,32 +446,28 @@ function BBB:CaptureInventory()
     local items = {}
     for _, itemId in ipairs(order) do
         items[#items + 1] = agg[itemId]
-        -- The public name for the desktop's name index (Names.lua).
         if type(self.RecordItemName) == "function" then self:RecordItemName(itemId) end
     end
 
     local previous = entry.inventory
     entry.inventory = {
-        -- Do these rows COVER the bank? Withheld for no cache, a partial cache, or a fold
-        -- that ran out of cap; bankCount cells stay exact either way. `partial` carries
-        -- the refusal across the next session's rebuild from these rows, and only a
-        -- full-width live read clears it.
+        -- Whether the rows cover the whole bank; the `bankCount` cells are exact either way. This,
+        -- `at` and `bankAt` are uploaded to a strict schema, so before changing what one means,
+        -- change the website.
         includesBank = state.bankCache ~= nil and not state.bankCache.partial
             and not bankTruncated,
-        -- The live bank read's time; crosses as `inventory.bankObservedAt`.
+        -- Uploaded as `inventory.bankObservedAt`.
         bankAt = state.bankCache and state.bankCache.at or nil,
-        -- Local: read by OnBankOpened's floor and Locations.lua's storedBankWidth, which
-        -- holds only while this counts exactly Containers.bankContainersToScan.
+        -- Not uploaded. `Locations.lua` reads it too and needs it to count exactly
+        -- `Containers.bankContainersToScan`.
         bankSlots = state.bankCache and state.bankCache.slots or nil,
         items = items,
-        -- The bag read's own clock (capturedAt is re-stamped by every lane); crosses as
-        -- `inventory.observedAt`.
+        -- Uploaded as `inventory.observedAt`. The record's `capturedAt` cannot stand in for it:
+        -- other captures move that.
         at = self:ServerNow(),
     }
 
-    -- Under the characters grant the open Dashboard reads this record and stands its own
-    -- bag reads down while the bank is open, so the store is what tells it; a capture that
-    -- stored the same rows tells it nothing, so an idle page never repaints on the clock.
+    -- Told only of a real change, so an idle Dashboard does not repaint with every capture.
     local copiesChanged = state.bankCopiesChanged
     state.bankCopiesChanged = nil
     if copiesChanged and type(self.NotifyLedgerHoldings) == "function" then
@@ -546,7 +480,6 @@ function BBB:CaptureInventory()
 
     if capped and not state.overflowWarned then
         state.overflowWarned = true
-        -- Bags fold first, so what the cap drops is the tail of this character's stock.
         self:Print(BBB.FormatLabel("CMD_INVENTORY_CAPPED",
             "Inventory capped at %d unique items: the rest was not recorded.", maxItems))
     end

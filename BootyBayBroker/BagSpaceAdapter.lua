@@ -1,22 +1,14 @@
--- BagSpaceAdapter.lua — the bag space press's write half. Retail and WoW Forever only:
--- `_Mainline.toc` alone lists it. One player click deletes the one stack picked on the list,
--- or combines two partial stacks of one item, after the click re-reads the stack; the bags
--- then say what happened, and once they show the slot free the one drop the click was for is
--- taken from the loot window. Outside the action registry, and paused with the website's
--- pause of the destroy family.
---
--- A delete cannot be undone where the client keeps no restoration, so every check here
--- fails closed, the cursor is never left holding a stack this file picked up, and
--- nothing reaches `commit` but the bound click. The file holds no figure: a stack's state
--- comes only from BagSpace.lua's figure-free reads.
+-- The write half of the bag space press (Retail and WoW Forever): one click deletes the one stack
+-- picked on the list, or combines two partial stacks of one item. A delete cannot always be undone,
+-- so every check fails closed and the cursor is never left holding a stack picked up here.
 
 local _, BBB = ...
 
 local ActionKit = BBB.ActionKit
 
 -- ── Switches and tunables ───────────────────────────────────────────────────
--- In the stored idiom, so AppData.lua, which loads last, can turn any of them off: the delete,
--- the combine, and the taking of the drop a press made room for.
+--
+-- `AppData.lua` loads last and can turn each of these off.
 if BBB.BAG_SPACE_DELETE_ENABLED == nil then BBB.BAG_SPACE_DELETE_ENABLED = true end
 if BBB.BAG_SPACE_COMBINE_ENABLED == nil then BBB.BAG_SPACE_COMBINE_ENABLED = true end
 if BBB.BAG_SPACE_TAKE_ENABLED == nil then BBB.BAG_SPACE_TAKE_ENABLED = true end
@@ -24,7 +16,6 @@ if BBB.BAG_SPACE_TAKE_ENABLED == nil then BBB.BAG_SPACE_TAKE_ENABLED = true end
 -- How long a flight waits for the client before its outcome is unknown.
 BBB.BAG_SPACE_SETTLE_SECONDS = BBB.BAG_SPACE_SETTLE_SECONDS or 10
 
--- One stack per press: nothing here loops.
 local BAG_SPACE_STACKS_PER_PRESS = 1
 
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
@@ -39,13 +30,12 @@ BBB.BAG_SPACE_REFUSALS = {
 
 BBB.BAG_SPACE_OUTCOMES = { "confirmed", "failed", "unknown" }
 
--- The file's private functions and its session state, in one table.
 local A = {}
 
 A.REFUSAL_SET = {}
 for _, word in ipairs(BBB.BAG_SPACE_REFUSALS) do A.REFUSAL_SET[word] = true end
 
--- A refusal to the confirm kit's closed difference reasons; the rest are
+-- The confirm kit knows fewer reasons than this file; any other refusal shows as
 -- `revalidation_raised`.
 A.diffFor = ActionKit.diffFor({
     slot_changed = "item_changed",
@@ -55,15 +45,14 @@ A.diffFor = ActionKit.diffFor({
     identity_unreadable = "identity_unprovable",
 })
 
--- Heard only while a flight stands. A counter window can move the stack by other means,
--- so a flight it opened during proves nothing.
+-- Heard only while a flight stands. A bank, mail or trade window can move the stack by other means,
+-- so a flight that one opened during proves nothing.
 A.FLIGHT_EVENTS = { "BAG_UPDATE_DELAYED", "ITEM_LOCK_CHANGED", "BANKFRAME_OPENED",
     "MAIL_SHOW", "TRADE_SHOW", "GUILDBANKFRAME_OPENED", "PLAYER_ENTERING_WORLD", "LOOT_CLOSED" }
 A.SETTLE_EVENTS = { BAG_UPDATE_DELAYED = true, ITEM_LOCK_CHANGED = true }
 A.COUNTER_EVENTS = { MERCHANT_SHOW = true, BANKFRAME_OPENED = true, MAIL_SHOW = true,
     TRADE_SHOW = true, GUILDBANKFRAME_OPENED = true }
 
--- Per session and never saved.
 A.flight = nil
 A.hold = nil
 A.latched = false
@@ -86,7 +75,7 @@ function A.frameNow()
     return nil
 end
 
--- Truth tests made inside a pcall: a value the client marks secret raises on test.
+-- Truth tests run inside a pcall, because a value the client marks secret raises when tested.
 function A.set(fn) if fn() then return true end return false end
 function A.present(fn) return fn() ~= nil end
 function A.shown(frame) if frame:IsShown() then return true end return false end
@@ -99,7 +88,7 @@ function A.refuse(reason, fields, prepared)
     return answer
 end
 
--- An attributed refusal of our own call: the press stands down until /reload.
+-- After an attributed refusal of our own call the press stays off until /reload.
 function A.latch(reason, prepared)
     A.latched = true
     return A.refuse(reason, nil, prepared)
@@ -113,7 +102,7 @@ end
 
 -- ── What the client says ────────────────────────────────────────────────────
 
--- The website's pause of the destroy family; a pause that cannot be read stands.
+-- The website can pause the destroy family. A pause that cannot be read counts as paused.
 function A.paused(self)
     if not A.callable(self.HelperActionFamilyDisabled) then return false end
     local ok, off = pcall(self.HelperActionFamilyDisabled, self, "destroy")
@@ -129,18 +118,16 @@ function A.merchantOpen()
     return not ok or shown
 end
 
--- The cursor reads are Containers.lua's, shared with the item lock's put-back.
 A.cursorVerdict = BBB.Containers.cursorVerdict
 A.cursorReadable = BBB.Containers.cursorReadable
 A.holdsExactly = BBB.Containers.holdsExactly
 
--- Whether the cursor holds exactly `source`, the stack our pickup named.
 function A.cursorHolds(source)
     local ok, yes = pcall(A.holdsExactly, source)
     return ok and yes == true
 end
 
--- Whether the cursor holds anything, an unreadable cursor counting as held.
+-- An unreadable cursor counts as holding something.
 A.cursorHeld = BBB.Containers.cursorHeld
 
 function A.guidRead(fn, guid)
@@ -150,7 +137,7 @@ function A.guidRead(fn, guid)
     return nil
 end
 
--- Whether the stack with `guid` is still carried: true, false, or nil unreadable.
+-- Whether the stack is still carried: true, false, or nil when it cannot be read.
 function A.inInventory(guid)
     local item = _G.C_Item
     local fn = type(item) == "table" and item.IsItemGUIDInInventory or nil
@@ -165,7 +152,7 @@ function A.guidTracked()
     return type(item) == "table" and A.callable(item.IsItemGUIDInInventory)
 end
 
--- One stack read afresh (BagSpace.lua): the record or nil, and whether it was unreadable.
+-- The stack's record or nil, and whether it could not be read.
 function A.identity(bag, slot)
     if not A.callable(BBB.BagSpaceStackIdentity) then return nil, true end
     local ok, record = pcall(BBB.BagSpaceStackIdentity, BBB, bag, slot)
@@ -183,7 +170,6 @@ end
 
 -- ── The checks prepare and commit share ─────────────────────────────────────
 
--- Everything that stops a press before any stack is read: nil, or the refusal.
 function A.gate(self, kind)
     local own = BBB.BAG_SPACE_COMBINE_ENABLED
     if kind == "delete" then own = BBB.BAG_SPACE_DELETE_ENABLED end
@@ -211,7 +197,6 @@ function A.whole(value)
     return type(value) == "number" and value == value and value == math.floor(value)
 end
 
--- Whether the player holds either stack a press would pick up or fill.
 function A.held(first, second)
     for _, at in ipairs({ first or false, second or false }) do
         if type(at) == "table" and BBB.Containers.playerHeld(at.bag, at.slot) then return true end
@@ -219,8 +204,7 @@ function A.held(first, second)
     return false
 end
 
--- The stack the press acts on, read again. Answers nil and the fresh record, or the
--- refusal and the fields that moved.
+-- Returns the refusal and the fields that moved, or nil, nil and the fresh record.
 function A.checkDelete(source)
     if type(source) ~= "table" or not A.whole(source.bag) or not A.whole(source.slot) then
         return "slot_changed"
@@ -297,8 +281,8 @@ function A.openFlight(self, prepared, detail)
     A.listen(true)
 end
 
--- A settle event counts once the slots the press addressed read unlocked: one heard
--- while a stack is still locked would settle an unanswered press as failed.
+-- A settle event heard while a stack is still locked would settle an unanswered press as failed, so
+-- it counts only once the slots read unlocked.
 function A.unlocked(flight)
     if flight.kind == "delete" then
         local source = flight.prepared.source
@@ -369,11 +353,9 @@ function A.observe(self, flight)
     return A.combineOutcome(flight.prepared), detail
 end
 
--- The drop the click was for, asked of the game once, after the bags showed the slot free: the
--- loot slot frozen at the click, in the loot window still open since, and only while it holds
--- that very item. Answers whether it was asked for; the game's own bind question still stands
--- between the player and an item that binds. After a refusal of our own call no drop is asked for
--- until /reload; the presses go on, and the player takes what they made room for.
+-- Asks the game once for the drop the click made room for, and only while the loot slot still holds
+-- that very item. The game's own bind question still stands in front of the player. After a refusal
+-- of our own call no drop is asked for until /reload.
 function A.takeDrop(self, flight)
     local take, now = flight.take, A.frameNow()
     flight.take = nil
@@ -400,10 +382,8 @@ function A.liftHold()
     return false
 end
 
--- Whether a delete whose outcome was unknown still holds every later press: until its
--- stack is read gone from the bags, or still carried once the bags have settled (back
--- in its slot as it was, or anywhere with an empty cursor after a bag update and the
--- settle time). An unreadable answer keeps the hold.
+-- A delete with an unknown outcome blocks every later press until its stack reads gone, or still
+-- carried once the bags have settled. An unreadable answer keeps the block.
 function A.holdStanding()
     local hold = A.hold
     if hold == nil then return false end
@@ -427,8 +407,8 @@ end
 
 -- ── commit: the one place a container or cursor write is reachable ──────────
 
--- Every write for both kinds, resolved here and named nowhere else. One token per
--- protected call, so a refusal is attributed to the call it names.
+-- The only function that writes. One token per protected call, so a refusal is charged to the call
+-- it names.
 local function commit(self, context)
     local prepared = type(context) == "table" and context.prepared or nil
     if type(prepared) ~= "table" then return A.refuse("slot_changed") end
@@ -506,27 +486,20 @@ end
 
 -- ── The public half ─────────────────────────────────────────────────────────
 
---- Whether a press of `kind` ("delete" or "combine") could be made now, before any stack
---- is read: true, or false and the refusal (disabled, paused, latched, in_combat,
---- in_flight, outcome_unknown, merchant_open).
+--- Whether a press of `kind` ("delete" or "combine") could be made now, before any stack is read:
+--- true, or false and the refusal.
 function BBB:BagSpaceReady(kind)
     local word = A.gate(self, kind)
     if word ~= nil then return false, word end
     return true
 end
 
---- Whether a refusal of our own call stood the press down for this session.
 function BBB:BagSpaceLatched()
     return A.latched
 end
 
---- Re-read what `frozen` (BagSpace.lua's freeze or freezeCombine) names and answer the
---- prepared record, or nil, the refusal and the confirm kit's difference. Reads only.
---- A delete's record is `{ kind = "delete", source = { bag, slot, link, guid, itemId,
---- count } }`; a combine's `{ kind = "combine", itemId, from, to }`, each position
---- `{ bag, slot, link, guid, count, itemId }`. `take`, optional: `{ slot, link }`, the drop in
---- the open loot window the click makes room for, carried on the record and taken once the
---- press is confirmed (BBB:BagSpaceSettleOutcome).
+--- Reads only. Returns the prepared record, or nil, the refusal and the confirm kit's difference.
+--- `take` is `{ slot, link }`, the drop in the open loot window that the click makes room for.
 function BBB:BagSpacePrepare(frozen, take)
     if type(frozen) ~= "table" or (frozen.kind ~= "delete" and frozen.kind ~= "combine") then
         return nil, "slot_changed", A.diffFor("slot_changed")
@@ -560,10 +533,8 @@ function BBB:BagSpacePrepare(frozen, take)
     return prepared
 end
 
---- Bind `button`'s click to the commit, once: the click unbinds the button as it runs,
---- and the commit refuses `proof_stale` unless `context.at` is this frame's time, so the
---- click that re-read the stack is the click that acts. `context = { prepared, at,
---- onResult }`; `onResult` is handed the click's answer.
+--- The click unbinds itself, and the commit refuses unless `context.at` is this frame's time, so
+--- the click that re-read the stack is the one that acts, once.
 function BBB:BagSpaceBindCommit(button, context)
     if type(button) ~= "table" or not A.callable(button.SetScript) then return false end
     if type(context) ~= "table" then return false end
@@ -576,19 +547,17 @@ function BBB:BagSpaceBindCommit(button, context)
     end))
 end
 
---- The flight's outcome, a `BBB.BAG_SPACE_OUTCOMES` word, or nil while it settles or
---- with none in flight; beside it `{ kind, cursorCleared, raised }`. Asked by the
---- surface on its repaint.
+--- The flight's outcome and its detail, or nil while it settles or when nothing is in flight.
+--- Changes no outcome.
 function BBB:BagSpaceObserve()
     local flight = A.flight
     if flight == nil then return nil end
     return A.observe(self, flight)
 end
 
---- Record the flight's outcome once and close it: the outcome word, or nil while it
---- settles. An unknown delete holds every later press until its stack's fate is read. A
---- confirmed one takes the drop its click was for, once; `took` in the detail says whether the
---- game was asked for it.
+--- Records the outcome once and closes the flight; nil while it settles. An unknown delete blocks
+--- later presses. A confirmed press takes its drop, and `took` says whether the game was asked for
+--- it.
 function BBB:BagSpaceSettleOutcome()
     local flight = A.flight
     if flight == nil then return nil end
@@ -606,8 +575,8 @@ function BBB:BagSpaceSettleOutcome()
     return outcome, detail
 end
 
---- What stands between the player and the next press, or nil: `{ held, kind, reported,
---- timedOut, counterOpened, aborted }`, `held` true while an unknown delete holds.
+--- What stands between the player and the next press, or nil. `held` is true while an unknown
+--- delete blocks it.
 function BBB:BagSpacePending()
     local flight = A.flight
     local held = A.holdStanding()
@@ -623,8 +592,9 @@ function BBB:BagSpacePending()
 end
 
 -- ── The listener ────────────────────────────────────────────────────────────
--- A private unnamed frame: AceEvent binds one callback per event, and a fan-out
--- registration would replace another module's. One pcall per registration.
+--
+-- A frame of its own: AceEvent binds one callback per event, so registering there would replace
+-- another module's.
 do
     local create = rawget(_G, "CreateFrame")
     if A.callable(create) then

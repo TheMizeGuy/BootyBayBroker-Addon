@@ -1,20 +1,12 @@
--- ScanVersions.lua — what a WoW Forever scan kept on this computer holds beyond one price an
--- item: each version's ("of the Bear") with its auctions, and the last price an earlier scan
--- saw of what nobody lists now, which is drawn, offered and weighed in posting alone. Both ride
--- the reading they belong to (ScanStore.lua's `localScanPrices`).
---
--- Packed text, items ascending, since the saved file holds a bounded number of distinct
--- literals. `versionsPacked` spells an item " <item>;<bonus>:<unit>:<auctions>;...",
--- `seenPacked` " <item>;<bonus>:<unit>:<n>;...", bonus 0 the item itself and `n` the place of
--- that sighting's time in `seenTimes`.
+-- What a WoW Forever scan kept on this computer holds beyond one price per item: each version's
+-- price ("of the Bear"), and the last price an earlier scan saw of what nobody lists now.
 local _, BBB = ...
 
 local shared = BBB._scanShared or {}
 local floor, huge = math.floor, math.huge
 
--- Markets that carry these, entries of versions a market (listed now and last seen together;
--- the shipped suffix table spells 54,232 item and suffix pairs), plain items last seen, and how
--- long a sighting is kept: the window a delivered last-seen price has.
+-- Markets that carry these, version entries per market (the shipped table spells 54,232 item and
+-- suffix pairs), plain items last seen, and how long a sighting is kept.
 local VERSIONS_KEEP = 2
 local VERSION_PAIRS_MAX = 60000
 local SEEN_ITEMS_MAX = 4000
@@ -24,17 +16,21 @@ local PACK_PAIRS = 2000
 -- The largest figure a price source hands out, and the widest auction count kept.
 local MAX_UNIT = 10 ^ 12
 local MAX_AUCTIONS = 9999
--- An entry's key: its item id times this plus its bonus list (ReplicateScan.lua's).
+-- An entry's key is its item id times this plus its bonus list id, as in ReplicateScan.lua.
 local VERSION_KEY = 100000
--- Entries are sorted a run of item ids at a time, few enough for one turn's sort.
+-- Entries are sorted this many item ids at a time, few enough for one turn's sort.
 local BUCKET_ITEMS = 256
--- Items kept decoded a kind.
+-- Decoded items kept per kind.
 local MEMO_ITEMS = 256
--- After the scan lanes' own logout finish and before SavedVarsBudget.lua's net, as the level
--- pass (ScanStore.lua).
+-- After the scans' own logout work and before SavedVarsBudget.lua's.
 local LOGOUT_PRIORITY = 50
 
 -- ── The text ────────────────────────────────────────────────────────────────
+--
+-- Packed, because the saved file can hold only a bounded number of distinct literals. An item, in
+-- ascending order, is " <item>;<bonus>:<unit>:<auctions>;..." in `versionsPacked` and "
+-- <item>;<bonus>:<unit>:<n>;..." in `seenPacked`. Bonus 0 is the item itself; `n` is the place of
+-- its time in `seenTimes`.
 
 local function newEntries() return { units = {}, marks = {}, buckets = {}, n = 0 } end
 
@@ -50,7 +46,7 @@ local function file(entries, key, unit, mark)
     entries.n = entries.n + 1
 end
 
--- The entries as chunk strings, or nil for none. An item is never cut between two chunks.
+-- Nil for none. An item is never cut between two chunks, because a read looks in only one.
 local function pack(entries, spent)
     local order, chunks, parts, held, last = {}, {}, {}, 0, nil
     for bucket in pairs(entries.buckets) do order[#order + 1] = bucket end
@@ -78,7 +74,7 @@ local function pack(entries, spent)
     return chunks[1] and chunks or nil
 end
 
--- Every entry in `chunks` as `visit(key, unit, mark)`; text that is no entry costs itself.
+-- Text that is no entry is skipped.
 local function eachEntry(chunks, visit)
     if type(chunks) ~= "table" then return end
     for i = 1, #chunks do
@@ -101,7 +97,6 @@ end
 
 -- ── The pass after a store ──────────────────────────────────────────────────
 
--- `keys` cut to its `max` newest by `seenAt`.
 local function newest(keys, seenAt, max, spent)
     if #keys <= max then return keys end
     local share, order, left, kept = {}, {}, max, {}
@@ -127,16 +122,15 @@ local function newest(keys, seenAt, max, spent)
     return kept
 end
 
--- Every item in the chunks of a packed summary (ScanStore.lua's grammar) as `visit(id, unit)`.
+-- Reads ScanStore.lua's packed summary.
 local function eachSummary(chunks, visit)
     for _, chunk in ipairs(type(chunks) == "table" and chunks or {}) do
         for id, unit in tostring(chunk):gmatch("(%d+):(%d+)") do visit(tonumber(id), tonumber(unit)) end
     end
 end
 
--- What the replaced reading held that this scan prices no more, each at its own scan's time:
--- the entries and the list of times they name. An item whose min buyout that scan had set aside
--- as far too cheap was seen at the level it valued it by (ScanStore.lua's level pass).
+-- What the replaced scan held that this one has no price for, each at its own scan's time. An item
+-- whose min buyout was set aside as far too cheap counts at the level it was valued by.
 local function lastSeen(job, current)
     local replaced, seen, times = job.replaced, newEntries(), {}
     local now = job.envelope.scannedAt
@@ -185,8 +179,8 @@ local function lastSeen(job, current)
     return seen, times
 end
 
--- What the job's scan read of the entry `key`: its unit and its auctions, or nil. An item one
--- listing of which could not be told, or whose own price the scan withheld, keeps no version's.
+-- One entry's unit price and auctions in this scan, or nil. No version counts when one listing of
+-- the item could not be read or the item's own price was withheld.
 local function readOf(job, key)
     local unit, id = job.scan.units[key], floor(key / VERSION_KEY)
     if unit == nil or unit > MAX_UNIT or job.scan.gone[id] or job.prices[id] == nil then
@@ -195,8 +189,8 @@ local function readOf(job, key)
     return unit, math.min(job.scan.counts[key] or 1, MAX_AUCTIONS)
 end
 
--- The whole pass, in the job's coroutine: this scan's versions, then what is last seen, both
--- written into the envelope at the end, where the store still holds it.
+-- Runs in the job's coroutine and writes into the envelope only at the end, if the store still
+-- holds it.
 local function build(job)
     local envelope, current = job.envelope, newEntries()
     for key in pairs(job.scan.units) do
@@ -215,7 +209,6 @@ local function build(job)
     if key == nil then return end
     envelope.versionsPacked, envelope.seenPacked, envelope.seenTimes =
         versionsPacked, seenPacked, seenTimes
-    -- Only the newest markets carry them.
     local held = {}
     for _, each in pairs(BBB.db.global[shared.LOCAL_SCAN_STORE]) do
         if type(each) == "table" and (each.versionsPacked ~= nil or each.seenPacked ~= nil) then
@@ -231,7 +224,7 @@ local function build(job)
     shared.scanVersionsStored(key, envelope)
 end
 
--- The pass in flight, or nil: a newer store supersedes it, and a logout or /reload finishes it.
+-- The pass in flight, or nil. A newer store replaces it; a logout or /reload finishes it.
 local running = nil
 
 local function turn(job)
@@ -253,10 +246,8 @@ local function turn(job)
     end
 end
 
---- Keep what a sweep stored under `key` in this computer's store read of its versions (`scan`:
---- ReplicateScan.lua's `visit.versions`) and what `replaced`, the reading it took the place of,
---- held that nothing prices now. In turns after the store's own frame, SCAN_WORK_BUDGET_MS each;
---- until the last of them the reads below answer the versions from `scan` itself.
+--- Keeps the versions a scan read, and what `replaced` held that nothing prices now. Works in turns
+--- of SCAN_WORK_BUDGET_MS; until the last one, the reads below answer from `scan` itself.
 function shared.keepVersions(key, envelope, replaced, scan, prices)
     if type(envelope) ~= "table" or envelope.gameVersion ~= "forever" or type(prices) ~= "table"
         or shared.localKeyOf(envelope, key) == nil then
@@ -286,7 +277,7 @@ function shared.keepVersions(key, envelope, replaced, scan, prices)
     end
 end
 
---- The PLAYER_LOGOUT listener, which /reload fires too: the pass in flight finishes now.
+--- /reload fires PLAYER_LOGOUT too.
 function BBB:OnScanVersionsLogout()
     local job = running
     if job == nil then return end
@@ -296,7 +287,7 @@ end
 
 -- ── The reads ───────────────────────────────────────────────────────────────
 
--- The first item of each chunk of a list, by the list; weak-keyed, so it keeps none alive.
+-- The first item of each chunk. Weak keys, so no list is kept alive.
 local firstItems = setmetatable({}, { __mode = "k" })
 
 local function textOf(chunks, itemId)
@@ -319,8 +310,7 @@ local function textOf(chunks, itemId)
     return chunk:sub(from + 1, (stop or #chunk + 1) - 1)
 end
 
--- One item's entries in `chunks` by bonus list, `{ unit, mark }` each, decoded once while the
--- list stands, or nil.
+-- One item's `{ unit, mark }` by bonus list, decoded once while the list stands.
 local memos = { versions = {}, seen = {} }
 local function entriesOf(kind, chunks, itemId)
     if type(chunks) ~= "table" or type(itemId) ~= "number" or itemId < 1 or itemId >= 2 ^ 31
@@ -346,7 +336,7 @@ local function entriesOf(kind, chunks, itemId)
     return entries or nil
 end
 
--- The scan `envelope`'s cheapest buyout of one version of `itemId` and its auctions, or nil.
+-- The cheapest buyout of one version and its auctions, or nil.
 function shared.versionPrice(envelope, itemId, bonus)
     if type(itemId) ~= "number" or type(bonus) ~= "number" then return nil end
     if running and rawequal(running.envelope, envelope) then
@@ -358,8 +348,7 @@ function shared.versionPrice(envelope, itemId, bonus)
     return entry[1], entry[2]
 end
 
--- The bonus lists `envelope` holds a price of `itemId` under, appended to `into` past `n`: the
--- new length.
+-- Appends the bonus lists that have a price to `into` after `n`; answers the new length.
 function shared.versionIds(envelope, itemId, into, n)
     if running and rawequal(running.envelope, envelope) then
         local suffixes = {}
@@ -379,7 +368,7 @@ function shared.versionIds(envelope, itemId, into, n)
     return n
 end
 
--- Whether `envelope` holds any version's price, packed or in the pass still packing it.
+-- Packed, or in the pass still packing it.
 function shared.versionsHeld(envelope)
     if running and rawequal(running.envelope, envelope) then
         for key in pairs(running.scan.units) do
@@ -390,8 +379,8 @@ function shared.versionsHeld(envelope)
     return type(envelope.versionsPacked) == "table" and envelope.versionsPacked[1] ~= nil
 end
 
--- The last price the scan `envelope` or one before it saw of a version of `itemId`, or one
--- before it of the item itself (`bonus` nil), and when; nil past SEEN_SECONDS.
+-- The last price seen of one version and when. With `bonus` nil it is the item itself, from earlier
+-- scans only. Nil past SEEN_SECONDS.
 function shared.lastSeenPrice(envelope, itemId, bonus)
     local unit, at = bonus and shared.versionPrice(envelope, itemId, bonus), envelope.scannedAt
     if not unit then

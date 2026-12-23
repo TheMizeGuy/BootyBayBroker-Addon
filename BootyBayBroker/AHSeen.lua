@@ -6,25 +6,23 @@
 -- by keeps nothing. Nothing here is saved, exported, uploaded, offered to peers, or read
 -- by a quote, total, mark or other decision (a price alert's toast, PriceAlerts.lua, reads
 -- it at one site), and nothing here sends an auction-house message: its client calls are
--- reads and post-hooks.
+-- reads and post-hooks. What a goblin house shows is another market's: it goes to Blackwater.lua
+-- and is never held here.
 
 local _, BBB = ...
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
 
--- The kill switch, read at call time: off, nothing is kept and the reader answers nil.
+-- Read at call time. Off, nothing is kept and the reader answers nil.
 BBB.AH_SEEN_ENABLED = BBB.AH_SEEN_ENABLED ~= false
--- The figures held at most, items and variants together; past it a new one is not kept.
+-- Items and variants together. Past it a new one is not kept.
 BBB.AH_SEEN_MAX_KEYS = BBB.AH_SEEN_MAX_KEYS or 50000
--- What one look at the game's own results reads at most: rows, and milliseconds.
+-- Limits on reading one page of the game's own results.
 BBB.AH_SEEN_PAGE_MAX_ROWS = BBB.AH_SEEN_PAGE_MAX_ROWS or 200
 BBB.AH_SEEN_WORK_BUDGET_MS = BBB.AH_SEEN_WORK_BUDGET_MS or 2
 
--- ── Small helpers ───────────────────────────────────────────────────────────
-
 local function callable(value) return type(value) == "function" end
 
--- A whole number above zero, else nil; a secret is no value.
 local function whole(value)
     value = tonumber(BBB.PlainValue(value))
     if not value or value ~= value or value < 1 or value >= 2 ^ 53
@@ -34,7 +32,6 @@ local function whole(value)
     return value
 end
 
--- A whole number of zero or more, else nil.
 local function count(value)
     value = tonumber(BBB.PlainValue(value))
     if value == 0 then return 0 end
@@ -81,7 +78,6 @@ local function serverNow()
     return ok and whole(value) or nil
 end
 
--- "retail" or "forever", else nil.
 local function edition()
     if not callable(BBB.GetGameVersion) then return nil end
     local ok, version = pcall(BBB.GetGameVersion, BBB)
@@ -89,7 +85,7 @@ local function edition()
     return nil
 end
 
--- The market a reading belongs to, `<region>/<realm key>`, or nil where it cannot be told.
+-- `<region>/<realm key>`, or nil when it cannot be told.
 local function marketKey()
     local ok, key = pcall(function()
         local region, faction = BBB:GetUploadRegionKey(), BBB:GetUploadFaction()
@@ -104,9 +100,8 @@ local function marketKey()
     return nil
 end
 
--- The open house as this file reads it when the house opens: "faction" where the
--- auctioneer is of the player's own faction, "other" for any other house (a goblin house,
--- one that cannot be read), nil while none is open.
+-- "faction" at an auctioneer of the player's own faction, "other" at any other (neutral, or
+-- unreadable), nil while no auction house is open.
 local house = nil
 
 local function readHouse()
@@ -122,16 +117,14 @@ end
 
 -- ── What is held ────────────────────────────────────────────────────────────
 
--- `items[id]` and `variants[id][bonus]` are `{ unit, at, cheapest }`: copper a unit, the server
--- instant the house answered for it, and the bait's own unit where one was passed. One
--- market's at a time.
+-- `items[id]` and `variants[id][bonus]` are `{ unit, at, cheapest }`: copper for one unit, the
+-- server time of the answer, and the bait's own price where one was passed. One market at a time.
 local held = { market = nil, count = 0, items = {}, variants = {} }
 
 local function forget()
     held.count, held.items, held.variants = 0, {}, {}
 end
 
--- The held figures are `key`'s: another market's are forgotten.
 local function holdFor(key)
     if held.market ~= key then
         forget()
@@ -139,9 +132,8 @@ local function holdFor(key)
     end
 end
 
--- Whether a reading may be kept now: the switch, the client, an open house that is this
--- market's (on WoW Forever the player's own faction house, by a positive reading; Retail's
--- houses are one market a realm), and a market key. Answers the edition.
+-- Whether a reading may be kept now; answers the edition. On WoW Forever only the player's own
+-- faction house counts, because any other is a different market. Retail has one market a realm.
 local function keeping()
     if BBB.AH_SEEN_ENABLED ~= true or house == nil then return nil end
     local version = edition()
@@ -152,9 +144,9 @@ local function keeping()
     return version
 end
 
--- The item classes whose Retail listings differ by level, bonus or species, so one figure
--- describes none of them: weapon, armor, battle pet, profession equipment (the rule
--- ScanStore.lua's records.ownScanPriceable holds for the Retail own scan).
+-- Weapons, armor, battle pets and profession equipment: their Retail listings differ by level,
+-- bonus or species, so one price describes none of them. Must match `records.ownScanPriceable` in
+-- ScanStore.lua.
 local BLENDED_CLASSES = { [2] = true, [4] = true, [17] = true, [19] = true }
 
 local function itemClassOf(itemId)
@@ -166,8 +158,7 @@ local function itemClassOf(itemId)
     return ok and count(classId) or nil
 end
 
--- Whether one figure can describe `itemId`: never a caged pet, and on Retail only an item
--- whose class is read and is not one of BLENDED_CLASSES.
+-- Whether one price can describe the item. A caged pet never qualifies.
 local function describable(version, itemId)
     local variants = BBB.AH_SEARCH_VARIANT_ITEM_IDS
     if type(variants) == "table" and variants[itemId] then return false end
@@ -176,8 +167,8 @@ local function describable(version, itemId)
     return classId ~= nil and not BLENDED_CLASSES[classId]
 end
 
--- The variant a reading under the house's `suffix` is held as: 0, the item's own, for no
--- suffix; on WoW Forever the bonus list the suffix names; nil for one nothing maps.
+-- 0 for the item itself, the bonus list a WoW Forever suffix stands for, or nil when the suffix is
+-- unknown.
 local function variantOf(version, itemId, suffix)
     if suffix == nil or suffix == 0 then return 0 end
     if version ~= "forever" or not callable(BBB.ItemSuffixBonus) then return nil end
@@ -209,9 +200,8 @@ local function keep(itemId, variant, unit, at, cheapest)
     return true
 end
 
--- One reading's figure: past a bait, the first price another seller holds above it, and the
--- bait's own; else the cheapest other seller's unit. Nil where the reading has no depth to
--- judge (BaitListing.lua), only the player's own listings, or nobody but the player past a bait.
+-- Past a bait, the next price of another seller, then the bait's own; without a bait, the cheapest
+-- price of another seller. nil when there are too few listings to tell, or only the player's own.
 local function figureOf(result)
     if not callable(BBB.BaitLevelsOfSearchResult) then return nil end
     local ok, levels = pcall(BBB.BaitLevelsOfSearchResult, BBB, result)
@@ -226,7 +216,6 @@ local function figureOf(result)
     return cheapest
 end
 
--- The functions told, with the item and its variant and no figure, that a reading was kept.
 local keptListeners = {}
 
 local function told(itemId, variant)
@@ -248,8 +237,25 @@ local function note(version, itemId, suffix, result)
     return kept
 end
 
---- Call `fn(itemId, variant)` after a reading is kept (`variant` nil for the item's own), each
---- pcall'd: what was kept is read through BBB:AHSeenPrice. Answers true once registered.
+-- Whether the open house is a neutral goblin one (WoW Forever), by the scanner's positive reading.
+local function atGoblins()
+    if BBB.AH_SEEN_ENABLED ~= true or house == nil or house == "faction"
+        or not callable(BBB.BlackwaterNote) or not callable(BBB.IsNeutralAuctionHouse) then
+        return false
+    end
+    local ok, neutral = pcall(BBB.IsNeutralAuctionHouse, BBB)
+    return ok and neutral == true
+end
+
+-- A reading taken there, judged as any other and handed on.
+local function toBlackwater(itemId, suffix, result)
+    local id = whole(itemId)
+    if not id or (suffix or 0) ~= 0 or not describable("forever", id) then return end
+    local unit, at = figureOf(result), serverNow()
+    if unit and at then BBB:BlackwaterNote(id, unit, at, result.rows) end
+end
+
+--- `fn(itemId, variant)` runs after a reading is kept; `variant` is nil for the item itself.
 function BBB:RegisterAHSeenListener(fn)
     if not callable(fn) then return false end
     keptListeners[#keptListeners + 1] = fn
@@ -258,18 +264,19 @@ end
 
 -- ── Feed 1: the addon's own searches ────────────────────────────────────────
 
---- AHSearch.lua's hand-off: the answer to one per-item search the player pressed or picked
---- for, `suffix` the house's suffix it was searched under (nil or 0 for the item's own).
---- Answers whether a figure was kept.
+--- AHSearch.lua hands over the answer to one search the player asked for. `suffix` is the one it
+--- was searched under.
 function BBB:AHSeenNoteSearch(itemId, suffix, result)
+    if type(result) ~= "table" then return false end
     local version = keeping()
-    if not version or type(result) ~= "table" then return false end
-    return note(version, itemId, suffix, result)
+    if version then return note(version, itemId, suffix, result) end
+    if atGoblins() then toBlackwater(itemId, suffix, result) end
+    return false
 end
 
 -- ── Feed 2: the game's own results on the page that shows them ──────────────
 
--- The search calls whose first argument is an item key, then those whose is an item id.
+-- Calls that take an item key first, then those that take an item id.
 local KEY_CALLS = { "SendSearchQuery", "SendSellSearchQuery", "RefreshItemSearchResults",
     "RequestMoreItemSearchResults" }
 local ID_CALLS = { "RefreshCommoditySearchResults", "RequestMoreCommoditySearchResults" }
@@ -278,12 +285,12 @@ local RESULT_EVENTS = {
     COMMODITY_SEARCH_RESULTS_UPDATED = "commodity", COMMODITY_SEARCH_RESULTS_ADDED = "commodity",
 }
 
--- The game's own search calls heard and not yet answered: `asked[id]` holds the suffix each
--- key named, and "id" for a call by item id. Each is spent on the next answer it matches.
+-- The game's own searches that have no answer yet: by item id, the suffix each named, or "id" for a
+-- call by item id. Each is used up by the first answer that matches.
 local asked = {}
 local feed = { frame = nil, hooked = {}, listening = false }
 
--- An item key's id and suffix; nil for a pet species or a key that names no item.
+-- nil for a pet, or a key that names no item.
 local function keyCells(key)
     if type(key) ~= "table" then return nil end
     local id = whole(field(key, "itemID"))
@@ -336,9 +343,8 @@ local function installHooks()
     end
 end
 
--- The results the open page shows: "item" or "commodity", its item id, and an item
--- page's suffix. Nil on any other page, a mode that is secret or unreadable, or a page
--- whose item cannot be read.
+-- What the open page shows: "item" or "commodity", its item id and an item's suffix. nil on any
+-- other page, or when the client will not say.
 local function shownOnPage()
     local host, modes = rawget(_G, "AuctionHouseFrame"), rawget(_G, "AuctionHouseFrameDisplayMode")
     if type(host) ~= "table" or type(modes) ~= "table" then return nil end
@@ -376,7 +382,6 @@ local function shownOnPage()
     return nil
 end
 
--- One unit price's units, cheapest first.
 local function addLevel(levels, byUnit, unit, units)
     local level = byUnit[unit]
     if level then
@@ -388,9 +393,8 @@ local function addLevel(levels, byUnit, unit, units)
     end
 end
 
--- The client's whole listing of `id` (`key` for an item search) as a search answer, or nil
--- where it is not one to judge by: not loaded whole, past the row bound or the work
--- budget, or a row that cannot be read.
+-- All listings of an item as a search answer. nil when the client has not loaded them all, there
+-- are too many, the time runs out or a row cannot be read: a part of the list could hide a bait.
 local function listingOf(kind, id, key)
     local ns = auctionHouse()
     if not ns or not callable(BBB.AHSearchModernRowShare) then return nil end
@@ -435,7 +439,8 @@ local function listingOf(kind, id, key)
             end
             if quantity > competing then addLevel(own, ownAt, unit, quantity - competing) end
         elseif commodity or (whole(info.minBid) == nil and whole(info.bidAmount) == nil) then
-            -- A row with neither a buyout nor a bid is unread; a bid alone is no listing.
+            -- A listing with only a bid has no price and is skipped; one with neither price nor bid
+            -- could not be read.
             return nil
         end
         if budget > 0 and frameClock() - startedAt >= budget and index < rowCount then
@@ -475,13 +480,15 @@ local function onResults(kind, payload)
     if next(calls) == nil then asked[id] = nil end
     if next(asked) == nil then listen(false) end
     local version = keeping()
-    if not version then return end
+    if not version and not atGoblins() then return end
     local shownKind, shownId, shownSuffix = shownOnPage()
     if shownKind ~= kind or shownId ~= id or (kind == "item" and shownSuffix ~= suffix) then
         return
     end
     local result = listingOf(kind, id, kind == "item" and payload or nil)
-    if result then note(version, id, kind == "item" and suffix or nil, result) end
+    if result == nil then return end
+    suffix = kind == "item" and suffix or nil
+    if version then note(version, id, suffix, result) else toBlackwater(id, suffix, result) end
 end
 
 local function onEvent(_, event, first)
@@ -514,14 +521,9 @@ end
 
 -- ── The reader ──────────────────────────────────────────────────────────────
 
---- BBB:AHSeenPrice(itemId, variant) -> unit, at, cheapest
---- The figure the auction house showed the player for one item this session, past any
---- bait, the server instant it answered, and the bait's own where one was passed (a listing
---- to buy, never what the item is worth); `variant` a WoW Forever price variant (a
---- bonus list id), read only as itself, never as its item. For the item tooltip and a price
---- alert's toast alone: no quote, total, mark or other decision reads it. Nil behind either kill switch, off
---- Retail and WoW Forever, for another market than the one the figures were read at, and
---- for an item or variant the house showed nothing of.
+--- unit, at, cheapest = BBB:AHSeenPrice(itemId, variant). For the item tooltip and a price alert's
+--- message only, never for a total or a decision. `cheapest` is a passed bait's price: something to
+--- buy, not what the item is worth. A variant is never answered with its item's price.
 function BBB:AHSeenPrice(itemId, variant)
     if BBB.AH_SEEN_ENABLED ~= true or not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
     if held.count == 0 or not edition() then return nil end

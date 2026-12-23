@@ -1,35 +1,43 @@
--- QuestRewards.lua — a gold coin on the quest reward that brings the most gold, where a quest
--- lets the player pick one of several items: on the game's own reward buttons at the giver, at
--- hand-in, in the quest log's window and on the map. Retail and WoW Forever only:
--- `_Mainline.toc` alone lists this file.
+-- QuestRewards.lua — a gold coin on the quest reward that brings the most gold, and on WoW Forever
+-- the game's green arrow on each that is plainly better than what the character wears
+-- (BBB:UpgradeGain), where a quest lets the player pick one of several items: on the game's own
+-- reward buttons at the giver, at hand-in, in the quest log's window and on the map. Retail and WoW
+-- Forever only: `_Mainline.toc` alone lists this file.
 --
--- A reward is worth the larger of what a vendor pays for the whole amount and what that amount
--- brings at auction after the house's cut (BBB:StackSaleFigures). No coin before every reward has
--- loaded, on a tie, beside a currency, where one that can be auctioned has no price of its own, or
--- where nothing pays. It marks and never picks.
+-- THE COIN. A reward is worth the larger of what a vendor pays for the whole amount and what that
+-- amount brings at auction after the house's cut (BBB:StackSaleFigures). No coin before every reward
+-- has loaded, on a tie, where one that can be auctioned has no price of its own, or where nothing
+-- pays. THE ARROW is each reward's own, whatever the others bring, and stands nowhere the rule cannot
+-- judge. Neither stands beside a currency. Both mark and never pick.
 --
--- NOTHING IS WRITTEN ONTO A BLIZZARD FRAME: the coin is one frame of ours hung in the winning
+-- NOTHING IS WRITTEN ONTO A BLIZZARD FRAME: each mark is a frame of ours hung in its reward's
 -- button, so it fades and goes with it, and is unseen where another addon replaces the window.
 
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
 
--- The file's private functions and its state, in one table.
 local Q = {
     PREF = "quest.coin",
     MAX_CHOICES = 32, MAX_BUTTONS = 128, MAX_COUNT = 1000000, MAX_ID = 2 ^ 31 - 1,
-    -- An item's data arrived: the client's busiest item events, heard only while a page waits.
+    -- The client's busiest item events, so they are heard only while a page waits for item data.
     ITEM_EVENTS = { "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT" },
-    -- The coin on the icon's top right corner, where the game's button draws nothing (the stack
-    -- count is at its foot, a reagent's quality at its left): its share of the icon's height, and
-    -- how far it hangs over the corner. Over the glow the game puts round a picked reward.
+    -- Heard while a page stands whose rewards the upgrade rule weighs against what is worn.
+    WORN_EVENTS = { "PLAYER_EQUIPMENT_CHANGED" },
+    -- A mark's share of the icon's height, and how far it hangs over its corner: the coin's the top
+    -- right one, the arrow's the top left, where the game's button draws nothing on a piece of gear
+    -- (the stack count is at its foot, a reagent's quality at its left). Over the glow the game puts
+    -- round a picked reward.
     SHARE = 0.45, OVER = 3, LEVELS = 3,
     ATLAS = "coin-gold", FILE = "Interface\\MoneyFrame\\UI-GoldIcon",
+    -- The arrow the game's own bags draw on an upgrade, and its width for its height there.
+    ARROW = "bags-greenarrow", ARROW_WIDTH = 15 / 16,
     page = nil,     -- the choice on screen (Q.open), nil where there is none
     mark = nil,     -- the coin once made
-    events = nil,   -- the frame that hears ITEM_EVENTS, `heard` while it does
-    heard = false,
+    arrows = {},    -- the arrows once made, as many as one page ever had
+    events = nil,   -- the frame that hears those events, `heard` the first of each kind it does
+    heard = {},
+    soon = nil,     -- a look armed for the next frame
     due = nil,      -- the look armed for the instant a price closes, `{ at }`
 }
 
@@ -53,8 +61,8 @@ end
 
 -- ── The game's page ─────────────────────────────────────────────────────────
 
--- The calls the game's own page reads its rewards by: the offer before the player (the giver's
--- and the hand-in's page), or the quest selected in the log (its window and the map).
+-- What the game's own page reads: `OFFER` at the giver and at hand-in, `LOG` for the quest selected
+-- in the log window and on the map.
 Q.OFFER = {
     quest = function() return _G.GetQuestID() end,
     count = function() return _G.GetNumQuestChoices() end,
@@ -70,8 +78,8 @@ Q.LOG = {
     link = function(i) return _G.GetQuestLogItemLink("choice", i) end,
 }
 
--- The button the game shows choice `i` of `quest` on: it names both on the button itself. A log
--- page can stand while another quest is selected, whose rewards the log's calls then answer.
+-- The quest is checked on the button: a log page can stay up while another quest is selected, and
+-- the log's calls then answer for that one.
 function Q.buttonOf(rewards, quest, i)
     local list = rewards.RewardButtons
     for n = 1, math.min(#list, Q.MAX_BUTTONS) do
@@ -84,8 +92,7 @@ function Q.buttonOf(rewards, quest, i)
     return nil
 end
 
--- The choice the game has just drawn into `rewards`, or nil where it is none: under two items,
--- or a currency among them (the game's own test, 0 an item).
+-- Nil where there is no choice: fewer than two rewards, or a currency among them (0 is an item).
 function Q.open(rewards, inLog)
     local calls = inLog and Q.LOG or Q.OFFER
     local quest = plain(calls.quest())
@@ -100,20 +107,17 @@ function Q.open(rewards, inLog)
     return { rewards = rewards, calls = calls, quest = quest, offers = offers, asked = {} }
 end
 
--- Whether the client holds `item`'s data, the three answers a worth rests on read plain: a bind
--- type nobody could read would price a soulbound reward at auction.
+-- All three must be known: with an unread bind type a soulbound reward would be priced at auction.
 function Q.cached(item)
     local name, _, _, _, _, _, _, _, _, _, sell, _, _, bind = _G.C_Item.GetItemInfo(item)
     return words(name) ~= nil and type(plain(sell)) == "number" and type(plain(bind)) == "number"
 end
 
--- One reward's item, amount and link into `offer`, once the client holds them; asks for the
--- item's data once where it does not.
 function Q.read(page, i, offer)
     local _, _, count, _, _, id = page.calls.info(i)
     id, count = whole(id, 1, Q.MAX_ID), whole(count, 0, Q.MAX_COUNT)
     if id == nil or count == nil then
-        -- The client cannot even name it yet: any item that loads may be the one.
+        -- The client cannot name it yet, so any item that loads may be this one.
         page.unnamed = true
         return
     end
@@ -126,8 +130,7 @@ function Q.read(page, i, offer)
     end
 end
 
--- Whether every reward of the page is read, reading what is missing while the page's quest is
--- still the one the calls answer for.
+-- The calls answer for the selected quest, so nothing is read once that is another.
 function Q.loaded(page)
     local missing = false
     for i, offer in ipairs(page.offers) do
@@ -139,19 +142,18 @@ end
 
 -- ── What a reward brings ────────────────────────────────────────────────────
 
--- Whether `figures` are those of the very item `offer` links: an item's price is the cheapest
--- of any of its versions, so a link that names one counts only where the delivery prices it.
+-- An item's price is the cheapest of its versions, so a link that names a version counts only with
+-- a price of its own.
 function Q.own(offer, figures)
     if figures.exact == true then return true end
     local id, variant, representable = BBB.Containers.ParseItemLink(offer.link)
     if id == offer.id and variant == nil and representable == true then return true end
-    -- The shipped suffix table (WoW Forever): an item that comes in no versions, whatever its
-    -- link carries.
+    -- WoW Forever: an item that never comes with a suffix has one price, whatever its link carries.
     return callable(BBB.ItemRollsSuffixes) and BBB:ItemRollsSuffixes(offer.id) == false
 end
 
--- What the reward brings in copper, and whether an auction figure was weighed for it; nil where
--- nobody can say: no vendor value is read, or it can be auctioned and has no figure of its own.
+-- Copper, and whether an auction price was used. Nil where the vendor price is unknown, or the item
+-- can be auctioned and has no price of its own.
 function Q.worth(offer, binds)
     local vendor, figures = BBB:StackSaleFigures(offer.id, offer.link, offer.count)
     if type(vendor) ~= "number" then return nil end
@@ -161,8 +163,8 @@ function Q.worth(offer, binds)
     return math.max(vendor, net), true
 end
 
--- The reward worth strictly more than every other, and whether an auction figure was weighed for
--- any of them: the pick then stands only while the prices do, a soulbound one's too.
+-- The second answer says whether any reward used an auction price: the pick then lasts only as long
+-- as those prices do.
 function Q.best(page)
     local best, top, priced, tied, binds = nil, 0, false, false, {}
     for _, offer in ipairs(page.offers) do
@@ -179,8 +181,8 @@ function Q.best(page)
     return best, priced
 end
 
--- Arms the next look for the instant a price source first closes by the clock (a page can stand
--- for hours). False where nothing can vouch for that instant: no coin then rests on such a price.
+-- Looks again when a price source expires, because a page can stay open for hours. False where that
+-- moment is unknown: then no coin may rest on such a price.
 function Q.arm()
     local at, openEnded = BBB:PriceSurfaceExpiresAt()
     if type(at) ~= "number" then return openEnded == true end
@@ -198,84 +200,153 @@ function Q.arm()
     return true
 end
 
--- ── The coin ────────────────────────────────────────────────────────────────
+-- ── What the character wears ────────────────────────────────────────────────
 
-function Q.coin()
-    if Q.mark ~= nil then return Q.mark end
+-- Whether the upgrade rule plainly calls the reward better than the worn piece, and whether it may once
+-- something it weighs has loaded: never for goods, nor for gear whose link names no version of it, which
+-- no load changes. What it raises costs the arrow alone.
+function Q.better(offer)
+    if select(2, BBB:ItemVersionOfLink(offer.link)) == nil then return false, false end
+    local ok, gain, detail = pcall(BBB.UpgradeGain, BBB, offer.link)
+    if not ok then
+        if callable(BBB.NoteFault) then BBB.NoteFault("event", gain, "quest rewards") end
+        return false, false
+    end
+    if plain(gain) == nil then return false, detail == "wait" or detail == "unread" end
+    return type(detail) == "table" and plain(detail.upgrade) == true, false
+end
+
+-- ── The marks ───────────────────────────────────────────────────────────────
+
+-- A frame with the client's own art `atlas` in it, else `file`, or nil where it has neither.
+function Q.make(atlas, file)
+    local atlases = _G.C_Texture
+    local held = type(atlases) == "table" and callable(atlases.GetAtlasInfo)
+        and type(plain(atlases.GetAtlasInfo(atlas))) == "table"
+    if not held and file == nil then return nil end
     local mark = _G.CreateFrame("Frame", nil, _G.UIParent)
     mark:Hide()
     mark:EnableMouse(false)
     local art = mark:CreateTexture(nil, "OVERLAY")
     art:SetAllPoints(mark)
-    local atlases = _G.C_Texture
-    if type(atlases) == "table" and callable(atlases.GetAtlasInfo)
-        and type(plain(atlases.GetAtlasInfo(Q.ATLAS))) == "table" then
-        art:SetAtlas(Q.ATLAS)
-    else
-        art:SetTexture(Q.FILE)
-    end
-    Q.mark = mark
+    if held then art:SetAtlas(atlas) else art:SetTexture(file) end
     return mark
 end
 
-function Q.show(button)
+-- `mark` on the reward's icon, over its top right corner or, `left`, its top left one, `wide` its width
+-- for its height; away, and false, where the client keeps the button's own measures secret.
+function Q.hang(mark, button, left, wide)
     local icon = button.Icon
     local height, level = plain(icon:GetHeight()), plain(button:GetFrameLevel())
-    if height == nil or level == nil then return Q.hide() end
-    local mark = Q.coin()
-    local side = math.floor(height * Q.SHARE + 0.5)
+    if height == nil or level == nil then
+        mark:Hide()
+        return false
+    end
+    local side, corner = math.floor(height * Q.SHARE + 0.5), left and "TOPLEFT" or "TOPRIGHT"
     mark:SetParent(button)
     mark:SetFrameLevel(level + Q.LEVELS)
-    mark:SetSize(side, side)
+    mark:SetSize(side * wide, side)
     mark:ClearAllPoints()
-    mark:SetPoint("TOPRIGHT", icon, "TOPRIGHT", Q.OVER, Q.OVER)
+    mark:SetPoint(corner, icon, corner, left and -Q.OVER or Q.OVER, Q.OVER)
     mark:Show()
+    return true
+end
+
+function Q.show(button)
+    if Q.mark == nil then Q.mark = Q.make(Q.ATLAS, Q.FILE) end
+    Q.hang(Q.mark, button, false, 1)
 end
 
 function Q.hide()
     if Q.mark ~= nil then Q.mark:Hide() end
 end
 
-function Q.listen(on)
-    if on == Q.heard then return end
-    if Q.events == nil then
-        Q.events = _G.CreateFrame("Frame")
-        Q.events:SetScript("OnEvent", function(_, _, itemId)
-            local id, page = plain(itemId), Q.page
-            if page ~= nil and (page.unnamed or id ~= nil and page.asked[id]) then Q.run(Q.again) end
-        end)
+-- An arrow on every reward of the page that is better than what the character wears, the rest away.
+-- Answers whether one may be yet.
+function Q.point(page)
+    local n, waits = 0, false
+    for _, offer in ipairs(page ~= nil and callable(BBB.UpgradeGain) and page.offers or {}) do
+        if offer.id ~= nil then
+            local better, later = Q.better(offer)
+            waits = waits or later
+            if better then
+                local arrow = Q.arrows[n + 1] or Q.make(Q.ARROW)
+                Q.arrows[n + 1] = arrow
+                if arrow ~= nil and Q.hang(arrow, offer.button, true, Q.ARROW_WIDTH) then n = n + 1 end
+            end
+        end
     end
-    for _, event in ipairs(Q.ITEM_EVENTS) do
-        if on then Q.events:RegisterEvent(event) else Q.events:UnregisterEvent(event) end
-    end
-    Q.heard = on
+    for i = n + 1, #Q.arrows do Q.arrows[i]:Hide() end
+    return waits
 end
 
--- The coin as the page stands: on the reward that brings the most, else away.
+-- The page judged again on the next frame, once however much asks for it.
+function Q.nextFrame()
+    if Q.soon then return end
+    local function look()
+        Q.soon = nil
+        Q.run(Q.again)
+    end
+    Q.soon = BBB.ClientAfter(0, look) or nil
+    if not Q.soon then look() end
+end
+
+function Q.heardEvent(_, event, itemId)
+    local id, page = plain(itemId), Q.page
+    if page == nil then return end
+    if event == Q.WORN_EVENTS[1] then
+        -- Not in this very call: the rule may hear of the worn gear after this frame does.
+        Q.nextFrame()
+    elseif page.unnamed or id ~= nil and page.asked[id] then
+        Q.run(Q.again)
+    elseif page.unjudged then
+        Q.nextFrame()
+    end
+end
+
+function Q.listen(events, on)
+    if on == (Q.heard[events[1]] == true) then return end
+    if Q.events == nil then
+        Q.events = _G.CreateFrame("Frame")
+        Q.events:SetScript("OnEvent", Q.heardEvent)
+    end
+    for _, event in ipairs(events) do
+        if on then Q.events:RegisterEvent(event) else Q.events:UnregisterEvent(event) end
+    end
+    Q.heard[events[1]] = on
+end
+
+-- The marks as the page stands: the coin on the reward that brings the most, an arrow on each that is an
+-- upgrade, else away.
 function Q.paint()
     local page, best, priced = Q.page, nil, nil
     local loaded = page ~= nil and Q.loaded(page)
-    Q.listen(page ~= nil and not loaded)
     if loaded then best, priced = Q.best(page) end
     if best ~= nil and (not priced or Q.arm()) then Q.show(best.button) else Q.hide() end
+    local waits = Q.point(page)
+    if page ~= nil then page.unjudged = waits end
+    Q.listen(Q.ITEM_EVENTS, page ~= nil and (not loaded or waits))
+    Q.listen(Q.WORN_EVENTS, page ~= nil and callable(BBB.UpgradeGain))
 end
 
 -- ── When it looks ───────────────────────────────────────────────────────────
 
--- `fn` protected: what raised goes on the error list (/bbb errors) and leaves no page and no coin.
+-- `fn` protected: what raised goes on the error list (/bbb errors) and leaves no page and no mark.
 function Q.run(fn, ...)
     local ok, err = pcall(fn, ...)
     if ok then return end
     if callable(BBB.NoteFault) then BBB.NoteFault("event", err, "quest rewards") end
     Q.page = nil
-    pcall(Q.listen, false)
+    pcall(Q.listen, Q.ITEM_EVENTS, false)
+    pcall(Q.listen, Q.WORN_EVENTS, false)
     pcall(Q.hide)
+    pcall(Q.point)
 end
 
 function Q.on() return BBB:Preference(Q.PREF) == true end
 
--- The game drew a page into `parent`, or (nil) its rewards again: the choice is read afresh. A
--- page without rewards leaves the last one's frame where it was, under another parent.
+-- `parent` is nil when the game redraws only the rewards. A page without rewards leaves the last
+-- rewards frame shown under another parent, so the parent is checked.
 function Q.drawn(parent)
     Q.page = nil
     local info = _G.QuestInfoFrame
@@ -287,8 +358,7 @@ function Q.drawn(parent)
     Q.paint()
 end
 
--- A reward, a price or the clock moved while a page stands: judged again on the rewards already
--- read, or forgotten where the page has gone.
+-- A price, an item or the clock changed while the page is open.
 function Q.again()
     if Q.page == nil then return end
     if plain(Q.page.rewards:IsVisible()) ~= true then Q.page = nil end
@@ -297,8 +367,8 @@ end
 
 function Q.moved() Q.run(Q.again) end
 
--- QuestInfo_Display draws every page off templates that hold QuestInfo_ShowRewards by
--- reference; the game calls the second by name where a page's items arrive late.
+-- Both are needed: `QuestInfo_Display` calls `QuestInfo_ShowRewards` through a stored reference
+-- that a hook does not see, and the game calls it by name when items arrive late.
 do
     local hook = rawget(_G, "hooksecurefunc")
     if callable(hook) then
@@ -315,10 +385,8 @@ end
 
 -- ── The switch ──────────────────────────────────────────────────────────────
 
--- On until switched off, in the profile's `bags` section, whose cell declares no AceDB default:
--- Restore defaults clears it. It stands on the bag value switch's line, which both clients have
--- and where every language has room, so the In game tab grows no taller; under Item tooltips it
--- would hang from the tooltip's prices, which the coin does not need.
+-- No AceDB default is declared: a missing value means on, and Restore defaults clears it. It shares
+-- the bag value's line because every language has room there.
 if callable(BBB.RegisterPreference) then
     BBB:RegisterPreference({
         id = Q.PREF, page = "game", group = "bags", kind = "toggle", default = true, beside = "bags",
@@ -342,8 +410,16 @@ if callable(BBB.RegisterPreference) then
         end,
         apply = function() Q.run(Q.drawn) end,
         label = function() return label("PREF_QUEST_COIN_LABEL", "Quests") end,
-        text = function() return label("PREF_QUEST_COIN", "Mark the quest reward worth the most") end,
+        text = function()
+            if callable(BBB.UpgradeGain) then return label("PREF_QUEST_BOTH", "Mark the best quest rewards") end
+            return label("PREF_QUEST_COIN", "Mark the quest reward worth the most")
+        end,
         hint = function()
+            if callable(BBB.UpgradeGain) then
+                return label("PREF_QUEST_BOTH_HINT",
+                    "Puts a gold coin on the reward that brings the most, from a vendor or at auction"
+                    .. " after the cut, and a green arrow on any better than what you wear.")
+            end
             return label("PREF_QUEST_COIN_HINT",
                 "Puts a gold coin on the reward that brings the most, from a vendor or at auction"
                 .. " after the cut.")

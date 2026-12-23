@@ -1,18 +1,11 @@
--- PasteImport.lua — lane C of the live lanes (docs/addon-design.md decision 24):
--- `/bbb paste` takes the desktop app's `BBB1!` string (pack v1 kind 1 PRICES chunks),
--- decodes it under pcall, admits each chunk through Bridge's AdmitPriceTable under the
--- file path's own rules, then resettles prices.
--- Invariants: a scan record (PASTE_WRONG_KIND) and a record whose token is not this
--- install's APP_INFO.pasteToken (PASTE_WRONG_INSTALL) are refused; no plan, policy or scan
--- crosses this lane, and nothing here reads a price. The box takes at most PASTE_MAX_BYTES.
+-- `/bbb paste`: takes the price string copied in the desktop app and admits it under the same rules
+-- as the app's file. Only prices from this install's own app are taken.
 local _, BBB = ...
 
 BBB.PASTE_MAX_BYTES = 2 * 1024 * 1024
--- Named because Escape's list (`UISpecialFrames`) is a list of names; run.lua's
--- `^BootyBayBroker` leak sweep sees it, so a suite that opens it clears it.
+-- Named because Escape's list (`UISpecialFrames`) holds frame names.
 BBB.PASTE_FRAME_NAME = "BootyBayBrokerPaste"
 
--- The window and its one escape registration, ONE table.
 local paste = { frame = nil, escape = nil }
 
 local function call(object, method, ...)
@@ -34,16 +27,12 @@ local function space(token, fallback)
     return fallback
 end
 
--- The columns whose zero is a value the file line carries as 0: the service serves every
--- row a number in each, save a confidence on a row with no listing, which no bound bit
--- marks and so judges as 0 does.
+-- Columns whose zero is a value and not an absent cell.
 local ZERO_IS_A_VALUE = { numAuctions = true, valueFlags = true, confidence = true }
 
--- One decoded kind-1 record as the chunk table the bridge reads. Pack writes a zero
--- for an absent cell and "" for a finite delivery, where the file writes nothing, so
--- both come back as nil, outside ZERO_IS_A_VALUE. `observedAt` is the record's own, the
--- stamp the file line carries, so a pasted chunk is dated and arbitrated exactly as the
--- file's would be.
+-- Pack writes 0 for an absent cell and "" for a finite delivery, where the app's file writes
+-- nothing, so both go back to nil. `observedAt` is kept, so a pasted chunk is dated and arbitrated
+-- as the file's would be.
 local function chunkFromRecord(rec)
     local width = #rec.fields
     local keep = {}
@@ -70,7 +59,7 @@ local function chunkFromRecord(rec)
     }
 end
 
--- The window's result label says it where the window is on screen; chat only where not.
+-- In chat only where the window is not on screen.
 local function show(self, text)
     local frame = paste.frame
     if frame and frame.result then frame.result:SetResolver(function() return text end) end
@@ -99,13 +88,8 @@ local function wrongInstall(self)
     return false, "wrong_install"
 end
 
--- Import a pasted string. Answers true, the number of realms whose prices it changed here
--- (this realm's, so one) and that chunk's delivery stamp; or false and one word:
--- kill_switch, empty, size, codec, Pack's own reason (prefix, base64, checksum, ...),
--- wrong_kind, wrong_install, this realm's chunk's admission refusal (game_version,
--- window, shape) or `older` when the delivery already resident is newer, other_realm when
--- every chunk was for another realm, or else the first chunk's refusal. Says one
--- sentence either way (show).
+-- Returns true, how many realms' prices changed and the time stamp of those prices; or false and a
+-- reason: one of the words below, Pack's own, or AdmitPriceTable's. Shows one sentence either way.
 function BBB:ImportPastedText(text)
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return refuse(self, "kill_switch") end
     if type(text) ~= "string" or not text:find("%S") then return refuse(self, "empty") end
@@ -115,16 +99,15 @@ function BBB:ImportPastedText(text)
         or type(Pack.decodeAll) ~= "function" then
         return refuse(self, "codec")
     end
-    -- Every record names the install that copied it, and it must be the one that writes
-    -- this install's AppData.lua. No token here (a standalone install, or a desktop app
-    -- that predates the lane) admits nothing.
+    -- Every record names the install that copied it, which must be the one that writes this
+    -- install's AppData.lua. Without a token here nothing is admitted.
     local okToken, want = false, nil
     if type(self.HelperPasteToken) == "function" then
         okToken, want = pcall(self.HelperPasteToken, self)
     end
     if not okToken or type(want) ~= "string" then want = nil end
-    -- The first record's kind and token off the head of the text, before anything else
-    -- is decoded: text this install did not copy costs a few hundred bytes, not its rows.
+    -- Checked on the head of the text first, so that a wrong paste is refused before its rows are
+    -- decoded.
     if type(Pack.peekText) == "function" then
         local okPeek, kind, head = pcall(Pack.peekText, text)
         if not okPeek then return refuse(self, "codec") end
@@ -180,7 +163,7 @@ function BBB:ImportPastedText(text)
         pcall(self.LiveResettle, self, { "PRICES" })
     end
     if landed == 0 then
-        -- Copying again would bring the same older prices, so this one says what happened.
+        -- Copying again would bring the same older prices, so this is not told as a failed import.
         if hereWhy == "older" then
             show(self, BBB.LocaleLabel("PASTE_OLDER",
                 "Those prices are older than the ones this realm already has; nothing changed."))
@@ -192,8 +175,7 @@ function BBB:ImportPastedText(text)
             "Those prices are for other realms; nothing changed for this one."))
         return false, "other_realm"
     end
-    -- Only this realm's chunk can land (AdmitPriceTable makes no other resident), so the
-    -- sentence names one realm.
+    -- AdmitPriceTable lets only this realm's chunk land, so the sentence names one realm.
     local age = type(self.AgeSinceText) == "function" and self:AgeSinceText(newest) or nil
     age = age or BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown")
     show(self, BBB.FormatLabel("PASTE_IMPORTED_ONE", "Prices imported for 1 realm, updated %s.",
@@ -223,7 +205,7 @@ local function importFromBox()
     local box = frame and frame.box
     if box == nil then return end
     local ok, landed = pcall(BBB.ImportPastedText, BBB, box:GetContents())
-    -- A landed paste leaves the box empty, so 2 MiB of text is not held for the session.
+    -- Up to 2 MiB of text would otherwise be held for the session.
     if ok and landed then box:SetContents("") end
 end
 
@@ -286,15 +268,12 @@ local function build()
         point = { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -pad, pad },
         onClick = function() call(frame, "Hide") end,
     })
-    -- The outcome sentence, above the presses: while the window is up it is said here
-    -- alone.
     frame.result = UI.Label(frame, {
         font = "small", color = "text.mid", wrap = true, maxLines = 2,
         point = { { "BOTTOMLEFT", frame, "BOTTOMLEFT", pad, pad + press + gap },
                   { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -pad, pad + press + gap } },
     })
-    -- The box sits in a scroll frame, which clips it: a multi-line box draws its text
-    -- past its own edges otherwise, and a paste runs to megabytes.
+    -- A multi-line box draws its text past its own edges, so a scroll frame clips it.
     local helpBottom = frame.help or above
     frame.scroll = UI.Frame(frame, {
         kind = "ScrollFrame", bg = "bg.row", border = "line.hard",
@@ -311,15 +290,15 @@ local function build()
         call(frame.box, "SetMultiLine", true)
         call(frame.box, "SetMaxBytes", BBB.PASTE_MAX_BYTES)
         if frame.scroll then call(frame.scroll, "SetScrollChild", frame.box) end
-        -- Escape in the focused box closes the window in one press; the box's own
-        -- handler only drops the focus.
+        -- The box's own Escape handler only drops the focus; this one closes the window in the same
+        -- press.
         call(frame.box, "SetScript", "OnEscapePressed", function(self)
             call(self, "ClearFocus")
             call(frame, "Hide")
         end)
     end
     if frame.scroll and frame.box then
-        -- A click anywhere in the clipped well puts the keys in the box.
+        -- A click anywhere in the clipped area puts the keyboard focus in the box.
         call(frame.scroll, "EnableMouse", true)
         call(frame.scroll, "SetScript", "OnMouseDown", function()
             call(frame.box, "SetFocus")
@@ -328,8 +307,7 @@ local function build()
     return frame
 end
 
--- Open the paste window, its box focused. Truthy only when it is on screen; the
--- shell's kill switch closes this window with the rest of the shell.
+-- Returns true only when the window is on screen.
 function BBB:OpenPasteImport()
     local UI = self.UI
     if type(UI) ~= "table" or type(UI.ShellEnabled) ~= "function" then return false end

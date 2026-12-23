@@ -1,23 +1,16 @@
--- LevelingBook.lua — WoW Forever only: the reader over the recipe text
--- LevelingData_Camelot.lua leaves on BBB._levelingData (that file says how a line is
--- written). Pure data, no game API call, nothing done at load. A profession is decoded the
--- first time it is asked for and kept for the session, so every table handed out is
--- shared: read it, never change it. A line that cannot be read is skipped and counted on
--- its profession's `skipped`, never raised. Without the data every reader answers nil and
--- LevelingBookLines an empty list.
---
--- A reagent or output is { item = id, qty = n }, also readable as { id, n }. Every recipe
--- carries `cast`, its cast time in seconds. A side is the client's own faction word,
--- "Alliance" or "Horde"; a standing is the client's standing id (5 Friendly to 8 Exalted).
+-- WoW Forever: reads the recipe text of `LevelingData_Camelot.lua`. Decoded tables are kept and
+-- shared, so never change one you are handed.
 local _, BBB = ...
+
+local find, match, gmatch = string.find, string.match, string.gmatch
+local sort, unpack = table.sort, unpack
 
 local MAX_REAGENTS = 8
 local MIN_COOLDOWN = 60
--- The cast time, in seconds, of a recipe line that writes none (compact.lua DEFAULT_CAST_MS).
+-- Seconds, for a line that writes no cast time. Must match `DEFAULT_CAST_MS` in `compact.lua`.
 local DEFAULT_CAST = 3
 
--- The memo, valid for one data table: a profession's decoded line (false where its
--- header cannot be read), the items, the stations and the spell index.
+-- Holds for one data table; `lines` keeps false for a profession whose header cannot be read.
 local memo = { source = nil, lines = {} }
 
 local function book()
@@ -29,9 +22,8 @@ local function book()
     return d
 end
 
--- A decimal whole number, or nil.
 local function whole(text)
-    if type(text) == "string" and #text <= 10 and text:find("^%d+$") then
+    if type(text) == "string" and #text <= 10 and find(text, "^%d+$") then
         return tonumber(text)
     end
     return nil
@@ -43,67 +35,32 @@ local function positive(text)
     return nil
 end
 
--- Seconds above 0 as a decimal ("3", "5.125"), or nil.
 local function seconds(text)
-    if #text > 10 or not (text:find("^%d+$") or text:find("^%d+%.%d+$")) then return nil end
+    if #text > 10 or not (find(text, "^%d+$") or find(text, "^%d+%.%d+$")) then return nil end
     local n = tonumber(text)
     if n and n > 0 then return n end
     return nil
 end
 
+-- `positive` for text that a pattern has already found to be all digits.
+local function digits(text)
+    local n = #text <= 10 and text + 0 or 0
+    if n > 0 then return n end
+    return nil
+end
+
 -- "item" or "itemxqty".
 local function itemQty(text)
-    local item, qty = text:match("^(%d+)x(%d+)$")
-    if not item then item, qty = text, "1" end
-    item, qty = positive(item), positive(qty)
+    local item, x, qty = match(text, "^([0-9]+)(x?)([0-9]*)$")
+    if not item or (x ~= "" and qty == "") then return nil end
+    item, qty = digits(item), x == "" and 1 or digits(qty)
     if not item or not qty then return nil end
     return { item = item, qty = qty, item, qty }
 end
 
-local function byItem(a, b) return a.item < b.item end
-
-local function reagentsOf(text)
-    if text:find("^,") or text:find(",$") or text:find(",,", 1, true) then return nil end
-    local list, seen = {}, {}
-    for cell in text:gmatch("[^,]+") do
-        local p = itemQty(cell)
-        if not p or seen[p.item] or #list >= MAX_REAGENTS then return nil end
-        seen[p.item] = true
-        list[#list + 1] = p
-    end
-    if #list == 0 then return nil end
-    table.sort(list, byItem)
-    return list
-end
-
-local SIDES = { A = "Alliance", H = "Horde" }
-
--- "item:skill[:flags[:spec[:level[:faction:standing]]]]", flags 1 bind on pickup, 2
--- reputation (the faction and the standing it asks for follow), 4 Alliance only, 8 Horde only.
-local function scrollOf(text)
-    local f = {}
-    for cell in (text .. ":"):gmatch("([^:]*):") do f[#f + 1] = cell end
-    if #f < 2 or #f > 7 or #f == 6 then return nil end
-    local item, skill = positive(f[1]), whole(f[2])
-    local flags, spec, level = whole(f[3] or "0"), whole(f[4] or "0"), whole(f[5] or "0")
-    if not item or not skill or not flags or flags > 15 or not spec or not level then return nil end
-    local bits = { flags % 2, math.floor(flags / 2) % 2, math.floor(flags / 4) % 2, math.floor(flags / 8) }
-    if bits[3] == 1 and bits[4] == 1 then return nil end
-    local faction, standing = positive(f[6]), whole(f[7])
-    if f[6] ~= nil and (not faction or not standing or standing < 1 or standing > 8 or bits[2] ~= 1) then
-        return nil
-    end
-    return {
-        item = item, skill = skill, bop = bits[1] == 1, rep = bits[2] == 1,
-        spec = spec > 0 and spec or nil, level = level > 1 and level or nil,
-        side = (bits[3] == 1 and "Alliance") or (bits[4] == 1 and "Horde") or nil,
-        repFaction = faction, repStanding = faction and standing or nil,
-    }
-end
-
 local function toolsOf(text)
     local list, last = {}, 0
-    for cell in (text .. ","):gmatch("([^,]*),") do
+    for cell in gmatch(text .. ",", "([^,]*),") do
         local id = positive(cell)
         if not id or id <= last then return nil end
         list[#list + 1] = id
@@ -113,61 +70,124 @@ local function toolsOf(text)
     return list
 end
 
--- One recipe line, or nil when any part of it cannot be read.
-local function recipeOf(text)
-    local f, n = {}, 0
-    for word in text:gmatch("%S+") do
-        n = n + 1
-        f[n] = word
+-- What follows the skill in a teaching item: "" or ":flags[:spec[:level[:faction:standing]]]".
+-- Flags: 1 binds on pickup, 2 needs reputation, 4 Alliance only, 8 Horde only. A standing runs from
+-- 5 Friendly to 8 Exalted.
+local function gateOf(text)
+    if text ~= "" and not find(text, "^:") then return nil end
+    local f = {}
+    for cell in gmatch(text, ":([^:]*)") do f[#f + 1] = cell end
+    if #f > 5 or #f == 4 then return nil end
+    local flags, spec, level = whole(f[1] or "0"), whole(f[2] or "0"), whole(f[3] or "0")
+    if not flags or flags > 15 or not spec or not level then return nil end
+    local bits = { flags % 2, math.floor(flags / 2) % 2, math.floor(flags / 4) % 2, math.floor(flags / 8) }
+    if bits[3] == 1 and bits[4] == 1 then return nil end
+    local faction, standing = positive(f[4]), whole(f[5])
+    if f[4] ~= nil and (not faction or not standing or standing < 1 or standing > 8 or bits[2] ~= 1) then
+        return nil
     end
-    if n < 4 then return nil end
-    local spell, yellow, grey = positive(f[1]), whole(f[2]), positive(f[3])
-    if not spell or not yellow or not grey or yellow > grey then return nil end
-    local reagents = reagentsOf(f[4])
-    if not reagents then return nil end
-    local r = { spell = spell, yellow = yellow, grey = grey, reagents = reagents }
-    for i = 5, n do
-        local tag, rest = f[i]:sub(1, 1), f[i]:sub(2)
-        local value
-        if tag == "a" and rest == "" and not r.auto then
-            r.auto = true
-            value = true
-        elseif tag == "o" and not r.output then
-            value = itemQty(rest)
-            r.output = value
-        elseif tag == "s" and not r.scroll then
-            value = scrollOf(rest)
-            r.scroll = value
-        elseif tag == "f" and not r.station then
-            value = positive(rest)
-            r.station = value
-        elseif tag == "p" and not r.place then
-            value = positive(rest)
-            r.place = value
-        elseif tag == "t" and not r.tools then
-            value = toolsOf(rest)
-            r.tools = value
-        elseif tag == "c" and not r.cooldown then
-            value = positive(rest)
-            if value and value < MIN_COOLDOWN then value = nil end
-            r.cooldown = value
-        elseif tag == "u" and rest == "" and not r.orphan then
-            r.orphan = true
-            value = true
-        elseif tag == "m" and not r.minSkill then
-            value = positive(rest)
-            if value and value < 2 then value = nil end
-            r.minSkill = value
-        elseif tag == "k" and not r.cast then
-            value = seconds(rest)
-            r.cast = value
-        elseif tag == "g" and not r.side then
-            value = SIDES[rest]
-            r.side = value
+    return {
+        bop = bits[1] == 1, rep = bits[2] == 1, plain = flags < 4 and spec == 0 and level < 2 and not faction,
+        spec = spec > 0 and spec or nil, level = level > 1 and level or nil,
+        side = (bits[3] == 1 and "Alliance") or (bits[4] == 1 and "Horde") or nil,
+        repFaction = faction, repStanding = faction and standing or nil,
+    }
+end
+
+-- Runs `read` once per text. The answer is shared, so a recipe copies any table it takes.
+local function remembered(read)
+    return setmetatable({}, { __index = function(known, text)
+        local value = read(text) or false
+        known[text] = value
+        return value
+    end })
+end
+
+-- "item:skill", then the part that `gateOf` reads.
+local function scrollOf(text, known)
+    local item, skill, rest = match(text, "^([0-9]+):(%d+)(.*)$")
+    item = item and digits(item)
+    local gate = item and known.gate[rest]
+    skill = item and known.number[skill]
+    if not gate or not skill then return nil end
+    if gate.plain then return { item = item, skill = skill, bop = gate.bop, rep = gate.rep } end
+    return {
+        item = item, skill = skill, bop = gate.bop, rep = gate.rep, spec = gate.spec, level = gate.level,
+        side = gate.side, repFaction = gate.repFaction, repStanding = gate.repStanding,
+    }
+end
+
+local function byItem(a, b) return a.item < b.item end
+
+local reading = {}   -- one recipe's reagents while they are read
+
+local function reagentsOf(text, known)
+    local n, last, sorted, length = 0, 0, true, 0
+    for cell in gmatch(text, "[^,]+") do
+        local pair = known.pair[cell]
+        if not pair or n == MAX_REAGENTS then return nil end
+        local item, qty = pair[1], pair[2]
+        if item > last then
+            last = item
+        else
+            sorted = false
+            for i = 1, n do
+                if reading[i].item == item then return nil end
+            end
         end
-        if value == nil then return nil end
+        n, length = n + 1, length + #cell + 1
+        reading[n] = { item = item, qty = qty, item, qty }
     end
-    r.cast = r.cast or DEFAULT_CAST
+    -- Refuses an empty cell: an extra comma makes the text longer than its cells account for.
+    if n == 0 or length ~= #text + 1 then return nil end
+    local list = { unpack(reading, 1, n) }
+    if not sorted then sort(list, byItem) end
+    return list
+end
+
+local SIDES = { A = "Alliance", H = "Horde" }
+local FIELDS = {
+    a = "auto", c = "cooldown", f = "station", g = "side", k = "cast", m = "minSkill",
+    o = "output", p = "place", s = "scroll", t = "tools", u = "orphan",
+}
+
+-- Nil when any part cannot be read; the line is then counted in `skipped`.
+local function recipeOf(spell, yellow, grey, made, tags, known)
+    local number = known.number
+    spell, yellow, grey = digits(spell), number[yellow], number[grey]
+    if not spell or not yellow or not grey or grey == 0 or yellow > grey then return nil end
+    local reagents = reagentsOf(made, known)
+    if not reagents then return nil end
+    -- `output` and `cast` are nil here only to reserve room: nearly every recipe gets both.
+    local r = { spell = spell, yellow = yellow, grey = grey, reagents = reagents, output = nil, cast = nil }
+    for tag, rest in gmatch(tags, "(%S)(%S*)") do
+        local field = FIELDS[tag]
+        if not field or r[field] then return nil end
+        local value
+        if tag == "o" then
+            value = itemQty(rest)
+        elseif tag == "k" then
+            value = known.cast[rest]
+        elseif tag == "s" then
+            value = scrollOf(rest, known)
+        elseif tag == "t" then
+            local held = known.tools[rest]
+            if held then
+                value = {}
+                for i = 1, #held do value[i] = held[i] end
+            end
+        elseif tag == "g" then
+            value = SIDES[rest]
+        elseif tag == "a" or tag == "u" then
+            value = rest == ""
+        else
+            value = number[rest]
+            if value and ((tag == "c" and value < MIN_COOLDOWN) or (tag == "m" and value < 2)) then value = nil end
+        end
+        if not value or value == 0 then return nil end
+        r[field] = value
+    end
+    if not r.cast then r.cast = DEFAULT_CAST end
     return r
 end
 
@@ -177,30 +197,50 @@ local function byBand(a, b)
     return a.spell < b.spell
 end
 
-local function decodeLine(lineId, text)
-    local header, recipes, bySpell, skipped = nil, {}, {}, 0
-    for row in text:gmatch("[^\n]+") do
-        if not header then
-            local child, cap, nameSpell = row:match("^(%d+) (%d+) (%d+)$")
-            child, cap, nameSpell = positive(child), positive(cap), positive(nameSpell)
-            if not child or not cap or not nameSpell then return false end
-            header = { child = child, cap = cap, nameSpell = nameSpell }
+-- Captures the first four words of a line, the rest of it, and where the next line starts.
+local RECIPE_LINE = "^[^%S\n]*([0-9]+)[^%S\n]+(%d+)[^%S\n]+(%d+)[^%S\n]+(%S+)([^\n]*)\n*()"
+
+local function recipesOf(text)
+    local recipes, bySpell, skipped = {}, {}, 0
+    local known = { number = remembered(whole), pair = remembered(itemQty), cast = remembered(seconds),
+        tools = remembered(toolsOf), gate = remembered(gateOf) }
+    local n, last, sorted = 0, nil, true
+    local pos, size = match(text, "^\n*[^\n]+\n*()"), #text
+    while pos <= size do
+        local spell, yellow, grey, made, tags, after = match(text, RECIPE_LINE, pos)
+        local r = spell and recipeOf(spell, yellow, grey, made, tags, known)
+        if r and not bySpell[r.spell] then
+            bySpell[r.spell] = r
+            n = n + 1
+            recipes[n] = r
+            if last and byBand(r, last) then sorted = false end
+            last = r
         else
-            local r = recipeOf(row)
-            if r and not bySpell[r.spell] then
-                bySpell[r.spell] = r
-                recipes[#recipes + 1] = r
-            else
-                skipped = skipped + 1
-            end
+            skipped = skipped + 1
         end
+        pos = after or match(text, "^[^\n]*\n*()", pos)
     end
-    if not header then return false end
-    table.sort(recipes, byBand)
-    return {
-        id = lineId, child = header.child, cap = header.cap, nameSpell = header.nameSpell,
-        recipes = recipes, bySpell = bySpell, skipped = skipped,
-    }
+    if not sorted then sort(recipes, byBand) end
+    return recipes, bySpell, skipped
+end
+
+local RECIPE_KEYS = { recipes = true, bySpell = true, skipped = true }
+
+-- False where the header cannot be read. The recipes are decoded only when one of `RECIPE_KEYS` is
+-- first asked for, because some callers want the header alone.
+local function lineFrom(lineId, text)
+    local child, cap, nameSpell = match(match(text, "[^\n]+") or "", "^(%d+) (%d+) (%d+)$")
+    child, cap, nameSpell = positive(child), positive(cap), positive(nameSpell)
+    if not child or not cap or not nameSpell then return false end
+    return setmetatable({ id = lineId, child = child, cap = cap, nameSpell = nameSpell }, {
+        __index = function(line, key)
+            if not RECIPE_KEYS[key] then return nil end
+            local recipes, bySpell, skipped = recipesOf(text)
+            setmetatable(line, nil)
+            line.recipes, line.bySpell, line.skipped = recipes, bySpell, skipped
+            return line[key]
+        end,
+    })
 end
 
 local function lineOf(d, lineId)
@@ -208,13 +248,12 @@ local function lineOf(d, lineId)
     if cached == nil then
         local text = d[lineId]
         if type(text) ~= "string" then return nil end
-        cached = decodeLine(lineId, text)
+        cached = lineFrom(lineId, text)
         memo.lines[lineId] = cached
     end
     return cached or nil
 end
 
--- The parent lines whose text holds a header and at least one more line.
 local function lineIds(d)
     local ids = {}
     for key, text in pairs(d) do
@@ -223,7 +262,7 @@ local function lineIds(d)
             ids[#ids + 1] = key
         end
     end
-    table.sort(ids)
+    sort(ids)
     return ids
 end
 
@@ -245,9 +284,8 @@ function BBB:LevelingBookLine(lineId)
     return lineOf(d, lineId)
 end
 
-function BBB:LevelingBookItem(itemId)
-    local d = book()
-    if not d or type(itemId) ~= "number" then return nil end
+-- Every item a recipe of the book takes or makes, with what a vendor pays for it.
+local function itemsOf(d)
     if not memo.items then
         local items = {}
         local text = d.items
@@ -260,11 +298,28 @@ function BBB:LevelingBookItem(itemId)
         end
         memo.items = items
     end
-    return memo.items[itemId]
+    return memo.items
 end
 
--- Whether a recipe takes the item: an index read straight off the text (a recipe line's
--- reagents follow its spell, yellow and grey), so no profession is decoded for it.
+function BBB:LevelingBookItem(itemId)
+    local d = book()
+    if not d or type(itemId) ~= "number" then return nil end
+    return itemsOf(d)[itemId]
+end
+
+--- The number of every item a recipe of the book takes or makes, written into the caller's array from
+--- 1 in no order; answers how many.
+function BBB:LevelingBookItems(into)
+    local d, n = book(), 0
+    if not d or type(into) ~= "table" then return 0 end
+    for id in pairs(itemsOf(d)) do
+        n = n + 1
+        into[n] = id
+    end
+    return n
+end
+
+-- Read straight off the text, so no profession is decoded for it.
 function BBB:LevelingBookReagent(itemId)
     local d = book()
     if not d or type(itemId) ~= "number" then return false end
@@ -278,6 +333,32 @@ function BBB:LevelingBookReagent(itemId)
         memo.reagents = index
     end
     return memo.reagents[itemId] == true
+end
+
+-- How many recipes of each profession take the item, `{ { line, recipes } }` with the most first, or
+-- nil. Read off the text at every ask, so it is for a page and not for a list. A recipe that nothing
+-- in the game teaches is no use of the item.
+function BBB:LevelingBookUses(itemId)
+    local d = book()
+    if not d or type(itemId) ~= "number" then return nil end
+    local uses, own = {}, ("%d"):format(itemId)
+    local cell = "," .. own .. "[,x]"
+    for _, id in ipairs(lineIds(d)) do
+        local recipes = 0
+        if d[id]:find(own, 1, true) then
+            for cells, rest in d[id]:gmatch("\n%d+ %d+ %d+ ([%dx,]+)([^\n]*)") do
+                if ("," .. cells .. ","):find(cell) and not rest:find(" u", 1, true) then
+                    recipes = recipes + 1
+                end
+            end
+        end
+        if recipes > 0 then uses[#uses + 1] = { line = id, recipes = recipes } end
+    end
+    table.sort(uses, function(a, b)
+        if a.recipes ~= b.recipes then return a.recipes > b.recipes end
+        return a.line < b.line
+    end)
+    return uses[1] ~= nil and uses or nil
 end
 
 function BBB:LevelingBookStation(key)
@@ -299,9 +380,8 @@ function BBB:LevelingBookStation(key)
     return memo.stations[key]
 end
 
--- A tool category a recipe names: `{ item, bop, items }`, the item bought for it, whether
--- that item binds when picked up, and every item that holds the category, the bought one
--- first. A line that cannot be read, or names a category already read, is skipped.
+-- `{ item, bop, items }`: the item to buy, whether it binds on pickup, and every item that serves,
+-- the bought one first.
 function BBB:LevelingBookTool(category)
     local d = book()
     if not d or type(category) ~= "number" then return nil end
@@ -332,9 +412,7 @@ function BBB:LevelingBookTool(category)
     return memo.tools[category]
 end
 
--- The game's own conversions, each an item used up by its own Use: `{ spell, reagents =
--- { { item, qty } }, output = { item, qty } }`, a recipe's shape. A line that cannot be read,
--- or names a spell twice, is skipped; an empty list without the data.
+-- Items turned into others by their own Use, in a recipe's shape.
 function BBB:LevelingBookConversions()
     local d = book()
     if not d then return {} end
@@ -357,8 +435,6 @@ function BBB:LevelingBookConversions()
     return memo.conversions
 end
 
--- The rank spells a trainer teaches, per profession: `{ [line] = { [rank] = { spell, ... } } }`
--- and each spell's `{ line, rank }`, decoded once. A line that cannot be read is skipped.
 local function ranksOf(d)
     if not memo.ranks then
         local byLine, bySpell = {}, {}
@@ -385,15 +461,13 @@ local function ranksOf(d)
     return memo.ranks
 end
 
---- A profession's ranks: `{ [rank] = { spell, ... } }`, rank 1 Apprentice to 4 Artisan, each
---- the spells a trainer may list for it; nil for a line with none.
+--- `{ [rank] = { spell, ... } }`, from 1 Apprentice to 4 Artisan.
 function BBB:LevelingBookRanks(lineId)
     local d = book()
     if not d or type(lineId) ~= "number" then return nil end
     return ranksOf(d).byLine[lineId]
 end
 
---- The profession and rank a rank spell trains: `line, rank`, or nil.
 function BBB:LevelingBookRankOf(spellId)
     local d = book()
     if not d or type(spellId) ~= "number" then return nil end
@@ -402,26 +476,23 @@ function BBB:LevelingBookRankOf(spellId)
     return entry.line, entry.rank
 end
 
--- The ranks no trainer teaches, by line and rank: First Aid's, Cooking's and Fishing's Expert is
--- learned from a book, the item here, and their Artisan given by a quest. Players and guides agree on
--- all three, and each book's use was read by hand in the client's item tables; no item there teaches
--- rank 4.
+-- Ranks no trainer teaches, by profession (First Aid, Cooking, Fishing): Expert from a book, the
+-- item id here, and Artisan from a quest.
 local RANK_SOURCES = {
     [129] = { [3] = 16084, [4] = "quest" },
     [185] = { [3] = 16072, [4] = "quest" },
     [356] = { [3] = 16083, [4] = "quest" },
 }
 
---- How a line's rank (1 Apprentice to 4 Artisan) is had where trainers do not teach it: "book" and
---- the item that teaches it, or "quest"; nil for a rank trainers teach.
+--- Answers "book" and its item, or "quest"; nil for a rank trainers teach.
 function BBB:LevelingBookRankSource(lineId, rank)
     local source = RANK_SOURCES[lineId] and RANK_SOURCES[lineId][rank] or nil
     if type(source) == "number" then return "book", source end
     return source
 end
 
--- The index is read straight off the text (each recipe line opens with its spell), and a
--- hit is answered only once that profession's decoded line holds the spell.
+-- The index comes straight off the text, so a hit counts only once the decoded line holds the
+-- spell.
 function BBB:LevelingBookLineOfSpell(spellId)
     local d = book()
     if not d or type(spellId) ~= "number" then return nil end
@@ -441,11 +512,28 @@ function BBB:LevelingBookLineOfSpell(spellId)
     return nil
 end
 
---- One book recipe as a walk of its own window reads it (CraftSchematics.lua's
---- `CaptureCraftSchematics` rows, less the client's name): `{ key, recipeID, reagents =
---- { { itemId, qty }, ... }, resultItemId, resultQty, produces }`, a table of the caller's own,
---- and its profession's line id. `produces` is "item", or "target" where the recipe makes none:
---- every one of those in the shipped data is an enchant. nil for a spell the book does not hold.
+--- The recipes of the profession `lineId` that cool down, `{ [spell] = seconds }`, read straight off
+--- its text (a cooldown is a line's " c" tag), so that asking decodes no profession; nil for a line the
+--- book does not have.
+function BBB:LevelingBookCooldowns(lineId)
+    local d = book()
+    local text = d and type(lineId) == "number" and d[lineId] or nil
+    if type(text) ~= "string" then return nil end
+    memo.cooldowns = memo.cooldowns or {}
+    local out = memo.cooldowns[lineId]
+    if out == nil then
+        out = {}
+        for id, tag in text:gmatch("\n(%d+) [^\n]- c(%d+)") do
+            local spell, long = positive(id), positive(tag)
+            if spell and long and long >= MIN_COOLDOWN then out[spell] = long end
+        end
+        memo.cooldowns[lineId] = out
+    end
+    return out
+end
+
+--- A recipe in the shape of `CaptureCraftSchematics`'s rows, without the client's name; a fresh
+--- table. `produces` is "target" for a recipe that makes no item: an enchant.
 function BBB:LevelingBookRow(spellId)
     local lineId = self:LevelingBookLineOfSpell(spellId)
     local line = lineId and self:LevelingBookLine(lineId) or nil
@@ -459,9 +547,8 @@ function BBB:LevelingBookRow(spellId)
     return row, lineId
 end
 
--- The recipe a teaching item teaches: an index read straight off the text (each item
--- follows an " s" tag), then the decoded line's recipe that names it. Shipped data names
--- no item twice.
+-- Indexed straight off the text (" s" opens a teaching item), so only the matching profession is
+-- decoded.
 function BBB:LevelingBookRecipeOfItem(itemId)
     local d = book()
     if not d or type(itemId) ~= "number" then return nil end
@@ -492,9 +579,9 @@ function BBB:LevelingBookRecipeOfItem(itemId)
     return id, r
 end
 
--- The recipes that make an item: an index read straight off the text (each product follows an
--- " o" tag), then the decoded lines' recipes that name it, `{ { line, recipe } }`, or nil.
-function BBB:LevelingBookRecipesMaking(itemId)
+-- The lines of the professions that make an item, lowest first, or nil: an index read straight off the
+-- text (each product follows an " o" tag), so no profession is decoded for it.
+function BBB:LevelingBookLinesMaking(itemId)
     local d = book()
     if not d or type(itemId) ~= "number" then return nil end
     if not memo.makes then
@@ -511,10 +598,18 @@ function BBB:LevelingBookRecipesMaking(itemId)
         end
         memo.makes, memo.made = index, {}
     end
+    return memo.makes[itemId]
+end
+
+-- The recipes that make an item: those lines' decoded recipes that name it, `{ { line, recipe } }`,
+-- or nil.
+function BBB:LevelingBookRecipesMaking(itemId)
+    local d, lines = book(), self:LevelingBookLinesMaking(itemId)
+    if lines == nil then return nil end
     local made = memo.made[itemId]
     if made == nil then
         made = {}
-        for _, id in ipairs(memo.makes[itemId] or {}) do
+        for _, id in ipairs(lines) do
             local line = lineOf(d, id)
             for _, r in ipairs(line and line.recipes or {}) do
                 if r.output ~= nil and r.output.item == itemId then made[#made + 1] = { line = id, recipe = r } end

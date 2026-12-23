@@ -1,8 +1,9 @@
 -- UI/FavorFrame.lua — WoW Forever: Crafting's Favor tab. The Waylaid Crates by what each
 -- Merchant's Favor costs this character, ready ones first, and on the second chip the Craftsman's
 -- Writs it has not handed in, by what a point of reputation costs. Under the list stand the picked
--- row's crate or writ, each thing that fills it (a click takes that one), what it pays, and Shop
--- this, which puts both halves on the player's own shopping list and opens it.
+-- row's crate or writ, each thing that fills it (a click takes that one) with who else of the
+-- player's characters holds what is lacking, what it pays, and Shop this, which puts both halves on
+-- the player's own shopping list and opens it.
 -- CraftFavor.lua works out every row and figure, writes the list and hands the tab this file leaves
 -- on BBB._favorPane to Crafting.lua, which lends it its place, its search box and its repaints.
 -- This file reads no price, buys nothing and stores nothing.
@@ -27,14 +28,13 @@ local function setShown(frame, shown) call(frame, shown and "Show" or "Hide") en
 
 local function grouped(n) return BBB.GroupDigits(("%d"):format(n)) end
 
--- The most crates the number box takes: past what a player fills in one errand.
+-- Past what a player fills in one errand.
 local MOST_CRATES = 200
 local LINE, PRESS_GAP = 20, 8
 
--- The tab's state: the chip it stands on, the row picked under each, and for the picked row the
--- thing it is to be filled with (nil: the one counted), the number in the box (nil: as many as are
--- held) and what the last press said. `shown` is the picked row as the last paint drew it, with
--- its number and thing.
+-- `kind` is the chip, `picked` the row picked under each. For the picked row, `place` is the thing
+-- to fill it with (nil: the one counted), `times` the number in the box (nil: as many as are held)
+-- and `said` what the last press said. `shown` is the row as last painted.
 local F = { kind = "crate", picked = {} }
 
 local TEXT = {
@@ -43,6 +43,7 @@ local TEXT = {
     ready = function() return label("CRAFT_FAVOR_READY", "Ready") end,
     changed = function() return label("CRAFT_FAVOR_CHANGED", "Changed") end,
     none = function() return label("WAYLAID_NONE_LISTED", "None listed") end,
+    only = function(n) return BBB.FormatLabel("SHOP_COST_ONLY_LISTED", "Only %d listed", n) end,
     level = function(n) return BBB.FormatLabel("FARMS_NEEDS_LEVEL", "Level %d", n) end,
     doneBy = function(name)
         return BBB.FormatLabel("CRAFT_FAVOR_DONE_BY", "Done by %s", BBB.SafeEcho(name, 48))
@@ -63,7 +64,7 @@ local TEXT = {
 
 -- ── The rows as the list draws them ─────────────────────────────────────────
 
--- Narrowing drops the writ's rank, then the status; the cost and the age that dates it stay.
+-- Narrowing drops the rank first, then the status; the cost stays with the age that dates it.
 local COLUMNS = {
     crate = {
         { key = "name", titleKey = "CRAFT_FAVOR_CRATE", titleFallback = "Crate", flex = true, min = 130,
@@ -72,7 +73,7 @@ local COLUMNS = {
         { key = "age", titleKey = "CRAFT_COL_AGE", titleFallback = "Age", width = 116, cell = "text",
             priority = 2, color = "text.mid", required = true },
         { key = "each", titleKey = "CRAFT_FAVOR_EACH", titleFallback = "Per Favor", cell = "money",
-            priority = 2, required = true },
+            priority = 2, required = true, sample = function() return F.widestOnly end },
     },
     writ = {
         { key = "name", titleKey = "CRAFT_FAVOR_WRIT", titleFallback = "Writ", flex = true, min = 130,
@@ -83,10 +84,10 @@ local COLUMNS = {
         { key = "age", titleKey = "CRAFT_COL_AGE", titleFallback = "Age", width = 116, cell = "text",
             priority = 2, color = "text.mid", required = true },
         { key = "each", titleKey = "CRAFT_FAVOR_POINT", titleFallback = "Per reputation", cell = "money",
-            priority = 2, required = true },
+            priority = 2, required = true, sample = function() return F.widestOnly end },
     },
 }
--- The same with no Status, for a paint that has nothing to say of any row.
+-- The same without Status, for a paint with nothing to say of any row.
 local STATELESS = {}
 for kind, columns in pairs(COLUMNS) do
     local rest = {}
@@ -102,8 +103,7 @@ end
 
 local function itemName(self, id) return self:CraftReagentName({ itemId = id }) end
 
--- A crate's name past the client's "Waylaid Crate: ", opened on a capital: in every language the
--- kind stands before a colon.
+-- The name after "Waylaid Crate: ". Every language puts the kind before a colon.
 local function crateName(self, id)
     local name = itemName(self, id)
     local rest = name:match("^[^:]*:%s*(.+)$")
@@ -120,23 +120,26 @@ end
 
 -- What a row says of itself in a word or two, and its place among the others when the column
 -- sorts: usable now, short of something, nobody sells a half, over the level, done by another
--- character, changed.
+-- character (DONE_BY), changed.
+local DONE_BY = 5
 local function statusOf(self, row, figures)
     if row.agrees == false then return TEXT.changed(), 6 end
-    if row.doneBy ~= nil and (row.above or row.ready == 0) then return TEXT.doneBy(row.doneBy), 5 end
+    if row.doneBy ~= nil and (row.above or row.ready == 0) then return TEXT.doneBy(row.doneBy), DONE_BY end
     if row.above then return TEXT.level(row.level), 4 end
     if row.ready > 0 then
         if row.ready == 1 then return TEXT.ready(), 1 end
         return TEXT.ready() .. BBB.JoinSeparator() .. row.ready, 1 - row.ready / 1000
     end
-    -- Listed far over its worth, a half is no more to be had, but it is listed.
-    if figures and not row.had then return row.unlisted and TEXT.none() or nil, 3 end
+    -- Listed far over its worth, a half is no more to be had, but it is listed. Where too few are, the
+    -- cost's place says how many, and this of what.
+    if figures and not row.had and row.few == nil then return row.unlisted and TEXT.none() or nil, 3 end
     local cost, i = row.cost, row.pick
     local lacking = cost.quantity[i] - cost.have[i]
-    -- A writ's row is named for its item: only what is half held says what is missing.
+    -- A writ's row is already named for its item, so while neither the writ nor any of the goods is
+    -- held it says nothing of what is missing.
     if row.kind == "writ" and row.held == 0 and cost.have[i] == 0 then return nil, 2 end
     if lacking > 0 then return TEXT.short(lacking, itemName(self, cost.item[i])), 2 end
-    -- All of it held, but in the mail, the bank or a locked stack: nothing is short.
+    -- All held, but in the mail, the bank or a locked stack: nothing is short.
     if row.held > 0 then return nil, 2 end
     return TEXT.short(1, TEXT[row.kind]()), 2
 end
@@ -180,8 +183,10 @@ local function newProvider(kind)
             if cell ~= nil then
                 if key == "name" then
                     F.kit.bindItem(cell, row.id, self.cache:Get(ordinal, key))
+                elseif key == "each" and row.few ~= nil then
+                    cell:SetUntrusted(TEXT.only(row.few))
                 elseif key == "each" then
-                    -- A row with a half nobody sells has no cost: the muted mark.
+                    -- A row with a half nobody sells has no cost: `false` draws the muted mark.
                     F.kit.bindMoney(cell, row.each or false)
                 else
                     cell:SetUntrusted(self.cache:Get(ordinal, key))
@@ -203,47 +208,69 @@ local function newProvider(kind)
             read and function(ordinal) return read(self.rows[ordinal]) end or nil)
     end
 
-    -- A crate is found by its own name or by anything that fills it, a writ by its item or its own.
+    -- A crate is found by its own name or by anything that fills it, a writ by its item or its own;
+    -- where no name holds the words, by the professions behind them or a crate's camp and zone.
     function provider:setFilter(text)
-        return self.cache:FilterIndex(self.index, #self.rows, "name", text, function(ordinal)
+        local answer = self.cache:FilterIndex(self.index, #self.rows, "name", text, function(ordinal)
             return self.rows[ordinal].find
+        end)
+        if #self.index > 0 then return answer end
+        return self.cache:FilterIndex(self.index, #self.rows, "name", text, function(ordinal)
+            local row = self.rows[ordinal]
+            row.elsewhere = row.elsewhere or BBB:FavorElsewhere(row)
+            return row.elsewhere
         end)
     end
 
     -- On a row's hover, under the client's own tooltip: why a crate is no longer counted, else the
-    -- row's status where its column gave way to the figures.
+    -- row's status where its column gave way to the figures. What the cost comes from, for how much, and
+    -- who has done a writ stand on that tooltip's own rows, which count what the row does (FavorRowHolds),
+    -- and here where the player has those off.
     function provider:hoverLines(id, _, write)
         local row = self:RowFor(id)
         if row == nil then return end
+        local who = BBB:FavorWhoText(id)
         if row.agrees == false then
             write:Text(F.changedText())
-        elseif row.status ~= nil and call(F.list, "ColumnShown", "status") ~= true then
+        elseif row.status ~= nil and not (row.statusOrder == DONE_BY and who ~= nil)
+            and call(F.list, "ColumnShown", "status") ~= true then
             write:Text(row.status)
         end
+        if call(BBB, "WaylaidTooltipShown") == true then return end
+        if row.each ~= nil then
+            write:Text(BBB:FavorSumText(row.cost))
+            write:Text(F.paysOne(row))
+        end
+        if who ~= nil then write:Text(UI.OpenOnCapital(who)) end
     end
 
     function provider:Fill(self_, rows)
         self.rows = rows
         self.cache:InvalidateAll()
         local said = false
+        -- The most units a cost cell says are listed too few: the widest its words get.
+        local most = nil
         for i, row in ipairs(rows) do
+            if row.few ~= nil and row.few > (most or 0) then most = row.few end
             local oldest = row.each ~= nil and self_:FavorOldest(row) or nil
             local status, order = statusOf(self_, row, rows.figures)
             said = said or status ~= nil
             row.status, row.statusOrder = status, order
-            row.stamp = oldest and self_:CraftFigureStamp(oldest) or nil
+            row.stamp = oldest and self_:CraftFigureStamp(oldest) or row.counted
             local names = { itemName(self_, row.id) }
             for k = 1, row.cost.n do names[k + 1] = itemName(self_, row.cost.item[k]) end
             row.find = table.concat(names, "\n")
             F.kit.memoCell(self.cache, i, "name", F.kit.safeName(rowName(self_, row)))
             F.kit.memoCell(self.cache, i, "status", status)
-            F.kit.memoCell(self.cache, i, "age", oldest and self_:CraftFigureAgeText(oldest) or nil)
+            F.kit.memoCell(self.cache, i, "age", oldest and self_:CraftFigureAgeText(oldest)
+                or row.counted and self_:ScanAgeText(row.counted) or nil)
             if kind == "writ" then
                 F.kit.memoCell(self.cache, i, "rank", TEXT.rank[row.rank] and TEXT.rank[row.rank]())
             end
             self.index[i] = i
         end
         for i = #rows + 1, #self.index do self.index[i] = nil end
+        F.widestOnly = most and TEXT.only(most) or nil
         self.columns = F.kit.listColumns(self_, said and columns or STATELESS[kind], rows.figures == true,
             self.cache, #rows)
     end
@@ -253,27 +280,35 @@ end
 
 -- ── What fills the picked row ───────────────────────────────────────────────
 
--- A line's first word says how it goes with the others: the crate, "with" one thing "or" another.
+-- Reads down the lines: the crate, "with" one thing, "or" another.
 local FILL_COLUMNS = {
     { key = "word", width = 26, cell = "text", color = "text.mid",
         sample = function(measure)
             local with, either = TEXT.with(), TEXT.either()
             return measure(with) > measure(either) and with or either
         end },
-    -- As wide as the names and their marks now: the age, which the item's own hover says too, gives
-    -- way before a mark is cut.
+    -- As wide as the names and their marks now: the age, then who else holds some, which the item's own
+    -- hover says too, give way before a mark is cut.
     { key = "name", flex = true, min = 260, cell = "item",
-        floorSample = function(measure) return F.widestName(measure) end },
+        floorSample = function(measure) return F.widestOf("name", measure) end },
     { key = "held", width = 44, cell = "text", justify = "RIGHT",
         sample = function() return F.widestHeld or "" end },
-    { key = "age", width = 116, cell = "text", priority = 2, color = "text.mid" },
-    { key = "cost", cell = "money", figures = function() return F.mostCopper or 0 end },
+    { key = "others", width = 96, cell = "text", priority = 2, color = "text.mid",
+        sample = function(measure) return F.widestOf("others", measure) end },
+    { key = "age", width = 116, cell = "text", priority = 3, color = "text.mid" },
+    { key = "cost", cell = "money", figures = function() return F.mostCopper or 0 end,
+        sample = function(measure) return F.widestOf("cost", measure) end },
 }
+-- The same while no other character holds any of it.
+local FILL_ALONE = {}
+for _, column in ipairs(FILL_COLUMNS) do
+    if column.key ~= "others" then FILL_ALONE[#FILL_ALONE + 1] = column end
+end
 
 -- What the picked row takes at the number in the box, one line each, the crate or writ first: how
--- many of it are held, and what the rest costs.
+-- many of it are held, by whom else, and what the rest costs, or in words why it has no cost.
 local function newFills()
-    local provider = { columns = FILL_COLUMNS, cache = UI.RowCache(FILL_COLUMNS), items = {}, costs = {} }
+    local provider = { columns = FILL_ALONE, cache = UI.RowCache(FILL_COLUMNS), items = {}, costs = {} }
     function provider:count() return #self.items end
     function provider:idFor(i) return self.items[i] end
     function provider:idIsStable() return true end
@@ -287,43 +322,65 @@ local function newFills()
         local cells, item = frame.cells, self.items[i]
         if cells == nil or item == nil then return end
         F.kit.bindItem(cells.name, item, self.cache:Get(i, "name"))
-        for _, key in ipairs({ "word", "held", "age" }) do
+        for _, key in ipairs({ "word", "held", "others", "age" }) do
             if cells[key] then cells[key]:SetUntrusted(self.cache:Get(i, key)) end
         end
-        if cells.cost then F.kit.bindMoney(cells.cost, self.costs[i]) end
+        local why = self.cache:Get(i, "cost")
+        if cells.cost and why ~= nil then
+            cells.cost:SetUntrusted(why)
+        elseif cells.cost then
+            F.kit.bindMoney(cells.cost, self.costs[i])
+        end
     end
     return provider
 end
 
-function F.widestName(measure)
+-- The widest words the lines hold under `key`, or nil for none.
+function F.widestOf(key, measure)
     local widest, most = nil, 0
     for i = 1, #F.fills.items do
-        local name = F.fills.cache:Get(i, "name")
-        local width = type(name) == "string" and measure(name) or 0
-        if width > most then widest, most = name, width end
+        local words = F.fills.cache:Get(i, key)
+        local width = type(words) == "string" and measure(words) or 0
+        if width > most then widest, most = words, width end
     end
     return widest
 end
 
 -- What the crate's (`goods` false) or the goods' lines cost: a sum, false where nobody lists one
--- of them, nil where nothing prices one.
-local function sumOf(lines, goods)
+-- of them, nil where nothing prices one or, with that line, where too few of `item` are listed.
+local function sumOf(lines, goods, item)
     local total = 0
     for _, line in ipairs(lines) do
         if line.goods == goods then
-            if not line.cost then return line.cost end
+            if not line.cost then return line.cost, line.itemId == item and line.few and line or nil end
             total = total + line.cost
         end
     end
     return total
 end
 
+-- Which of the player's other characters hold `item`, or nil. While their goods are being read after a
+-- login the tab is painted again a second later.
+local function othersHold(self, item)
+    if not callable(self.OthersHoldText) then return nil end
+    local text, read = self:OthersHoldText(item)
+    if read == false and not F.reading then
+        F.reading = true
+        BBB.ClientAfter(1, function()
+            F.reading = nil
+            if F.shown ~= nil then F.kit.repaint() end
+        end)
+    end
+    return text
+end
+
 -- Line `i` of what the picked row takes: `need` of `item`, whose rest costs `copper` at `figure`:
--- nothing, 0, where another thing or what it is made from is held in its place. No amount and no
--- word of a price without `figures`.
-local function fillLine(self, i, word, item, name, need, holds, copper, figure, figures)
+-- nothing, 0, where another thing or what it is made from is held in its place, and words for a sum
+-- where nobody lists it, or as few of it are listed as `short`, that line, says. No amount and no word of
+-- a price without `figures`. A line still lacking says who else has some.
+local function fillLine(self, i, word, item, name, need, holds, figure, figures, copper, short)
     local provider, memoCell = F.fills, F.kit.memoCell
-    local held, age, shown = math.min(need, holds(item)), nil, nil
+    local held, age, shown, why = math.min(need, holds(item)), nil, nil, nil
     if held < need and figures then
         if copper == 0 then
             if figure and figure.basis == "made" then name = self:FavorBasisText(name, "made") end
@@ -331,9 +388,12 @@ local function fillLine(self, i, word, item, name, need, holds, copper, figure, 
             age, shown = self:CraftFigureAgeText(figure), copper
             if figure.basis ~= "made" then name = self:FavorBasisText(name, figure.basis) end
         else
-            age, shown = copper == false and TEXT.none() or nil, false
+            shown, why = false, short and TEXT.only(short.few) or copper == false and TEXT.none() or nil
+            age = short and short.counted and self:ScanAgeText(short.counted) or nil
         end
     end
+    local others = held < need and othersHold(self, item) or nil
+    if others ~= nil then provider.columns = FILL_COLUMNS end
     provider.items[i], provider.costs[i] = item, shown
     local count = ("%d / %d"):format(held, need)
     if #count > #F.widestHeld then F.widestHeld = count end
@@ -341,34 +401,37 @@ local function fillLine(self, i, word, item, name, need, holds, copper, figure, 
     memoCell(provider.cache, i, "word", word)
     memoCell(provider.cache, i, "name", F.kit.safeName(name))
     memoCell(provider.cache, i, "held", count)
+    memoCell(provider.cache, i, "others", others)
     memoCell(provider.cache, i, "age", age)
+    memoCell(provider.cache, i, "cost", why)
 end
 
--- Fills the list of what `row` takes `times` times, and answers what Shop this would buy with the
--- thing at place `pick`, and whether amounts may be drawn: they were in the list (`figures`), and no
--- price source closed since.
-local function fillThings(self, row, times, pick, memo, carried, figures)
+-- Fills the list of what `row` takes `times` times, the thing at place `mark` the cheapest there, and
+-- answers what Shop this would buy with the one at `pick`, and whether amounts may be drawn: they were in
+-- the list (`figures`), and no price source closed since.
+local function fillThings(self, row, times, pick, mark, memo, carried, figures)
     local cost, bought = row.cost, {}
-    F.fills.items, F.fills.costs, F.widestHeld, F.mostCopper = {}, {}, "", 0
+    F.fills.items, F.fills.costs, F.fills.columns, F.widestHeld, F.mostCopper = {}, {}, FILL_ALONE, "", 0
     F.fills.cache:InvalidateAll()
     for i = 1, cost.n do
-        -- The thing counted with no click of the player's gives way to what else fills them.
-        local place = (i ~= pick or F.place ~= nil) and i or nil
+        -- With no click of the player's, what the bags fill with several things between them lacks nothing.
+        local place = (i ~= pick or F.place ~= nil or row.ready < times) and i or nil
         bought[i] = { self:FavorShopLines(row, times, place, memo, carried) }
     end
     figures = figures and self:CraftQuotesUsable(memo)
-    -- Held for this row: what another errand on the list takes is not.
+    -- What is held for this row, less what another errand on the list takes.
     local own = bought[1][3] or bought[cost.n][3]
     local function holds(item) return own and (own[item] or 0) or row.holds(item) end
-    fillLine(self, 1, nil, row.id, TEXT[row.kind](), times, holds, sumOf(bought[1][1], false), cost.own, figures)
-    -- What fills a crate the game changed is not known: its own line stands alone.
+    fillLine(self, 1, nil, row.id, TEXT[row.kind](), times, holds, cost.own, figures,
+        sumOf(bought[1][1], false, row.id))
+    -- Nobody knows what fills a crate the game changed, so its own line stands alone.
     if row.agrees == false then return {}, figures end
     for i = 1, cost.n do
         local item = cost.item[i]
         local name, lines, figure = itemName(self, item), bought[i][1], bought[i][2]
-        if figures and i == cost.mark then name = BBB.FormatLabel("WAYLAID_CHEAPEST", "%s · cheapest", name) end
+        if figures and i == mark then name = BBB.FormatLabel("WAYLAID_CHEAPEST", "%s · cheapest", name) end
         fillLine(self, i + 1, i == 1 and TEXT.with() or TEXT.either(), item, name,
-            cost.quantity[i] * times, holds, sumOf(lines, true), figure, figures)
+            cost.quantity[i] * times, holds, figure, figures, sumOf(lines, true, item))
     end
     return bought[pick][1], figures
 end
@@ -384,8 +447,8 @@ local function rowHeight(kind)
     return LINE
 end
 
--- How many of the things stand at once: all of them while the list over them keeps LIST_ROWS rows
--- and its head, else as many as leave it those, never under two; the rest scroll.
+-- All the things while the list above keeps `LIST_ROWS` rows and its head, else as many as fit,
+-- never under two; the rest scroll.
 local LIST_ROWS = 4
 local function thingsShown(count)
     local height = tonumber(call(F.pane, "Height")) or 0
@@ -414,7 +477,7 @@ local function buildDetail(host)
         onSelectionChanged = function(list) F.pickThing(list) end })
     F.thingsSpec = { height = 0 }
     if panel.things ~= nil then stack:Add(panel.things, F.thingsSpec) end
-    -- What it pays; for a crate also where it is handed in, with the press that leads there.
+    -- What it pays, and for a crate where it is handed in, with the press that leads there.
     local pays = UI.Frame(inner, { height = LINE })
     panel.pays = pays
     pays.press = UI.Button(pays, { kind = "ghost", size = "sm", font = "small", fit = true,
@@ -428,7 +491,7 @@ local function buildDetail(host)
         local height = thingsShown(#F.fills.items) * rowHeight("regular")
         if F.thingsSpec.height ~= height then
             F.thingsSpec.height = height
-            -- Its rows with it: the list follows its frame's size only a frame later.
+            -- The list follows its frame's size only a frame later, so its rows are sized here.
             if height > 0 then call(self.things, "SetListSize", nil, height) end
         end
         setShown(self.things, height > 0)
@@ -438,36 +501,54 @@ local function buildDetail(host)
     return panel
 end
 
--- What `times` crates pay, with where they are handed in, longest first: the zone gives way, then
--- the place.
+-- What `times` crates pay, with where they are handed in and to whom, longest first: the zone gives
+-- way, then the person, then the place, and last the coins, which the crate's own tooltip says too.
 local function paysForms(self, row, times, camp)
     local cost = row.cost
     if cost.pays == nil then return {} end
     local favor, coins = grouped(cost.pays * times), cost.coins and self:FavorCoins(cost.coins * times)
+    local bare = BBB.FormatLabel("CRAFT_FAVOR_PAYS", "Pays %s Merchant's Favor", favor)
     local pay = coins and BBB.FormatLabel("CRAFT_FAVOR_PAYS_COINS", "Pays %s Merchant's Favor and %s", favor,
-        coins) or BBB.FormatLabel("CRAFT_FAVOR_PAYS", "Pays %s Merchant's Favor", favor)
-    local forms = {}
+        coins) or bare
+    local forms, who = {}, camp and camp.who and BBB.JoinSeparator() .. camp.who or nil
     for form = 1, camp and 2 or 0 do
         local where = self:PlaceWhereText(camp, form)
         if where ~= nil then
-            forms[#forms + 1] = camp.near and BBB.FormatLabel("CRAFT_FAVOR_PAYS_NEAR", "%s near %s", pay, where)
+            local text = camp.near and BBB.FormatLabel("CRAFT_FAVOR_PAYS_NEAR", "%s near %s", pay, where)
                 or BBB.FormatLabel("CRAFT_FAVOR_PAYS_AT", "%s at %s", pay, where)
+            if who ~= nil then forms[#forms + 1] = text .. who end
+            if form == 2 or who == nil then forms[#forms + 1] = text end
         end
     end
     forms[#forms + 1] = pay
+    if coins then forms[#forms + 1] = bare end
     return forms
 end
 
--- What each rank's writs pay, the picked writ's in full ink; where the line cannot hold all
--- three, that writ's alone.
+-- What a writ of rank `rank` pays, or nil.
+local function rankPay(self, rank)
+    local pays = self:FavorRankPays(rank)
+    local coins = pays and pays.coins and self:FavorCoins(pays.coins) or nil
+    return coins and BBB.FormatLabel("CRAFT_FAVOR_RANK_PAYS", "%s: %d reputation, up to %s",
+        TEXT.rank[rank](), pays.reputation, coins) or nil
+end
+
+-- What one of `row` pays, as its hover says it under the sum its cost comes from, which holds the coins; or
+-- nil.
+function F.paysOne(row)
+    local pays = row.cost.pays
+    if pays ~= nil and row.kind == "writ" then
+        return BBB.FormatLabel("CRAFT_FAVOR_RANK_REPUTATION", "%s: %d reputation", TEXT.rank[row.rank](), pays)
+    end
+    return pays and BBB.FormatLabel("CRAFT_FAVOR_PAYS", "Pays %s Merchant's Favor", grouped(pays)) or nil
+end
+
+-- What each rank's writs pay, the picked one in full ink; the short form is that one alone.
 local function rankForms(self, row)
     local said, own = {}, nil
     for rank = 1, #TEXT.rank do
-        local pays = self:FavorRankPays(rank)
-        local coins = pays and pays.coins and self:FavorCoins(pays.coins) or nil
-        if coins ~= nil then
-            local text = BBB.FormatLabel("CRAFT_FAVOR_RANK_PAYS", "%s: %d reputation, up to %s",
-                TEXT.rank[rank](), pays.reputation, coins)
+        local text = rankPay(self, rank)
+        if text ~= nil then
             if rank == row.rank then
                 text = BBB.PaletteText("token", "text.hi", "F2F0EA", text)
                 own = text
@@ -481,7 +562,7 @@ end
 
 local function saidPays() return F.payNow end
 
--- The line's words in the longest form it holds beside the press, or why the trip was refused.
+-- The longest form that fits beside the press, or why the trip was refused.
 function F.fitPays()
     local pays = F.detail and F.detail.pays or nil
     if pays == nil or F.payForms == nil then return end
@@ -516,7 +597,6 @@ end
 
 function F.repaint() BBB:RefreshCraftingSection() end
 
--- Another row starts with its own thing and number, and with nothing said.
 function F.choose(id)
     F.picked[F.kind] = id
     F.place, F.times, F.said, F.refused = nil, nil, nil, nil
@@ -528,11 +608,12 @@ local function onPick(list)
     if id == nil or id == F.picked[F.kind] then return end
     F.choose(id)
     F.repaint()
-    -- A detail taller than the last leaves the list shorter: the row picked at its foot stays seen.
+    -- A taller detail leaves the list shorter, so a row picked at its foot is brought back into
+    -- view.
     call(F.list, "RevealId", id)
 end
 
--- The things are the crate's alternatives: a click takes one, and none on the crate itself.
+-- The things are alternatives, so a click takes one; a click on the crate itself takes none.
 function F.pickThing(list)
     if F.painting or F.shown == nil then return end
     local place = (F.fills:indexOfId(list:Selection()[1]) or 0) - 1
@@ -541,8 +622,8 @@ function F.pickThing(list)
     F.repaint()
 end
 
--- A number being typed counts at once; an empty or impossible one leaves the last, and letting the
--- box go settles on what it then shows.
+-- A number being typed counts at once; an empty or impossible one keeps the last until the box is
+-- left.
 local function typedNumber(box, userInput)
     if userInput == false or call(box, "HasFocus") ~= true then return end
     local n = tonumber(call(box, "GetContents"))
@@ -564,7 +645,7 @@ function F.build(pane, kit)
     F.fills = newFills()
     F.providers = { crate = newProvider("crate"), writ = newProvider("writ") }
     local host = pane:Host()
-    -- The chips stand beside the tabs; where the search box needs that room, on this row.
+    -- The chips stand beside the tabs, or on this row where the search box needs that room.
     F.row = UI.Frame(host, { height = kit.tabHeight })
     setShown(F.row, false)
     pane:Add(F.row, { height = kit.tabHeight })
@@ -645,8 +726,8 @@ function F.placeChips(beside)
     call(F.pane, "Reflow")
 end
 
---- The width the chips take of the tab row's `room` beside the search box, whose one word needs
---- `floor`: none where they stand on a row of their own.
+--- --- The width the chips take of the tab row's `room` while the search box keeps `floor`; 0 where
+--- they stand on a row of their own.
 function F.room(room, floor)
     if F.chips == nil then return 0 end
     local need = F.chips:Width() + PRESS_GAP
@@ -657,8 +738,8 @@ end
 
 -- ── One paint ───────────────────────────────────────────────────────────────
 
--- The client's text of a crate can load after its name: the tab is painted again half a second
--- after the client says tooltip data arrived, and only while a crate waits for it.
+-- The client's text of a crate can load after its name, so while a crate waits the tab is painted
+-- again half a second after TOOLTIP_DATA_UPDATE.
 local loads = nil
 local function onTextLoaded()
     if F.due then return end
@@ -689,7 +770,7 @@ local function countsText(self, rows)
     return held and TEXT.favor(held) or nil
 end
 
--- Why Shop this is refused for the picked row, as a locale key and its sentence, or nil.
+-- A locale key and its sentence, or nil.
 local function shopRefusal(row, bought)
     if row.agrees == false then
         return "CRAFT_FAVOR_CHANGED_WHY", F.changedText()
@@ -702,7 +783,7 @@ local function shopRefusal(row, bought)
     return nil
 end
 
--- Set off from the total it follows, as the Materials tab's is.
+-- Set off from the total it follows.
 local function barNote()
     local note = F.said or F.oldest
     if note == nil or not F.total then return note end
@@ -737,12 +818,13 @@ local function paintDetail(self, row, memo, carried, figures)
     if row == nil then return paintBar(self, nil) end
     local PANE = F.kit.PANE
     local times = row.kind == "crate" and (F.times or math.min(MOST_CRATES, math.max(1, row.held))) or 1
-    local pick = F.place or row.pick
+    local cost, pick = self:FavorTimes(row, times, memo, carried)
+    pick = F.place or pick
     F.shown = { row = row, times = times, pick = pick }
     panel.title:SetUntrusted(row.kind == "writ" and itemName(self, row.id) or crateName(self, row.id))
     PANE.prompt(panel.title, false)
     PANE.headItem(panel, row.id)
-    local bought, priced = fillThings(self, row, times, pick, memo, carried, figures)
+    local bought, priced = fillThings(self, row, times, pick, cost.mark, memo, carried, figures)
     if panel.things ~= nil then
         panel.things:SetProvider(F.fills)
         panel.things:SetSelection({ row.cost.item[pick] })
@@ -764,14 +846,14 @@ local function paintDetail(self, row, memo, carried, figures)
     end
     setShown(panel.pays, #F.payForms > 0)
     F.fitPays()
-    -- A number still being typed stands, but never for another row than it was typed for.
+    -- A number still being typed is not overwritten, unless the row changed.
     if F.boxed ~= row.id or call(F.stepper.box, "HasFocus") ~= true then F.stepper:SetValue(times, true) end
     F.boxed = row.id
     paintBar(self, row, bought, priced)
 end
 
--- Crafting.lua's paint of its tabs: `shown` where this one is on screen, `carried` its reading of
--- the bags. Answers the banner, the title row's counts and whether a figure was drawn.
+-- `carried` is Crafting.lua's reading of the bags. Answers the banner, the title row's counts and
+-- whether a figure was drawn.
 function F.paint(self, shown, carried)
     setShown(F.chips, shown)
     if not shown then
@@ -794,7 +876,7 @@ function F.paint(self, shown, carried)
     F.painting = nil
     if not ok then error(fault, 0) end
     F.moneyForm()
-    -- A thing newly picked is on screen where not all of them are.
+    -- Not all the things may be on screen, so a newly picked one is scrolled to.
     call(F.pane, "Reflow")
     local now = F.shown
     local place = now and now.row.id .. ":" .. now.pick or nil
@@ -807,8 +889,8 @@ function F.paint(self, shown, carried)
     return banner, countsText(self, rows), rows.figures
 end
 
--- The section left: nothing the last press said stands when it opens again, and the pick is taken
--- anew at the top of the list.
+-- What the last press said must not stand when the section opens again, and the pick starts over at
+-- the top.
 function F.leave()
     awaitText(false)
     F.picked, F.shown, F.revealed = {}, nil, nil
@@ -817,9 +899,8 @@ end
 
 -- ── The presses ─────────────────────────────────────────────────────────────
 
--- The player's own list `listId` on the Shopping page, on the first of `lines` it holds; at an
--- open auction house that line is read at once, as its own Search press would. False where the
--- player hid the page.
+-- Opens the player's list on the Shopping page at the first of `lines` it holds; at an open auction
+-- house it searches that line, as its own Search press would. False where the player hid the page.
 local function openList(self, listId, lines)
     if callable(UI.SectionHidden) and UI.SectionHidden("shopping") then return false end
     local wanted = {}
@@ -844,7 +925,7 @@ local function openList(self, listId, lines)
 end
 
 function F.shop()
-    -- A number still being typed is taken first, as pressing Enter would.
+    -- Takes a number still being typed, as Enter would.
     if call(F.stepper.box, "HasFocus") == true then
         call(F.stepper.box, "ClearFocus")
         F.repaint()
@@ -866,7 +947,7 @@ function F.shop()
     F.repaint()
 end
 
--- Where the crates are handed in: a trip handed to Ferryman, or the game's own map pin.
+-- A trip handed to Ferryman, or the game's own map pin.
 function F.go()
     local camp = BBB:FavorCamp()
     if camp == nil then return end
@@ -880,8 +961,18 @@ function F.go()
     F.repaint()
 end
 
---- Opens the tab for `missing` more Merchant's Favor: on the crate that pays it cheapest, the box at
---- how many it takes. Answers whether it did.
+--- What the line of item `id` a tooltip stands at on the tab counts as held of anything it takes, the
+--- bank and the mail too (WaylaidTooltip.lua): nil over anything else.
+function BBB:FavorRowHolds(tooltip, id)
+    local owner = BBB.PlainValue(call(tooltip, "GetOwner"))
+    local list = type(owner) == "table" and rawget(owner, "_list") or nil
+    if list == nil or (list ~= F.list and list ~= (F.detail and F.detail.things)) then return nil end
+    local row = F.providers[F.kind]:RowFor(id)
+    return row and row.holds or nil
+end
+
+--- --- Opens the tab for `missing` more Merchant's Favor, on the crate that pays it cheapest, with
+--- as many as it takes in the box. Answers whether it did.
 function BBB:FavorGet(missing)
     local row = F.kit ~= nil and self:FavorCheapest() or nil
     if row == nil or not row.cost.pays then return false end

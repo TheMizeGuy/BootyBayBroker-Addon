@@ -1,19 +1,5 @@
--- BagHighlight.lua — which carried items the bag window marks as worth auctioning, the
--- player's named rules for it, the marks themselves, and the one answer for a carried stack:
--- vendor, auction or disenchant (BBB:StackSellAdvice). Retail and WoW Forever only:
--- `_Mainline.toc` alone lists this file, and Bags.lua draws the tickbox and the split
--- total, and asks for the marks, only where it loaded.
---
--- A RULE is two amounts, measured on what the player carries of an item in the stacks that
--- can be listed: its stacks are marked when their auction figure together is at least the
--- first, and after the auction house's cut they bring at least the second more than a
--- vendor pays for them. The measurement is VendorHistory.lua's (BBB:AuctionOverVendor), so
--- the mark and the vendor warning measure a sale alike. This file reads no price itself.
---
--- The rules are kept in the `bags` settings table: `highlight` (the tickbox; unset, the
--- edition decides),
--- `highlightProfile` (the rule in force, by id) and `highlightProfiles` (the list, written
--- only once the player changes it, so the shipped rule can follow a new default).
+-- BagHighlight.lua: rings the carried stacks worth auctioning, holds the player's rules for that,
+-- and answers vendor, auction or disenchant for a stack. Retail and WoW Forever only.
 
 local _, BBB = ...
 
@@ -21,7 +7,7 @@ local label = BBB.LocaleLabel
 
 BBB.BAG_HIGHLIGHT_MAX_PROFILES = 8
 BBB.BAG_HIGHLIGHT_MAX_NAME_BYTES = 24
--- The gold cap in copper: the most either amount may be.
+-- Copper: the client's gold cap.
 BBB.BAG_HIGHLIGHT_MAX_AMOUNT = 99999999999
 
 local PREFERENCE = "bags.highlight"
@@ -45,7 +31,6 @@ local function maxProfiles()
     return BBB.StoredBound(BBB.BAG_HIGHLIGHT_MAX_PROFILES, 8)
 end
 
--- A typed name made safe to keep and draw, or nil where nothing readable is left.
 local function cleanName(value)
     if type(value) ~= "string" then return nil end
     local name = BBB.SafeEcho(value, BBB.StoredBound(BBB.BAG_HIGHLIGHT_MAX_NAME_BYTES, 24))
@@ -54,8 +39,8 @@ local function cleanName(value)
     return name
 end
 
--- The shipped rule's amounts: silver decides on WoW Forever, gold on Retail. The least
--- price is the least profit, so until the player raises it only the profit decides.
+-- Copper. The least price equals the least profit, so until the player raises it only the profit
+-- decides.
 local function shippedAmounts()
     local ok, version = pcall(BBB.GetGameVersion, BBB)
     if ok and version == "retail" then return 30000, 30000 end
@@ -67,12 +52,10 @@ local function settings()
     return BBB:ProfileTable("bags")
 end
 
--- How far into a stored list a read looks for entries it can keep.
 local STORED_POSITIONS = 64
 
--- The stored list as this build can read it: each entry whole or left out, ids unique,
--- the first `maxProfiles()` entries that are whole, wherever in the list's first
--- STORED_POSITIONS they stand. nil where nothing readable is stored.
+-- Entries that cannot be read are skipped, wherever they stand; nil where nothing readable is
+-- stored.
 local function storedProfiles(section)
     local list = section and section.highlightProfiles
     if type(list) ~= "table" then return nil end
@@ -100,7 +83,8 @@ local function profileName(profile, position)
     return BBB.FormatLabel("BAG_HIGHLIGHT_PROFILE_NUMBERED", "Profile %d", position)
 end
 
--- The list in force and whether it is the shipped one (nothing readable stored).
+-- The list in force and whether it is the shipped one. The shipped rule is never stored, so it can
+-- follow a new default.
 local function profiles(section)
     local stored = storedProfiles(section)
     if stored then return stored, false end
@@ -120,14 +104,12 @@ local function changed(id)
     if callable(BBB.PreferenceChanged) then BBB:PreferenceChanged(id) end
 end
 
--- A stored list that is there and not a table: a later build's shape, which a write from
--- this one would replace.
+-- A stored value that is not a table is a later build's shape, which a write would destroy.
 local function unwritable(section)
     local list = section.highlightProfiles
     return list ~= nil and type(list) ~= "table"
 end
 
--- Write `list` as the stored list. False where the settings table refuses the write.
 local function store(section, list)
     local kept = {}
     for i = 1, #list do
@@ -172,14 +154,11 @@ local function refuse(word)
     return nil, word, REFUSAL[word]()
 end
 
---- The tickbox where the player never set it: on for WoW Forever, off on Retail.
 function BBB:BagHighlightDefault()
     local ok, version = pcall(self.GetGameVersion, self)
     return ok and version == "forever"
 end
 
---- Is the tickbox on? An unset cell reads the edition's default; false for every
---- unreadable answer.
 function BBB:BagHighlightEnabled()
     local ok, section = pcall(settings)
     if not ok or section == nil then return false end
@@ -188,7 +167,7 @@ function BBB:BagHighlightEnabled()
     return on == true
 end
 
---- Tick or untick it. Answers true, or nil, `unreadable` and the sentence to show.
+--- Answers true, or nil, a refusal word and the sentence to show, like every setter below.
 function BBB:SetBagHighlightEnabled(on)
     local ok, section = pcall(settings)
     if not ok or section == nil then return refuse("unreadable") end
@@ -199,9 +178,8 @@ function BBB:SetBagHighlightEnabled(on)
     return true
 end
 
---- The player's profiles in order, each `{ id, name, minPrice, minGain }` (a copy, the
---- name as drawn), then the id of the one in force and whether the list is the shipped
---- one. nil where the settings cannot be read.
+--- Copies of the profiles with their names as drawn, the id in force, and whether the list is the
+--- shipped one.
 function BBB:BagHighlightProfiles()
     local ok, section = pcall(settings)
     if not ok or section == nil then return nil end
@@ -214,7 +192,6 @@ function BBB:BagHighlightProfiles()
     return out, activeOf(list, section).id, shipped
 end
 
---- The profile in force, as BagHighlightProfiles spells one, or nil.
 function BBB:BagHighlightProfile()
     local list, activeId = self:BagHighlightProfiles()
     if not list then return nil end
@@ -224,7 +201,6 @@ function BBB:BagHighlightProfile()
     return nil
 end
 
---- Put the profile `id` in force. Answers true, or nil, the refusal word and its sentence.
 function BBB:SelectBagHighlightProfile(id)
     local ok, section = pcall(settings)
     if not ok or section == nil then return refuse("unreadable") end
@@ -241,8 +217,8 @@ function BBB:SelectBagHighlightProfile(id)
     return refuse("missing")
 end
 
---- Add a profile carrying the amounts of the one in force, and put it in force. Answers
---- its id, or nil, the refusal word (`full`, `unreadable`) and its sentence.
+--- The new profile copies the amounts of the one in force and becomes the one in force. Answers its
+--- id.
 function BBB:AddBagHighlightProfile()
     local ok, section = pcall(settings)
     if not ok or section == nil or unwritable(section) then return refuse("unreadable") end
@@ -254,10 +230,10 @@ function BBB:AddBagHighlightProfile()
         held[list[i].id] = true
         taken[profileName(list[i], i)] = true
     end
-    -- The smallest id no profile holds: always a few past one, never past what a read keeps.
+    -- The smallest free id: one past the largest could be more than a read accepts.
     local id = 1
     while held[id] do id = id + 1 end
-    -- Named when made, so a profile keeps its name when one before it is deleted.
+    -- Named now, so it keeps its name when a profile before it is deleted.
     local name
     for n = 2, #list + 2 do
         name = BBB.FormatLabel("BAG_HIGHLIGHT_PROFILE_NUMBERED", "Profile %d", n)
@@ -273,9 +249,8 @@ function BBB:AddBagHighlightProfile()
     return id
 end
 
---- Change a profile: `changes.name`, `changes.minPrice` and `changes.minGain`, each
---- optional. Refused whole rather than clamped; answers true, or nil, the refusal word
---- (`missing`, `name`, `taken`, `invalid`, `unreadable`) and its sentence.
+--- Each of `changes.name`, `.minPrice` and `.minGain` is optional. A bad value refuses the whole
+--- change instead of being clamped.
 function BBB:UpdateBagHighlightProfile(id, changes)
     if type(changes) ~= "table" then return refuse("invalid") end
     local ok, section = pcall(settings)
@@ -293,7 +268,7 @@ function BBB:UpdateBagHighlightProfile(id, changes)
         for i = 1, #list do
             if i ~= position and profileName(list[i], i) == name then return refuse("taken") end
         end
-        -- The first profile's shipped word is not a stored name.
+        -- The first profile's shipped name is not stored, so it follows the client's language.
         if position == 1 and name == profileName({}, 1) then name = nil end
     end
     local minPrice, minGain = target.minPrice, target.minGain
@@ -306,8 +281,6 @@ function BBB:UpdateBagHighlightProfile(id, changes)
     return true
 end
 
---- Delete a profile; the first one left takes its place where it was in force. Answers
---- true, or nil, the refusal word (`last`, `missing`, `unreadable`) and its sentence.
 function BBB:RemoveBagHighlightProfile(id)
     local ok, section = pcall(settings)
     if not ok or section == nil or unwritable(section) then return refuse("unreadable") end
@@ -326,18 +299,16 @@ function BBB:RemoveBagHighlightProfile(id)
     return true
 end
 
--- Ceilings on what the client may claim, as Bags.lua bounds its own walk.
+-- Bounds what the client may claim.
 local MAX_CONTAINER_SLOTS, MAX_STACK = 400, 10000
 
--- One carried slot's place in a per-walk table: no bag holds MAX_CONTAINER_SLOTS + 1.
 local function slotIndex(bag, slot)
     return bag * (MAX_CONTAINER_SLOTS + 1) + slot
 end
 
--- What a stack is counted under: its item id, or its own link where that names a version
--- of the item (a suffix, bonus ids, or a link this file cannot read into the base item),
--- since a vendor pays differently for one of those. A plain item's link carries fields no
--- price reads, and stacks of it must not count apart for them.
+-- What a stack is counted under: its item id, or its link where that names a version (a suffix,
+-- bonus ids), since a vendor pays differently for one. A plain item's links also differ in fields
+-- no price reads, so those stacks count together.
 local function countKey(itemId, link)
     if type(link) ~= "string" then return itemId end
     local parse = BBB.Containers.ParseItemLink
@@ -347,7 +318,7 @@ local function countKey(itemId, link)
     return link
 end
 
--- The stacks the held leveling routes keep (Leveling.lua, WoW Forever), read now, or nil.
+-- The stacks the held leveling routes keep (WoW Forever), or nil.
 local function keptStacks()
     if not callable(BBB.LevelingKeptStacks) then return nil end
     local ok, walk = pcall(BBB.LevelingKeptStacks, BBB)
@@ -355,8 +326,8 @@ local function keptStacks()
     return nil
 end
 
--- What the last count of the bags (carriedCounts) read there, false for nothing: handed on to
--- the Destroy page's read of a piece (outlet.wins), which would walk the bags for it again.
+-- The last walk's kept stacks, false for none. The Destroy page's read of a piece (outlet.wins)
+-- reuses them instead of walking the bags again.
 local lastKept = nil
 
 local function keptAt(walk, bag, slot)
@@ -371,7 +342,8 @@ local function foreverClient()
     return ok and version == "forever"
 end
 
--- A profession tool or fishing pole on WoW Forever (Bag space's own list): never marked.
+-- A profession tool or fishing pole on WoW Forever: never marked. Class 2, subclass 20 is a fishing
+-- pole.
 local function isTool(itemId, forever)
     if not forever then return false end
     local tools = BBB.BAG_SPACE_TOOL_IDS
@@ -384,14 +356,13 @@ local function isTool(itemId, forever)
     return ok and BBB.PlainValue(classId) == 2 and BBB.PlainValue(subclassId) == 20
 end
 
---- Whether the ring leaves `itemId` out as a profession tool or fishing pole.
 function BBB:BagHighlightIsTool(itemId)
     local id = tonumber(itemId)
     return id ~= nil and isTool(id, foreverClient())
 end
 
--- The player's Hide list on the Auctioning tab read once (AHPost.lua `BBB:AHPostHiddenTest`):
--- a test of (bag, slot, itemId, link), or nil where nothing is hidden.
+-- A test of (bag, slot, itemId, link) for the player's Hide list on the Auctioning tab, or nil
+-- where nothing is hidden.
 local function hiddenTest()
     if not callable(BBB.AHPostHiddenTest) then return nil end
     local ok, test = pcall(BBB.AHPostHiddenTest, BBB)
@@ -404,14 +375,20 @@ local function isHidden(test, bag, slot, itemId, link)
     return ok and hidden == true
 end
 
+-- Whether the item was bought of the merchant open now (MerchantBooks.lua), as the panel's own list to
+-- sell asks it: whoever buys a thing of him wants it, so nothing says to sell it until he closes.
+local function boughtHere(itemId)
+    return callable(BBB.MerchantBoughtHere) and BBB:MerchantBoughtHere(itemId) > 0
+end
+
 -- What the carried bags hold in stacks that can be listed: how many of each, by countKey,
 -- into `counts`, with each such slot's key into `slotKeys` and a link's item id into
 -- `keyItems` where those are given. `memo` is BBB:SlotNeverListable's. A stack the
 -- player locked (BBB.Containers.playerHeld) is neither counted nor keyed, nor a tool, nor a
 -- stack a held leveling route keeps, whose item id goes into `kept` by slot where given. A
--- counted stack of an item the player hid from Auctioning goes into `hidden` by slot where
--- given: it is never marked. `noValues` takes, by key, whether no merchant buys the stacks
--- counted: false once one of them plainly has a value.
+-- counted stack of an item the player hid from Auctioning, or bought at the merchant open now,
+-- goes into `hidden` by slot where given: it is never marked. `noValues` takes, by key, whether no
+-- merchant buys the stacks counted: false once one of them plainly has a value.
 local function carriedCounts(counts, memo, slotKeys, keyItems, kept, hidden, noValues)
     local containers = BBB.Containers
     if type(containers) ~= "table" or not callable(containers.carriedBags)
@@ -435,7 +412,7 @@ local function carriedCounts(counts, memo, slotKeys, keyItems, kept, hidden, noV
             stack = itemId and tonumber(BBB.PlainValue(stack)) or nil
             stack = stack and stack == stack and whole(math.floor(stack), 1, MAX_STACK) or nil
             noValue = BBB.PlainValue(noValue)
-            -- Kept, so that the reads that hold no stack count no vendor for it.
+            -- This call remembers that no merchant buys the item, for reads that hold no stack.
             if itemId and noValue == true and callable(BBB.MerchantRefuses) then
                 BBB:MerchantRefuses(itemId, bag, slot)
             end
@@ -451,7 +428,7 @@ local function carriedCounts(counts, memo, slotKeys, keyItems, kept, hidden, noV
                 end
                 if slotKeys then slotKeys[slotIndex(bag, slot)] = key end
                 if keyItems and key ~= itemId then keyItems[key] = itemId end
-                if isHidden(hides, bag, slot, itemId, link) then
+                if hidden and (isHidden(hides, bag, slot, itemId, link) or boughtHere(itemId)) then
                     hidden[slotIndex(bag, slot)] = true
                 end
             end
@@ -460,14 +437,13 @@ local function carriedCounts(counts, memo, slotKeys, keyItems, kept, hidden, noV
     return counts
 end
 
--- The two amounts of a rule: what a sale is priced at, and what it brings over a vendor.
+-- A rule is two amounts, measured on all the player carries of the item: the least auction total,
+-- and the least profit over a vendor after the house's cut.
 local function meets(profile, total, net, vendor)
     return total >= profile.minPrice and net - vendor >= profile.minGain
 end
 
--- Does `profile` mark `count` of this item, carried in stacks that can be listed? Both
--- amounts are measured on the count: what that many are priced at, and what they bring
--- over a vendor once the house took its cut of the whole sale.
+-- Whether `profile` marks `count` of this item. The house's cut is taken once, from the whole sale.
 local function measure(profile, itemId, link, count, noValue)
     if type(count) ~= "number" or count < 1 then return false end
     local ok, total, net, vendor = pcall(BBB.AuctionOverVendor, BBB, itemId, link, count, noValue)
@@ -480,18 +456,13 @@ end
 
 -- ── Which way one piece of gear brings most ─────────────────────────────────
 --
--- A vendor, the auction house or, on WoW Forever, its materials (Disenchant.lua): one rule for
--- the tooltip's word, the ring, the merchant's list and the Disenchant page. Between a vendor
--- and the auction house advice.measure decides (below). Disenchanting wins only by a fifth and
--- by the player's Minimum profit over every other way, since its figure is an average, most
--- casts give the plain dust and none can be undone: on a green this character can break down,
--- every material of which has a price, which the Destroy page would list, and which is
--- soulbound or has a price of its own. A piece whose materials win by that and that misses one
--- of these is no vendor's either, but where the game itself refuses to break it down.
+-- Disenchanting must beat every other way by a fifth and by the player's Minimum profit: its figure
+-- is an average, most casts give the plain dust, and none can be undone. A piece whose materials
+-- win but that must not be broken down is no vendor's either, unless the game itself refuses to
+-- break it down.
 local outlet = {}
 
--- Whether the item comes in versions, by the shipped suffix table (WoW Forever); nil where none
--- says.
+-- Whether the item comes in versions, by the shipped suffix table (WoW Forever); nil where unknown.
 function outlet.rolls(id)
     if not callable(BBB.ItemRollsSuffixes) then return nil end
     local ok, listed = pcall(BBB.ItemRollsSuffixes, BBB, id)
@@ -499,16 +470,15 @@ function outlet.rolls(id)
     return nil
 end
 
--- Whether `figures` (BBB:StackSaleFigures') are the stack's own: those of the version `link`
--- names (countKey's), or of an item that comes in none. No link is a plain item's or one that
--- cannot be read, so it is the item's own only where the item is not known to come in versions.
+-- Whether `figures` are this stack's own and not another version's. With no link the item is plain
+-- or its link could not be read, so it must not be known to come in versions.
 function outlet.own(id, link, figures)
     if figures.exact == true then return true end
     local rolls = outlet.rolls(id)
     return rolls == false or (link == nil and rolls ~= true)
 end
 
--- The slot's record (Containers.readSlot) where it holds `id`.
+-- The slot's record while it still holds `id`.
 function outlet.held(id, bag, slot)
     local containers = BBB.Containers
     local api = containers.readApi()
@@ -516,16 +486,14 @@ function outlet.held(id, bag, slot)
     return record and record.itemId == id and record or nil
 end
 
--- Whether the game itself refuses to break the piece `held` down (DestroyLocal.lua).
 function outlet.refused(self, held)
     local page = self.DestroyLocal
     return type(page) == "table" and page.slotRefused(held.bag, held.slot)
 end
 
--- Whether the materials `made` (BBB:DisenchantFigures') of the piece `held` win over `other`, the
--- most another way brings for it. False and a reason where the ones with a price win and it is
--- still not to be broken down: the game's refusal, the Destroy page's own reason, a blue or
--- better, a material with no price. That page is asked last: it reads the most.
+-- Whether the materials `made` win over `other`, the most another way brings. False and a reason
+-- where they win but the piece must not be broken down. The Destroy page is asked last, because it
+-- reads the most.
 function outlet.wins(self, held, made, other)
     local net = type(made) == "table" and (made.net or made.floor) or nil
     if net == nil or net * 5 < other * 6 or net - other < (self:VendorWarnMinGain()) then
@@ -536,7 +504,7 @@ function outlet.wins(self, held, made, other)
     local memo = page.newMemo(self:DestroyLocalMethods())
     memo.keep = lastKept
     local piece, wornLevel = page.piece(self.Containers.readApi(), held.bag, held.slot, memo)
-    -- Before its judge, which names the first line it meets.
+    -- Before `page.judge`, which names only the first reason it meets.
     if piece.refusedByGame == true or piece.refusedThisSession then return false, "refused" end
     local verdict, why = page.judge(piece, wornLevel)
     if verdict == "listed" and piece.quality == 2 and made.net ~= nil then return true end
@@ -547,7 +515,7 @@ function outlet.better(self, id, link, bag, slot)
     if self:CanDisenchant(id, link) == false then return false end
     local held = outlet.held(id, bag, slot)
     if held == nil then return false end
-    -- Asked before the stack is measured: most of what is carried breaks down into nothing.
+    -- Asked before the stack is priced: most carried items break down into nothing.
     local made, loading = self:DisenchantFigures(id, held.link)
     if loading and (BBB.PlainValue(held.quality) or 2) > 1 then
         return false, outlet.refused(self, held) and "refused" or "unknown"
@@ -562,10 +530,8 @@ function outlet.better(self, id, link, bag, slot)
         math.max(vendor, figures.buyoutNet or 0, figures.marketNet or 0))
 end
 
--- Whether the stack in (bag, slot), one a listing can take, is better disenchanted, as
--- outlet.wins answers; false and "raised" where a read raises, and "unknown" while the client still
--- loads the piece, so the ring and "auction" fall back alike and no vendor has it. `link` is
--- countKey's, nil for a plain item.
+-- Whether the stack is better disenchanted, else false and why: also "raised" where a read raised,
+-- and "unknown" while the client still loads the piece. `link` is countKey's, nil for a plain item.
 function outlet.breaks(self, id, link, bag, slot)
     if not callable(self.DisenchantFigures) or not callable(self.CanDisenchant) then return false end
     local ok, better, why = pcall(outlet.better, self, id, link, bag, slot)
@@ -573,28 +539,28 @@ function outlet.breaks(self, id, link, bag, slot)
     return better == true, why
 end
 
--- Whether `why` (outlet.wins') is a doubt: the piece is worth more broken down, and only the
--- game's own refusal of it would make it a vendor's.
+-- The piece is worth more broken down and something other than the game's refusal holds it back, so
+-- a vendor must not have it.
 function outlet.doubt(why) return why ~= nil and why ~= "refused" end
 
--- Off, the words are what they were before the upgrade rule.
 BBB.UPGRADE_ADVICE_ENABLED = true
 
--- Whether the upgrade rule (BBB:UpgradeGain, WoW Forever) plainly calls the piece in (bag, slot) at
--- least one in a hundred better than the worn one, by its figure and its list's own verdict. A rule
--- that raises is no such no: it is left to raise, and the answer is "unread".
+-- Why the upgrade rule (BBB:UpgradeGain, WoW Forever) holds the piece in (bag, slot) back, nil where it
+-- does not: "upgrade" where it plainly calls it at least one in a hundred better than the worn one, by
+-- its figure and its list's own verdict, and "unread" while the client still loads one of the two. A
+-- rule that raises is no such no: it is left to raise, and the answer is "unread".
 function outlet.upgrade(self, id, bag, slot)
-    if BBB.UPGRADE_ADVICE_ENABLED ~= true or not callable(self.UpgradeGain) then return false end
+    if BBB.UPGRADE_ADVICE_ENABLED ~= true or not callable(self.UpgradeGain) then return nil end
     local held = outlet.held(id, bag, slot)
-    if held == nil or held.link == nil then return false end
+    if held == nil or held.link == nil then return nil end
     local gain, detail = self:UpgradeGain(held.link)
-    gain = BBB.PlainValue(gain)
-    if type(gain) ~= "number" or gain ~= gain or gain < 1 then return false end
-    return type(detail) ~= "table" or detail.upgrade ~= false
+    gain, detail = BBB.PlainValue(gain), BBB.PlainValue(detail)
+    if gain == nil and detail == "wait" then return "unread" end
+    if type(gain) ~= "number" or gain ~= gain or gain < 1 then return nil end
+    return (type(detail) ~= "table" or detail.upgrade ~= false) and "upgrade" or nil
 end
 
--- Whether the walk `on` (marks or marks.foreign) leaves the stack at `index` with no ring, being
--- better disenchanted: judged once a walk.
+-- Whether the walk `on` leaves this stack without a ring because it is better disenchanted.
 function outlet.leaves(on, index)
     local leaves = on.leaves[index]
     if leaves == nil then
@@ -615,9 +581,8 @@ local function isCarried(bag)
     return false
 end
 
--- The word on a soulbound stack, or nil and why (BBB:StackSellAdvice): a word only on gear the list to
--- sell could offer (BoundGear.lua: outgrown, in no equipment set, with no use), whether or not that
--- list's own switch is on. WoW Forever alone: elsewhere nothing says what the piece would give.
+-- The word on a soulbound stack, or nil and why. Only gear that BoundGear.lua would offer to sell
+-- gets one, whether or not that list is switched on. WoW Forever alone.
 function outlet.bound(self, id, bag, slot)
     if not callable(self.DisenchantFigures) or not callable(self.CanDisenchant)
         or not callable(self.BoundGearOffer) or not isCarried(bag) then
@@ -625,9 +590,10 @@ function outlet.bound(self, id, bag, slot)
     end
     local held = outlet.held(id, bag, slot)
     if held == nil or held.bound ~= true or self.Containers.playerHeld(bag, slot) then return nil end
-    -- Asked first, and of every piece: outgrown is a matter of item level alone, the list takes junk
-    -- whatever it is, and the Disenchant page shows what neither would sell.
-    if outlet.upgrade(self, id, bag, slot) then return nil, "upgrade" end
+    -- First, and for every piece: the checks below know item level only, and an upgrade must not be
+    -- sold.
+    local holds = outlet.upgrade(self, id, bag, slot)
+    if holds then return nil, holds end
     if self:BoundGearOffer(held) ~= true then return nil end
     local vendor = self:VendorSellValue(id, held.link, held.noValue)
     if type(vendor) ~= "number" then return nil end
@@ -638,8 +604,8 @@ function outlet.bound(self, id, bag, slot)
             local wins, why = outlet.wins(self, held, made, vendor)
             if wins then return "disenchant" end
             if outlet.doubt(why) then return nil, "disenchant" end
-            -- What it would bring is not known, so neither way is known to be the better one, but
-            -- for a piece the game refuses.
+            -- What the materials would bring is unknown, so a vendor is not known to be better,
+            -- unless the game refuses to break the piece down.
             if (can == nil or type(made) ~= "table" or made.net == nil)
                 and not outlet.refused(self, held) then
                 return nil
@@ -650,19 +616,12 @@ function outlet.bound(self, id, bag, slot)
     return "vendor"
 end
 
---- Does the rule in force mark this stack? True only on a positive reading: the stack
---- can be listed (BBB:SlotNeverListable; `memo` is the caller's per-walk table), its item
---- is not one the player hid from Auctioning nor better disenchanted (both where the stack is
---- named by its slot), a source of the player's own prices it, and both amounts are met by
---- `count` of the item, against what a vendor pays for the stack `link` names where that is a
---- version of the item.
---- With `count` the caller (BBB:StackSellAdvice) has judged what the character needs of the stack
---- and whether it is better disenchanted, and neither is asked again.
---- `count` left out is what the carried bags hold of it in stacks that can be listed, read
---- here by one walk: of the stack in (bag, slot) where that slot holds this item, else of
---- `link`, else of the plain item. With `count`, `noValue` says whether no merchant buys those
---- stacks (carriedCounts). A boolean and nothing else: the figures are BBB:AuctionOverVendor's
---- to give.
+--- Whether the rule in force marks this stack. Without `count`, the carried bags are walked here
+--- and the slot's own stack is judged where (bag, slot) holds the item. With `count`, the caller
+--- has already judged whether the character needs the stack, whether it is better disenchanted and
+--- whether it was bought at the merchant open now, so none of these is asked again. What the player
+--- hid from Auctioning is left out only where (bag, slot) names the stack. `memo` is one table per
+--- walk of the bags.
 function BBB:BagHighlightVerdict(itemId, isBound, bag, slot, memo, link, count, noValue)
     local profile = self:BagHighlightProfile()
     if not profile or not callable(self.AuctionOverVendor) then return false end
@@ -683,8 +642,7 @@ function BBB:BagHighlightVerdict(itemId, isBound, bag, slot, memo, link, count, 
         if id and isTool(id, foreverClient()) then return false end
         local key = id and countKey(id, link)
         if count == nil then
-            -- The slot's own key where it holds this item, so a caller with no link asks
-            -- about the stack it named.
+            -- The slot's own key, so a caller with no link still asks about the version it named.
             local slotKeys, keyItems, kept, hidden, noValues = {}, {}, {}, {}, {}
             local counts = carriedCounts({}, memo, slotKeys, keyItems, kept, hidden, noValues)
             if named and (kept[slotIndex(bag, slot)] ~= nil or hidden[slotIndex(bag, slot)]) then
@@ -694,7 +652,6 @@ function BBB:BagHighlightVerdict(itemId, isBound, bag, slot, memo, link, count, 
             if held ~= nil and (held == id or keyItems[held] == id) then key = held end
             count, noValue = counts[key], noValues[key]
         elseif named then
-            -- The stack in the named slot, where its item is one the player hid.
             local test = hiddenTest()
             if test ~= nil and type(containers) == "table" and callable(containers.slotItem) then
                 local read, slotId, _, _, _, slotLink = pcall(containers.slotItem, bag, slot)
@@ -710,8 +667,7 @@ function BBB:BagHighlightVerdict(itemId, isBound, bag, slot, memo, link, count, 
     return ok and marked == true
 end
 
---- The rule in force as one sentence for a hover, or nil where it cannot be read. Its
---- amounts are written as money in a sentence is ("10s 0c", never "0g 10s 0c").
+--- The rule in force as one sentence for a hover, or nil where it cannot be read.
 function BBB:BagHighlightRuleText()
     local profile = self:BagHighlightProfile()
     if not profile or not callable(self.FormatChatMoney) then return nil end
@@ -728,40 +684,19 @@ end
 
 -- ── The marks ───────────────────────────────────────────────────────────────
 --
--- On Blizzard's own bag windows (the merged ContainerFrameCombinedBags and the pooled
--- ContainerFrameN), each item button whose stack the rule marks is ringed OUTSIDE its
--- edges, in the gap Blizzard leaves between buttons: a light band against the edge (the
--- palette's `mark.bag`) and a dark keyline round it, each a whole number of physical
--- pixels, so the client draws every side alike. No border of Blizzard's stands there:
--- the icon, its quality or quest border, its count and every glyph on it stay in view,
--- and where two marked buttons stand side by side a pixel of the gap stays between
--- their rings.
---
--- A bag search dims what it filters out, and an item context what it rules out, with an
--- overlay over the button alone, which the ring stands clear of: while either shows, a
--- repaint dims the ring as the overlay dims the button, and a search asks for one.
---
--- NOTHING IS WRITTEN ONTO A BLIZZARD FRAME: a key set from addon code taints the button
--- the player's clicks use items through. Each texture is made by the button's own
--- CreateTexture and kept here, keyed weakly by the button.
---
--- A mark stands on a price, so it is withdrawn as the bag line's figure is. One walk per
--- repaint, over the carried bags and not the buttons, since the rule counts what a shut
--- bag holds too: Bags.lua asks for one on every trigger that can change an answer
--- (BBB:RequestBagMarks), coalesced to one a frame, and one callback is armed for the
--- earliest instant a source closes by the clock. A mark that could not be withdrawn
--- then is not drawn.
+-- Each marked button is ringed outside its edges, in the gap Blizzard leaves, so its icon, borders
+-- and count stay in view. Write nothing onto a Blizzard frame: a key set from addon code taints the
+-- button the player's clicks use items through. The textures are kept here, keyed weakly by button.
+-- A mark rests on a price, so it goes dark when its source closes.
 local marks = {
-    -- The gap Blizzard lays between two item buttons, in units, where the window's own
-    -- buttons do not say: a ring takes at most half of it less a pixel a side.
+    -- Units between two item buttons, where the window's own buttons do not say.
     GAP = 5,
-    -- The band's thickness where the gap has room for it, and the keyline's, in
-    -- physical pixels.
+    -- Physical pixels, where the gap has room.
     BAND = 2, KEYLINE = 1,
-    -- What a search's or an item context's overlay leaves of what it covers.
+    -- The alpha a search's or an item context's overlay leaves of what it covers.
     DIMMED = 0.2,
     OVERLAYS = { "searchOverlay", "ItemContextOverlay" },
-    -- Ceilings on what the client may claim, as Bags.lua bounds its own walk.
+    -- Bounds what the client may claim.
     FRAMES_DEFAULT = 13, MAX_FRAMES = 32, MAX_BUTTONS = 400,
     -- button -> its eight bars (the band's four, then the keyline's), or false
     textures = setmetatable({}, { __mode = "k" }),
@@ -774,12 +709,9 @@ local marks = {
     listener = nil,    -- the search's listener once made, false where it could not be
     pending = false,   -- a repaint is queued for the next frame
     retraction = nil,  -- the one withdrawal pending, `{ deadline }`
-    -- Per walk, emptied at its start: the windows; what the carried bags hold in stacks
-    -- that can be listed (carriedCounts: the count by link else id, each such slot's key,
-    -- a link's item id, the slots whose item the player hid from Auctioning); the rule's
-    -- answer by that key; the marked slots it leaves (outlet.leaves); and
-    -- BBB:SlotNeverListable's own memo. `band` and `keyline` are the ring's inks; `profile`
-    -- the rule in force, read once.
+    -- Per walk, emptied at its start. The tables are carriedCounts', then the rule's answer by key
+    -- (`verdicts`), the slots better disenchanted (`leaves`) and BBB:SlotNeverListable's memo
+    -- (`listable`).
     windows = {}, counts = {}, slotKeys = {}, keyItems = {}, verdicts = {}, listable = {},
     hidden = {}, leaves = {}, noValues = {}, band = {}, keyline = {}, profile = nil,
 }
@@ -789,10 +721,9 @@ local function emptied(list)
     return list
 end
 
--- Blizzard's bag windows on screen that enumerate their item buttons, into
--- `marks.windows`; answers how many. A bag addon's own window is none of them, nor is a
--- window Blizzard has not sized yet: its GetBagSize, which the enumerator asks, writes the
--- size where none is set, and a write made from here would taint it.
+-- Blizzard's bag windows on screen, into `marks.windows`; answers how many. A window with no `size`
+-- yet is skipped: its enumerator calls GetBagSize, which would write the size from our code and
+-- taint the window.
 function marks.findWindows()
     local windows = emptied(marks.windows)
     local count = tonumber(rawget(_G, "NUM_CONTAINER_FRAMES"))
@@ -801,8 +732,8 @@ function marks.findWindows()
     for i = 0, count do
         local frame = i == 0 and rawget(_G, "ContainerFrameCombinedBags")
             or rawget(_G, "ContainerFrame" .. i)
-        -- On the screen, not merely shown: a bag addon may keep the window under a hidden
-        -- parent, with no points or at a scale of nothing (BBB.OnScreen).
+        -- Not IsShown: a bag addon may keep the window under a hidden parent, with no points or at
+        -- no scale.
         if BBB.OnScreen(frame, false) and callable(frame.EnumerateValidItems)
             and type(frame.size) == "number" then
             windows[#windows + 1] = frame
@@ -811,7 +742,6 @@ function marks.findWindows()
     return #windows
 end
 
--- The kill switch, then the player's tickbox. A switch only hides.
 function marks.wanted()
     return BBB.IN_GAME_PRICE_DELIVERY_ENABLED and callable(BBB.BagHighlightEnabled)
         and BBB:BagHighlightEnabled() and true or false
@@ -829,9 +759,8 @@ function marks.clear()
     for button in pairs(marks.lit) do hideMark(button) end
 end
 
--- One bar of the ring on `button`, hidden, at sublevel 2 of the overlay. Declared
--- decoration, the kit's word for a region that lies past its owner's edge by design.
--- Nil where the client cannot make it whole.
+-- One hidden bar. `_decoration` tells the interface kit that it may lie past its owner's edge. Nil
+-- where the client cannot make it whole.
 local function markBar(button)
     local ok, made = pcall(button.CreateTexture, button, nil, "OVERLAY", nil, 2)
     if not ok or type(made) ~= "table" then return nil end
@@ -844,8 +773,7 @@ local function markBar(button)
     return made
 end
 
--- The button's ring, its eight bars, made on first need; nil where the client cannot
--- make one.
+-- The button's ring, made on first need; nil where the client cannot make one.
 function marks.texture(button)
     local mark = marks.textures[button]
     if mark ~= nil then return mark or nil end
@@ -861,7 +789,7 @@ function marks.texture(button)
     return mark
 end
 
--- Physical pixels per unit of `button` (the kit's own reading), else 1.
+-- Physical pixels per unit of `button`, else 1.
 function marks.ratio(button)
     local theme = BBB.UI and BBB.UI.Theme
     if type(theme) == "table" and callable(theme.pixelRatio) then
@@ -873,9 +801,8 @@ function marks.ratio(button)
     return 1
 end
 
--- The band's and the keyline's physical pixels at `ratio` beside a `gap`-unit gap: a ring
--- takes at most half the gap a side, so two marked neighbours' rings never share a pixel.
--- The band keeps two pixels wherever the gap has them and gives the keyline up first.
+-- A ring takes at most half the gap, so two marked neighbours never share a pixel. The band keeps
+-- two pixels where it can; the keyline is given up first.
 function marks.ringPixels(ratio, gap)
     local room = math.max(1, math.floor((gap or marks.GAP) * ratio / 2 + 1e-6))
     if room <= 2 then return room, 0 end
@@ -896,8 +823,8 @@ local function rectOf(button)
     return left, bottom, width, height
 end
 
--- The gap between two item buttons side by side or one over the other, in units, or nil
--- where their rectangles do not say.
+-- The gap between two buttons in one row or column, in units, or nil where their rectangles do not
+-- say.
 function marks.gapBetween(a, b)
     local al, ab, aw, ah = rectOf(a)
     local bl, bb, bw, bh = rectOf(b)
@@ -912,7 +839,7 @@ function marks.gapBetween(a, b)
     return nil
 end
 
--- The gap a window lays between its buttons, read off its first two once a walk.
+-- Read off the window's first two buttons.
 function marks.windowGap(frame)
     local ok, iterator, state, index = pcall(frame.EnumerateValidItems, frame)
     if not ok or not callable(iterator) then return nil end
@@ -926,9 +853,8 @@ function marks.windowGap(frame)
     return nil
 end
 
--- One side of a ring whose inner edge stands `inner` units out from the button's edge and
--- whose outer edge `outer`: the top and bottom run the ring's whole width, the sides the
--- height between them. 1 top, 2 bottom, 3 left, 4 right.
+-- One side of a ring between `inner` and `outer` units out from the button's edge. Sides: 1 top, 2
+-- bottom, 3 left, 4 right.
 local function laySide(bar, button, side, inner, outer)
     pcall(bar.ClearAllPoints, bar)
     if side <= 2 then
@@ -948,8 +874,8 @@ local function laySide(bar, button, side, inner, outer)
     end
 end
 
--- Lay the ring at the button's pixel ratio beside the walked window's gap, again only
--- when either moved. `mark.keyline` says whether the keyline has room to show.
+-- Lays the ring again only when the pixel ratio or the gap changed. `mark.keyline` says whether the
+-- keyline has room.
 function marks.lay(button, mark)
     local ratio, gap = marks.ratio(button), marks.gap or marks.GAP
     if marks.laid[button] == ratio and marks.laidGap[button] == gap then return end
@@ -963,8 +889,8 @@ function marks.lay(button, mark)
     marks.laid[button], marks.laidGap[button] = ratio, gap
 end
 
--- A bag search moves Blizzard's overlays with no paint pass of its own, so the first mark
--- lit sets one listener for it, a frame of this file's own.
+-- A bag search moves Blizzard's overlays without a repaint of ours, so the first mark lit listens
+-- for it.
 function marks.listen()
     if marks.listener ~= nil then return end
     marks.listener = false
@@ -981,7 +907,6 @@ function marks.listen()
     end
 end
 
--- Is the button under one of Blizzard's dimming overlays?
 local function dimmed(button)
     for _, key in ipairs(marks.OVERLAYS) do
         local overlay = button[key]
@@ -993,8 +918,6 @@ local function dimmed(button)
     return false
 end
 
--- Does the rule in force mark the stacks `key` names (carriedCounts)? Judged once per
--- walk.
 function marks.verdict(key)
     local known = marks.verdicts[key]
     if known == nil then
@@ -1017,7 +940,7 @@ function marks.paintButton(button)
     if not okBag or not okSlot or type(bag) ~= "number" or type(slot) ~= "number" then
         return
     end
-    -- A slot with a key is a carried stack that can be listed.
+    -- Only a carried stack that can be listed has a key.
     local index = slotIndex(bag, slot)
     local key = marks.slotKeys[index]
     if key == nil or marks.hidden[index] or not marks.verdict(key)
@@ -1028,7 +951,7 @@ function marks.paintButton(button)
     if not mark then return end
     marks.lay(button, mark)
     marks.listen()
-    -- Painted at every lighting: the palette, or a search, can change under a mark.
+    -- Coloured at every lighting, since the palette or a search can change under a mark.
     local alpha = dimmed(button) and marks.DIMMED or 1
     for i, bar in ipairs(mark) do
         local ink = i <= 4 and marks.band or marks.keyline
@@ -1039,10 +962,8 @@ function marks.paintButton(button)
     marks.stamp[button] = marks.walk
 end
 
--- Arm the withdrawal of the marks just lit at the earliest open deadline
--- (BBB:PriceSurfaceExpiresAt), reusing one already pending for that instant or sooner.
--- Answers whether the marks may stand: a callback is pending, or every open source is
--- open-ended and nothing ends by the clock.
+-- Arms the withdrawal of the marks at the earliest instant a price source closes. Answers whether
+-- the marks may stand: a callback is pending, or no open source ends by the clock.
 function marks.arm()
     if not callable(BBB.PriceSurfaceExpiresAt) or not callable(BBB.ServerNow) then
         return false
@@ -1067,7 +988,6 @@ function marks.arm()
     return true
 end
 
--- The rule in force for this walk, or nil where none can be read or measured.
 function marks.rule()
     if not callable(BBB.AuctionOverVendor) or not callable(BBB.BagHighlightProfile) then
         return nil
@@ -1103,32 +1023,29 @@ function marks.paint()
         emptied(marks.windows)
         marks.gap = nil
     end
-    -- What this walk did not light goes dark: a window that shut, a stack that moved, a
-    -- rule or a source that no longer marks it.
+    -- What this walk did not light goes dark.
     for button in pairs(marks.lit) do
         if marks.stamp[button] ~= marks.walk then hideMark(button) end
     end
     if next(marks.lit) ~= nil and not marks.arm() then marks.clear() end
 end
 
--- One repaint. A walk that raised leaves no mark standing.
+-- A walk that raised leaves no mark standing.
 function marks.run()
     marks.pending = false
     if not pcall(marks.paint) then pcall(marks.clear) end
     pcall(marks.foreignSync)
 end
 
---- Repaint the marks on the next frame, however many callers ask before it. A trigger,
---- like BBB:RefreshBagValue: every path runs the rule again, so it cannot light a mark the
---- gates refused. With nothing lit and nothing to light it arms nothing. What moves a mark moves
---- the word on a stack: the answer kept for one (BBB:StackSellAdvice) is let go at once.
+--- Repaint the marks on the next frame, however many callers ask before it. The answer kept by
+--- BBB:StackSellAdvice is dropped at once, since what moves a mark also moves that word.
 function BBB:RequestBagMarks()
     if marks.forget then marks.forget() end
     marks.foreign.serial = marks.foreign.serial + 1
     if marks.pending then return end
     if next(marks.lit) == nil and next(marks.foreign.lit) == nil
         and not (marks.wanted() and (marks.foreignShown() or marks.findWindows() > 0)) then
-        -- Nothing is checked now, so the next check that marks a stack asks for a repaint.
+        -- Nothing is checked now, so the next check that marks a stack must ask for a repaint.
         marks.foreign.marked = ""
         return
     end
@@ -1136,9 +1053,8 @@ function BBB:RequestBagMarks()
     if not marks.pending then marks.run() end
 end
 
--- A Hide or a Show again on the Auctioning list moves no stack, so no bag event follows it:
--- the marks follow the list's own notice (AHPost.lua `hiddenChanged`), and so they do that of the
--- Minimum profit, by which disenchanting wins (outlet.wins).
+-- Neither change moves a stack, so no bag event follows: hiding an item on the Auctioning list, and
+-- the Minimum profit, which disenchanting must beat.
 if callable(BBB.OnPreferenceChanged) then
     BBB:OnPreferenceChanged(function(id)
         if id == "auctioning.hidden" or id == "vendor.gain" then BBB:RequestBagMarks() end
@@ -1147,24 +1063,16 @@ end
 
 -- ── The marks in another addon's bags (BagAddons.lua) ───────────────────────
 --
--- A bag addon's own item buttons wear the same ring, on a frame of ours an adapter hangs in each
--- of their buttons: outside the button where the gap that addon lays leaves two pixels a side, half
--- in the gap and half inside the edge where it leaves one, inside where it leaves none, two units at
--- most there so it never reaches the stack count.
--- What a button shows is judged from the slot it names by one walk of the carried bags a frame,
--- never one per button, and with the tickbox or the kill switch off, or with no window of theirs on
--- screen, nothing is walked: the rings lit as it shut go down once, and its opening draws them
--- again. Nothing of ours dims a ring in an adapter's button: a bag addon's search that dims the
--- frame ours hangs in dims the ring with it (BagFinder.lua dims its own).
--- Every ring lit is judged again at each repaint of ours, in combat too:
--- its bars are our own regions, so a source that closes takes them on time, and the bag addon is
--- asked to repaint once the marked stacks change, or at an opening where one of them has no ring.
--- A stack whose item the client has not read cannot be weighed: it is judged again once it is.
+-- The same ring on a frame of ours hung in each of their buttons: outside the button where their
+-- gap has room, else partly or wholly inside, two units deep at most so it never reaches the stack
+-- count. The bags are walked once a frame, never once a button, and not at all with no window of
+-- theirs on screen. The bars are our own regions, so they may change in combat too.
 marks.foreign = {
-    -- Seconds from an item read to the walk that judges it again, which serves a whole burst of them.
+    -- Seconds from an item's data arriving to the walk that judges it again, so that one walk
+    -- serves a burst.
     READ = 0.2,
-    -- The walk: when (GetTime) and at which serial; a bag event, a trigger of
-    -- BBB:RequestBagMarks and every repaint of ours move the serial.
+    -- When the last walk ran (GetTime) and at which `serial`, which moves with every bag event and
+    -- repaint.
     stamp = nil, serial = 0, walked = -1, profile = nil, armed = nil,
     counts = {}, slotKeys = {}, keyItems = {}, listable = {}, verdicts = {}, hidden = {},
     leaves = {}, noValues = {}, band = {}, keyline = {},
@@ -1176,8 +1084,7 @@ marks.foreign = {
     marked = "",        -- the marked slots at the last check, as one string
     opened = false,     -- a window opened since that check
     listening = nil,
-    -- The items not read as they were judged, those answered since and not read for all that, and
-    -- whether the walk for them is due.
+    -- Items whose data was missing when judged, and those answered since and still without it.
     unread = {}, answered = {}, reading = false, hears = false,
 }
 
@@ -1190,8 +1097,8 @@ function marks.foreignClock()
     return nil
 end
 
--- The walk this frame stands on, made where none does. `steady` (BagFinder.lua, which looks again
--- and again at buttons nothing repaints) takes one up to a second old that nothing has moved since.
+-- This frame's walk. `steady` accepts one up to a second old that nothing has moved since;
+-- BagFinder.lua asks so for buttons nothing repaints.
 function marks.foreignWalk(steady)
     local f = marks.foreign
     marks.foreignListen()
@@ -1232,7 +1139,7 @@ function marks.foreignVerdict(key)
     return known
 end
 
--- Where what a vendor pays for the stack is still to come, its item is heard being read, once.
+-- While the vendor price of the stack is still to load, wait for its item's data, once.
 function marks.foreignAwait(known, id, link, noValue)
     local f = marks.foreign
     if known or f.profile == nil or BBB:VendorSellValue(id, link, noValue) ~= nil then
@@ -1243,7 +1150,7 @@ function marks.foreignAwait(known, id, link, noValue)
     end
 end
 
--- The client's busiest item event, heard only while an item is waited for.
+-- A very busy client event, so it is heard only while an item is waited for.
 function marks.foreignHears(on)
     local f = marks.foreign
     if f.hears == on or not f.listening then return end
@@ -1267,7 +1174,6 @@ function marks.foreignRead(id)
     end) and true or false
 end
 
--- Does this walk mark the stack at `index`?
 function marks.foreignAt(index)
     local f = marks.foreign
     local key = f.slotKeys[index]
@@ -1275,7 +1181,6 @@ function marks.foreignAt(index)
         and not outlet.leaves(f, index)
 end
 
--- Does the rule in force mark the carried stack in (bag, slot)?
 function marks.foreignMarked(bag, slot, steady)
     local f = marks.foreignWalk(steady)
     if not f.profile or type(bag) ~= "number" or type(slot) ~= "number" then return false end
@@ -1287,10 +1192,9 @@ function marks.foreignWants(bag, slot, steady)
     return ok and yes == true
 end
 
--- The gap the bag addon lays beside `anchor`, in its units: the nearest of its siblings in a row
--- or a column, else the room it leaves inside its parent (marks.roomIn), else the same of its
--- parent's, for a button that hangs in one of its own; read once a walk for each parent; the
--- game's own where nothing says.
+-- The gap the bag addon lays beside `anchor`, in units: to the nearest sibling, else the room
+-- inside its parent, else the same one level up for a button nested in one of its own. Read once a
+-- walk per parent.
 function marks.foreignGap(anchor)
     local f = marks.foreign
     local from = anchor
@@ -1318,8 +1222,8 @@ function marks.foreignGap(anchor)
     return marks.GAP
 end
 
--- With no sibling beside it, the room `anchor` leaves inside `parent` on its nearest side, as
--- the gap whose half it may take (a List row's icon in its row); nil where it fills the parent.
+-- With no sibling, twice the room left inside `parent` on the nearest side, since a ring takes half
+-- a gap; nil where `anchor` fills the parent.
 function marks.roomIn(anchor, parent)
     local al, ab, aw, ah = rectOf(anchor)
     local pl, pb, pw, ph = rectOf(parent)
@@ -1329,9 +1233,9 @@ function marks.roomIn(anchor, parent)
     return nil
 end
 
--- The band's and the keyline's pixels in a foreign button, and how many of the band's lie inside
--- the edge: all where the gap leaves no whole pixel a side, and one of two where it leaves one and a
--- unit is a pixel or more. Under a pixel a unit one stands alone: a second would be over a unit deep.
+-- Pixels of the band, of the keyline, and of the band inside the edge: all of it where the gap has
+-- no whole pixel a side, one of two where it has one. Where a unit is under a pixel one stands
+-- alone, since a second would be over a unit deep.
 function marks.foreignPixels(ratio, gap)
     if gap * ratio / 2 < 1 - 1e-6 then
         local deep = math.max(1, math.floor(2 * ratio + 1e-6))
@@ -1345,7 +1249,7 @@ end
 function marks.layForeign(frame, bars, anchor)
     local f = marks.foreign
     local ratio = marks.ratio(anchor)
-    -- BagFinder.lua read the gap of its own windows; nothing beside a button there is asked again.
+    -- BagFinder.lua already read the gap of its own windows.
     local gap = BBB.BagAddons.gapOf(frame)
     if gap == nil then gap = marks.foreignGap(anchor) end
     gap = gap or marks.GAP
@@ -1360,8 +1264,8 @@ function marks.layForeign(frame, bars, anchor)
     f.laid[frame], f.laidGap[frame] = ratio, gap
 end
 
--- Our frame for one of their buttons: hung from `parent`, the ring laid round `anchor`, taking
--- no pointer. Its bars are made with it.
+-- Our frame for one of their buttons: hung from `parent`, the ring laid round `anchor`, taking no
+-- pointer.
 function marks.foreignMake(_, parent, anchor)
     local create = rawget(_G, "CreateFrame")
     if not callable(create) then return nil end
@@ -1383,7 +1287,7 @@ function marks.foreignMake(_, parent, anchor)
     return frame
 end
 
--- Laid round another rectangle: its bars follow at the next paint.
+-- The bars follow at the next paint.
 function marks.foreignMove(frame, anchor)
     marks.foreign.laid[frame] = nil
     pcall(frame.ClearAllPoints, frame)
@@ -1398,8 +1302,7 @@ function marks.foreignHide(frame)
     end
 end
 
--- The ring for the carried slot (bag, slot) on our frame in one of their buttons; answers
--- whether it shows.
+-- Answers whether the ring shows.
 function marks.foreignPaint(frame, anchor, bag, slot, steady)
     local ok, shown = pcall(marks.foreignPaints, frame, anchor, bag, slot, steady)
     if ok and shown == true then return true end
@@ -1413,7 +1316,7 @@ function marks.foreignPaints(frame, anchor, bag, slot, steady)
     if not bars or type(anchor) ~= "table" or not marks.foreignMarked(bag, slot, steady) then
         return false
     end
-    -- One withdrawal pending for the marks, Blizzard's and these alike.
+    -- One withdrawal serves these marks and those on Blizzard's bags.
     if f.armed == nil then f.armed = marks.arm() end
     if not f.armed then return false end
     marks.layForeign(frame, bars, anchor)
@@ -1427,9 +1330,8 @@ function marks.foreignPaints(frame, anchor, bag, slot, steady)
     return true
 end
 
--- Bag events move the walk's serial, from the first walk on; the last of a burst asks for a
--- repaint, since a count that changed in one bag can change the mark of the same item in a bag
--- the addon did not repaint.
+-- The end of a burst asks for a repaint, since a count that changed in one bag can change the mark
+-- of the same item in a bag the addon did not repaint.
 function marks.foreignListen()
     local f = marks.foreign
     if f.listening ~= nil then return end
@@ -1451,12 +1353,9 @@ function marks.foreignListen()
     f.listening = frame
 end
 
--- At each repaint of ours: every lit ring whose button names another slot now, or whose stack
--- the rule no longer marks, goes dark here; the bag addon is asked to repaint where that happened,
--- and where a marked stack has no ring once the marked stacks changed or a window opened. With
--- nothing wanted, or no window of a bag addon that
--- draws the ring on screen, nothing is walked: what is lit goes dark, and the next walk that marks
--- a stack asks for a repaint.
+-- Judges every lit ring again and darkens those that no longer hold. The bag addon is asked to
+-- repaint where that happened, or where a marked stack has no ring after the marks changed or a
+-- window opened.
 function marks.foreignSync()
     local f = marks.foreign
     if not (marks.wanted() and marks.foreignShown()) then
@@ -1495,16 +1394,15 @@ function marks.foreignSync()
         pcall(reach.refresh, "mark")
     end
     f.marked, f.opened = signature, false
-    -- Rings taken down, or left unlit by a repaint inside this walk, for want of a withdrawal to
-    -- arm come back at the next sync that can arm one.
+    -- Rings that go dark because no withdrawal can be armed come back at the next sync that can arm
+    -- one.
     if f.armed == false or (next(f.lit) ~= nil and not marks.arm()) then
         for frame in pairs(f.lit) do marks.foreignHide(frame) end
         f.marked = ""
     end
 end
 
--- Whether a bag addon's window with the ring in it is on screen. One that cannot be asked is taken to
--- be while a ring of ours is lit.
+-- A bag addon that cannot be asked is taken to be on screen while a ring of ours is lit.
 function marks.foreignShown()
     local reach = BBB.BagAddons
     if type(reach) ~= "table" or not callable(reach.shown) then return false end
@@ -1513,7 +1411,7 @@ function marks.foreignShown()
     return ok and yes == true
 end
 
--- A bag addon's window showed. BagFinder.lua draws every button of its own at an opening.
+-- BagFinder.lua ("found") draws all its own buttons at an opening, so it needs no repaint.
 function marks.foreignOpened(kind)
     marks.foreign.opened = marks.foreign.opened or kind ~= "found"
     BBB:RequestBagMarks()
@@ -1531,29 +1429,21 @@ end
 
 -- ── The item tooltip's word on a carried stack ──────────────────────────────
 --
--- "auction" stands on a stack exactly where the rule in force marks it, "disenchant" where its
--- materials bring most (outlet.breaks) and "vendor" where a vendor pays more for it than every
--- auction figure of the player's own brings after the house's exact share, as the merchant's
--- list to sell weighs it (BBB:StackSaleFigures' third answer), or for grey goods until one of
--- those figures brings enough more (BBB:VendorIsBetter); else nothing. "disenchant" and
--- "vendor" only on figures that are the stack's own, and "vendor" never on what the list to sell
--- holds off (BBB:VendorHeldOff), on a kept item, on gear worth more broken down that the Destroy
--- page holds back, nor before it is known what gear breaks down into. Neither stands on a piece better
--- than the one worn (outlet.upgrade), whatever prices it. A stack that cannot be listed gets no word
--- but a soulbound piece's (outlet.bound). Retail re-dispatches the tooltip several times a second,
--- so what the carried bags hold is walked once per bag change, and the last answer is kept for
--- its slot until the bags, a price source, a setting, the kept list, what is worn, an equipment set
--- or a spell moves, and a second at most: a source can also close by the clock.
+-- "auction" stands only where the rule marks the stack. "vendor" and "disenchant" need figures that
+-- are the stack's own, and neither stands on a piece better than the one worn. What was bought at
+-- the merchant open now is called neither "auction" nor "vendor". Retail redraws the tooltip
+-- several times a second, so the bags are walked once per bag change and the last answer is kept
+-- for a second at most, since a price source can also close by the clock.
 local advice = {
     -- What the answer rests on that moves with no bag event, or before it.
     EVENTS = { "PLAYER_EQUIPMENT_CHANGED", "EQUIPMENT_SETS_CHANGED", "SPELLS_CHANGED" },
-    -- What the carried bags hold in stacks that can be listed (carriedCounts), and whether
-    -- that stands for the bags as they are and for what the leveling routes keep (`serial`).
+    -- carriedCounts' tables, and whether they still stand for the bags and for what the leveling
+    -- routes keep (`serial`).
     counts = {}, slotKeys = {}, keyItems = {}, listable = {}, kept = {}, noValues = {}, walked = false,
     serial = nil,
-    -- true once a bag change empties `walked`, false where nothing can say so.
+    -- false where no bag event can be heard, so every answer walks the bags again.
     listening = nil,
-    -- The last answer: its slot, item, key, count and when, by the frame clock.
+    -- The last answer; `at` is by GetTime.
     bag = nil, slot = nil, id = nil, key = nil, count = nil, at = nil, word = nil, why = nil,
     MEMO_SECONDS = 1,
 }
@@ -1597,8 +1487,7 @@ function advice.listen()
     if type(lock) == "table" and callable(lock.onChange) then
         pcall(lock.onChange, advice.bagsMoved)
     end
-    -- A Keep or Offer again moves Vendor it. BagSpace.lua loads after this file, so it is
-    -- asked here, at the first tooltip.
+    -- BagSpace.lua loads after this file, so it is asked at the first tooltip.
     local space = BBB.BagSpace
     if type(space) == "table" and callable(space.onKeptChange) then
         pcall(space.onKeptChange, advice.forget)
@@ -1622,8 +1511,8 @@ function advice.measure(self, id, bag, slot, key, count)
     if own then breaks, why = outlet.breaks(self, id, link, bag, slot) end
     if breaks then return "disenchant" end
     if self:BagHighlightVerdict(id, nil, bag, slot, advice.listable, link, count, noValue) then
-        -- A version nobody lists is ringed on its item's figure, the cheapest of any version:
-        -- the same word there, on WoW Forever alone.
+        -- A version nobody lists is ringed on the cheapest price of any version. WoW Forever says
+        -- the same word there; Retail says none.
         return (own or foreverClient()) and "auction" or nil
     end
     if why == "raised" then return nil, "unread" end
@@ -1632,20 +1521,20 @@ function advice.measure(self, id, bag, slot, key, count)
     if not own or type(vendor) ~= "number" or vendor <= 0 then return nil end
     local held = outlet.held(id, bag, slot)
     if held == nil or held.noValue == true then return nil end
-    -- The list to sell's own line and what it holds off, asked where they stand. The larger figure
-    -- goes in: one cheap listing makes nothing a vendor's while the market value brings more.
+    -- The larger figure, so one cheap listing does not send a stack to a vendor while its market
+    -- value brings more.
     if not callable(self.VendorIsBetter) or not callable(self.VendorHeldOff)
         or not self:VendorIsBetter(held.quality, vendor,
             math.max(figures.buyoutNet or 0, figures.marketNet or 0), vendorPaysMore)
         or self:VendorHeldOff(held) ~= nil then
         return nil
     end
-    -- An item the player keeps is one the list to sell never offers.
+    -- The list to sell never offers an item the player keeps.
     if callable(self.VendorSellKept) and self:VendorSellKept(id) ~= false then return nil end
     return "vendor"
 end
 
--- What the held leveling routes keep moves with no bag event: a paint or the switch.
+-- What the leveling routes keep moves with no bag event.
 function advice.keepSerial(self)
     if not callable(self.LevelingKeepSerial) then return nil end
     local ok, serial = pcall(self.LevelingKeepSerial, self)
@@ -1662,7 +1551,7 @@ function advice.judge(self, id, bag, slot)
         advice.walked, advice.serial, advice.at = advice.listening == true, serial, nil
     end
     if advice.kept[slotIndex(bag, slot)] == id then return "keep" end
-    -- No key: a stack no listing can take, one the player locked or a tool.
+    -- No key: a stack no listing can take, one the player locked, or a tool.
     local key = advice.slotKeys[slotIndex(bag, slot)]
     if key ~= nil and key ~= id and advice.keyItems[key] ~= id then return nil end
     local count = key ~= nil and advice.counts[key] or nil
@@ -1675,24 +1564,22 @@ function advice.judge(self, id, bag, slot)
     local word, why
     if key ~= nil then
         word, why = advice.measure(self, id, bag, slot, key, count)
-        if word ~= "auction" and outlet.upgrade(self, id, bag, slot) then word, why = nil, "upgrade" end
+        local holds = word ~= "auction" and outlet.upgrade(self, id, bag, slot)
+        if holds then word, why = nil, holds end
     else
         word, why = outlet.bound(self, id, bag, slot)
     end
+    if (word == "auction" or word == "vendor") and boughtHere(id) then word = nil end
     advice.bag, advice.slot, advice.id, advice.key, advice.count = bag, slot, id, key, count
     advice.word, advice.why, advice.at = word, why, now
     return word, why
 end
 
---- The one answer for the stack in (bag, slot) of the carried bags holding `itemId`, which the
---- tooltip, the ring, the list to sell and the Disenchant page follow: "auction", "vendor",
---- "disenchant" (WoW Forever), "keep" where a held leveling route keeps the stack
---- (BBB:LevelingKeepCount says how many), or nil (above). Beside nil, where there is one, the
---- reason a list can name: "upgrade" for a piece better than the one worn, whether or not anything
---- prices it, soulbound or not; "disenchant" for one whose materials with a price win and that is
---- still not to be broken down; "unread" where a read the answer rests on raised, so nothing is known
---- of the stack and no list sells it. No figure: those are BBB:GearOutlets', BBB:StackSaleFigures'
---- and BBB:AuctionOverVendor's to give.
+--- The one answer for a carried stack, which the tooltip, the ring, the list to sell and the
+--- Disenchant page all follow: "auction", "vendor", "disenchant" (WoW Forever), "keep" (a leveling
+--- route needs it) or nil. Beside nil may stand a reason: "upgrade", better than the worn piece;
+--- "disenchant", worth more broken down but not to be; "unread", a read raised, so no list may sell
+--- it.
 function BBB:StackSellAdvice(itemId, bag, slot)
     local id = whole(tonumber(itemId), 1, 2 ^ 31 - 1)
     if not id or type(bag) ~= "number" or type(slot) ~= "number"
@@ -1704,9 +1591,8 @@ function BBB:StackSellAdvice(itemId, bag, slot)
     return nil, "unread"
 end
 
--- Whether `word` holds for the stack with the auction house asking `unit` for one, and whether a
--- vendor then pays more than it brings: each word's own rule (advice.measure), at that price. A
--- soulbound piece's (outlet.bound) rests on no auction price, so none makes it untrue.
+-- Whether `word` still holds with the auction house asking `unit` copper each. A soulbound piece's
+-- word rests on no auction price, so it always does.
 function advice.holds(self, word, id, bag, slot, unit)
     local held = outlet.held(id, bag, slot)
     if held == nil then return false end
@@ -1722,7 +1608,7 @@ function advice.holds(self, word, id, bag, slot, unit)
         local profile = self:BagHighlightProfile()
         return profile ~= nil and meets(profile, total, net, vendor)
     elseif word == "disenchant" then
-        -- One piece against one, however many are carried (outlet.better).
+        -- One piece against one, however many are carried, as outlet.better compares.
         return outlet.wins(self, held, self:DisenchantFigures(id, held.link),
             math.max(each, unit - math.floor(unit * bps / 10000))) == true
     elseif word == "vendor" then
@@ -1734,8 +1620,8 @@ end
 
 --- Whether `word`, BBB:StackSellAdvice's answer just now for the stack in (bag, slot), is as true at
 --- `unit` copper for one: a listing the player has seen since the price that answer rests on, or a
---- guildmate's (Tooltip.lua, which alone asks). Beside "vendor", a second answer: whether a vendor
---- pays more than that would bring after the house's cut.
+--- guildmate's (Tooltip.lua), or the one a bags row was looked up at (AHPost.lua). Beside "vendor", a
+--- second answer: whether a vendor pays more than that would bring after the house's cut.
 function BBB:SellAdviceHolds(word, itemId, bag, slot, unit)
     local id = whole(tonumber(itemId), 1, 2 ^ 31 - 1)
     if not id or type(bag) ~= "number" or type(slot) ~= "number" or type(unit) ~= "number" then
@@ -1775,15 +1661,9 @@ function outlet.read(self, id, link, bag, slot)
     return out
 end
 
---- What one piece of `itemId` brings by each outlet, in copper off the player's own sources:
---- `{ vendor, auction, disenchant, best, why }`. `vendor` is what a merchant pays for one undamaged,
---- nil where none buys it; `auction` the piece's own figure after the house's cut, nil where no
---- listing can take it and for a version priced only as any variant; `disenchant` its materials
---- after the cut (BBB:DisenchantFigures' `net`), nil where the game refuses to break it down, by
---- the slot's own line too. `link` is the piece's own link. With (bag, slot)
---- of the carried bags `best` is BBB:StackSellAdvice's word for that stack, "keep" left out, so
---- it can read "auction" with no `auction`: a version nobody lists; and `why` its reason for having
---- none ("upgrade", "disenchant", "unread"). Both nil with no slot named. Nil for no item.
+--- What one piece brings by each outlet, in copper after the house's cut; nil where that way is
+--- closed or unpriced. With (bag, slot), `best` and `why` are BBB:StackSellAdvice's, "keep" left
+--- out, so `best` can be "auction" with no `auction` figure: a version nobody lists.
 function BBB:GearOutlets(itemId, link, bag, slot)
     local id = whole(tonumber((BBB.PlainValue(itemId))), 1, 2 ^ 31 - 1)
     if not id or not callable(self.StackSaleFigures) then return nil end
@@ -1791,9 +1671,9 @@ function BBB:GearOutlets(itemId, link, bag, slot)
     return ok and out or nil
 end
 
---- Whether the piece in (bag, slot) brings more broken down than a merchant pays, is none to
---- auction and no better than the one worn, whoever can break it: a yes or a no, for a list that
---- names no price, and a no where the answer for the stack could not be read.
+--- For a list that names no price: whether the piece brings more broken down than a merchant pays,
+--- whoever can break it. False for one to auction, one better than the worn piece, or one that
+--- could not be read.
 function BBB:WorthDisenchanting(itemId, link, bag, slot)
     local out = self:GearOutlets(itemId, link, bag, slot)
     return type(out) == "table" and type(out.disenchant) == "number" and out.disenchant > (out.vendor or 0)

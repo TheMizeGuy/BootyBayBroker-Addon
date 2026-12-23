@@ -2,7 +2,8 @@
 -- has not received yet, by item, and the shopping-list lines a Shop missing press (the Leveling
 -- route's, the craft queue's) wrote for it, with the one way such a press brings its list to what
 -- is needed. Of the client it reads its own answers to a purchase, the carried bags and the
--- inbox Mail.lua read at an open mailbox. It takes no mail, moves no money and reads no price.
+-- inbox Mail.lua read at an open mailbox. It takes no mail, moves no money and reads no price; what
+-- a route counted one unit at it keeps as that press hands it over.
 --
 -- A purchase counts as coming from the client's confirmation, or where that was lost from the
 -- invoice AHBuy.lua finds of it, until the bags grow by it at an open mailbox, a whole inbox read
@@ -27,9 +28,8 @@ local INT_MAX = 2147483647
 local QTY_MAX = 99999
 
 local B = { watchers = {}, base = {}, confirmed = {}, visit = {} }
--- Purchases the client was asked to confirm and has not answered both ways yet, kept for
--- the answers still to come. One it has not answered in the seconds AHBuy.lua waits is let go at
--- the next confirm: an answer after that is the next purchase's.
+-- Confirmed purchases still waiting for the client's answers. One older than AHBuy.lua's wait is
+-- dropped at the next confirm, or a later answer would be taken for it.
 local BOUGHT_CONFIRMED_MAX = 8
 
 local function callable(value) return type(value) == "function" end
@@ -49,8 +49,7 @@ local function now()
     return math.floor(at)
 end
 
--- The carried bags by item, the reagent bag with them, as the craft press counts them; nil
--- where they cannot be read.
+-- Carried units by item, reagent bag included; nil where the bags cannot be read.
 local function carried()
     if not callable(BBB.CraftCarried) then return nil end
     local ok, out = pcall(BBB.CraftCarried, BBB)
@@ -62,8 +61,8 @@ end
 
 -- ── The store ───────────────────────────────────────────────────────────────
 
--- This character's store, or nil: absent (made only where `create`), or one this build did not
--- write, which is never written over.
+-- This character's store, or nil. One with another version was not written by this build and is
+-- never written over.
 local function store(create)
     if not callable(BBB.CharacterDb) then return nil end
     local ok, db = pcall(BBB.CharacterDb, create)
@@ -79,8 +78,7 @@ local function store(create)
     return held
 end
 
--- The items still coming, by their oldest purchase, oldest first: `{ item, qty, at }`, read
--- once a session.
+-- `{ item, qty, at }` by item, `at` its oldest purchase, oldest first.
 function B.entries()
     if B.list ~= nil then return B.list end
     local list, byItem = {}, {}
@@ -106,8 +104,11 @@ function B.entries()
 end
 
 -- The line marks: `order` the line ids oldest first, `byId` each one's item and revision, and for a
--- line BoughtListWrite wrote its quantity after that (`wrote`) and the player's own share of it
--- (`had`), stored as "id:item:rev/wrote/had", which an older build reads as "id:item:rev".
+-- line BoughtListWrite wrote its quantity after that (`wrote`), the player's own share of it (`had`) and
+-- what a route takes past its crafts for a run of bad luck (`spare`, nil for none), stored as
+-- "id:item:rev/wrote/had/spare", which an older build reads as "id:item:rev". `counted`, what the press
+-- counted one unit at, is a string of its own, "id:copper:at:b" ("m" for a market value), which an older
+-- build leaves alone.
 function B.marks()
     if B.lines ~= nil then return B.lines end
     local marks = { order = {}, byId = {} }
@@ -118,10 +119,21 @@ function B.marks()
             id, item, rev = whole(tonumber(id), 1, INT_MAX), whole(tonumber(item), 1, INT_MAX),
                 whole(tonumber(rev), 0, INT_MAX)
             if id and item and rev and marks.byId[id] == nil and #marks.order < BOUGHT_LINES_MAX then
-                local wrote, had = more:match("^/(%d+)/(%d+)$")
+                local wrote, had, spare = more:match("^/(%d+)/(%d+)/?(%d*)$")
                 marks.order[#marks.order + 1] = id
                 marks.byId[id] = { item = item, rev = rev, wrote = whole(tonumber(wrote), 1, QTY_MAX),
-                    had = whole(tonumber(had), 0, QTY_MAX) }
+                    had = whole(tonumber(had), 0, QTY_MAX), spare = whole(tonumber(spare or ""), 1, QTY_MAX) }
+            end
+        end
+    end
+    local counted = held and rawget(held, "counted")
+    if type(counted) == "string" then
+        for id, copper, at, basis in counted:gmatch("(%d+):(%d+):(%d+):(%a)") do
+            local mark = marks.byId[whole(tonumber(id), 1, INT_MAX) or 0]
+            copper = whole(tonumber(copper), 1, INT_MAX)
+            if mark ~= nil and copper ~= nil then
+                mark.counted = { copper = copper, at = whole(tonumber(at), 1, INT_MAX),
+                    basis = basis == "m" and "market" or "buyout" }
             end
         end
     end
@@ -130,7 +142,9 @@ function B.marks()
 end
 
 -- What a leveling route's press left to the crafting menu's list, which held it: `{ line, item, units }`,
--- `line` the route's profession.
+-- `line` the route's profession. An entry of item 0, which an older build reads as none, says how far that
+-- press bought, by its place in SPANS.
+local SPANS = { "route", "rank", "step" }
 function B.leftAll()
     if B.left ~= nil then return B.left end
     local left = {}
@@ -138,7 +152,7 @@ function B.leftAll()
     local text = held and rawget(held, "left")
     if type(text) == "string" then
         for line, item, units in text:gmatch("(%d+):(%d+):(%d+)") do
-            line, item, units = whole(tonumber(line), 1, INT_MAX), whole(tonumber(item), 1, INT_MAX),
+            line, item, units = whole(tonumber(line), 1, INT_MAX), whole(tonumber(item), 0, INT_MAX),
                 whole(tonumber(units), 1, QTY_MAX)
             if line and item and units and #left < BOUGHT_LEFT_MAX then
                 left[#left + 1] = { line = line, item = item, units = units }
@@ -150,18 +164,24 @@ function B.leftAll()
 end
 
 function B.save()
-    -- Newest first: a reader that stops at a smaller cap, an older build's, keeps the newest.
+    -- Newest first, so an older build that stops at a smaller cap keeps the newest.
     local parts, list = {}, B.entries()
     for i = #list, 1, -1 do
         local entry = list[i]
         parts[#parts + 1] = ("%d:%d:%d"):format(entry.item, entry.qty, entry.at)
     end
     local marks = B.marks()
-    local lines = {}
+    local lines, counts = {}, {}
     for i, id in ipairs(marks.order) do
         local mark = marks.byId[id]
         lines[i] = ("%d:%d:%d"):format(id, mark.item, mark.rev)
         if mark.wrote ~= nil then lines[i] = ("%s/%d/%d"):format(lines[i], mark.wrote, mark.had or 0) end
+        if mark.wrote ~= nil and mark.spare ~= nil then lines[i] = ("%s/%d"):format(lines[i], mark.spare) end
+        local counted = mark.counted
+        if counted ~= nil then
+            counts[#counts + 1] = ("%d:%d:%d:%s"):format(id, counted.copper, counted.at or 0,
+                counted.basis == "market" and "m" or "b")
+        end
     end
     local leaves = {}
     for i, entry in ipairs(B.leftAll()) do
@@ -173,6 +193,7 @@ function B.save()
     local held = store(coming ~= nil or written ~= nil or left ~= nil)
     if held == nil then return end
     held.coming, held.lines, held.left = coming, written, left
+    held.counted = #counts > 0 and table.concat(counts, ";") or nil
 end
 
 function B.notify()
@@ -181,7 +202,7 @@ end
 
 -- ── What is coming ──────────────────────────────────────────────────────────
 
--- Drop what has waited past the age limit. Answers whether anything went.
+-- By the age limit the mail itself has expired.
 function B.expire()
     local list, at = B.entries(), now()
     if at == nil then return false end
@@ -210,9 +231,8 @@ function B.countOf(item)
     return n
 end
 
--- One purchase the client confirmed, added to its item's entry. An item new to the list at
--- an open mailbox takes its bag mark now: the purchase goes to the mail, so the bags have not
--- grown by it. `here`: the open mailbox holds it already.
+-- At an open mailbox a new item takes its bag mark now, since the purchase has not reached the bags
+-- yet. `here`: the open mailbox already holds it.
 function B.note(item, qty, here)
     local list = B.entries()
     B.expire()
@@ -236,7 +256,6 @@ function B.note(item, qty, here)
     B.settle(true)
 end
 
--- Units of `item` taken off what is coming, oldest purchase first.
 function B.consume(item, units)
     local list = B.entries()
     local i = 1
@@ -256,7 +275,6 @@ function B.consume(item, units)
     end
 end
 
--- A mailbox opened: each item coming is marked against the bags as they stand.
 function B.opened()
     B.mailOpen, B.base, B.visit = true, {}, {}
     local bags = carried()
@@ -264,16 +282,15 @@ function B.opened()
     for _, entry in ipairs(B.entries()) do B.base[entry.item] = bags[entry.item] or 0 end
 end
 
--- The mailbox closed: what reached the bags before it counts, nothing after. A world entry
--- closes it too.
+-- A world entry closes the mailbox too.
 function B.closed()
     if B.mailOpen then B.sweep() end
     B.mailOpen, B.base, B.visit = false, {}, {}
 end
 
--- At a settle of the bags while a mailbox is open: growth of an item past its mark is that
--- much received, and a fall lowers the mark, so units used later never count as received
--- twice. Away from a mailbox nothing is read.
+-- Auction purchases arrive only by mail, so bags are read only at an open mailbox. Growth past an
+-- item's mark is that much received. A fall lowers the mark, so units received and used at once
+-- still count, and only once.
 function B.sweep()
     if not B.mailOpen then return end
     local changed = B.expire()
@@ -299,11 +316,9 @@ end
 
 -- ── The client's purchase answers ───────────────────────────────────────────
 
--- A commodity purchase names its item and quantity in COMMODITY_PURCHASED where the client
--- raises it; elsewhere COMMODITY_PURCHASE_SUCCEEDED, which names nothing, stands for the
--- oldest purchase the hook saw confirmed and the client has not answered yet, else the one
--- it saw started. A start alone is a selection: the next start replaces it and only a
--- confirm keeps it. Each purchase is booked once, whichever of the two arrives first.
+-- COMMODITY_PURCHASED names the item and quantity, but not every client raises it.
+-- COMMODITY_PURCHASE_SUCCEEDED names nothing, so it stands for the oldest confirmed purchase not
+-- yet answered, else for the one started. Either may come first; each purchase is counted once.
 function B.heardCommodity(item, qty)
     item, qty = whole(item, 1, INT_MAX), whole(qty, 1)
     if item == nil or qty == nil then return end
@@ -333,7 +348,8 @@ function B.heardSuccess()
         end
     end
     if entry == nil then
-        -- No confirm was seen: the start the client answered, kept for its named event.
+        -- No confirm was seen, so take the purchase that was started and keep it for its named
+        -- event.
         entry = B.pending
         if entry == nil then return end
         B.pending = nil
@@ -343,9 +359,10 @@ function B.heardSuccess()
     if entry.noted then return end
     entry.noted = true
     B.note(entry.item, entry.qty)
+    -- The event named no item, so the pages that keep what was read of it hear of it from here.
+    if callable(BBB.AHPostNoteBought) then pcall(BBB.AHPostNoteBought, BBB, entry.item) end
 end
 
--- A purchase the client is to answer, oldest first, the oldest let go past the cap.
 function B.keep(entry)
     entry.at = now()
     for i = #B.confirmed, 1, -1 do
@@ -359,7 +376,7 @@ function B.keep(entry)
     while #B.confirmed > BOUGHT_CONFIRMED_MAX do table.remove(B.confirmed, 1) end
 end
 
--- An item auction's purchase names the item alone: one unit where the item cannot stack.
+-- ITEM_PURCHASED gives no quantity, so only an item that cannot stack is counted, as one unit.
 function B.heardItem(item)
     item = whole(item, 1, INT_MAX)
     if item == nil then return end
@@ -370,14 +387,13 @@ function B.heardItem(item)
     if ok and whole(most) == 1 then B.note(item, 1) end
 end
 
--- A cancel or the house closing ends a started purchase the client has not been asked to
--- confirm; one confirmed is kept, so the answer still to come names the same purchase and
--- books nothing twice.
+-- Only a started purchase is dropped. A confirmed one stays, so its answer still finds it and
+-- nothing counts twice.
 function B.dropPending()
     B.pending = nil
 end
 
--- The client refused the purchase it was last asked to confirm.
+-- A failure names nothing: it is taken for the purchase last confirmed.
 function B.failed()
     for i = #B.confirmed, 1, -1 do
         local entry = B.confirmed[i]
@@ -389,8 +405,8 @@ function B.failed()
     B.pending = nil
 end
 
--- Once per namespace table, and only on a member the client publishes. The start is a
--- click before the confirm, whose answer can come inside the confirm's own call.
+-- Once per namespace table. The start is noted as well, because the confirm's answer can arrive
+-- inside the confirm's own call, before its hook runs.
 function B.hook()
     local ns = rawget(_G, "C_AuctionHouse")
     local hook = rawget(_G, "hooksecurefunc")
@@ -418,7 +434,6 @@ end
 
 -- ── Public ──────────────────────────────────────────────────────────────────
 
---- Units of `itemId` this character bought at the auction house and has not received yet.
 function BBB:BoughtComing(itemId)
     local item = whole(itemId, 1, INT_MAX)
     if item == nil then return 0 end
@@ -426,22 +441,24 @@ function BBB:BoughtComing(itemId)
     return B.countOf(item)
 end
 
---- `qty` of `item` were bought with no answer from the game, as the invoice in the open mailbox proves:
---- they count as coming while it holds them.
+--- Bought with no answer from the game, as the invoice in the open mailbox proves.
 function BBB:BoughtProved(item, qty)
     item, qty = whole(item, 1, INT_MAX), whole(qty, 1, QTY_MAX)
     if item ~= nil and qty ~= nil then B.note(item, qty, true) end
 end
 
---- Every item with units coming, as `{ [itemId] = count }`.
+--- Every item with units coming, as `{ [itemId] = count }`, and when the oldest of them was bought, by item.
 function BBB:BoughtComingItems()
     B.settle(B.expire())
-    local out = {}
-    for _, entry in ipairs(B.entries()) do out[entry.item] = (out[entry.item] or 0) + entry.qty end
-    return out
+    local out, since = {}, {}
+    for _, entry in ipairs(B.entries()) do
+        out[entry.item] = (out[entry.item] or 0) + entry.qty
+        since[entry.item] = math.min(since[entry.item] or entry.at, entry.at)
+    end
+    return out, since
 end
 
---- `fn()` after what is coming changes.
+--- Calls `fn()` after what is coming changes.
 function BBB:BoughtWatch(fn)
     if not callable(fn) then return false end
     for i = 1, #B.watchers do
@@ -451,9 +468,8 @@ function BBB:BoughtWatch(fn)
     return true
 end
 
---- The inbox Mail.lua read at an open mailbox: its letters with their items and the count
---- the character has. Only a read of every letter, each with its items read, says an item is
---- no longer there; what it holds none of stops counting as coming.
+--- Mail.lua's read of the open inbox. Only a read of every letter with all its items proves an item
+--- is no longer there.
 function BBB:BoughtObserveInbox(letters, total)
     if type(letters) ~= "table" then return end
     total = whole(total, 0)
@@ -466,7 +482,7 @@ function BBB:BoughtObserveInbox(letters, total)
             if id and n then held[id] = (held[id] or 0) + n end
         end
     end
-    -- What it holds bounds what is coming, past what was bought while this mailbox stood open.
+    -- The inbox bounds what is coming, plus what was bought while this mailbox stood open.
     local list = B.entries()
     local changed = false
     for i = #list, 1, -1 do
@@ -482,26 +498,27 @@ function BBB:BoughtObserveInbox(letters, total)
 end
 
 --- The shopping lines a press of ours wrote for this character and the revision each had after its
---- last write: `{ [lineId] = { item, rev, wrote, had } }`, the last two (B.marks') for a line
+--- last write: `{ [lineId] = { item, rev, wrote, had, spare } }`, the last three (B.marks') for a line
 --- BoughtListWrite wrote.
 function BBB:BoughtLineMarks()
     local out = {}
     local marks = B.marks()
     for _, id in ipairs(marks.order) do
         local mark = marks.byId[id]
-        out[id] = { item = mark.item, rev = mark.rev, wrote = mark.wrote, had = mark.had }
+        out[id] = { item = mark.item, rev = mark.rev, wrote = mark.wrote, had = mark.had, spare = mark.spare }
     end
     return out
 end
 
---- Mark a line as written by a press at `rev`, or (`rev` nil) unmark it; `wrote` and `had` as
---- BoughtLineMarks answers them. The oldest mark goes past the cap, and its line then reads as the
---- player's own. Answers whether stored.
-function BBB:BoughtSetLineMark(lineId, itemId, rev, wrote, had)
+--- Mark a line as written by a press at `rev`, or (`rev` nil) unmark it; `wrote`, `had` and `spare` as
+--- BoughtLineMarks answers them. What a route counted one unit at stays while the line keeps its item. The
+--- oldest mark goes past the cap, and its line then reads as the player's own. Answers whether stored.
+function BBB:BoughtSetLineMark(lineId, itemId, rev, wrote, had, spare)
     local id = whole(lineId, 1, INT_MAX)
     if id == nil then return false end
     local marks = B.marks()
-    if marks.byId[id] ~= nil then
+    local was = marks.byId[id]
+    if was ~= nil then
         marks.byId[id] = nil
         for i, held in ipairs(marks.order) do
             if held == id then
@@ -518,7 +535,8 @@ function BBB:BoughtSetLineMark(lineId, itemId, rev, wrote, had)
         end
         marks.order[#marks.order + 1] = id
         marks.byId[id] = { item = item, rev = revision, wrote = whole(wrote, 1, QTY_MAX),
-            had = whole(had, 0, QTY_MAX) }
+            had = whole(had, 0, QTY_MAX), spare = whole(spare, 1, QTY_MAX),
+            counted = was ~= nil and was.item == item and was.counted or nil }
         while #marks.order > BOUGHT_LINES_MAX do
             marks.byId[table.remove(marks.order, 1)] = nil
         end
@@ -528,15 +546,14 @@ function BBB:BoughtSetLineMark(lineId, itemId, rev, wrote, had)
 end
 
 -- ── Bringing a list to what is needed ───────────────────────────────────────
--- A list is the player's own, and these are the only writes a Shop missing press makes to one:
--- an item short of its need is added, or its line raised, with no max price; what such a press put
--- there comes off again as the need goes down, to the player's own quantity where the line was theirs
--- and never under it. A line whose quantity the player changed since is theirs as it stands; a max
--- price they type changes nothing.
+--
+-- The list is the player's own. A Shop missing press may add or raise a line, always with no max
+-- price, and later take back only what it added. A line whose quantity the player has changed since
+-- is left as it stands.
 
--- What a press of ours put on the list line `entry` by its `mark`, and the player's own share of it;
--- nil where none did or the player changed the quantity since. A mark that names no quantity (an
--- older build's, or another press's) stands while the line's revision does.
+-- The press's share of the line `entry` and the player's own; nil where no press wrote it or the
+-- player changed the quantity since. A mark with no `wrote` holds only while the line's revision
+-- does.
 function B.ours(mark, entry)
     if mark == nil or entry.suffix ~= nil or mark.item ~= entry.itemId then return nil end
     if mark.wrote == nil then
@@ -547,13 +564,31 @@ function B.ours(mark, entry)
     return entry.qty - (mark.had or 0), mark.had or 0
 end
 
+--- Whether any line is marked as one a press of ours wrote for this character.
+function BBB:BoughtAnyMarked()
+    return B.marks().order[1] ~= nil
+end
+
+--- Whether a press of ours wrote the list line `line` (`{ id, itemId, suffix, qty, rev }`) as it stands,
+--- and what that press counted one unit at where all of the line is its own: `wrote, copper, at, basis`,
+--- `at` when that price was read and `basis` "market" or "buyout". The last three are nil for a press
+--- that counted none.
+function BBB:BoughtLineWritten(line)
+    local mark = type(line) == "table" and B.marks().byId[line.id] or nil
+    local ours, had = B.ours(mark, line)
+    if ours == nil then return false end
+    local counted = had == 0 and mark.counted or nil
+    if counted == nil then return true end
+    return true, counted.copper, counted.at, counted.basis
+end
+
 local function lists(self)
     if not callable(self.ShoppingLocalLists) then return {} end
     local ok, all = pcall(self.ShoppingLocalLists, self)
     return ok and type(all) == "table" and all or {}
 end
 
--- The player's list of that name, told apart as ShoppingLists.lua tells them; nil where there is none.
+-- Names are compared without case, as ShoppingLists.lua does.
 local function listNamed(self, listName)
     if type(listName) ~= "string" then return nil end
     for _, list in ipairs(lists(self)) do
@@ -564,12 +599,10 @@ local function listNamed(self, listName)
     return nil
 end
 
---- What bringing the list named `listName` to `want` (item -> count, in `rows` order where
---- given, `{ { itemId, qty } }`) would do: `adds`, each item short of its count by what the list's
---- lines still want; `lowers`, each line a press wrote (`B.ours`) that wants more than its item's
---- count leaves it, at the quantity it would keep (nil: removed) and the player's own share of it,
---- never one with a purchase not yet confirmed. `lines` is the list's lines as read, `marks` the
---- marks, `listId` the list's, nil where there is none yet.
+--- What bringing the list to `want` (item -> count) would change. `adds` is worked out for `rows`
+--- only. `lowers` holds lines a press wrote that now want too much: `qty` is what the line keeps
+--- (nil: removed), `had` the player's own share. A line with a purchase not yet confirmed is never
+--- lowered.
 function BBB:BoughtListPlan(listName, want, rows)
     local plan = { adds = {}, lowers = {}, lines = {}, marks = self:BoughtLineMarks() }
     local list = listNamed(self, listName)
@@ -611,33 +644,60 @@ function BBB:BoughtListPlan(listName, want, rows)
     return plan
 end
 
---- Bring the player's list named `listName` to `want` and `rows` (BoughtListPlan's), making it
+-- Keep what the press counted one unit of a row's item at (`unit`, its price read `at` by `basis`) with
+-- every line of the list that such a press wrote. A row that names a basis alone (a merchant's price) takes
+-- off what its lines had; one that names neither leaves them.
+function B.keepCounted(self, listName, rows)
+    local units, marks, moved = {}, B.marks(), false
+    for _, row in ipairs(rows or {}) do
+        local copper = whole(row.unit, 1, INT_MAX)
+        if copper ~= nil then
+            units[row.itemId] = { copper = copper, at = whole(row.at, 1, INT_MAX), basis = row.basis }
+        elseif row.basis ~= nil then
+            units[row.itemId] = false
+        end
+    end
+    if next(units) == nil then return end
+    local list = listNamed(self, listName)
+    for _, entry in ipairs(list ~= nil and type(list.lines) == "table" and list.lines or {}) do
+        local mark, unit = marks.byId[entry.id], units[entry.itemId]
+        if unit ~= nil and B.ours(mark, entry) ~= nil then mark.counted, moved = unit or nil, true end
+    end
+    if moved then B.save() end
+end
+
+--- Bring the player's list named `listName` to `want` and `rows` (BoughtListPlan's, a route's each with
+--- the `spare` among its `qty`), making it
 --- where there is none and something is short; `addOnly` lowers and removes nothing. Each line it
---- wrote is marked at its new revision. Answers the list id (nil where there is none and nothing
---- to add), the count added, lowered and removed; or `nil, code, sentence` of the list's refusal,
---- where nothing was changed.
+--- wrote is marked at its new revision, with what the press counted one unit at where the item's row
+--- names it (`unit`, `at`, `basis`): a figure to hold a price against, never a max price. Answers the
+--- list id (nil where there is none and nothing to add), the count added, lowered and removed; or
+--- `nil, code, sentence` of the list's refusal, where nothing was changed.
 function BBB:BoughtListWrite(listName, want, rows, addOnly)
     local plan = self:BoughtListPlan(listName, want, rows)
     if addOnly then plan.lowers = {} end
     local listId, added = plan.listId, 0
     if #plan.adds > 0 then
         if not callable(self.ShoppingLocalAddItems) then return nil, "no_lists" end
-        -- The player's own quantity of each line there was, `rev` its revision.
+        -- The player's own quantity of each line before the write.
         local before = {}
         for _, entry in ipairs(plan.lines) do
             local _, had = B.ours(plan.marks[entry.id], entry)
             before[entry.id] = { rev = entry.rev, had = had or entry.qty }
         end
-        local ok, id, count, sentence = pcall(self.ShoppingLocalAddItems, self, listName, plan.adds)
+        local ok, id, count, sentence = pcall(self.ShoppingLocalAddItems, self, listName, plan.adds, true)
         if not ok then return nil, "store_unreadable" end
         if id == nil then return nil, count, sentence end
         listId, added = id, count
+        local net = {}
         for _, entry in ipairs(self:BoughtListPlan(listName, want).lines) do
             local was = before[entry.id]
             if entry.suffix == nil and (was == nil or was.rev ~= entry.rev) then
                 self:BoughtSetLineMark(entry.id, entry.itemId, entry.rev, entry.qty, was and was.had or 0)
+                net[entry.key] = entry.qty
             end
         end
+        if callable(self.ShoppingNoteNet) then self:ShoppingNoteNet(net) end
     end
     local lowered, removed = 0, 0
     for _, low in ipairs(plan.lowers) do
@@ -653,42 +713,73 @@ function BBB:BoughtListWrite(listName, want, rows, addOnly)
             -- Back at the player's own quantity it is their line again.
             if type(line) == "table" and low.qty > low.had then
                 self:BoughtSetLineMark(low.id, low.item, line.rev, low.qty, low.had)
+                if callable(self.ShoppingNoteNet) then self:ShoppingNoteNet({ [low.key] = low.qty }) end
             else
                 self:BoughtSetLineMark(low.id, nil, nil)
             end
         end
     end
+    B.noteSpares(plan, rows, addOnly, listNamed(self, listName))
+    B.keepCounted(self, listName, rows)
     self:BoughtForgetMarks()
     return listId, added, lowered, removed
 end
 
---- What the lines such presses wrote on the list named `listName` still want, the player's own units
---- left out, `{ [itemId] = units }`, and the list's id; nil where there is no such list.
+-- How much of what the press just made put on each line of `list` is a route's margin, by its `rows`; a
+-- press that only adds leaves the larger.
+function B.noteSpares(plan, rows, addOnly, list)
+    local spares, marks, moved = {}, B.marks(), false
+    for _, row in ipairs(rows or {}) do spares[row.itemId] = whole(row.spare, 1, QTY_MAX) end
+    for _, entry in ipairs(list ~= nil and type(list.lines) == "table" and list.lines or {}) do
+        local mark, was = marks.byId[entry.id], plan.marks[entry.id]
+        if B.ours(mark, entry) ~= nil then
+            local spare = math.max(spares[entry.itemId] or 0, addOnly and was and was.spare or 0)
+            spare = spare > 0 and spare or nil
+            moved, mark.spare = moved or mark.spare ~= spare, spare
+        end
+    end
+    if moved then B.save() end
+end
+
+--- How many of the units the list line `entry` (BBB:ShoppingLocalLists') still wants a press of ours put
+--- there, and how many of those are a route's margin past its crafts: `units, spare`; 0 for a line of the
+--- player's own.
+function BBB:BoughtOnLine(entry)
+    local mark = B.marks().byId[entry.id]
+    local units = math.min(B.ours(mark, entry) or 0, tonumber(entry.remaining) or 0)
+    return units, units > 0 and mark.spare or 0
+end
+
+--- What the lines such presses wrote still want, without the player's own units, and the list's id.
 function BBB:BoughtWanted(listName)
-    local wanted, marks = {}, self:BoughtLineMarks()
+    local wanted = {}
     local list = listNamed(self, listName)
     for _, entry in ipairs(list ~= nil and type(list.lines) == "table" and list.lines or {}) do
-        local units = math.min(B.ours(marks[entry.id], entry) or 0, tonumber(entry.remaining) or 0)
+        local units = self:BoughtOnLine(entry)
         if units > 0 then wanted[entry.itemId] = (wanted[entry.itemId] or 0) + units end
     end
     return wanted, list and list.id
 end
 
---- What the last Shop missing press of the leveling route of profession `line` left to the crafting
---- menu's list, `{ [itemId] = units }`.
+--- What that route's last Shop missing press left to the crafting menu's list, `{ [itemId] = units
+--- }`.
 function BBB:BoughtLeft(line)
     local out = {}
     for _, entry in ipairs(B.leftAll()) do
-        if entry.line == line then out[entry.item] = entry.units end
+        if entry.line == line and entry.item > 0 then out[entry.item] = entry.units end
     end
     return out
 end
 
---- Keep `units` ({ [itemId] = units }) as what that route's press leaves there now.
-function BBB:BoughtSetLeft(line, units)
+--- Keep `units` ({ [itemId] = units }) as what that route's press leaves there now, and `span`, where given,
+--- as how far it bought.
+function BBB:BoughtSetLeft(line, units, span)
     local kept, items = {}, {}
     for _, entry in ipairs(B.leftAll()) do
-        if entry.line ~= line then kept[#kept + 1] = entry end
+        if entry.line ~= line or (entry.item == 0 and span == nil) then kept[#kept + 1] = entry end
+    end
+    for place, word in ipairs(SPANS) do
+        if word == span then kept[#kept + 1] = { line = line, item = 0, units = place } end
     end
     for item, n in pairs(units) do
         if whole(item, 1, INT_MAX) and whole(n, 1, QTY_MAX) then items[#items + 1] = item end
@@ -698,6 +789,15 @@ function BBB:BoughtSetLeft(line, units)
     while #kept > BOUGHT_LEFT_MAX do table.remove(kept, 1) end
     B.left = kept
     B.save()
+end
+
+--- How far the last Shop missing press on the list of the route of profession `line` bought: the word of the
+--- route's "shop" option it went by, or nil where none is known.
+function BBB:BoughtSpan(line)
+    for _, entry in ipairs(B.leftAll()) do
+        if entry.line == line and entry.item == 0 then return SPANS[entry.units] end
+    end
+    return nil
 end
 
 --- Unmark every line no list holds any more.

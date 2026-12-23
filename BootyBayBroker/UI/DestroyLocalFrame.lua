@@ -1,27 +1,14 @@
--- UI/DestroyLocalFrame.lua — the Destroy page's Bags tab on Retail, and WoW Forever's
--- Disenchant page: the carried stacks this character can break down with what each way brings
--- (DestroyLocal.lua's list), the ones held back for the player's own pick, the kept items, and
--- the one press that disenchants the marked stack. Retail and WoW Forever only: `_Mainline.toc`
--- alone lists this file; Logistics.lua mounts it as a tab.
---
--- THE MARK sets itself only on a row whose materials are its best way (the model's "best" group):
--- the first as the page opens, then down that group after each cast. A row with no auction price
--- takes the player's own pick, after which the mark goes down its group; every other row and every
--- held-back one takes a pick each time. A mark the page set leaves its row the moment the row's
--- group is another. A pick of the player's stands for its showing: an opening starts in Ready with
--- none, and turning a view lets go of any but a "best" one. The list goes to a mark the page sets or
--- moves, and while the marked row is out of sight the line over the press is its item's name.
---
--- It draws the model's finished rows and names no price reader. The press is built only
--- while its switch reads on, and every read of that switch is made at the paint; with no
--- press, and over a stack to mill or prospect, the line under the list says how to do it by hand.
+-- The Destroy page's Bags tab on Retail and WoW Forever's Disenchant page: what this character can
+-- break down, what is held back, and the press that disenchants the marked stack. The page marks a
+-- row by itself only where the materials are its best way: the first as it opens, then the next of
+-- that group after each cast. Among rows with no auction price the player picks the first. Every
+-- other row, and every held-back one, needs the player's pick each time.
 
 local _, BBB = ...
 
 local UI = BBB.UI
 local label = BBB.LocaleLabel
 
--- The file's private functions and words, in one table.
 local F = { CHIP_ROW = 22, FOOT = 22, SEARCH_WIDTH = 160 }
 
 function F.callable(value) return type(value) == "function" end
@@ -63,7 +50,7 @@ F.TEXT = {
     pickUnpriced = function()
         return label("DESTROY_PICK_NO_PRICE", "No auction price: pick one to start.")
     end,
-    -- The merchant panel's words for the same want.
+    -- The merchant panel's words, so that both say the same.
     noPrices = function()
         return F.ask("VendorNoFiguresText")
             or label("VENDOR_DOCK_NO_PRICES_SHORT", "No auction prices yet: scan the auction house.")
@@ -98,12 +85,11 @@ F.METHOD = {
     prospect = function() return label("DESTROY_METHOD_PROSPECT", "Prospect") end,
 }
 
--- The words of the press, for each method it does: milling and prospecting stay by hand.
+-- Milling and prospecting have no press: they stay by hand.
 F.PRESS = {
     disenchant = function() return label("DESTROY_PRESS_DISENCHANT", "Disenchant next") end,
 }
 
--- The three ways a stack goes, by the model's own names, as a held-back row's cell says them.
 F.WAY = {
     vendor = function() return label("VENDOR_COL_VENDOR_PAYS", "Vendor") end,
     auction = function() return label("DESTROY_COL_AUCTION", "Auction") end,
@@ -121,7 +107,7 @@ F.WHY = {
     worn = function() return label("DESTROY_WHY_WORN", "Could be an upgrade") end,
 }
 
--- Each left-out reason's words for `n` stacks, in the order a tie is listed.
+-- In the order reasons with equal counts are listed.
 F.OUT_ORDER = { "player_locked", "equipment_set", "quest", "kept", "route", "skipped", "locked",
     "refundable", "tool", "cosmetic", "refused", "unread", "short" }
 F.OUT_WORDS = {
@@ -150,9 +136,9 @@ F.OUT_WORDS = {
     short = function(n) return BBB.FormatLabel("DESTROY_OUT_SHORT", "%d under %d a stack", n, 5) end,
 }
 
--- The line a stopped click leaves, by the press's word (BBB.DESTROY_PRESS_REFUSALS): a word
--- of F.TEXT, or one of the three the line words itself ("price", "noSpell", "byHand"), or
--- false where the press's own state already draws the line or nothing is to be said.
+-- What a stopped click says, by the press's word: a key of `F.TEXT`, one of "price", "noSpell" and
+-- "byHand", which `F.stopText` words, or false where the press's own state says it or nothing is to
+-- be said.
 F.STOP = {
     disabled = false, paused = false, latched = false, in_combat = false, in_flight = false,
     outcome_unknown = false, dwell = false, no_target = false,
@@ -166,7 +152,6 @@ F.STOP = {
 
 -- ── Words for the host ──────────────────────────────────────────────────────
 
---- One of this file's words for the host: "tabBags", "tabPlan".
 function BBB:DestroyLocalText(id)
     local fn = F.TEXT[id]
     if fn == nil then return nil end
@@ -175,7 +160,7 @@ end
 
 -- ── Reads ───────────────────────────────────────────────────────────────────
 
--- The model's reading, the row `flown` of a cast under way in it as it was drawn.
+-- `flown` is the row of a cast under way, which the reading keeps as it was drawn.
 function F.rows(flown)
     if not F.callable(BBB.DestroyLocalRows) then return nil end
     local ok, rows = pcall(BBB.DestroyLocalRows, BBB, flown)
@@ -190,7 +175,6 @@ function F.kept()
     return {}
 end
 
--- The spell's own name from the client, else the method's word.
 function F.spellName(spellId, method)
     local spell = rawget(_G, "C_Spell")
     local byName = type(spell) == "table" and rawget(spell, "GetSpellName") or nil
@@ -209,7 +193,7 @@ function F.spellName(spellId, method)
     return word()
 end
 
--- An item's name as the client's cache holds it, or nil.
+-- Nil until the client has the item cached.
 function F.itemName(itemId)
     local info = rawget(_G, "GetItemInfo")
     local item = rawget(_G, "C_Item")
@@ -221,9 +205,8 @@ function F.itemName(itemId)
     return nil
 end
 
--- The name a row's own link has on this client, and the end of it no cell cuts: a WoW Forever
--- version's "of the ...". `bracket` is the name the link carries, believed where it says more than
--- the client's answer for the link (Retail).
+-- The name with its version, and the end of it that no cell cuts (WoW Forever's "of the ..."). On
+-- Retail `bracket`, the name the link carries, wins where it says more than the client's answer.
 function F.exactName(link, itemId, bracket)
     if type(link) ~= "string" then return nil end
     local id, suffix = F.ask("ItemVersionOfLink", link)
@@ -238,15 +221,13 @@ function F.exactName(link, itemId, bracket)
     return name
 end
 
--- Whether a row plainly brings more sold than its materials do, or reads "Auction it" with no figure of
--- its own: a version nobody lists.
+-- A version nobody lists counts too: it reads "Auction it" with no figure of its own.
 function F.sellsForMore(row)
     if row.best == "auction" and row.auction == nil then return true end
     if row.reasons == nil then return row.gain ~= nil and row.gain < 0 end
     return row.way ~= nil and row.disenchant ~= nil and row[row.way] > row.disenchant
 end
 
--- A row's whole name in its quality's colour, for the line over the press.
 function F.inkedName(entry)
     local ok, r, g, b = pcall(UI.QualityInk, entry.quality)
     if not ok or type(r) ~= "number" then return entry.name end
@@ -254,10 +235,10 @@ function F.inkedName(entry)
         math.floor(b * 255 + 0.5), entry.name)
 end
 
--- Whether this client's own tables say what a piece disenchants into (WoW Forever).
+-- Whether the client's own tables say what a piece disenchants into, as on WoW Forever.
 function F.yields() return type(BBB.DestroyLocal) == "table" and BBB.DestroyLocal.yields() end
 
--- How many methods this client's own data holds a spell for: the empty state names one or all.
+-- The empty state names one method or all three by this.
 function F.methodsHeld()
     if not F.callable(BBB.DestroyMethodsOffered) then return 3 end
     local ok, held = pcall(BBB.DestroyMethodsOffered, BBB)
@@ -265,7 +246,7 @@ function F.methodsHeld()
     return 3
 end
 
--- Whether the press may stand: its switch, read now, and its file.
+-- The switch can change at any time, so it is read now.
 function F.pressWanted()
     return BBB.DESTROY_PRESS_ENABLED == true and F.callable(BBB.DestroyPressBuild)
 end
@@ -280,10 +261,9 @@ end
 
 -- ── The list's providers ────────────────────────────────────────────────────
 
--- The rows on screen: a column is measured from the widest thing its cells draw.
+-- The rows on screen: a column is as wide as the widest thing its cells draw.
 F.shown = {}
 
--- The widest of what `words(row)` answers over the rows on screen.
 function F.widest(words)
     return function(measure)
         local best, bestWidth = "", -1
@@ -309,9 +289,9 @@ function F.most(key)
     end
 end
 
--- The word a way's cell draws where it has no figure, or nil for the kit's own dash: a soulbound
--- piece goes to no auction, one whose own version nobody lists is to be auctioned all the same, as its
--- tooltip says, and "No price" is a piece or a material nothing prices.
+-- What a cell says without a figure: a soulbound piece cannot be auctioned, a version nobody lists
+-- is still to be auctioned, and "No price" means nothing prices the piece or a material. Nil leaves
+-- the kit's dash.
 function F.wordFor(way, model)
     if way == "auction" then
         if model.bound then return F.TEXT.bound end
@@ -332,7 +312,7 @@ function F.wayColumn(way, titleKey, titleFallback, more)
 end
 
 F.ITEM = { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 120 }
--- Held back, the names keep their words before the reasons beside them do.
+-- Held back, the names keep their room before the reasons beside them do.
 F.HELD_ITEM = { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 240,
     floorSample = F.widest(function(model) return model.name end) }
 F.WHY_COLUMN = { key = "why", titleKey = "DESTROY_COL_WHY", titleFallback = "Why", cell = "text",
@@ -344,7 +324,7 @@ F.AUCTION = F.wayColumn("auction", "DESTROY_COL_AUCTION", "Auction",
     { hint = function() return F.TEXT.auctionTip() end })
 F.DISENCHANT = F.wayColumn("disenchant", "DESTROY_METHOD_DISENCHANT", "Disenchant",
     { hint = function() return F.TEXT.disenchantTip() end })
--- A held-back row's one way that brings most and what it brings, two columns under one heading.
+-- The way that brings most, and in the next column what it brings, under one heading.
 F.WAY_COLUMN = { key = "way", titleKey = "DESTROY_COL_BEST", titleFallback = "Best", cell = "text",
     sample = F.widest(function(model) return model.wayWord end) }
 F.BRINGS = { key = "brings", cell = "money", coinRoom = 1, figures = F.most("brings") }
@@ -365,8 +345,7 @@ function F.columns(view, methods)
     return out
 end
 
--- What a held-back row says of its best way, and in which ink: the way's name, beside what it brings;
--- with no sum the tooltip's own word for a version nobody lists, or "No price" where one is missing.
+-- The best way's name, or the words that stand for it where there is no sum.
 function F.heldWord(row)
     local way = F.WAY[row.way or ""]
     if way ~= nil then return way(), "text.hi" end
@@ -388,8 +367,8 @@ function F.whyText(reasons)
     return table.concat(words, ", ")
 end
 
--- The row's item: a carried stack by its own name and link, so the hover is that very piece; a kept
--- item, and one the client has not loaded, by its id.
+-- Bound by its own link, so the hover is the very piece. A kept item, or one the client has not
+-- loaded, goes by its id.
 function F.bindItem(cell, model)
     if model.exact ~= nil then
         cell:BindItem(model.itemId, model.exact, model.quality, model.link, model.tail)
@@ -398,7 +377,6 @@ function F.bindItem(cell, model)
     end
 end
 
--- One way's figure or its word, the best way in the bright ink.
 function F.bindWay(cell, model, way)
     if cell == nil then return end
     local word = model[way] == nil and F.wordFor(way, model) or nil
@@ -441,7 +419,6 @@ function F.makeProvider(columns)
         end
         return #self.index
     end
-    -- The ids the list is showing, in its order, and as a set.
     function provider:Showing()
         local order, set = {}, {}
         for i = 1, #self.index do
@@ -453,7 +430,7 @@ function F.makeProvider(columns)
         end
         return order, set
     end
-    -- The page never marks a piece better than the worn one: the row's hover says why.
+    -- The page never marks a piece better than the worn one, and the hover says why.
     function provider:hoverLines(_, i, write)
         local model = self.rows[self.index[i]]
         local row = model and model.row
@@ -476,7 +453,8 @@ function F.makeProvider(columns)
             cells.way:SetUntrusted(model.wayWord or "")
         end
         if cells.brings then
-            -- A word that says why there is no sum stands alone; the dash is for a row with neither.
+            -- A word that says why there is no sum stands alone; the dash is for a row with
+            -- neither.
             if model.brings == nil and model.wayWord ~= nil then
                 cells.brings:SetResolver(F.blank)
             else
@@ -487,7 +465,6 @@ function F.makeProvider(columns)
     return provider
 end
 
--- The rows a view shows, as the providers take them.
 function F.viewRows(pane, view)
     local out = {}
     if view == "kept" then
@@ -512,7 +489,7 @@ function F.viewRows(pane, view)
     return out
 end
 
--- `rows` in the order `stood`, a list of ids, had them, those it did not hold after them.
+-- Keeps the order of `stood`, a list of ids; new rows come after.
 function F.asTheyStood(rows, stood)
     local place, out, new = {}, {}, {}
     for i, id in ipairs(stood) do place[id] = i end
@@ -525,7 +502,7 @@ function F.asTheyStood(rows, stood)
     return out
 end
 
--- What the player saw of a listed row: a change in any of it stands the dwell again.
+-- What the player saw of a row: a change in any of it makes the press wait its settle time again.
 function F.signature(entry)
     local row = type(entry) == "table" and entry.row or nil
     if type(row) ~= "table" then return nil end
@@ -574,8 +551,8 @@ function F.tipLeave(owner)
     end
 end
 
--- A hover over a block of text, whose own takes the pointer only while its words are cut; hidden until
--- there is something to say. nil on a kit without tooltips.
+-- A text block takes the pointer only while its words are cut, so this hover lies over it. Hidden
+-- until there is something to say.
 function F.hover(block, bodyFn)
     if block == nil or not F.callable(UI.AttachTooltip) then return nil end
     local hover = UI.Frame(block, {})
@@ -587,7 +564,6 @@ function F.hover(block, bodyFn)
     return hover
 end
 
--- The whole of what the foot's age says, for its hover: the oldest price's, where they differ.
 function F.sourceText(foot)
     if foot.age == nil then return nil end
     if foot.ages then
@@ -597,16 +573,15 @@ function F.sourceText(foot)
     return BBB.FormatLabel("VENDOR_DOCK_SOURCE", "Auction values: min buyout or market value · %s", foot.age)
 end
 
--- What a block's words take on one line, the kit's room for a wider face with it.
+-- A client that cannot load our font draws a wider one, hence `FaceRoom`.
 function F.wordsWidth(block)
     local width = F.callable(UI.TextWidth) and tonumber(UI.TextWidth(block.text)) or 0
     if width <= 0 then return 0 end
     return width + (F.callable(UI.FaceRoom) and UI.FaceRoom(width) or 2)
 end
 
--- The foot's two parts in one line: how many stacks the list leaves out at the left, how old the
--- figures' oldest price is at the right, under them, in its shorter form where the first leaves
--- it no room.
+-- How many stacks are left out at the left, the age of the oldest price at the right, in a shorter
+-- form where the first leaves no room.
 function F.layFoot(foot)
     local whole = tonumber((select(2, F.call(foot, "GetWidth"))))
     if whole == nil or whole <= 0 then return end
@@ -638,7 +613,7 @@ function F.setBlock(block, text)
     end
 end
 
--- The words a stopped click left, or nil. `byHand` names how to cast it by hand.
+-- `byHand` returns how to cast it by hand.
 function F.stopText(said, byHand)
     if type(said) ~= "table" then return nil end
     local key = F.STOP[said.word]
@@ -650,7 +625,7 @@ function F.stopText(said, byHand)
     end
     if key == "price" then
         local diff = type(said.diff) == "table" and said.diff or {}
-        -- The figures stand and another way is best now: there is no price to name.
+        -- The figures stand and only the best way changed, so there is no price to name.
         if diff.was == nil and diff.now == nil then return F.TEXT.changed() end
         local function coins(copper)
             if tonumber(copper) == nil then return "—" end
@@ -666,8 +641,7 @@ function F.stopText(said, byHand)
     return F.TEXT[key]()
 end
 
---- The line the tab draws for what the press answered a click (`BBB:DestroyPressSaid`), or
---- nil where the press's own state says it or nothing is to be said.
+--- Nil where the press's own state says it or nothing is to be said.
 function BBB:DestroyLocalSaidText(said)
     return F.stopText(said)
 end
@@ -686,10 +660,10 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
     pane.view, pane.selected, pane.stamps, pane.order, pane.stood = "listed", {}, {}, {}, {}
     pane.hold = {}
     pane.autopick, pane.sigs = true, {}
-    -- The group the page marked Ready's row in by itself; nil under a pick of the player's.
+    -- The group of the row the page marked by itself; nil under a pick of the player's.
     pane.mine = nil
 
-    -- `view`'s mark set to `id`, or let go; `group` is the row's where the page sets it by itself.
+    -- `group` is given only where the page sets the mark by itself.
     local function mark(view, id, group)
         pane.selected[view] = id
         if view == "listed" then pane.mine = group end
@@ -699,7 +673,6 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         if F.callable(opts.onChange) then pcall(opts.onChange) end
     end
 
-    -- The three views: one segmented control, placed by SetLoneTab as the Vendor's range chips.
     local chipRow = UI.Frame(host, { height = F.CHIP_ROW })
     pane.chipRow = chipRow
     pane.chips = UI.ChipGroup(pane, {
@@ -786,7 +759,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
     if pane.list == nil then return nil end
     pane:Add(pane.list, { fill = true, min = 22 + 3 * 20 })
 
-    -- The line over the bar: a stop, the press's state, or how to do it by hand.
+    -- A stop, the press's state, or how to do it by hand.
     pane.line = UI.TextBlock(host, { maxLines = 3, font = "body", color = "text.hi" })
     pane:Add(pane.line, { measure = true, pin = "bottom" })
     if pane.line ~= nil and F.callable(UI.AttachTooltip) then
@@ -811,7 +784,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         UI.AttachTooltip(pane.keep, { captionFn = function() return select(2, F.call(pane.keep, "GetText")) end,
             bodyFn = F.TEXT.keepTip })
     end
-    -- The press's face: a kit button that draws; the press laid over it takes the click.
+    -- Only drawn: the press laid over it takes the click.
     pane.face = UI.Button(bar.slots.primary, { kind = "primary",
         width = UI.ACTION_BAR_PRIMARY_WIDTH or 150, key = "DESTROY_PRESS_DISENCHANT",
         fallback = F.PRESS.disenchant(), onClick = function() end })
@@ -819,8 +792,6 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
     F.call(pane.face, "EnableMouse", false)
     F.call(bar, "SetPrimaryFamily", { pane.offer, pane.face, F.PRESS.disenchant, F.TEXT.cancel })
 
-    -- The foot: how many stacks the list leaves out, the reasons on its hover, and the age of the
-    -- oldest price behind the figures over it.
     local foot = UI.Frame(host, { height = F.FOOT })
     pane.foot = foot
     foot.source = UI.TextBlock(foot, { maxLines = 1, font = "small", color = "text.low", justify = "RIGHT" })
@@ -855,7 +826,6 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         return provider
     end
 
-    -- Whether the list is drawing the row `id` whole.
     local function inSight(id)
         local list = pane.list
         local provider = list:Provider()
@@ -864,8 +834,8 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         return at ~= nil and at > top and at <= top + math.max(1, list:VisibleRows())
     end
 
-    -- The wheel, the scroll bar, a new size and a search move what the list shows: the line over the
-    -- press follows, where the marked row comes into sight or leaves it and at every search.
+    -- Scrolling, a new size and a search move what the list shows, and the line over the press
+    -- names the marked row while it is out of sight.
     for _, name in ipairs({ "ScrollTo", "SetListSize", "SetFilter" }) do
         local real = pane.list[name]
         pane.list[name] = function(list, ...)
@@ -882,12 +852,12 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
 
     function pane:SearchBox() return pane.list and pane.list.search or nil end
 
-    -- The views' own chips count what they hold: nothing stands beside the title.
+    -- The views' own chips show their counts.
     function pane:MetaText() return nil end
 
     -- ── Selection and the press ─────────────────────────────────────────────
 
-    -- The picked row, only while the list is showing it.
+    -- Nil while the list is not showing the picked row.
     function pane:SelectedRow()
         local id = pane.selected[pane.view]
         if id == nil or pane.byId == nil then return nil end
@@ -899,7 +869,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         return pane.byId[id]
     end
 
-    -- One repaint after `delay`, at most one waiting for each `key`.
+    -- At most one repaint waits for each `key`.
     pane.due = {}
     function pane:RepaintAfter(key, delay)
         if pane.due[key] or not F.callable(BBB.ClientAfter) then return end
@@ -910,8 +880,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         end)
     end
 
-    -- A search that hides the pick drops it; it never moves the pick to another row. The bar is
-    -- painted after it, by the search or the refill that asked.
+    -- A search that hides the pick drops it, and never moves it to another row.
     function pane:OnFiltered(provider)
         local view = pane.view
         if not F.callable(provider.Showing) then return end
@@ -935,7 +904,6 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         end
     end
 
-    -- The list names a selection by the row's own id.
     function pane:OnSelection(list)
         if pane.mirroring then return end
         local ok, ids = F.call(list, "Selection")
@@ -951,9 +919,8 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         pane:PaintBar()
     end
 
-    -- The press, built at the first paint its switch reads on and never with it off; a
-    -- client without the template, and one whose build is known to refuse the press, is asked
-    -- once. The press asks for a repaint after every click through the hook it is built with.
+    -- Built at the first paint that finds its switch on. A client without the template, or whose
+    -- build is known to refuse the press, is asked only once.
     function pane:MountPress()
         if pane.press ~= nil or pane.pressAbsent or not F.pressWanted() then return pane.press end
         local ok, press, word = pcall(BBB.DestroyPressBuild, BBB, pane.face, function()
@@ -980,10 +947,9 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         return target
     end
 
-    -- The rows of the view on screen, as the model reads them.
     function pane:Rows() return pane.reading and pane.reading[pane.view] or {} end
 
-    -- Those of them the list is showing, in its order.
+    -- Only the rows the list is showing, in its order.
     function pane:Shown()
         local out, provider = {}, pane.list:Provider()
         for i = 1, provider ~= nil and provider:count() or 0 do
@@ -1001,10 +967,9 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
             F.spellName(spellId, row and row.method or "disenchant"))
     end
 
-    -- The line with no row marked, over the rows the list is showing: that every one sells for more,
-    -- or what to do. "The rest" only once a cast of this showing went before them and none is hidden;
-    -- "to start" only where the first is one of those a pick starts the mark down. With no price held
-    -- nothing is known of any of them, and it says that instead.
+    -- The line with no row marked. "The rest" needs a cast in this showing and no hidden row; "to
+    -- start" needs a first row whose pick starts the mark down its group. With no price held
+    -- nothing is known of any row, and the line says that.
     function pane:PickText()
         if pane.reading.priced == false then return F.TEXT.noPrices() end
         if pane.view ~= "listed" or not F.yields() then return F.TEXT.pick() end
@@ -1019,8 +984,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         return F.TEXT.pick()
     end
 
-    -- What the press does: the marked row's method, and with none marked Disenchant where the view
-    -- holds a piece for it.
+    -- With no row marked, Disenchant where the view holds a piece for it.
     local function methodFor(entry, rows)
         if entry ~= nil then return entry.row.method end
         for _, row in ipairs(rows) do
@@ -1029,15 +993,16 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         return rows[1].method
     end
 
-    -- The press aimed at nothing and drawn so, so that a later ready stands the dwell anew: its state then,
-    -- and whether that has stood.
+    -- Takes the press's target away, so a later ready state waits its settle time again. Returns
+    -- the press's state, and whether it has stood that long.
     local function aimNothing()
         if pane.press == nil then return nil end
         F.ask("DestroyPressSetTarget", nil)
         return F.ask("DestroyPressState")
     end
 
-    -- `again`: painted once more for a line that moved the marked row into sight or out of it.
+    -- `again`: painted once more, because the line itself moved the marked row into sight or out of
+    -- it.
     function pane:PaintBar(again)
         local view, rows, entry = pane.view, pane:Rows(), pane:SelectedRow()
         local line, primary, lineTip = pane.said, nil, nil
@@ -1063,11 +1028,12 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
                 state, stood = F.ask("DestroyPressState")
                 state = state or "none"
                 local said = F.ask("DestroyPressSaid")
-                -- Full bags are said for as long as they are full, by the state below.
+                -- The state below says full bags for as long as they are full.
                 if line == nil and type(said) == "table" and said ~= pane.dismissed
                     and said.word ~= "bags_full" then
                     line = F.stopText(said, function() return pane:ByHand() end)
-                    -- "Its price" is the marked row's, unless the page's mark has left that row since.
+                    -- "Its price" means the marked row's, so a stopped row that is no longer marked
+                    -- is named.
                     local stopped = said.word == "price_changed" and said == pane.heard and pane.stopped or nil
                     if stopped ~= nil and (entry == nil or entry.id ~= stopped.id) then
                         line = F.inkedName(stopped) .. BBB.JoinSeparator() .. line
@@ -1102,7 +1068,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
                         elseif entry ~= nil and (state == "ready" or state == "dwell") then
                             line = line or F.sellsForMore(entry.row) and F.TEXT.oneSells() or nil
                             if not pane.inSight then
-                                -- Nothing else on the screen says what the press breaks.
+                                -- Nothing else on the screen says what the press breaks down.
                                 local name = F.inkedName(entry)
                                 line = line and name .. BBB.JoinSeparator() .. line or name
                             end
@@ -1114,8 +1080,8 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
                 line = line or pane:ByHand()
             end
         end
-        -- What the press itself has to say comes before the view's own: a spell it left waiting breaks the
-        -- next piece clicked in the bags, and an outcome nobody confirmed is to be looked for there.
+        -- The press's own state comes first: a spell it left waiting breaks the next piece clicked
+        -- in the bags, and an outcome nobody confirmed is to be looked for there.
         if state == "cursor" then
             primary, line, lineTip = pane.face, F.TEXT.cursor(), nil
             F.call(pane.face, "SetWords", F.TEXT.cancel)
@@ -1142,7 +1108,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
 
     -- ── The repaint ─────────────────────────────────────────────────────────
 
-    -- The row of the stack `guid` as the page last drew it, whichever view holds it, or nil.
+    -- The row as the page last drew it, whichever view holds it.
     local function drawnRow(guid)
         for _, view in ipairs({ "listed", "held" }) do
             for _, row in ipairs(guid ~= nil and pane.reading and pane.reading[view] or {}) do
@@ -1152,10 +1118,9 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         return nil
     end
 
-    -- The id Ready's mark moves to once the cast on the row `from` is confirmed: of the rows the
-    -- player saw below it, the first in `order`, the one Ready shows now, that stands in the group
-    -- the piece was drawn in; `groups` is what each stands in now. Never one the list had not shown,
-    -- and among the rest nothing marks itself.
+    -- Where Ready's mark goes after a confirmed cast on `from`: the first row of the same group
+    -- among those the player saw below it. Never a row the list had not shown, and in the other
+    -- groups nothing marks itself.
     local function following(from, order, groups)
         if from.group ~= "best" and from.group ~= "unpriced" then return nil end
         local below, after = {}, false
@@ -1169,7 +1134,6 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         return nil
     end
 
-    -- The first row the list is showing whose materials are its best way, or nil.
     local function firstBest(order)
         for _, id in ipairs(order) do
             if pane.byId[id].row.group == "best" then return id end
@@ -1179,7 +1143,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
 
     function pane:Refresh()
         pane.built, pane.dirty, pane.paintDue = true, nil, nil
-        -- A cast ended since the last paint, and the row it was made on as that paint drew it.
+        -- The row of a cast that has ended, as the last paint drew it.
         local outcome, broken = F.ask("DestroyPressSettle")
         local from, flying = drawnRow(broken), (F.ask("DestroyPressFlying"))
         if outcome == "confirmed" then pane.cast = true end
@@ -1198,8 +1162,8 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         local view = pane.view
         local methods = #(reading.methods or {}) >= 2
         local rows = F.viewRows(pane, view)
-        -- The model sorts: at an opening, as a view is turned and after the player's own cast. Between
-        -- those a row keeps its place, so no price moves one under the pointer.
+        -- The order changes only at an opening, a change of view or the player's own confirmed
+        -- cast, so no price moves a row under the pointer.
         if view ~= "kept" and not pane.turned and outcome ~= "confirmed" then
             rows = F.asTheyStood(rows, pane.stood)
         end
@@ -1210,19 +1174,19 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         pane.byId, F.shown = byId, rows
         local provider = pane:ProviderFor(view, methods)
         local fresh = pane.list:Provider() ~= provider
-        -- A provider the list takes anew starts unfiltered, so its last filter is not read.
+        -- A provider the list takes anew starts unfiltered, so its last filter is dropped.
         if fresh then provider.filter = nil end
         provider:Fill(rows)
         local order, showing = provider:Showing()
-        -- Ready's rows, their groups and the order it shows them in, whichever view is on screen.
+        -- Kept for Ready whichever view is on screen.
         local groups, ready = {}, view == "listed" and order or {}
         for i, row in ipairs(reading.listed) do
             groups[row.guid] = row.group
             if view ~= "listed" then ready[i] = row.guid end
         end
         -- The mark moves by itself only after a confirmed cast, in Ready, and only to a row the
-        -- player saw; the first of the best is marked once a showing, before any pick, and once more
-        -- where the page's own mark had to leave its row.
+        -- player saw. The first best row is marked once a showing, before any pick, and again where
+        -- the page's own mark had to leave its row.
         local moved = false
         if outcome == "confirmed" and from ~= nil and pane.selected.listed == broken then
             local id = following(from, ready, groups)
@@ -1249,15 +1213,15 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
             if selected ~= nil then pane.autopick = false end
             pane.order = order
         end
-        -- A row marked just now, one whose figures or place moved and one shown anew stand the dwell.
+        -- A row just marked, changed, moved or shown anew waits the settle time again.
         if view ~= "kept" and selected ~= nil
             and (pane.turned or pane.sigs[selected] ~= F.signature(byId[selected])) then
             pane:Stamp(selected)
         end
         local top = pane.turned
         pane.turned = nil
-        -- Handed over at every refill, so the columns are as wide as what they hold now, and by `hold`
-        -- never narrower than they were in this showing: a cast moves no column.
+        -- Set at every refill, so columns fit what they hold now. `hold` keeps them from getting
+        -- narrower within a showing, so a cast moves none.
         for _, column in ipairs(provider.columns) do column.hold = pane.hold end
         pane.list:SetProvider(provider)
         if reading.loading then
@@ -1279,7 +1243,6 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         if top then pane.list:ScrollTo(1) end
         if selected ~= nil and (top or moved) then pane.list:RevealId(selected) end
         pane.painting = nil
-        -- The foot counts what the list leaves out and dates its figures, on the list's own views.
         local reasons, total = nil, 0
         if view ~= "kept" and not pane.noMethod then reasons, total = F.leftOutReasons(reading.out) end
         foot.leftOut, foot.age = reasons ~= nil, view ~= "kept" and reading.age and reading.age[view] or nil
@@ -1336,7 +1299,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         tellHost()
     end
 
-    -- Its own listener: a repaint while shown, a mark while not.
+    -- Repaints while shown, else only marks the pane for later.
     local okFrame, events = pcall(_G.CreateFrame, "Frame")
     if okFrame and type(events) == "table" then
         pane.events = events
@@ -1347,8 +1310,8 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         end
         F.call(events, "SetScript", "OnEvent", function() pane:RequestPaint() end)
     end
-    -- Neither a lock, a change to the kept list nor one of what is still needed moves a stack.
-    -- Refresh the header too.
+    -- A lock, a change to the kept list or a change in what is needed moves no stack, so no bag
+    -- event tells of it. The header's counts follow too.
     local function choicesChanged()
         local ok, visible = F.call(pane, "IsVisible")
         if not (ok and visible) then
@@ -1372,7 +1335,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         pcall(space.onKeptChange, choicesChanged)
     end
     if F.callable(BBB.NeedsWatch) then BBB:NeedsWatch(choicesChanged) end
-    -- An opening is as the first one was: Ready, nothing picked, and the page marks its first.
+    -- Every opening starts over: Ready, nothing picked, and the page marks its first row.
     local function onShow()
         pane.view, pane.selected, pane.mine, pane.said = "listed", {}, nil, nil
         pane.cast, pane.turned, pane.autopick, pane.hold = nil, true, true, {}

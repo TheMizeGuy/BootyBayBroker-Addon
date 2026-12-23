@@ -1,23 +1,7 @@
--- BagAddons.lua — other addons' bag windows, Retail and WoW Forever (`_Mainline.toc` alone lists
--- it), and the one file that names a bag addon's global. A feature of ours registers what it
--- draws in an item button of theirs (the lock's padlock, the marks' ring); each adapter below
--- hands it the buttons its addon builds, through that addon's public call or the convention its
--- own plugins use, and asks that addon to repaint them:
---   Baganator     a corner widget (Baganator.API.RegisterCornerWidget) for a feature that names
---                 one, the lock;
---   EllesmereUI   one overlay painter (EUI_Bags.RegisterItemOverlayIcon, which its bags publish
---                 from 9.3.1), over its main and detached reagent windows, and their OnShow;
---   Bagnon and    a post-hook on their item class's UpdateSecondary, which their inventory's
---   Bagnonium     own calls through Super at every call; their Clean Up and their own sort call
---                 the game through references taken before ours, so each one's ServerSort, and
---                 its sort's Stop after a sort of the carried bags, tell the lock's put-back, as
---                 the player's own press;
---   BetterBags    its item/Updated and item/Clearing messages, and its backpack's OnShow.
--- A feature reads what the slot a button names holds now, never the addon's record of the item.
--- Nothing is written onto a frame of theirs; a frame of ours is made out of combat, save inside
--- Baganator's own init, and a repaint asked in combat waits for its end. Every call either way is
--- guarded, so a raise costs that addon alone. A window none of these serves is BagFinder.lua's,
--- which takes this file's private table at load. Not a price surface.
+-- Draws our marks in other addons' bag windows (Retail and WoW Forever). Only this file names a bag
+-- addon's globals. Read what a slot holds now, never that addon's record of it. Write nothing onto
+-- its frames, make ours out of combat, and guard every call either way. `BagFinder.lua` serves a
+-- window that has no adapter here.
 
 local _, BBB = ...
 
@@ -26,7 +10,6 @@ local function callable(value) return type(value) == "function" end
 local function weak() return setmetatable({}, { __mode = "k" }) end
 
 local A = {
-    -- EllesmereUI's painter: the lock's name since it first drew there.
     PAINTER = "BootyBayBroker",
     ADAPTERS = { "baganator", "ellesmere", "bagbrother", "betterbags" },
     TELLS_HOLDERS = { "Bagnon", "BagBrother", "Syndicator", "Altoholic", "BagSync", "ArkInventory" },
@@ -45,7 +28,6 @@ local A = {
 
 function A.index(object, key) return object[key] end
 
--- object[key], or nil where it is no table or the read raised.
 function A.field(object, key)
     if type(object) ~= "table" then return nil end
     local ok, value = pcall(A.index, object, key)
@@ -53,7 +35,7 @@ function A.field(object, key)
     return nil
 end
 
--- A method of another addon's object called: its plain first answer, or nil.
+-- A method of another addon's object: its first answer, read plain, or nil.
 function A.read(object, method, ...)
     local fn = A.field(object, method)
     if not callable(fn) then return nil end
@@ -68,7 +50,7 @@ function A.whole(value)
         and value < math.huge and value == math.floor(value)
 end
 
--- A slot as another addon hands it: plain whole numbers, the slot from 1; else nil.
+-- Another addon's slot, or nil unless both are whole numbers and the slot is 1 or more.
 function A.slot(bag, slot)
     if not A.whole(bag) or not A.whole(slot) or slot < 1 then return nil end
     return bag, slot
@@ -104,8 +86,8 @@ function A.framesOf(id, kind)
     return list
 end
 
--- Feature `id`'s frame for adapter `kind`'s button `key`, made on first need; nil where the feature
--- does not want (bag, slot), in combat (`anyTime` aside), or where it could not be made.
+-- Made on first need. Nil where the feature does not want the slot or the frame could not be made,
+-- and in combat unless `anyTime`.
 function A.frameFor(id, kind, key, parent, anchor, anyTime, bag, slot)
     local list = A.framesOf(id, kind)
     local frame = list[key]
@@ -130,16 +112,14 @@ function A.frameFor(id, kind, key, parent, anchor, anyTime, bag, slot)
     return made
 end
 
--- Our frame hidden where their button names no carried stack now: the feature that drew it
--- forgets it at once.
+-- The button names no carried stack now, so the feature forgets the frame at once.
 function A.hide(id, frame)
     pcall(frame.Hide, frame)
     local forget = A.features[id] and A.features[id].hidden
     if callable(forget) then pcall(forget, frame) end
 end
 
--- A frame of theirs an adapter draws on, or hides ours on, is that adapter's alone: what
--- BagFinder.lua hung there before goes.
+-- Once an adapter draws on a frame, what `BagFinder.lua` hung there goes.
 function A.claim(kind, frame)
     if type(frame) ~= "table" or A.claimed[frame] == kind then return end
     A.claimed[frame] = kind
@@ -149,17 +129,14 @@ function A.claim(kind, frame)
     end
 end
 
--- Whether adapter `kind`'s window is plainly shut. Each `shown` answers true, false, or nil where its
--- addon cannot be asked, as a build that keeps the window elsewhere: that one is not taken for shut.
+-- An addon that cannot be asked answers nil, which does not count as shut.
 function A.shut(kind)
     local ok, shown = pcall(A[kind].shown)
     return ok and shown == false
 end
 
--- Feature `id` on their button for (bag, slot): shown where the feature answers true, else hidden.
--- `kind` and `holder` let the slot be read again from the button (BagAddons.slotOf). A feature
--- with `onScreen` is not judged while that window is shut, whose opening draws it. The window is
--- asked, not the button: an addon may paint one before it shows it.
+-- `kind` and `holder` let the slot be read again from the button. For `onScreen` ask the window,
+-- not the button: an addon may paint a button before it shows it.
 function A.draw(id, key, parent, anchor, bag, slot, kind, holder)
     local frame, spec = A.framesOf(id, kind)[key], A.features[id]
     bag, slot = A.slot(bag, slot)
@@ -169,7 +146,7 @@ function A.draw(id, key, parent, anchor, bag, slot, kind, holder)
     end
     frame = frame or A.frameFor(id, kind, key, parent, anchor, false, bag, slot)
     if not frame then return end
-    -- A grid slot turned list row, or back.
+    -- The button changed between a grid slot and a list row.
     if A.anchor[frame] ~= anchor then
         A.anchor[frame] = anchor
         pcall(spec.move, frame, anchor)
@@ -222,8 +199,8 @@ function A.baganator.integrate()
     end
 end
 
--- onInit: made whenever Baganator builds a button, its own timing; `padding` is the field its
--- corner contract reads, set on our own frame.
+-- Baganator builds a button whenever it likes, so also in combat. Its corner widgets need a
+-- `padding` field, set on our own frame.
 function A.baganator.initer(id)
     return function(itemButton)
         local ok, frame = pcall(A.frameFor, id, "baganator", itemButton, itemButton, itemButton,
@@ -234,8 +211,8 @@ function A.baganator.initer(id)
     end
 end
 
--- onUpdate: true or false, never nil, which would queue a retry. The slot is the live button's
--- itemLocation, absent on a cached button and on a missing item; Baganator shows the widget.
+-- True or false, never nil: nil makes Baganator ask again later. A cached button and a missing item
+-- have no `itemLocation`.
 function A.baganator.updater(id)
     return function(widget, details)
         local ok, shown = pcall(A.baganator.shows, id, widget, details)
@@ -264,7 +241,8 @@ end
 
 function A.baganator.reached(id) return A.doneOf("baganator")[id] == true end
 
--- What its corner widget draws stands where its owner put it, and nowhere else in its buttons.
+-- Its corner widget stands where the player put it, so `BagFinder.lua` must not draw that feature
+-- in these buttons too.
 A.baganator.keeps = A.baganator.reached
 
 -- ── EllesmereUI's bags ──────────────────────────────────────────────────────
@@ -276,9 +254,8 @@ function A.ellesmere.bags()
     return type(bags) == "table" and bags or nil
 end
 
--- One painter for every feature; its bags before 9.3.1 publish no call, and get the hover. Its open
--- runs RefreshInventory, which paints the window; the interface hidden and shown again runs nothing
--- of its own, so each window's show is heard too.
+-- Its bags publish the call from 9.3.1; older ones get only the hover. Hiding and showing the whole
+-- interface repaints nothing, so each window's OnShow is heard too.
 function A.ellesmere.integrate()
     local done = A.doneOf("ellesmere")
     if done.painter == nil then
@@ -290,13 +267,11 @@ function A.ellesmere.integrate()
     for _, name in ipairs(A.ellesmere.WINDOWS) do A.watch("ellesmere", name, rawget(_G, name)) end
 end
 
--- Run for every painted slot, its data valid during the call alone: a placeholder (no item)
--- and an empty slot draw nothing; a bank slot is no carried bag, which the features refuse.
+-- Runs for every painted slot; `data` is valid only during the call.
 function A.ellesmere.painter(button, data) pcall(A.ellesmere.paint, button, data) end
 
--- A List view row is a button the width of the window whose overlay covers its icon alone: the
--- art is laid round that icon. A grid slot's overlay is the button itself, laid round the button,
--- whose siblings tell the gap.
+-- In List view the button is as wide as the window and its overlay covers only the icon, so the art
+-- goes round the overlay. In the grid it goes round the button.
 function A.ellesmere.paint(button, data)
     if type(button) ~= "table" then return end
     if A.field(data, "info") == nil then return A.hideAll(button, "ellesmere") end
@@ -311,7 +286,7 @@ function A.ellesmere.slotOf(button)
     return A.read(button, "GetBagID"), A.read(button, "GetID")
 end
 
--- Each window that shows, the detached reagent bag too; RefreshInventory is its own to call.
+-- The reagent window can stand alone, so each shown window is asked.
 function A.ellesmere.refresh()
     if A.doneOf("ellesmere").painter ~= true then return end
     for _, name in ipairs(A.ellesmere.WINDOWS) do
@@ -341,14 +316,16 @@ function A.ellesmere.windows()
 end
 
 -- ── Bagnon and Bagnonium (one core, two globals) ────────────────────────────
+--
+-- Their Clean Up and their own sort call the game through references taken before our hooks, so
+-- `ServerSort` and the sort's `Stop` are hooked to tell the item lock when to put stacks back.
 
 A.bagbrother = {
     ROOTS = { "Bagnon", "Bagnonium" },
-    -- One sort module serves the inventory, the bank, the guild bank and the vault, and its
-    -- target is cleared before a post-hook on Stop runs: a move it made in the carried bags is
-    -- noted here, by module, until that Stop.
+    -- One sort module serves the bags and every bank, and its target is already cleared when `Stop`
+    -- is heard, so a move in the carried bags is noted here first.
     moving = weak(),
-    -- The inventory button painted last, by frontend: its window is found from it.
+    -- The last inventory button painted, by window; the window is found from it.
     painted = setmetatable({}, { __mode = "v" }),
 }
 
@@ -381,10 +358,10 @@ function A.bagbrother.root(name)
         if callable(A.field(item, "UpdateSecondary")) then
             local class = A.field(root, "ContainerItem")
             if type(class) ~= "table" then class = item end
-            -- A button copies its class's methods at the class's first bind. The inventory's
-            -- class overrides UpdateSecondary and calls the base's through Super, looked up at
-            -- each call, so a hook on the base reaches buttons bound before it; a bound class
-            -- with no override of its own left them the base's copy, and the hover stands in.
+            -- A button copies its class's methods when the class is first bound. The inventory's
+            -- class calls the base `UpdateSecondary` through Super, looked up at each call, so a
+            -- hook on the base still reaches buttons bound earlier. A bound class without its own
+            -- override keeps the old copy, so it is not hooked and the hover serves instead.
             local read, bound = pcall(rawget, class, "__bindList")
             local okOwn, own = pcall(rawget, class, "UpdateSecondary")
             local reaches = class ~= item and okOwn and callable(own)
@@ -411,7 +388,7 @@ function A.bagbrother.note(sorting)
     end
 end
 
--- The end of a sort, a cancelled one too, tells the put-back where it moved the carried bags.
+-- A cancelled sort counts too.
 function A.bagbrother.stopped(sorting)
     if type(sorting) ~= "table" or A.bagbrother.moving[sorting] ~= true then return end
     A.bagbrother.moving[sorting] = nil
@@ -420,9 +397,8 @@ end
 
 function A.bagbrother.updated(button) pcall(A.bagbrother.paint, button) end
 
--- The inventory's live buttons alone: a cached view, and the bank's, guild's and vault's
--- buttons, whose GetBag can name a tab, get nothing. Their search dims the button itself, and
--- our frame in it with it, both ways.
+-- Only the inventory's live buttons: in the bank, guild bank and vault `GetBag` can name a tab.
+-- Their search dims the button and our frame with it.
 function A.bagbrother.paint(button)
     if type(button) ~= "table" then return end
     local frame = A.field(button, "frame")
@@ -467,7 +443,6 @@ function A.bagbrother.reached()
     return false
 end
 
--- Its inventory window's show lays out and updates every button.
 function A.bagbrother.shown()
     local any = false
     for _, name in ipairs(A.bagbrother.ROOTS) do
@@ -480,8 +455,7 @@ function A.bagbrother.shown()
     return any
 end
 
--- Their Clean Up and their own sort both tell the put-back where the hooks that hear them
--- landed: Clean Up's where the frontend has one, and both of its sort's.
+-- Only where every hook that hears their sorts was installed.
 function A.bagbrother.sortsHeard()
     for _, name in ipairs(A.bagbrother.ROOTS) do
         local root, done = rawget(_G, name), A.doneOf(name)
@@ -498,7 +472,7 @@ end
 
 A.betterbags = {}
 
--- The addon, or its module `name`, through AceAddon; nil where any step does not answer.
+-- The addon itself, or its module `name`; nil where any step gives no answer.
 function A.betterbags.module(name)
     local stub = rawget(_G, "LibStub")
     if stub == nil then return nil end
@@ -515,9 +489,8 @@ function A.betterbags.module(name)
     return nil
 end
 
--- Its messages are dispatched unguarded: every callback of ours catches its own raise. Its
--- RegisterMessage raises until its own init has run, so each one is latched on success alone
--- and tried again at the next announcement.
+-- BetterBags does not guard its callbacks, so ours must catch their own errors. `RegisterMessage`
+-- raises until its own init has run, so a failed call is tried again.
 function A.betterbags.integrate()
     local done = A.doneOf("betterbags")
     A.betterbags.watch()
@@ -550,9 +523,8 @@ function A.betterbags.data(item)
     return nil
 end
 
--- Keyed by the button the game's tooltip names on hover; drawn on the template button below it
--- that draws the item. Its search shows that button's own overlay with no message or client
--- event, which reaches nothing of ours: the ring is not dimmed there.
+-- Keyed by the button the game's tooltip names, drawn on the one that shows the item. Its search
+-- dims with an overlay and sends no message, so our ring stays bright there.
 function A.betterbags.paint(item, decoration)
     A.betterbags.watch()
     local key = A.field(item, "button")
@@ -573,7 +545,7 @@ function A.betterbags.slotOf(item)
     return BBB.PlainValue(A.field(data, "bagid")), BBB.PlainValue(A.field(data, "slotid"))
 end
 
--- A full draw of every button; a plain string in place of the context would drop the options.
+-- Needs a real context: with a plain string in its place the options would be lost.
 function A.betterbags.refresh()
     if A.doneOf("betterbags").updated ~= true then return end
     local events, context = A.betterbags.module("Events"), A.betterbags.module("Context")
@@ -600,14 +572,13 @@ end
 
 function A.betterbags.windows() return { A.field(A.betterbags.backpack(), "frame") or false } end
 
--- Its backpack's Show draws only where a draw waits, so the features hear it open and ask for
--- what they did not ask while it was shut.
+-- Its Show draws only when a draw is waiting, so the opening itself is heard.
 function A.betterbags.watch()
     if A.doneOf("betterbags").opened ~= nil then return end
     A.watch("betterbags", "opened", A.field(A.betterbags.backpack(), "frame"))
 end
 
--- Its one sort is the game's, which the put-back hears.
+-- It sorts with the game's own sort, which the item lock hears.
 function A.betterbags.sortsHeard() return A.betterbags.module() ~= nil end
 
 -- ── What the rest of the addon calls ────────────────────────────────────────
@@ -616,7 +587,6 @@ function A.integrate()
     for _, name in ipairs(A.ADAPTERS) do pcall(A[name].integrate) end
 end
 
--- Whether adapter `name` draws one of the features `asked` in its addon's buttons.
 function A.draws(name, asked)
     for id in pairs(asked) do
         local ok, reaches = pcall(A[name].reached, id)
@@ -632,7 +602,7 @@ function A.flush()
         return
     end
     A.stale = false
-    -- A registration an addon could not take yet is offered again before it is asked to repaint.
+    -- A registration an addon could not take earlier is tried again first.
     pcall(A.integrate)
     local asked = A.asked
     A.asked = {}
@@ -641,10 +611,11 @@ function A.flush()
     end
 end
 
--- `id` nil: for what a fight held up.
+-- Nil `id`: repaint what a fight held up.
 function A.refresh(id)
     if id ~= nil then A.asked[id] = true end
-    -- The buttons BagFinder.lua found are read and drawn by us alone, so no fight holds them.
+    -- Only our own code draws on the buttons `BagFinder.lua` found, so they need not wait for a
+    -- fight's end.
     local found = A.found
     if type(found) == "table" and callable(found.renew) then pcall(found.renew) end
     if A.pending then return end
@@ -652,7 +623,7 @@ function A.refresh(id)
     if not BBB.ClientAfter(0, A.flush) then A.flush() end
 end
 
--- Whether some adapter answers true; one with no such question answers nothing.
+-- An adapter without that question counts as no.
 function A.any(question, ...)
     for _, name in ipairs(A.ADAPTERS) do
         local ask = A[name][question]
@@ -668,8 +639,7 @@ function A.reached(id)
     return A.features[id] ~= nil and A.any("reached", id)
 end
 
--- Whether a bag addon that draws feature `id` shows a window of its own now; nil where none is known
--- to and one of them cannot be asked.
+-- True, false, or nil where none is known to be shown and one of them cannot be asked.
 function A.shown(id)
     if A.features[id] == nil then return false end
     local any = false
@@ -687,7 +657,6 @@ function A.shown(id)
     return any
 end
 
--- The bag windows of other addons that stand on the screen.
 function A.windows()
     local out, seen = {}, {}
     for _, name in ipairs(A.ADAPTERS) do
@@ -704,16 +673,15 @@ function A.windows()
     return out
 end
 
--- `kind`'s window `frame` is heard as it shows, hooked once; `name` keeps that.
+-- Hooked once per `name`.
 function A.watch(kind, name, frame)
     local done, hookScript = A.doneOf(kind), A.field(frame, "HookScript")
     if done[name] ~= nil or not callable(hookScript) then return end
     done[name] = pcall(hookScript, frame, "OnShow", function() pcall(A.opened, kind) end) or nil
 end
 
--- A window of `kind`'s opened: what hangs in its buttons already is judged again, which asks nothing
--- of that addon and so waits for no fight's end, and each feature that asks is told. BagFinder.lua
--- draws its own.
+-- Judges the frames already in its buttons again. This asks nothing of the other addon, so it works
+-- in combat. `BagFinder.lua` draws its own.
 function A.opened(kind)
     for _, id in ipairs(A.order) do
         for key, frame in pairs(kind ~= "found" and A.framesOf(id, kind) or {}) do
@@ -727,7 +695,7 @@ function A.opened(kind)
     end
 end
 
--- Another addon holds the game's bag window, as Bags.lua reads it.
+-- Whether another addon stands in for the game's bag window.
 function A.replaced()
     local read = BBB.BagWindowReplaced
     if not callable(read) then return false end
@@ -754,69 +722,60 @@ function A.slotOf(frame)
 end
 
 BBB.BagAddons = {
-    -- A feature draws one frame of ours in each of another addon's item buttons. `id` is "lock"
-    -- or "mark"; `spec` carries make(key, parent, anchor), move(frame, anchor) which lays it round
-    -- another rectangle, paint(frame, anchor, bag, slot) ->
-    -- boolean, wants(bag, slot) where a frame is made only for a slot it would show on (both are
-    -- handed true last where BagFinder.lua asks, whose looks follow each other within a second),
-    -- hidden(frame) told when an adapter hides one of its frames, opened(kind) told when a bag
-    -- addon's window that does not repaint at its every show does, wanted() where the feature can be
-    -- switched off, onScreen where it is judged only while that addon's window shows, dims where a
-    -- search that dims the button dims it, and cornerId, corner and label() where Baganator takes it
-    -- as a corner widget. Registering twice keeps the first.
+    -- One frame of ours per item button. `wants(bag, slot)`: make one for this slot; `paint`:
+    -- whether to show it. Both get true last when `BagFinder.lua` asks, which can be often. `move`:
+    -- lay it round another anchor. `hidden` and `opened` tell of a hide and of a window opening.
+    -- `wanted()`: whether the feature is switched on. `onScreen`: judge only while the window
+    -- shows. `dims`: dims with a searched button. `cornerId`, `corner`, `label()`: for Baganator.
     register = function(id, spec) pcall(A.register, id, spec) end,
-    -- Ask every bag addon that draws feature `id` to repaint its item buttons, once a frame, out of
-    -- combat.
+    -- At most once a frame, and out of combat.
     refresh = function(id) pcall(A.refresh, id) end,
-    -- Whether some loaded bag addon draws the feature in its own buttons now.
+    -- Whether a loaded bag addon draws the feature now.
     reached = function(id)
         local ok, yes = pcall(A.reached, id)
         return ok and yes == true
     end,
-    -- Whether a bag addon that draws the feature shows a window of its own now: true, false, or nil
-    -- where one cannot be asked.
+    -- True, false, or nil where one of them cannot be asked.
     shown = function(id)
         local ok, yes = pcall(A.shown, id)
         if ok then return yes end
         return false
     end,
-    -- Another addon holds the game's bag window and is none whose every sort the lock's put-back
-    -- hears: its own sort may move a locked stack by pickups, which the lock reads as a hand's.
+    -- Whether a bag addon may sort by picking stacks up where the item lock cannot hear it. The
+    -- lock would take such a move for the player's own.
     sortMoves = function()
         local ok, yes = pcall(function() return A.replaced() and not A.any("sortsHeard") end)
         return ok and yes == true
     end,
-    -- Another addon holds the game's bag window and no adapter draws the feature there.
+    -- Another addon replaces the game's bag window, and none draws the feature.
     notReached = function(id)
         local ok, yes = pcall(function() return not A.reached(id) and A.replaced() end)
         return ok and yes == true
     end,
-    -- The other addons' bag windows on the screen, for a window of ours that keeps clear of them.
+    -- For a window of ours that keeps clear of them.
     windows = function()
         local ok, list = pcall(A.windows)
         return ok and type(list) == "table" and list or {}
     end,
-    -- A bag item button of another addon's the pointer is on: BagFinder.lua learns its window.
+    -- The pointer is on another addon's item button: `BagFinder.lua` learns its window from it.
     seen = function(button)
         local found = A.found
         if type(found) == "table" and callable(found.seen) then pcall(found.seen, button) end
     end,
-    -- The gap, in units, BagFinder.lua read beside the button a frame of ours hangs in, false where
-    -- nothing said; nil for an adapter's button.
+    -- The gap beside the button in units, false where nothing told it, nil for an adapter's button.
     gapOf = function(frame)
         local found = A.found
         if type(found) ~= "table" or A.kind[frame] ~= "found" then return nil end
         local ok, gap = pcall(found.gapOf, A.holder[frame])
         return ok and gap or false
     end,
-    -- The carried slot the button a frame of ours hangs in names now, or nil.
+    -- The carried slot that button names now, or nil.
     slotOf = function(frame)
         local ok, bag, slot = pcall(A.slotOf, frame)
         if ok then return bag, slot end
         return nil
     end,
-    -- Whether an addon is loaded whose own line on item tooltips names the characters that hold
-    -- the item.
+    -- Whether a loaded addon already names, on item tooltips, the characters that hold the item.
     tellsHolders = function()
         local addOns = rawget(_G, "C_AddOns")
         local loaded = type(addOns) == "table" and A.field(addOns, "IsAddOnLoaded") or rawget(_G, "IsAddOnLoaded")
@@ -850,5 +809,5 @@ do
     end
 end
 
--- Taken, and cleared, by BagFinder.lua.
+-- `BagFinder.lua` takes this and clears it.
 BBB._bagAddonsShared = A

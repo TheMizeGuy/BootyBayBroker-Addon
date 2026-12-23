@@ -1,7 +1,8 @@
 -- UI/MailLocalFrame.lua — the Mail page's To send list on Retail and WoW Forever: MailLocal.lua's
--- groups, one row a kind that opens to its items, a tick and a character on every row, the next
--- mail's rows lit, and the one press that sends it. Retail and WoW Forever only: `_Mainline.toc`
--- alone lists this file; Logistics.lua mounts the pane beside the Opened and Sent lists.
+-- groups, what other characters lack first, then one row a kind that opens to its items, a tick and a
+-- character on every row, the number of a good's stacks a box to type in, the next mail's rows lit,
+-- and the one press that sends it. Retail and WoW Forever only: `_Mainline.toc` alone lists this file;
+-- Logistics.lua mounts the pane beside the Opened and Sent lists.
 --
 -- It draws the model's rows and names no price reader. The press is the confirm control every
 -- action goes through: the click reads the bags again, stops with the difference where the mail is
@@ -13,9 +14,8 @@ local _, BBB = ...
 local UI = BBB.UI
 local label = BBB.LocaleLabel
 
--- The file's private functions and words, in one table.
-local F = { HEAD = 22, GAP = "md", TICK = 14, INSECURE = "insecure-call",
-    -- How often a wait with no event of its own is looked at again while it stands on the bar.
+local F = { HEAD = 22, GAP = "md", TICK = 14, AMOUNT = 18, INSECURE = "insecure-call",
+    -- Seconds between looks at a wait that no event ends.
     LOOK_SECONDS = 1 }
 
 local function callable(value) return type(value) == "function" end
@@ -51,6 +51,7 @@ F.TEXT = {
     everyKind = function() return label("MAIL_LOCAL_EVERY_KIND", "Every kind without a character") end,
     sellsToo = function() return label("MAIL_LOCAL_SELLS_TOO", "Goods for auction too") end,
     nobody = function() return label("MAIL_LOCAL_NOBODY", "Nobody") end,
+    bank = function() return label("LOGISTICS_PLACE_BANK", "bank") end,
     pick = function() return label("MAIL_LOCAL_PICK", "choose a character under To.") end,
     ticks = function() return label("MAIL_LOCAL_TICKS", "tick what to send.") end,
     notSaved = function() return label("BAG_SPACE_KEEP_FAILED", "Could not save that.") end,
@@ -61,19 +62,33 @@ function F.stacksText(n)
     return BBB.FormatLabel("MAIL_LOCAL_STACKS", "%d stacks", n)
 end
 
---- "Bankalt · 12 stacks": the next mail on the bar.
+--- --- "Bankalt · 12 stacks"
 function F.mailText(mail)
     return BBB.SafeEcho(mail.recipient, 128) .. BBB.JoinSeparator() .. F.stacksText(#mail.stacks)
 end
 
---- "12 stacks sent to Bankalt.": the mail that went, while the bar already names the next.
+--- --- "12 stacks sent to Bankalt.": names the mail that went, because the bar already shows the
+--- next.
 function F.sentText(mail)
     local n, name = #mail.stacks, BBB.SafeEcho(mail.recipient, 128)
     if n == 1 then return BBB.FormatLabel("MAIL_LOCAL_SENT_ONE", "1 stack sent to %s.", name) end
     return BBB.FormatLabel("MAIL_LOCAL_SENT", "%d stacks sent to %s.", n, name)
 end
 
--- A character's class colour as the client keeps it, or nil for one no record names a class of.
+function F.grouped(n) return BBB.GroupDigits(("%.0f"):format(n)) end
+
+-- "Copper Ore ×900": so many units of a good.
+function F.unitsText(name, count)
+    return BBB.FormatLabel("MAIL_HISTORY_ITEM_QTY", "%s ×%d", BBB.SafeEcho(name, 96), count or 0)
+end
+
+-- "Averys needs 40": whom a good goes to and how much of it that character lacks.
+function F.needText(item)
+    return BBB.FormatLabel("MAIL_LOCAL_NEEDS", "%s needs %s", BBB.SafeEcho(item.to.called or item.to.name, 128),
+        F.grouped(item.need))
+end
+
+-- The client's own class color, or nil where no record names the class.
 function F.classInk(class)
     local colors = rawget(_G, "RAID_CLASS_COLORS")
     local ink = type(colors) == "table" and type(class) == "string" and colors[class] or nil
@@ -83,8 +98,8 @@ function F.classInk(class)
     return r, g, b
 end
 
--- "the mail to Bankalt was not sent.", with the game's own words for it where it gave some: the bar
--- already names the next mail, which is another character's.
+-- Which mail was not sent, with the game's own words where it gave some. It names the character,
+-- because the bar already names the next mail's.
 function F.refusedText(name)
     local said = BBB.FormatLabel("MAIL_LOCAL_REFUSED", "the mail to %s was not sent.", BBB.SafeEcho(name, 128))
     local turned = BBB.MailLocal.turned[BBB.FoldCase(name)]
@@ -92,7 +107,6 @@ function F.refusedText(name)
     return words and said .. " " .. BBB.SafeEcho(words, 160) or said
 end
 
--- A character's name in its class's colour, as a menu's line writes it.
 function F.nameText(target)
     local name = BBB.SafeEcho(target.name, 128)
     local r, g, b = F.classInk(target.class)
@@ -101,8 +115,7 @@ function F.nameText(target)
         math.floor(b * 255 + 0.5), name)
 end
 
--- The goods of `mail` the game would not take, by their stacks' keys, as the sentence that says so, or
--- nil for none.
+-- Names the goods the game would not attach (`keys` are stack keys), or nil for none.
 function F.notAttached(mail, keys)
     local missing, names = {}, {}
     for _, key in ipairs(keys or {}) do missing[key] = true end
@@ -116,8 +129,7 @@ function F.notAttached(mail, keys)
     return BBB.FormatLabel("MAIL_LOCAL_NOT_ATTACHED", "the game would not attach %s.", table.concat(names, ", "))
 end
 
--- What tells one mail from another: whom it goes to and the stacks in it, wherever in the bags they
--- lie.
+-- Whom the mail goes to and the stacks in it, wherever in the bags they lie.
 function F.signature(mail)
     if mail == nil then return nil end
     local parts = {}
@@ -126,12 +138,11 @@ function F.signature(mail)
     return mail.recipient .. "|" .. table.concat(parts, "|")
 end
 
--- The difference between the mail shown and the one the bags hold at the click, or nil: another
--- character, or more or less of an item.
+-- What changed between the mail shown and the one the bags hold at the click, or nil.
 function F.diff(was, now)
     if F.signature(was) == F.signature(now) then return nil end
     local fields, reason = {}, "qty_changed"
-    -- By the item, not its name, which two qualities of a reagent share.
+    -- By the item's key: two qualities of a reagent share a name.
     local names = {}
     local function counts(mail)
         local held, order = {}, {}
@@ -142,9 +153,7 @@ function F.diff(was, now)
         end
         return held, order
     end
-    local function words(key, count)
-        return BBB.FormatLabel("MAIL_HISTORY_ITEM_QTY", "%s ×%d", BBB.SafeEcho(names[key], 96), count or 0)
-    end
+    local function words(key, count) return F.unitsText(names[key], count) end
     local before, order = counts(was)
     local after, later = counts(now)
     for _, key in ipairs(later) do
@@ -167,7 +176,7 @@ end
 
 -- ── The list ────────────────────────────────────────────────────────────────
 
--- To is as wide as the widest name it may show, with the arrow's room beside it.
+-- As wide as the widest name the To column may show.
 function F.columns(pane)
     local function widest(measure)
         local reading, best, most = pane.reading or {}, nil, 0
@@ -176,6 +185,9 @@ function F.columns(pane)
             if width > most then best, most = words, width end
         end
         for _, target in ipairs(reading.targets or {}) do try(BBB.SafeEcho(target.name, 128)) end
+        for _, group in ipairs(reading.groups or {}) do
+            for _, item in ipairs(group.key == BBB.MailLocal.LACKED and group.items or {}) do try(F.needText(item)) end
+        end
         if reading.me ~= nil and reading.me.name ~= nil then try(BBB.SafeEcho(reading.me.name, 128)) end
         try(F.TEXT.choose())
         try(F.TEXT.several())
@@ -185,13 +197,13 @@ function F.columns(pane)
         { key = "tick", cell = "text", width = 18, sortable = false, required = true },
         { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 120, sortable = false },
         { key = "stacks", titleKey = "SHOP_COL_STACKS", titleFallback = "Stacks", cell = "num", width = 52,
-            sortable = false },
+            sample = F.TEXT.bank, sortable = false },
         { key = "to", titleId = "TO", cell = "glyph", glyphAfter = true, sample = widest, width = 132,
-            maxWidth = 220, sortable = false, required = true },
+            maxWidth = 300, sortable = false, required = true },
     }
 end
 
--- Whether the pointer is on `region`, `slack` units around it counted.
+-- `slack` widens the region by that many units on every side.
 local function over(region, slack)
     if type(region) ~= "table" or not callable(region.IsMouseOver) or F.call(region, "IsShown") == false then
         return false
@@ -201,10 +213,11 @@ local function over(region, slack)
     return ok and BBB.PlainValue(answer) == true
 end
 
--- A row's own parts, built once a pooled row: the box that ticks it and the mark that opens a kind.
--- `row.mailTo` is its To cell where a press there opens the menu (F.bindTo). The row keeps the mouse and
--- hands each its click by the pointer's place (UI.List's `_cellPress`), so its own light stands under all
--- of them, and a press anywhere else on it opens a kind or ticks an item.
+-- A row's own parts, built once a pooled row: the box that ticks it, the mark that opens a kind and, on the
+-- first good that takes one, the box its number is typed in (F.bindAmount). `row.mailTo` is its To cell
+-- where a press there opens the menu (F.bindTo). The row keeps the mouse and hands each its click by the
+-- pointer's place (UI.List's `_cellPress`), so its own light stands under all of them, and a press anywhere
+-- else on it opens a kind or ticks an item.
 function F.dress(pane, row)
     if row.mailTick ~= nil then return end
     row.mailTick = UI.CheckBox(row, { size = F.TICK })
@@ -216,6 +229,7 @@ function F.dress(pane, row)
     local function under()
         -- A cell stands two units inside its row above and below.
         if over(row.mailTo, 2) then return "to" end
+        if over(row.mailAmount, 2) then return "amount" end
         if over(row.mailTick, 3) then return "tick" end
         return nil
     end
@@ -233,8 +247,8 @@ local function placeOn(region, cell)
     F.call(region, "SetPoint", "LEFT", cell, "LEFT", 0, 0)
 end
 
--- An item's cell. A version ("of the Bear") goes by its own name and link, so that the hover is the piece
--- carried and a narrow cell keeps the end that tells it from the next.
+-- A version ("of the Bear") goes by its own name and link, so the hover shows the piece carried and
+-- a narrow cell keeps the ending that tells it apart.
 function F.bindItem(cell, item)
     if item.version == nil then
         cell:SetItem(item.link or item.itemId, item.quality)
@@ -246,6 +260,47 @@ function F.bindItem(cell, item)
         ending = ok and tail or nil
     end
     cell:BindItem(item.itemId, item.name, item.quality, item.link, ending)
+end
+
+-- Whether a row takes a typed number of stacks: a good of more than one, or with some kept back.
+function F.takesAmount(entry)
+    local item = entry.item
+    return item ~= nil and item.all ~= nil and not item.here and (item.all > 1 or item.stays > 0)
+end
+
+-- The stacks of a row that go, as the bar counts them; of a kind wholly unticked all it holds; or that the good
+-- lies in the bank. A good's stand in a box to type in, a number the player is typing left as it is.
+function F.bindAmount(pane, row, cell, entry)
+    local item, box = entry.item, row.mailAmount
+    local typed = F.takesAmount(entry)
+    if typed and box == nil then box = pane:AmountBox(row) end
+    local focused = F.call(box, "HasFocus") == true
+    if focused and (pane.typing == nil or pane.typing.id ~= entry.id) then
+        focused = false
+        F.call(box, "ClearFocus")
+    end
+    F.call(box, typed and "Show" or "Hide")
+    if cell == nil then return end
+    if typed and box ~= nil then
+        cell:SetUntrusted(nil)
+        if not focused then box:SetContents(tostring(#item.stacks)) end
+        if box.mailCell ~= cell then
+            box.mailCell = cell
+            F.call(box, "ClearAllPoints")
+            F.call(box, "SetPoint", "LEFT", cell, "LEFT", 0, 0)
+            F.call(box, "SetPoint", "RIGHT", cell, "RIGHT", 0, 0)
+        end
+        -- A unit inside its row, however close the player's rows stand.
+        local high = (tonumber((F.call(row, "GetHeight"))) or F.AMOUNT + 2) - 2
+        if box.mailHigh ~= high then
+            box.mailHigh = high
+            F.call(box, "SetHeight", high)
+        end
+    elseif item ~= nil and item.banked then
+        cell:SetUntrusted(F.TEXT.bank())
+    else
+        cell:SetNumber(item == nil and entry.group.count or #item.stacks)
+    end
 end
 
 function F.makeProvider(pane)
@@ -267,11 +322,18 @@ function F.makeProvider(pane)
         local entry = self.byId[id]
         return entry and entry.item == nil and F.groupName(entry.group) or nil
     end
-    -- Why goods still stand here after a press, in the bar's words.
+    -- Why goods still stand here after a press, in the bar's words, how many of a good go where another lacks
+    -- fewer, and how much of one its number keeps.
     function provider:hoverLines(id, _, write)
         local entry = self.byId[id]
         local target = entry and F.refusedOf(entry.item or entry.group)
         if target ~= nil then write:Text(UI.ActionTitle("disarmed") .. ": " .. F.refusedText(target.name)) end
+        local item = entry and entry.item
+        if item and item.need ~= nil and item.count > item.need then write:Text(F.unitsText(item.name, item.count)) end
+        local stays = item and not item.here and item.stays or 0
+        if stays > 0 then
+            write:Text(BBB.FormatLabel("MAIL_LOCAL_STAYS", "Stays in your bags: %s", F.grouped(stays)))
+        end
     end
     function provider:bind(row, i)
         local entry, cells = self.rows[i], row.cells
@@ -281,8 +343,7 @@ function F.makeProvider(pane)
         local ticked = item == nil and (group.part and "some" or group.ticked) or (item.ticked and "all" or "none")
         if cells.tick then cells.tick:SetUntrusted(nil) end
         placeOn(row.mailTick, cells.tick)
-        -- What stays with this character takes no yes or no.
-        F.call(row.mailTick, (item or group).here and "Hide" or "Show")
+        F.call(row.mailTick, F.takesTick(item or group) and "Show" or "Hide")
         F.call(row.mailTick, "SetChecked", ticked == "all")
         F.call(row.mailSome, ticked == "some" and "Show" or "Hide")
         if cells.item then
@@ -297,19 +358,24 @@ function F.makeProvider(pane)
             if item == nil then UI.SetGlyph(row.mailOpen, pane.open[group.id] and "chevronDown" or "chevronRight") end
             F.call(row.mailOpen, item == nil and "Show" or "Hide")
         end
-        -- The stacks that go, as the bar counts them; of a kind wholly unticked all it holds.
-        if cells.stacks then cells.stacks:SetNumber(item == nil and group.count or #item.stacks) end
+        F.bindAmount(pane, row, cells.stacks, entry)
         F.bindTo(row, cells.to, item or group, pane.reading.me, F.picks(entry))
     end
     return provider
 end
 
--- Whether a row opens the menu of characters: every kind and its items; the two rows under the kinds go
--- as one, so none of their items does.
-function F.picks(entry) return entry.item == nil or entry.group.name ~= nil end
+-- Whether a row, a group or an item, takes a yes or no: not what stays with this character, nor what lies in
+-- its bank.
+function F.takesTick(holder) return not holder.here and not holder.banked end
 
--- The character of a row whom the game refused a mail at this visit, or nil: of a kind that goes to
--- several, the first such one.
+-- Whether a row opens the menu of characters: every kind and its items, and what another character lacks;
+-- the two rows under the kinds go as one, so none of their items does.
+function F.picks(entry)
+    return entry.item == nil or entry.group.name ~= nil or entry.group.key == BBB.MailLocal.LACKED
+end
+
+-- The character this row's goods go to, where the game refused that mail at this visit, else nil.
+-- For a kind that goes to several, the first such one.
 function F.refusedOf(holder)
     if holder.here then return nil end
     if holder.to ~= nil and holder.to.turned ~= nil then return holder.to end
@@ -319,9 +385,10 @@ function F.refusedOf(holder)
     return nil
 end
 
--- The To cell: a character's name in its class's colour (this one's own for what stays), or the word
--- that asks for one, and the arrow where a press opens the menu. The game's refusal takes the arrow's
--- place, its reason on the row's hover; the press is the same.
+-- The To cell: a character's name in its class's colour (this one's own for what stays), with how much it
+-- lacks where that is why the row stands, or the word that asks for one, and the arrow where a press
+-- opens the menu. The game's refusal takes the arrow's place, its reason on the row's hover; the press is
+-- the same.
 function F.bindTo(row, cell, holder, me, opens)
     row.mailTo = opens and cell or nil
     if cell == nil then return end
@@ -333,7 +400,7 @@ function F.bindTo(row, cell, holder, me, opens)
     local target = not holder.several and (holder.here and me or holder.to) or nil
     local r, g, b
     if target ~= nil then
-        cell:SetUntrusted(target.name)
+        cell:SetUntrusted(holder.need ~= nil and F.needText(holder) or target.name)
         r, g, b = F.classInk(target.class)
     else
         cell:SetUntrusted(holder.several and F.TEXT.several() or F.TEXT.choose())
@@ -352,7 +419,7 @@ end
 
 -- ── What the list leaves out ────────────────────────────────────────────────
 
--- The words of the reasons the Destroy page's and Bag space's lists do not share.
+-- Only the reasons `UI.LeftOutWords` does not cover.
 F.OUT_WORDS = {
     skipped = function(n) return BBB.FormatLabel("DESTROY_OUT_SKIPPED", "%d skipped in every task", n) end,
     use = function(n)
@@ -360,8 +427,8 @@ F.OUT_WORDS = {
     end,
 }
 
--- The reasons of `reading.out` as lines, the most stacks first, and how many stacks in all. Goods the
--- game would not attach are not among them: the bar named them.
+-- The reasons as lines, the most stacks first, and the total. Goods the game would not attach are
+-- missing here because the bar names them.
 function F.outLines(out)
     local lines, total = {}, 0
     for why, n in pairs(out or {}) do
@@ -404,8 +471,7 @@ local function spaceOf(token, fallback)
     return type(value) == "number" and value or fallback
 end
 
---- Build the To send list into `parent` (the Mail section, Logistics.lua): its heading with the
---- section's list chips, the rows and the bar. `opts.onSelect(id)` hears a chip.
+--- --- Builds the To send list into `parent`. `opts.onSelect(id)` hears the section's list chips.
 function BBB.MailLocalBuildPane(_, parent, opts)
     opts = type(opts) == "table" and opts or {}
     if type(parent) ~= "table" or not (callable(UI.Stack) and callable(UI.List) and callable(UI.ActionBar)
@@ -432,13 +498,13 @@ function BBB.MailLocalBuildPane(_, parent, opts)
             return pane.reading and pane.reading.loading and F.TEXT.loading() or F.TEXT.empty()
         end } })
     if pane.list == nil then return nil end
-    -- The lit rows are the next mail's; a press on a row is the row's own.
+    -- The selection marks the next mail's rows, so a press on a row must not change it.
     function pane.list.ToggleSelection(_, id) return pane:OnRow(id) end
     pane.provider = F.makeProvider(pane)
     pane.listSpec = { fill = true, min = 22 + 20, gap = F.GAP }
     host:Add(pane.list, pane.listSpec)
 
-    -- How many stacks of materials stay, the reasons on the hover.
+    -- How many stacks stay behind; the hover gives the reasons.
     pane.out = UI.TextBlock(host, { maxLines = 1, font = "small", color = "text.low" })
     if pane.out ~= nil then
         host:Add(pane.out, { measure = true, gap = F.GAP })
@@ -468,7 +534,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         if callable(opts.onHeight) then pcall(opts.onHeight) end
         pane.flowing = nil
     end)
-    -- The way back from sending by hand, once the game refused the addon's own send.
+    -- The way back after the game refused the addon's own send.
     pane.retry = UI.Button(bar.slots.secondary, { kind = "secondary", width = 160, fit = true, minWidth = 120,
         key = "MAIL_SEND_TRY_AGAIN", fallback = "Try sending again", onClick = function()
             if F.ask("MailSendTryAgainOffered") ~= true then return end
@@ -480,10 +546,55 @@ function BBB.MailLocalBuildPane(_, parent, opts)
 
     -- ── The player's presses on a row ───────────────────────────────────────
 
+    -- The box a good's number of stacks is typed in, built the first time a pooled row needs one. What is typed is
+    -- what goes, digit by digit. An empty box is no number: with nothing in it, and on Escape, what stood before
+    -- stands again at once, so that the bar never names another mail than the press sends.
+    function pane.AmountBox(_, row)
+        local box = UI.EditBox(row, { height = F.AMOUNT, numeric = true, maxLetters = 4 })
+        if box == nil then return nil end
+        row.mailAmount = box
+        F.call(box, "SetJustifyH", "RIGHT")
+        F.call(box, "EnableMouse", false)
+        F.call(box, "HookScript", "OnTextChanged", function(self, userInput)
+            local typing = pane.typing
+            if userInput == false or typing == nil or F.call(self, "HasFocus") ~= true then return end
+            local n = tonumber(self:GetContents())
+            if n == nil then return pane:PutBack() end
+            local kept, undo = F.ask("MailLocalAmount", typing.group, typing.key, n)
+            typing.undo = typing.undo or undo
+            pane:Kept(kept)
+        end)
+        F.call(box, "SetScript", "OnEnterPressed", function(self) F.call(self, "ClearFocus") end)
+        F.call(box, "SetScript", "OnEscapePressed", function(self)
+            pane:PutBack()
+            F.call(self, "ClearFocus")
+        end)
+        F.call(box, "HookScript", "OnEditFocusLost", function()
+            pane.typing = nil
+            pane:RequestPaint()
+        end)
+        return box
+    end
+
+    -- What stood before the player typed stands again.
+    function pane:PutBack()
+        local undo = pane.typing and pane.typing.undo
+        if undo == nil then return end
+        undo()
+        pane:Kept(true)
+    end
+
+    -- A press anywhere else on the list ends the typing, and so does a mail that went by the number typed.
+    function pane:LetGo(row)
+        local typing = pane.typing
+        if typing ~= nil and typing.row ~= row then F.call(typing.row.mailAmount, "ClearFocus") end
+    end
+
     function pane:OnRow(id)
+        pane:LetGo()
         local entry = pane.provider.byId and pane.provider.byId[id] or nil
         if entry == nil then return false end
-        if entry.item ~= nil then return not entry.item.here and pane:Tick(entry) end
+        if entry.item ~= nil then return F.takesTick(entry.item) and pane:Tick(entry) end
         pane.open[id] = not pane.open[id] or nil
         pane:Refresh()
         return true
@@ -500,20 +611,27 @@ function BBB.MailLocalBuildPane(_, parent, opts)
     end
 
     function pane:OnCell(row, which)
+        pane:LetGo(which == "amount" and row or nil)
         local entry = pane.provider.byId and pane.provider.byId[row._id] or nil
         if entry == nil then return end
+        if which == "amount" then
+            if pane.typing == nil then
+                pane.typing = { id = row._id, row = row, group = entry.group.id, key = entry.item.key }
+            end
+            return F.call(row.mailAmount, "SetFocus")
+        end
         if which == "tick" then return pane:Tick(entry) end
         if which == "to" then return pane:OpenMenu(entry, row.mailTo) end
     end
 
-    -- Who a row may go to. On a kind two ticks widen the pick, above the names, whose press closes the
-    -- menu: to every kind without a character, and to the goods for auction while nobody sells for the
-    -- player. A kind or an item of one may stay with the character playing. The items of the two rows
-    -- under the kinds go as one; the greens to disenchant, to one who can.
+    -- Who a row may go to. On a kind, two ticks above the names widen the pick, to every kind
+    -- without a character and to the goods for auction while nobody sells for the player. Greens to
+    -- disenchant go only to a character who can.
     function pane:OpenMenu(entry, at)
         local entries, wide = {}, {}
         local group, item, reading = entry.group, entry.item, pane.reading
-        if group.name == nil and item ~= nil then return false end
+        local lacked = group.key == BBB.MailLocal.LACKED
+        if group.name == nil and item ~= nil and not lacked then return false end
         if item == nil and group.name ~= nil then
             local others = false
             for _, other in ipairs(reading.groups) do
@@ -531,15 +649,17 @@ function BBB.MailLocalBuildPane(_, parent, opts)
             if #entries > 0 then entries[#entries + 1] = { kind = "gap" } end
         end
         local function offer(target)
-            -- The menu draws a function's words as they are, and a plain string without its colour.
+            -- As a function, because the menu strips the color from a plain string.
             entries[#entries + 1] = { text = function() return F.nameText(target) end, onPress = function()
+                -- The one a lacked good already goes to is no pick of the player's for all of it.
+                if lacked and target == item.to then return end
                 pane:Kept(F.ask("MailLocalPick", group.id, item and item.itemId or nil, target.name, wide))
             end }
         end
         for _, target in ipairs(reading.targets) do
             if group.key ~= BBB.MailLocal.DISENCHANT or target.disenchants then offer(target) end
         end
-        if group.name ~= nil and reading.me.name ~= nil then offer(reading.me) end
+        if (group.name ~= nil or lacked) and reading.me.name ~= nil then offer(reading.me) end
         if group.key == BBB.MailLocal.AUCTION then
             entries[#entries + 1] = { kind = "gap" }
             entries[#entries + 1] = { text = F.TEXT.nobody, onPress = function()
@@ -556,7 +676,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         pane.press = UI.ConfirmButton(bar.slots.primary, {
             family = "mail", mechanism = F.INSECURE, caption = "SEND_NEXT",
             width = UI.ACTION_BAR_PRIMARY_WIDTH or 150, actionBar = bar, drawSettle = true,
-            -- The click reads the bags again, whole, and stops on any difference.
+            -- The click reads the bags again and stops on any difference.
             freshnessFromRevalidate = true,
             revalidate = function(ctx)
                 local fresh = F.ask("MailLocalNext")
@@ -565,8 +685,8 @@ function BBB.MailLocalBuildPane(_, parent, opts)
                     ctx.mail = fresh
                     return true
                 end
-                -- The stop stands on the bar until the mail it names is another one; with none left,
-                -- the bar says that nothing went.
+                -- The stop stands until the mail it names changes; with no mail left, the bar says
+                -- that nothing went.
                 pane.armed = F.signature(fresh)
                 diff.context = fresh and pane:Context(fresh) or nil
                 pane.said = fresh == nil and { kind = "disarmed", because = function()
@@ -576,9 +696,9 @@ function BBB.MailLocalBuildPane(_, parent, opts)
                 return false, diff
             end,
             perform = function(ctx) return pane:Send(ctx.mail) end,
-            -- A refusal of the send is the send lane's, which falls back to the player's own Send.
+            -- The send lane handles a refusal itself, by falling back to the player's own Send.
             refusalStands = function() return false end,
-            -- The wait lasts as long as the send lane still follows the mail.
+            -- The wait lasts as long as the send lane follows the mail.
             stillWatching = function()
                 local state = F.ask("MailSendState")
                 return pane.flight ~= nil and type(state) == "table" and state.inFlight == true
@@ -596,8 +716,8 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         return { mail = mail, localKey = F.signature(mail) }
     end
 
-    -- The one send, inside the click. Answers true once it is with the game, or false and the word
-    -- that stopped it, whose sentence stays on the bar until the next press.
+    -- Runs inside the click, the only place a mail is sent. Answers true once the game has it, or
+    -- false and the reason, which stays on the bar until the next press.
     function pane:Send(mail)
         pane.said = nil
         local flight = { mail = mail, calling = true }
@@ -614,13 +734,15 @@ function BBB.MailLocalBuildPane(_, parent, opts)
             if stop and stop.missing then F.ask("MailLocalNoteRefused", stop.missing) end
             return false, word
         end
+        pane:LetGo()
         pane.armed = nil
         if flight.answered ~= nil then
-            -- The game answered inside the call: this press starts its wait first and ends it a frame on.
+            -- The game answered inside the call, so the press starts its wait first and settles a
+            -- frame later.
             local function settle() pane:Settle(flight.answered) end
             if not BBB.ClientAfter(0, settle) then settle() end
         elseif answer.mode == "guided_manual" then
-            -- The stacks are on the game's Send tab, and the player types the name.
+            -- The stacks are on the game's Send tab and the player types the name.
             local function byHand()
                 pane:HandOver("guided", function() return answer.sentence end)
                 pane:RequestPaint()
@@ -630,7 +752,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         return true
     end
 
-    -- What the mail waits on is the player's, in the game's own window: the press's part is over.
+    -- The mail now waits on the player in the game's own window, so the press's part is over.
     function pane:HandOver(kind, because)
         local flight = pane.flight
         if flight == nil or flight.wait ~= nil then return end
@@ -641,7 +763,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
     BBB.MailLocal.onSettled(function(outcome)
         local flight, said = pane.flight, pane.said
         if flight == nil then
-            -- The game answered after the wait was given up: said in place of the doubt, wherever that stood.
+            -- The game answered after the wait was given up, so its answer replaces the doubt.
             if outcome ~= "unknown" and said ~= nil and said.kind == "unknown" then
                 pane:Say(outcome, said.mail)
                 pane.said.late = true
@@ -664,7 +786,6 @@ function BBB.MailLocalBuildPane(_, parent, opts)
             end }
     end
 
-    -- What became of the mail with the game.
     function pane:Settle(outcome)
         local flight = pane.flight
         if flight == nil then return end
@@ -676,11 +797,10 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         pane:RequestPaint()
     end
 
-    -- What a wait reads as on the bar: the player's move, but for the game's own turn and a send that is
-    -- switched off.
+    -- How each wait reads on the bar; any not named here is the player's move.
     local TURN = { inbox_busy = "pending", send_in_flight = "pending", adapter_disabled = "disarmed",
         adapter_unsupported = "disarmed" }
-    -- The waits an event ends; any other is looked at again while it stands on the bar.
+    -- Waits that an event ends; any other is looked at again on a timer.
     local HEARD = { mailbox_closed = true }
 
     function pane:WaitOn(held)
@@ -697,7 +817,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         end) == true
     end
 
-    -- A state on the bar. What the player has to do is a note, as on the section's own bar, no warning.
+    -- What the player has to do is a note, not a warning.
     function pane:Tell(kind, because)
         bar:SetState(kind, { becauseResolver = because, tone = kind == "guided" and "info" or nil })
     end
@@ -714,7 +834,8 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         end
         local phase = pane.press ~= nil and F.call(pane.press, "Phase") or nil
         if phase == "pending" then return end
-        -- Not while a mail attached for the player's own Send still stands: it would change nothing there.
+        -- Not while a mail attached for the player's own Send still stands: the press would change
+        -- nothing there.
         bar:SetSecondary(flight == nil and F.ask("MailSendTryAgainOffered") == true and pane.retry or nil)
         if flight ~= nil and flight.wait ~= nil then
             bar:SetPrimary(nil)
@@ -726,10 +847,10 @@ function BBB.MailLocalBuildPane(_, parent, opts)
             F.call(pane.press, "Disarm")
             bar:SetPrimary(nil)
             bar:ClearContext()
-            -- What the player unticked himself needs no word.
+            -- Rows the player unticked need no word.
             local said, ticked, waits = pane.said, false, false
             for _, group in ipairs(pane.reading.groups) do
-                ticked, waits = ticked or group.ticked ~= "none", waits or group.waits
+                ticked, waits = ticked or (group.ticked ~= "none" and group.count > 0), waits or group.waits
             end
             if said ~= nil then
                 pane:Tell(said.kind, said.because)
@@ -750,7 +871,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
             F.call(press, "SetUIEnabled", false)
             local said = pane.said
             if said ~= nil and (said.kind == "unknown" or said.late) then
-                -- A mail nobody could vouch for comes before what the next one waits for.
+                -- A mail with no known outcome is said before what the next one waits for.
                 pane:Tell(said.kind, said.because)
             else
                 pane:Tell(TURN[held] or "guided", function() return BBB:MailSendRefusalText(held) end)
@@ -759,9 +880,9 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         end
         local key = F.signature(mail)
         if phase == "review" and pane.armed == key then return end
-        -- A mail the player has not been shown stands its moment before a press sends it. The next mail
-        -- may read like the last, so what was shown is forgotten once a mail is with the game, while the
-        -- press waits and as the page leaves the screen.
+        -- A mail new to the player stands its moment before a press sends it. The next may read
+        -- like the last, so `armed` is cleared after a send, during a wait and when the page is
+        -- hidden.
         if pane.armed ~= key then pane.shownAt = F.clock() end
         pane.armed = key
         local ctx = pane:Context(mail)
@@ -782,8 +903,10 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         F.call(pane.chips, "Select", "send", true)
         local rows, lit = {}, {}
         for _, group in ipairs(reading.groups) do
-            rows[#rows + 1] = { id = group.id, group = group }
-            for _, item in ipairs(pane.open[group.id] and group.items or {}) do
+            -- What others lack has no row over it: each of its goods is one.
+            local lacked = group.key == BBB.MailLocal.LACKED
+            if not lacked then rows[#rows + 1] = { id = group.id, group = group } end
+            for _, item in ipairs((lacked or pane.open[group.id]) and group.items or {}) do
                 rows[#rows + 1] = { id = item.rowId, group = group, item = item }
             end
         end
@@ -802,7 +925,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         return true
     end
 
-    -- "9 left out", under the list while it has the room (Fold).
+    -- "9 left out", hidden while the list is folded.
     function pane:PaintOut()
         if pane.out == nil then return end
         local _, total = F.outLines(pane.reading and pane.reading.out)
@@ -812,7 +935,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         F.call(pane.out, total > 0 and not pane.folded and "Show" or "Hide")
     end
 
-    -- One repaint on the next frame while the pane is on the screen, else when it next comes on.
+    -- One repaint on the next frame, or when the pane is next shown.
     function pane:RequestPaint()
         if F.call(pane, "IsVisible") ~= true then
             pane.dirty = true
@@ -828,7 +951,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
 
     function pane:IsEmpty() return pane.provider:count() == 0 end
 
-    -- The Mail section's split (Logistics.lua `mailSplit`), as the Opened and Sent lists answer it.
+    -- Must answer the Mail section's `mailSplit` as the Opened and Sent lists do.
     function pane:Fold(level)
         level = (level == "list" or level == "note") and level or nil
         if pane.folded == level then return false end
@@ -847,7 +970,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         return F.HEAD + gap + (left > 0 and left + gap or 0) + (foot > 0 and foot + gap or 0)
     end
 
-    -- A mail of the task list stands on the section's own bar while the player works it.
+    -- Hidden while the player works a task-list mail, which stands on the section's own bar.
     function pane:SetBarShown(shown)
         F.call(bar, shown and "Show" or "Hide")
         F.call(host, "Reflow")
@@ -867,7 +990,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
     if callable(create) then ok, ear = pcall(create, "Frame") end
     if ok and type(ear) == "table" and callable(ear.RegisterEvent) and callable(ear.SetScript) then
         ear:SetScript("OnEvent", function(_, event)
-            -- What became of the last visit's mail is that visit's to say.
+            -- A new visit drops what was said of the last visit's mail.
             if event == "MAIL_SHOW" then pane.said = nil end
             pane:RequestPaint()
         end)

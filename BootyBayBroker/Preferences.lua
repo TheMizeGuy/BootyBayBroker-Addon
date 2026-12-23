@@ -26,11 +26,12 @@
 -- function for one the install decides), `read(self)` and `write(self, value)`, and optionally
 -- `offered(self)`, `needs` (the id of the toggle it depends on), `beside` (the id of an entry whose line
 -- the page draws this toggle on, after its words or choices, where that line has room), `choices(self)`
--- for a choice, `apply(self, value)` run after a write, `reset(self)` where putting the
--- default back is not writing it, `atDefault(self)`, `command`, and the resolvers `label`,
--- `text`, `hint`, `caption` (a switch's hover title where it is not its words) and `status`
--- (a line the page draws under a switch while it answers one, and as its second answer the
--- server instant it next reads differently, which the page reads it again at).
+-- for a choice, `apply(self, value, was)` run after a write (`was` the value before it, nil where
+-- Restore defaults wrote it), `reset(self)` where putting the default back is not writing it,
+-- `atDefault(self)`, `command`, and the resolvers `label`, `text`, `hint`, `caption` (a switch's
+-- hover title where it is not its words) and `status` (a line the page draws under a switch while
+-- it answers one, and as its second answer the server instant it next reads differently, which the
+-- page reads it again at).
 -- `account = true` marks a cell kept for the whole account rather than the character:
 -- a page's Restore defaults leaves it as it is, so a reset on one character never turns
 -- a switch the player turned off back on for every other.
@@ -46,7 +47,7 @@ local KINDS = { toggle = true, choice = true, number = true, money = true, order
 
 local function callable(value) return type(value) == "function" end
 
--- What BagAddons.lua says of the bag addons loaded (Retail and WoW Forever); false elsewhere.
+-- Only Retail and WoW Forever load BagAddons.lua; false elsewhere.
 local function bagAddonsSay(question, id)
     local reach = BBB.BagAddons
     if type(reach) ~= "table" or not callable(reach[question]) then return false end
@@ -170,16 +171,18 @@ local function refused()
     return label("PREF_REFUSED", "That setting could not be changed here.")
 end
 
-function BBB:SetPreference(id, value)
+function BBB:SetPreference(id, value, restoring)
     local def = registry.byId[id]
     if def == nil or not self:PreferenceOffered(id) or not accepts(self, def, value) then
         return false, refused()
     end
+    local was = nil
+    if not restoring then was = self:Preference(id) end
     local ok, done, why = pcall(def.write, self, value)
     if not ok or done ~= true then
         return false, ok and type(why) == "string" and why or refused()
     end
-    if callable(def.apply) then pcall(def.apply, self, value) end
+    if callable(def.apply) then pcall(def.apply, self, value, was) end
     self:PreferenceChanged(id)
     return true
 end
@@ -206,7 +209,7 @@ function BBB:ResetPreferences(page)
                     why = reason
                 end
             else
-                done, why = self:SetPreference(id, self:PreferenceDefault(id))
+                done, why = self:SetPreference(id, self:PreferenceDefault(id), true)
             end
             if done then
                 changed = changed + 1
@@ -221,8 +224,8 @@ end
 
 -- ── Declarations ────────────────────────────────────────────────────────────
 
--- One boolean cell of a profile section. `closed` reads an unreadable section as nil and
--- an unset cell as off, as a price line does; without it an unset cell is on.
+-- Reads and writes one boolean cell of a profile section. An unset cell is on, or off with
+-- `closed`.
 local function cell(section, field, closed)
     return function(self)
         local t = self:ProfileTable(section)
@@ -246,16 +249,15 @@ end
 
 local function priceLines(self) return answers(self, "PriceLinesReachable") end
 
--- Retail and WoW Forever, the clients FirstOpen.lua loads on: where the panel beside a
--- vendor has the list to sell. Asked at call time.
+-- Only there does the panel beside a vendor have the list to sell.
 local function sellListClient() return BBB.FIRST_OPEN == true end
 
--- A pinned item window already on screen follows a tooltip switch at once.
+-- A pinned item window on screen follows a tooltip switch at once.
 local function refillPinned(self)
     if callable(self.RefreshPinnedItemWindow) then self:RefreshPinnedItemWindow() end
 end
 
--- So does what the addon draws on the game's own profession and trainer windows.
+-- The same for what the addon draws on the game's own profession and trainer windows.
 local function overlayRepaint(self)
     if callable(self.CraftOverlayRepaint) then self:CraftOverlayRepaint() end
 end
@@ -267,9 +269,7 @@ end
 
 -- General: sound and chat. The window's own settings register from UI/Window.lua.
 
--- Every money field the player types in (UI.MoneyInput) is gold, silver and copper boxes
--- on Retail and WoW Forever, where FirstOpen.lua loads; on, each is one box read as
--- before. The page draws it in its Display group; every built field follows at once.
+-- When on, a price is typed into one box in copper instead of gold, silver and copper boxes.
 declare({
     id = "money.copper", page = "general", group = "display", kind = "toggle", default = false,
     offered = function(self)
@@ -294,13 +294,18 @@ declare({
     end,
 }, cell("sound", "enabled"))
 
--- Watch's alert (AHWatch.lua, WoW Forever only), under the interface sounds' own switch.
+-- Watch's alert (AHWatch.lua, WoW Forever only), under the interface sounds' own switch: the first
+-- tick of the line that AlertSounds.lua's two stand on.
 declare({
     id = "watch.sound", page = "general", group = "sound", kind = "toggle", default = true,
     needs = "sound",
     offered = function(self) return callable(self.WatchState) end,
-    label = function() return label("PREF_WATCH_SOUND_LABEL", "Watch") end,
-    text = function()
+    apply = function(self, on, was)
+        if on and was == false and callable(self.AlertSound) then self:AlertSound("watch", true) end
+    end,
+    label = function() return label("PREF_GROUP_ALERTS", "Alerts") end,
+    text = function() return label("PREF_WATCH_SOUND_LABEL", "Watch") end,
+    caption = function()
         return label("PREF_WATCH_SOUND", "Play a sound when Watch finds a listing")
     end,
     hint = function()
@@ -355,8 +360,7 @@ declare({
     end,
 }, cell("chat", "watch"))
 
--- The line after an update (Notices.lua, Retail and WoW Forever), on the one line of the group
--- with room for it in every language, so the tab keeps its height.
+-- On the one line of the group with room for it in every language, so the tab grows no taller.
 declare({
     id = "chat.news", page = "general", group = "chat", kind = "toggle", default = true,
     beside = "chat.vendor",
@@ -366,9 +370,7 @@ declare({
     hint = function() return label("PREF_CHAT_NEWS_HINT", "One line in chat after an update.") end,
 }, cell("chat", "news"))
 
--- Farming, WoW Forever only, on the General tab. First the travel planner's own switch
--- (FerrymanLink.lua), kept by the addon that plans the trips: drawn only where that addon
--- answers both its calls, and Restore defaults leaves it as that addon has it.
+-- The addon that plans the trips keeps this switch itself, so Restore defaults leaves it alone.
 declare({
     id = "travel", page = "general", group = "farming", kind = "toggle", default = true,
     offered = function(self) return answers(self, "TravelPlannerOffered") end,
@@ -379,10 +381,8 @@ declare({
     text = function() return label("PREF_TRAVEL", "Plan trips anywhere") end,
 })
 
--- Farms: the Farm routes page and the chest marks (FarmsView.lua, ChestMarks.lua), on until
--- switched off. Off, at once the chest button leaves the map, the marks are taken back and a
--- ride or a farm's trip the addon started stops (each file hears the change); the page's
--- sidebar row is decided when the sidebar is built. Farms.lua's BBB:FarmsOn reads it.
+-- Off stops at once a ride or trip the addon started; the page's sidebar row goes only when the
+-- sidebar is next built.
 declare({
     id = "farms", page = "general", group = "farming", kind = "toggle", default = true,
     command = "/bbb farms",
@@ -394,10 +394,7 @@ declare({
     text = function() return label("PREF_FARMS", "Routes and chests") end,
 }, cell("farms", "enabled"))
 
--- Where chests have been found, as marks on the map (ChestMarks.lua: WoW Forever, where the
--- addon that draws them is installed), drawn only while Farms is on, and under it, offered
--- only while that is on, the kinds that take lockpicking. A change is handed over at once.
--- The world map's chest menu writes the same two cells.
+-- The world map's chest menu writes these two cells too.
 local function chestsOffered(self)
     return answers(self, "ChestMarksOffered") and self:ProfileTable("chests") ~= nil
         and answers(self, "FarmsOn")
@@ -407,8 +404,8 @@ local function chestsApply(self)
     if callable(self.ChestMarksRefresh) then self:ChestMarksRefresh() end
 end
 
--- The kinds hidden one by one from the world map's chest menu (ChestMapButton.lua) belong to
--- this switch: Restore defaults shows every kind again with the marks on.
+-- The kinds hidden from the world map's chest menu belong to this switch, so Restore defaults shows
+-- them again.
 local function chestsHidden(self) return answers(self, "ChestKindsHidden") end
 
 declare({
@@ -439,9 +436,9 @@ declare({
 
 -- In the game: what the addon draws on the game's own windows.
 
--- Whether a price source here can carry a figure the prices need not have: the desktop app's
--- deliveries do, whether or not one is in, and elsewhere the prices in hand say so (`held`, a
--- Bridge.lua answer). A switch over a row that can never draw is not offered.
+-- Whether a price source here can carry this figure, because a switch for a row that can never draw
+-- is not offered. The desktop app's prices can, even before any arrive; elsewhere the prices held
+-- decide.
 local function carried(self, held)
     return not answers(self, "IsStandalone") or answers(self, held)
 end
@@ -464,10 +461,7 @@ declare({
     end,
 }, cell("tooltip", "enabled", true))
 
--- When the price lines show (Tooltip.lua TooltipKeyHeld; offered on Retail and WoW Forever,
--- TooltipKeyOffered): always until the player picks Shift, Ctrl or Alt, then only while that
--- key is held. Under Prices, the switch it qualifies, as a row of its own. Always stores
--- nothing, so an unset cell reads it and Restore defaults clears the cell.
+-- "Always" stores nothing, so an unset cell reads as it and Restore defaults clears the cell.
 local TOOLTIP_KEYS = { "shift", "ctrl", "alt" }
 
 declare({
@@ -498,7 +492,7 @@ declare({
             { id = "alt", text = label("PREF_TOOLTIP_KEY_ALT", "With Alt") },
         }
     end,
-    -- The tick beside it goes back with it: with Always there is none to put back.
+    -- `tooltip.keep` resets with it, because with "Always" that switch is not shown.
     atDefault = function(self)
         local t = self:ProfileTable("tooltip")
         return t == nil or (self:Preference("tooltip.key") == "always" and t.keep ~= true)
@@ -512,8 +506,7 @@ declare({
     label = function() return label("PREF_TOOLTIP_KEY_LABEL", "Show") end,
 })
 
--- With a key chosen, whether the min buyout with its age stays on the tooltip while the key is up
--- (Tooltip.lua `switch.kept`). On the choice's own line, and off until asked for.
+-- Keeps the min buyout and its age on the tooltip while the chosen key is up.
 declare({
     id = "tooltip.keep", page = "game", group = "tooltip", kind = "toggle", default = false,
     needs = "tooltip.buyout", beside = "tooltip.key", apply = refillPinned,
@@ -527,8 +520,6 @@ declare({
     end,
 }, cell("tooltip", "keep", true))
 
--- The min buyout row (Tooltip.lua TooltipBuyoutOffered: Retail and WoW Forever), on until
--- switched off; the market value switch stands on its line.
 declare({
     id = "tooltip.buyout", page = "game", group = "tooltip", kind = "toggle", default = true,
     needs = "tooltip", apply = refillPinned,
@@ -539,11 +530,8 @@ declare({
     text = function() return label("PREF_TOOLTIP_BUYOUT", "Show the min buyout") end,
 }, cell("tooltip", "buyout"))
 
--- The tooltip's row for what the auction house showed the player this session or a
--- page-by-page scan read (Tooltip.lua TooltipSeenOffered: Retail and WoW Forever), on until
--- switched off. A row of its own right under the min buyout's, on every install: the row is a min
--- buyout and hides with it. The cell declares no AceDB default, so Restore defaults clears it
--- rather than writing one.
+-- What the auction house showed the player this session, or a page-by-page scan read. The cell has
+-- no AceDB default, so Restore defaults clears it.
 declare({
     id = "tooltip.seen", page = "game", group = "tooltip", kind = "toggle", default = true,
     needs = "tooltip.buyout", apply = refillPinned,
@@ -565,9 +553,7 @@ declare({
     end,
 }, cell("tooltip", "seen"))
 
--- The tooltip's row for a merchant who asks less than the min buyout (Tooltip.lua, Retail and WoW
--- Forever), beside Seen prices. On, but off for a player who had switched another of the tooltip's
--- lines off when it came (BBB:TooltipNewLineOn).
+-- Off for a player who had already switched another tooltip line off when this one came.
 declare({
     id = "tooltip.merchant", page = "game", group = "tooltip", kind = "toggle", default = true,
     needs = "tooltip.buyout", beside = "tooltip.seen", apply = refillPinned,
@@ -598,11 +584,7 @@ declare({
     end,
 }, cell("tooltip", "stack"))
 
--- The market value row, on until switched off: where the min buyout has its own switch
--- (Retail and WoW Forever) a plain show or hide drawn on that switch's line, elsewhere the
--- row under a buyout. Declared after Stack so the clients without the min buyout switch
--- keep it on its own row there. The cell declares no AceDB default, so Restore defaults
--- clears it rather than writing one.
+-- Declared after Stack, so that clients without the min buyout switch keep it on its own row there.
 declare({
     id = "tooltip.market", page = "game", group = "tooltip", kind = "toggle", default = true,
     needs = "tooltip", beside = "tooltip.buyout", apply = refillPinned,
@@ -632,10 +614,8 @@ declare({
     end,
 }, cell("tooltip", "market"))
 
--- The list of a weapon's or armor piece's variants, each at its own delivered figure
--- (Tooltip.lua), WoW Forever only, off until asked for. Declared before sales and trend,
--- whose span switch follows them, so it never reads as part of that pair. Drawn on Stack's
--- line.
+-- Declared before sales and trend, whose span switch follows them, so that it does not read as part
+-- of that pair.
 declare({
     id = "tooltip.variants", page = "game", group = "tooltip", kind = "toggle", default = false,
     needs = "tooltip", beside = "tooltip.stack", apply = refillPinned,
@@ -651,10 +631,7 @@ declare({
     end,
 }, cell("tooltip", "variants", true))
 
--- The delivered row's estimated units sold per day (Tooltip.lua), where this client's
--- prices carry it: a row without one draws nothing either way. Its cell is `sold`; while
--- unset it follows `trend`, which switched this row and the price change together before
--- each had its own switch.
+-- An unset `sold` follows `trend`: in older settings that one cell switches both rows.
 declare({
     id = "tooltip.sold", page = "game", group = "tooltip", kind = "toggle", default = true,
     needs = "tooltip", apply = refillPinned,
@@ -682,10 +659,6 @@ declare({
     end,
 })
 
--- How sure an estimate must be for the sold per day row to draw it: one switch a
--- confidence, all on until switched off, the three on one line under that row's switch,
--- offered where a delivery names a confidence (Tooltip.lua TooltipSoldTiersOffered: WoW
--- Forever).
 local SOLD_TIERS = {
     { id = "high", field = "soldHigh",
         text = function() return label("PREF_TOOLTIP_SOLD_HIGH", "High") end },
@@ -711,8 +684,7 @@ for index, tier in ipairs(SOLD_TIERS) do
     }, cell("tooltip", tier.field))
 end
 
--- The estimate's range beside it ("120 (80-200)"), off until asked for, on the sold per day
--- switch's line, so that line holds the estimate's switches alone.
+-- The range beside the estimate, such as "120 (80-200)".
 declare({
     id = "tooltip.sold.range", page = "game", group = "tooltip", kind = "toggle",
     default = false, needs = "tooltip.sold", beside = "tooltip.sold",
@@ -725,9 +697,7 @@ declare({
     end,
 }, cell("tooltip", "soldRange", true))
 
--- The delivered row's price change, a row of its own right above Change over, the period it
--- is measured over. A write first settles a `sold` cell still following this one, so the two
--- part for good.
+-- A write first settles an unset `sold` cell, which would otherwise follow this one.
 declare({
     id = "tooltip.trend", page = "game", group = "tooltip", kind = "toggle", default = true,
     needs = "tooltip", apply = refillPinned,
@@ -785,10 +755,6 @@ declare({
     label = function() return label("PREF_TOOLTIP_CHANGE_LABEL", "Change over") end,
 })
 
--- The tooltip's auction count and, over a stack in the bags, whether to auction or vendor
--- it (Tooltip.lua TooltipSellOffered: Retail and WoW Forever), on until switched off. Drawn
--- on the Prices line. The cell declares no AceDB default, so Restore defaults clears it rather
--- than writing one.
 declare({
     id = "tooltip.sell", page = "game", group = "tooltip", kind = "toggle", default = true,
     needs = "tooltip", beside = "tooltip", apply = refillPinned,
@@ -812,9 +778,8 @@ declare({
     end,
 }, cell("tooltip", "sell"))
 
--- The tooltip's line for the player's other characters and bank (WhoHasIt.lua, Retail and WoW
--- Forever), beside Price change. On, off by default where a loaded addon shows the same, and off for
--- a player who had switched another of the tooltip's lines off when it came (BBB:TooltipNewLineOn).
+-- Off by default where a loaded bag addon shows the same, and off for a player who had already
+-- switched another tooltip line off when this one came.
 declare({
     id = "tooltip.who", page = "game", group = "tooltip", kind = "toggle",
     default = function() return not bagAddonsSay("tellsHolders") end,
@@ -837,10 +802,6 @@ declare({
     end,
 })
 
--- A recipe item's tooltip rows for the craft it teaches (CraftLearn.lua) and the same at a trainer
--- (CraftOverlayTrainer.lua), WoW Forever only, on until switched off: a row of its own after the
--- prices' own, as the rows hang under the price block. The cell declares no AceDB default, so Restore
--- defaults clears it rather than writing one.
 declare({
     id = "tooltip.recipe", page = "game", group = "tooltip", kind = "toggle",
     default = true, needs = "tooltip", apply = overlayRepaint,
@@ -855,7 +816,8 @@ declare({
         return true
     end,
     label = function() return label("PREF_TOOLTIP_RECIPE_LABEL", "Recipe items") end,
-    text = function() return label("PREF_TOOLTIP_RECIPE", "On recipe items") end,
+    text = function() return label("PREF_TOOLTIP_RECIPE", "Show profit per craft") end,
+    caption = function() return label("PREF_TOOLTIP_RECIPE_LABEL", "Recipe items") end,
     hint = function()
         return label("PREF_TOOLTIP_RECIPE_HINT",
             "Shows the profit per craft and how many crafts pay for the recipe, also at a trainer,"
@@ -863,9 +825,25 @@ declare({
     end,
 }, cell("tooltip", "recipe"))
 
--- The crate and writ block on item tooltips (WaylaidTooltip.lua, WoW Forever), on until
--- switched off: the group's last row, as the block draws under the price block. The cell
--- declares no AceDB default, so Restore defaults clears it rather than writing one.
+-- The auction prices over a copy no listing can take, soulbound or conjured, which wait for the long form's
+-- keys until this is on (Tooltip.lua `copy.shut`): Retail and WoW Forever. On the line of the group that
+-- has the room for it in every language, Stack's on Retail and the recipe items' on WoW Forever.
+declare({
+    id = "tooltip.bound", page = "game", group = "tooltip", kind = "toggle", default = false,
+    needs = "tooltip",
+    beside = callable(BBB.GetGameVersion) and BBB:GetGameVersion() == "forever" and "tooltip.recipe"
+        or "tooltip.stack",
+    offered = function(self)
+        return self:PreferenceOffered("tooltip") and answers(self, "TooltipBuyoutOffered")
+    end,
+    label = function() return label("PREF_TOOLTIP_BOUND_LABEL", "Bound items") end,
+    text = function() return label("PREF_TOOLTIP_BOUND", "Auction prices on bound items") end,
+    hint = function()
+        return BBB.FormatLabel("PREF_TOOLTIP_BOUND_HINT", "When this is off, a soulbound or conjured item"
+            .. " shows them only while you hold %s.", BBB:TooltipLongFormKeys())
+    end,
+}, cell("tooltip", "bound", true))
+
 declare({
     id = "tooltip.crates", page = "game", group = "tooltip", kind = "toggle", default = true,
     needs = "tooltip", apply = refillPinned,
@@ -879,7 +857,8 @@ declare({
         return true
     end,
     label = function() return label("PREF_TOOLTIP_CRATES_LABEL", "Crates") end,
-    text = function() return label("PREF_TOOLTIP_CRATES", "Crates and writs") end,
+    text = function() return label("PREF_TOOLTIP_CRATES", "Show what fills them") end,
+    caption = function() return label("PREF_TOOLTIP_CRATES_LABEL", "Crates") end,
     hint = function()
         return label("PREF_TOOLTIP_CRATES_HINT",
             "On a Waylaid Crate: what each bundle that fills it costs, the cheapest marked, and"
@@ -913,8 +892,6 @@ declare({
     end,
 }, cell("bags", "enabled", true))
 
--- The marks on carried items worth auctioning (BagHighlight.lua): the same cell as the
--- tickbox beside the bag value line. The rules themselves are edited in their own group.
 declare({
     id = "bags.highlight", page = "game", group = "bags", kind = "toggle",
     offered = function(self)
@@ -923,8 +900,7 @@ declare({
     end,
     read = function(self) return self:BagHighlightEnabled() end,
     write = function(self, on) return self:SetBagHighlightEnabled(on) == true end,
-    -- Unset, the edition decides (BagHighlight.lua BagHighlightDefault), and putting the
-    -- default back clears the player's choice rather than storing one.
+    -- Unset, the edition decides, so a reset clears the player's choice instead of storing one.
     default = function(self) return self:BagHighlightDefault() end,
     reset = function(self)
         local t = self:ProfileTable("bags")
@@ -948,8 +924,7 @@ declare({
     end,
 })
 
--- Whether a full-bags error while looting brings the bag space list up
--- (UI/BagSpaceFrame.lua); `/bbb space` opens it either way.
+-- `/bbb space` opens the list either way.
 declare({
     id = "bags.space", page = "game", group = "bags", kind = "toggle", default = true,
     offered = function(self)
@@ -988,16 +963,11 @@ declare({
     end,
 }, cell("craftOverlay", "detail", true))
 
--- Whether the profession window and the Crafting menu price by market value rather than
--- min buyout (CraftOverlay.lua's basis), on the clients whose window draws the choice:
--- Retail and WoW Forever. The window's own switch writes this cell through SetPreference.
--- On the table's line.
+-- The profession window's own switch writes this cell through `SetPreference`.
 declare({
     id = "craft.market", page = "game", group = "professions", kind = "toggle",
     beside = "craft.detail", apply = overlayRepaint,
     offered = function(self) return BBB.FIRST_OPEN == true and overlayOffered(self) end,
-    -- Unset, both price by market value, and putting the default back clears the player's
-    -- choice rather than storing one.
     default = function(self) return self.FIRST_OPEN == true end,
     read = function(self)
         local t = self:ProfileTable("craftOverlay")
@@ -1026,10 +996,6 @@ declare({
     end,
 })
 
--- The best recipes under the profession window's table (CraftOverlay.lua), on the clients
--- whose window draws them: Retail and WoW Forever. It goes with the table, and stands on
--- the table's line. Unset reads on, and Restore defaults clears the cell rather than writing
--- one.
 declare({
     id = "craft.best", page = "game", group = "professions", kind = "toggle",
     default = true, needs = "craft.detail", beside = "craft.detail", apply = overlayRepaint,
@@ -1048,11 +1014,8 @@ declare({
     end,
 }, cell("craftOverlay", "best"))
 
--- The panels beside a vendor and the bank (UI/AHDock.lua). Off takes the panel and its
--- tab away; on brings them back at once where that window is open.
--- On Retail and WoW Forever they stand on the Sections tab, with the vendor's minimum profit
--- (UI/Window.lua), so the In game tab holds every tooltip switch; on the Classic manifests on
--- In game. Read once at load.
+-- On Retail and WoW Forever these stand on the Sections tab, which leaves the In game tab to the
+-- tooltip switches.
 local PANELS_PAGE = (function()
     local ok, version = pcall(BBB.GetGameVersion, BBB)
     return ok and (version == "retail" or version == "forever")
@@ -1062,7 +1025,7 @@ local PANELS = {
       label = function() return label("PREF_PANEL_VENDOR_LABEL", "Vendor") end,
       text = function() return label("PREF_PANEL_VENDOR", "Show the panel beside a vendor") end,
       children = {
-        -- Which of that panel's two tabs it opens on (VendorHistory.lua), where it has them.
+        -- Which of the panel's two tabs it opens on.
         { id = "worthMore", field = "worthMore",
           offered = function(self)
               return sellListClient() and callable(self.VendorDockListsWorthMore)
@@ -1071,10 +1034,8 @@ local PANELS = {
           text = function()
               return label("PREF_PANEL_VENDOR_OPEN_WORTH", "Open on Worth more")
           end },
-        -- Whether its list to sell offers outgrown soulbound gear (BoundGear.lua): with no choice
-        -- stored, on for WoW Forever and off on Retail. On the list switch's line. Where it takes
-        -- a row of its own it wears the list switch's label, so the tab's label column is as wide
-        -- as it was in every language.
+        -- With no choice stored, on for WoW Forever and off on Retail. It shares the list switch's
+        -- label, so the label column gets no wider in any language.
         { id = "boundGear", field = "boundGear", beside = "panel.merchant.worthMore",
           default = function(self) return answers(self, "VendorBoundGearDefault") end,
           read = function(self)
@@ -1135,11 +1096,8 @@ end
 
 declarePanel(PANELS.merchant)
 
--- Whether what the character still needs (its leveling routes, craft queue and open quests) is
--- kept off every list that sells (Needs.lua, Retail and WoW Forever), on until switched off. On
--- the Vendor panel's line, beside the list to sell's own switches, and offered with it; on a row
--- of its own it wears that list's label and stands with those switches, so it is declared before
--- the Bank panel's. The cell declares no AceDB default, so Restore defaults clears it.
+-- Keeps items the character still needs off every list that sells. Declared before the Bank panel's
+-- switch, so that it stands with the Vendor panel's.
 declare({
     id = "leveling.keep", page = PANELS_PAGE, group = "panels", kind = "toggle", default = true,
     beside = "panel.merchant",
@@ -1190,8 +1148,7 @@ declare({
         sc.enabled = on and true or false
         return true
     end,
-    -- Unset, the install decides (Bridge.lua AutoscanDefault), and putting the default
-    -- back clears the player's choice rather than storing one.
+    -- Unset, the install decides, so a reset clears the player's choice instead of storing one.
     default = function(self) return self:AutoscanDefault() end,
     atDefault = function(self)
         local sc = self:ProfileTable("scanner")
@@ -1231,7 +1188,6 @@ declare({
         return choices
     end,
     label = function() return label("PREF_PACE_LABEL", "Scan pace") end,
-    -- What the tier in force means, in Scanner.lua's own words.
     hint = function()
         local ok, current = pcall(BBB.GetScanPace, BBB)
         local okOptions, options = pcall(BBB.GetScanPaceOptions, BBB)
@@ -1257,8 +1213,7 @@ declare({
     read = function(self) return self:PeerLaneEnabled() end,
     write = function(self, on) return self:SetPeerLaneEnabled(on) == true end,
     label = function() return label("PREF_PEERS_LABEL", "Guild and group") end,
-    -- Named by the prices it brings, with whose scan is in use under it, on WoW Forever alone
-    -- (PeerPrices.lua PeerLoginOffered); elsewhere the row stands as it did.
+    -- WoW Forever names the switch by the prices it brings and says whose scan is in use.
     text = function()
         if answers(BBB, "PeerLoginOffered") then
             return label("PREF_PEERS_PRICES", "Prices from your guild's scans")
@@ -1279,8 +1234,7 @@ declare({
     end,
 })
 
--- The price the game's own Sell slot takes for a variant of gear (AHSellSlot.lua, WoW
--- Forever only), and its line under the box. Off, the game's own price stays.
+-- For the game's own Sell slot. Off, the game's own price stays there.
 declare({
     id = "sell.slot", page = "auction", group = "sell", kind = "toggle", default = true,
     offered = function(self)
@@ -1297,9 +1251,7 @@ declare({
     end,
 }, cell("sellSlot", "price"))
 
--- A bait listing, a few cheap units far under a price that holds many times as many, is
--- passed when the game's Sell tab and Post next price, and is no undercut of a listing
--- (BaitListing.lua, Retail and WoW Forever). Off, the cheapest listing prices as before.
+-- A bait listing is a few cheap units far under a price that holds many times as many.
 declare({
     id = "sell.bait", page = "auction", group = "sell", kind = "toggle", default = true,
     offered = function(self)
@@ -1346,10 +1298,7 @@ declare({
     label = function() return label("PREF_SELL_BAIT_PERCENT_LABEL", "How far under") end,
 })
 
--- Whether the item lock has any effect (ItemLock.lua, which reads the cell the same way: the
--- player's own choice, BBB.ITEM_LOCK_DEFAULT where they never made one). Off, every lock is
--- kept and still followed. The switch is the Locked items tab's first row, and every other row
--- of the tab hangs under it.
+-- Off, locks have no effect, but each is kept and still follows its item.
 declare({
     id = "bags.lockEnabled", page = "locks", group = "locks", kind = "toggle",
     default = function(self) return self.ITEM_LOCK_DEFAULT == true end,
@@ -1358,8 +1307,6 @@ declare({
     end,
     label = function() return label("UI_SETTINGS_ITEM_LOCK", "Locked items") end,
     text = function() return label("PREF_BAGS_LOCK_ENABLED", "Lock items in your bags") end,
-    -- On hover: what a lock does, what the bag addon loaded does to it, then whose switch it
-    -- is and what off does.
     hint = function()
         local text = label("ITEM_LOCK_MODE_HINT", "They keep their slot after Clean Up. A mouse"
             .. " click won't sell them, and the addon never sells, posts or mails them.")
@@ -1375,7 +1322,6 @@ declare({
             .. label("PREF_BAGS_LOCK_ENABLED_HINT", "Applies to all your characters. While off, "
                 .. "locked items are treated like any other. Your locks are kept.")
     end,
-    -- Restore defaults clears the choice, so the switch follows the shipped default again.
     reset = function(self)
         local t = self:ProfileTable("bags")
         if not t then return false end
@@ -1394,9 +1340,6 @@ end, function(self, on)
     return true
 end)
 
--- Whether a locked stack goes back to its slot after the game's sort (ItemLockSort.lua,
--- which reads the cell with unset as on). The switch stands under the list of locks on the
--- Locked items tab, whose word names it.
 declare({
     id = "bags.lockReturn", page = "locks", group = "locks", kind = "toggle", default = true,
     needs = "bags.lockEnabled",

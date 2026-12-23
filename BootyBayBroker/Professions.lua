@@ -1,55 +1,35 @@
--- Professions.lua — what THIS character knows how to make, for the `professions` upload
--- lane: the one fact only the client can answer, observed, filed in the per-character
--- SavedVariables file and drained by the helper under the lane's own consent. It computes
--- and prices nothing. In every TOC; gated by consent at runtime.
---
--- Three client APIs do the job (MODERN C_TradeSkillUI by recipe id; LEGACY
--- GetNumTradeSkills/GetTradeSkillInfo over the open, filter-sensitive window; CRAFT
--- GetNumCrafts/GetCraftInfo for the oldest clients' enchanting), chosen from the symbols
--- the client publishes, never from the flavor. This file never reads an unvouched
--- enumeration (an empty answer before the panel opened would report a character who
--- knows everything as knowing nothing), never stores an unlearnt id, and never invents a
--- cooldown (0 means "ready now"). A line's recipe keys (`s:<spellId>` or
--- `i:<resultItemId>`, read verbatim by the site) ride ONE comma-joined string.
---
--- CAPTURE IS CONSENTED, unlike the ledger's: in game only the Recipes tab reads it, for a
--- cooldown no window showed this session (`BBB:ProfessionCooldowns`). The crafting menu's own
--- index is a different, local store (CraftQueue.lua `craftKnown`), fed from the same panel
--- listener whatever this lane's consent says; so are its cooldown reads, which go through
--- `BBB:ProfessionCooldownSeconds` and keep nothing here.
+-- Professions.lua: what this character can craft, read from the client and saved for the desktop
+-- app to upload, only where the player consented. Loads on every edition. Before its window opens
+-- the client answers an empty list, which is never stored: it would say the character knows
+-- nothing.
 
 local _, BBB = ...
 
 -- ── Bounds, read at CALL time ───────────────────────────────────────────────
 --
--- Every cap lives on BBB in Constants.lua and is read at use: AppData.lua loads after this
--- file, and an unreadable override falls back to the shipped value.
+-- AppData.lua loads after this file and may override a cap, so each is read when it is used.
 local SHIPPED_MAX_RECIPES = 2500
 local SHIPPED_MAX_LINES = 24
--- The per-line byte bound is the per-CHARACTER id cap in bytes: one line holds a whole
--- profession outside Retail's expansion children, and `budget.remaining` in addRecipe
--- bounds the character's total.
+-- One line can hold a whole profession, so it may take the character's full recipe count;
+-- `budget.remaining` bounds the total.
 local SHIPPED_MAX_RECIPE_CHARS = SHIPPED_MAX_RECIPES * 8
 
--- Cooldown rows per line, the wire's own cap.
+-- The website accepts no more cooldown rows per line.
 local SHIPPED_MAX_COOLDOWNS = 8
 
--- The sweep's pacing, in Constants.lua for the reason the caps are.
 local SHIPPED_ROWS_PER_TICK = 10
 local SHIPPED_WORK_BUDGET_MS = 2
 local SHIPPED_MAX_SWEEP_RESTARTS = 3
 local SHIPPED_MAX_IDS_PER_LINE = 4000
 
--- The character name's text bound, in BYTES. Character identity is 64 UTF-16 units
--- on the wire; four bytes per unit admits every UTF-8 spelling.
+-- In bytes. The website allows 64 UTF-16 units, at most four UTF-8 bytes each.
 local MAX_CHARACTER_BYTES = 256
 
--- A skill line's name, in the wire's ruler: 48 UTF-16 units (ProfessionLineSchema.name;
--- the helper drops a longer one), counted in units because a ruRU name is two bytes a
--- letter.
+-- In UTF-16 units, as the website counts; the desktop app drops a longer name. Bytes would refuse
+-- Russian names, at two bytes a letter, too early.
 local MAX_LINE_NAME_UNITS = 48
 
--- A recipe key's own ceiling: `s:` or `i:` plus a ten-digit id.
+-- `s:` or `i:` and ten digits.
 local MAX_RECIPE_KEY_BYTES = 12
 
 local function boundedNumber(value, shipped)
@@ -58,8 +38,8 @@ local function boundedNumber(value, shipped)
     return math.floor(n)
 end
 
--- A bound on what is stored: an override may lower it, never raise it past what the saved-file
--- budget bills.
+-- An override may lower a stored bound, never raise it: the saved-file budget counts on the shipped
+-- value.
 local function storedBound(value, shipped)
     return math.min(boundedNumber(value, shipped), shipped)
 end
@@ -80,7 +60,6 @@ local function maxCooldowns()
     return storedBound(BBB.PROFESSIONS_MAX_COOLDOWNS_PER_LINE, SHIPPED_MAX_COOLDOWNS)
 end
 
--- The two annotation strings' bounds, derived from the recipe bound in Constants.lua.
 local function maxSlotChars()
     return storedBound(BBB.PROFESSIONS_MAX_SLOT_CHARS, SHIPPED_MAX_RECIPE_CHARS)
 end
@@ -89,7 +68,7 @@ local function maxQtyChars()
     return storedBound(BBB.PROFESSIONS_MAX_QTY_CHARS, SHIPPED_MAX_RECIPE_CHARS * 2)
 end
 
--- Zero is a legal answer for the three pacing bounds, so they skip boundedNumber's floor.
+-- Zero is a legal setting here, which `boundedNumber` would refuse.
 local function boundedPace(value, shipped)
     local n = BBB.StoredBound and BBB.StoredBound(value, shipped) or tonumber(value)
     if type(n) ~= "number" or n ~= n or n < 0 or n == math.huge then return shipped end
@@ -108,8 +87,8 @@ local function maxSweepRestarts()
     return boundedPace(BBB.PROFESSIONS_MAX_SWEEP_RESTARTS, SHIPPED_MAX_SWEEP_RESTARTS)
 end
 
--- The WALK bound, distinct from the stored-row cap: the modern enumeration carries
--- unlearnt ids and ignores every filter, so a large id space costs turns, not rows.
+-- Bounds the ids walked, not the recipes stored: the modern list includes unlearnt recipes and
+-- ignores filters.
 local function maxWalkRows()
     return boundedNumber(BBB.PROFESSIONS_MAX_IDS_SCANNED_PER_LINE, SHIPPED_MAX_IDS_PER_LINE)
 end
@@ -120,9 +99,8 @@ end
 
 -- ── Consent ─────────────────────────────────────────────────────────────────
 
--- Is the `professions` lane granted? The lane's OWN key only (ADR 0022 D5): a payload
--- that does not name it reads as OFF. The generation is required too, or a capture could
--- never ship and could never be revoked. Anything this cannot answer is no grant.
+-- Whether the player consented to share professions. A policy that does not name it means no. So
+-- does a missing collection generation: such a capture could be neither uploaded nor revoked.
 function BBB:ProfessionsSyncAllowed()
     if not laneEnabled() then return false end
     local policy = self.appInfo
@@ -132,8 +110,6 @@ function BBB:ProfessionsSyncAllowed()
     local ok, generation = pcall(self.CollectionGeneration, self)
     return ok and generation ~= nil
 end
-
--- A closed lane says nothing in game: that disclosure belongs to sign-up and consent.
 
 -- ── Reading the client without trusting it ──────────────────────────────────
 
@@ -149,7 +125,6 @@ local function namespaceMember(namespace, member)
     return callable(value)
 end
 
---- A client call's first return, or nil where the call is absent or raised.
 local function ask(fn, ...)
     if type(fn) ~= "function" then return nil end
     local ok, value = pcall(fn, ...)
@@ -164,8 +139,8 @@ local function boundedText(value, limit)
     return safe
 end
 
--- How many UTF-16 units a UTF-8 string is (two for a four-byte sequence), as the helper
--- and the server count.
+-- UTF-16 units of a UTF-8 string (two for a four-byte character), as the desktop app and the
+-- website count.
 local function utf16Units(text)
     local units = 0
     for i = 1, #text do
@@ -177,9 +152,8 @@ local function utf16Units(text)
     return units
 end
 
--- A skill line's name as the wire carries it, WHOLE or not at all: nil and `true` where
--- the client answered one the wire cannot carry, which is not "no line named" (a shortened
--- name would be a different profession).
+-- The name whole, or nil: a shortened name would be another profession. A second answer of true
+-- means the client named a line the website cannot carry.
 local function lineName(value)
     if type(value) ~= "string" or value == "" then return nil end
     if utf16Units(value) > MAX_LINE_NAME_UNITS or value:find("[%z|]") then
@@ -188,8 +162,6 @@ local function lineName(value)
     return value
 end
 
--- The wire's (flavour, region) pair through Ledger.lua's BBB:UploadFlavorAndRegion,
--- guarded: an absent resolver costs the record rather than raising inside a capture.
 local function wireFlavorAndRegion(self)
     local resolve = self.UploadFlavorAndRegion
     if type(resolve) ~= "function" then return nil end
@@ -208,10 +180,8 @@ end
 
 -- ── Recipe keys ─────────────────────────────────────────────────────────────
 --
--- `s:<spellId>`, else `i:<resultItemId>`: the site's ladder. CraftSchematics.lua reads
--- the links and assigns the tier; this is the door that admits a key into an uploadable
--- string only when it is one of the two travelling tiers AND matches the wire grammar.
--- The third tier, a localized display name (`n:...`), must never reach the wire.
+-- `s:<spellId>`, else `i:<resultItemId>`. The reader's third kind, a localized name (`n:...`), must
+-- never be uploaded.
 local KEY_GRAMMAR = "^[si]:[1-9]%d*$"
 
 local function travellingKey(row)
@@ -223,17 +193,16 @@ local function travellingKey(row)
     return key
 end
 
--- The same door for a key read back off disk: the carry-forward below hands stored tokens
--- back into an uploadable line, and a token outside the grammar would make the route
--- refuse the whole line.
+-- The same check for a key read back from disk: one bad key makes the website refuse the whole
+-- line.
 local function storedKey(key)
     if type(key) ~= "string" or #key > MAX_RECIPE_KEY_BYTES then return nil end
     if not key:match(KEY_GRAMMAR) then return nil end
     return key
 end
 
--- The stored strings, read back: `recipes` is keys, `qty` is `<key>:<n>` pairs, `slots`
--- the keys whose reagent slots are not each one pinned item. One comma-split form.
+-- Stored as comma-joined strings: `recipes` holds keys, `qty` holds `<key>:<n>`, and `slots` the
+-- keys with a reagent slot that is not one fixed item.
 local function splitKeys(text)
     local out = {}
     if type(text) ~= "string" then return out end
@@ -251,9 +220,8 @@ local function splitQty(text)
     return out
 end
 
--- Join the admitted entries in the recipe string's order, stopping at the bound. An
--- annotation entry that does not fit is dropped, not reported: `truncated` means learnt
--- rows were dropped.
+-- Entries past the limit are dropped without setting `truncated`, which means that learnt recipes
+-- are missing.
 local function joinBounded(parts, limit)
     local out, used = {}, 0
     for _, part in ipairs(parts) do
@@ -266,9 +234,6 @@ local function joinBounded(parts, limit)
 end
 
 -- ── The recipe-set accumulator ──────────────────────────────────────────────
---
--- One per capture pass, owning both bounds (per-line bytes and the per-CHARACTER id cap)
--- because they interact, and a loss is reported at both levels.
 
 local function newBudget()
     return { remaining = maxRecipes(), truncated = false }
@@ -287,7 +252,6 @@ local function addRecipe(set, key)
         set.budget.truncated = true
         return false
     end
-    -- The joining comma is charged to the key that needs it.
     local cost = #key + (set.count > 0 and 1 or 0)
     if set.chars + cost > maxRecipeChars() then
         set.truncated = true
@@ -308,13 +272,10 @@ end
 
 -- ── Cooldowns ───────────────────────────────────────────────────────────────
 --
--- Three candidate reads, feature-detected and pcall'd; an API that raises has told us
--- nothing, and both answer nil, never 0. Every rung answers SECONDS REMAINING, stored as
--- a READY INSTANT because a duration is only true when it was read.
+-- A read answers seconds left, or nil when it cannot say, never 0 for that. What is stored is the
+-- time the cooldown ends, since a duration is only true when it was read.
 
--- A value a cooldown read answered, as a comparable number, or nil. Secret values first:
--- Retail marks C_Spell.GetSpellCooldown SecretWhenCooldownsRestricted, and comparing a
--- secret raises; `issecretvalue` is the documented test, feature-detected.
+-- Retail answers secret cooldown values while cooldowns are restricted, and comparing one raises.
 local function readableNumber(value)
     local isSecret = rawget(_G, "issecretvalue")
     if type(isSecret) == "function" then
@@ -326,18 +287,17 @@ local function readableNumber(value)
     return n
 end
 
--- The longest a global cooldown runs. No recipe's cooldown is that short, so a read no longer
--- is the global cooldown on a client that does not flag it, never a recipe's.
+-- The longest a global cooldown runs. No recipe's own is that short, and some clients do not flag
+-- it.
 local GLOBAL_COOLDOWN_SECONDS = 1.5
 
--- What a cooldown's reading is held to. The client keeps its clock in 32 bits of
--- milliseconds, so a cooldown begun before the computer was last started can read that much
--- (49 days and 17 hours) too long: the excess is taken off, and an answer still longer than
--- the cooldown can run is no answer.
+-- In seconds. The client's clock wraps at 32 bits of milliseconds, so a cooldown begun before the
+-- computer was last started can read 49 days and 17 hours too long. That excess is taken off; an
+-- answer still longer than the cooldown can run is refused.
 local bound = { WRAP = 2 ^ 32 / 1000, SLACK = 60, UNKNOWN = 31 * 86400,
     longest = setmetatable({}, { __mode = "k" }) }
 
---- `seconds` left of a cooldown that runs at most `most`, as it may stand, or nil.
+--- `seconds` left of a cooldown that runs at most `most`, corrected for the wrap, or nil.
 function BBB.SoundCooldown(seconds, most)
     if seconds <= most + bound.SLACK then return seconds end
     local left = seconds - bound.WRAP
@@ -345,7 +305,6 @@ function BBB.SoundCooldown(seconds, most)
     return nil
 end
 
--- The longest cooldown of a book line's recipes (LevelingBook.lua's), 0 for none.
 function bound.ofLine(line)
     local most = bound.longest[line]
     if most == nil then
@@ -356,10 +315,10 @@ function bound.ofLine(line)
     return most
 end
 
---- How long recipe `recipeID`'s own cooldown runs, in seconds (0 for none), its book line's id
---- and the longest a reading of it may say: WoW Forever's shipped book, where a profession's
---- recipes may share one timer (its transmutes). Else the client's base cooldown alone, which
---- names no shared timer and so holds no reading. Nil where neither knows one.
+--- Answers the recipe's own cooldown in seconds (0 for none), its line's id, and the most a reading
+--- of it may say: the line's longest, because on WoW Forever recipes may share one timer
+--- (transmutes). Outside the shipped book it answers the client's base cooldown alone; nil where
+--- neither knows one.
 function BBB:ProfessionCooldownLength(recipeID)
     local id = positiveInteger(recipeID)
     if id == nil then return nil end
@@ -372,22 +331,19 @@ function BBB:ProfessionCooldownLength(recipeID)
     return base / 1000
 end
 
--- The most a reading of `recipeID` may say.
 function bound.of(recipeID)
     local _, _, most = BBB:ProfessionCooldownLength(recipeID)
     return most ~= nil and most > 0 and most or bound.UNKNOWN
 end
 
--- When a stored cooldown ends: a row an earlier build wrote off an answer too long is read
--- as the answer should have been, or as none.
+-- An older version may have stored the end too late: it is corrected, or nil where it cannot be.
 function bound.stored(recipeID, readyAt, now)
     if now == nil or readyAt <= now then return readyAt end
     local left = BBB.SoundCooldown(readyAt - now, bound.of(recipeID))
     return left ~= nil and math.floor(now + left) or nil
 end
 
--- Seconds a spell cooldown has left, `startTime + duration - GetTime()`. An inactive
--- cooldown, or only the global cooldown, is no recipe cooldown.
+-- An inactive cooldown, or only the global one, counts as none left.
 local function spellRemaining(startTime, duration, isActive, isOnGCD)
     local start, total = readableNumber(startTime), readableNumber(duration)
     if start == nil or total == nil then return nil end
@@ -402,8 +358,8 @@ local function spellRemaining(startTime, duration, isActive, isOnGCD)
 end
 
 local function cooldownSeconds(recipeID, index)
-    -- A rung's answer as it may stand. Where one said a cooldown runs and not readably how
-    -- long, a later rung's "none left" is no answer either.
+    -- Once one read says that a cooldown runs but not for how long, a later read's "none left" is
+    -- not believed either.
     local doubt = false
     local function sound(answered, seconds)
         if seconds ~= nil and seconds > GLOBAL_COOLDOWN_SECONDS then
@@ -414,10 +370,8 @@ local function cooldownSeconds(recipeID, index)
         doubt = doubt or (answered and seconds == nil)
         return seconds
     end
-    -- EVERY RUNG FALLS THROUGH ON A NIL: nil is the documented answer for a recipe a
-    -- reader does not track, and Retail publishes both the modern namespace and C_Spell.
-    -- The modern read answers `cooldown, isDayCooldown, charges, maxCharges`, and a recipe
-    -- with a charge left is not on cooldown (Blizzard's Professions.IsRecipeOnCooldown).
+    -- Nil is the client's answer for a recipe that a read does not track, so each read falls
+    -- through to the next. A recipe with a charge left is not on cooldown.
     local modern = namespaceMember("C_TradeSkillUI", "GetRecipeCooldown")
     if modern and recipeID then
         local ok, cooldown, _, charges = pcall(modern, recipeID)
@@ -434,8 +388,7 @@ local function cooldownSeconds(recipeID, index)
         local n = sound(type(seconds) ~= "nil", readableNumber(seconds))
         if n ~= nil then return n end
     end
-    -- C_Spell ahead of the bare global (moved in 11.0.0, expected gone in 12.x). They are
-    -- not one call: C_Spell answers a SpellCooldownInfo table, the global four values.
+    -- `C_Spell` answers a table, the older global four values.
     local modernSpell = namespaceMember("C_Spell", "GetSpellCooldown")
     if modernSpell and recipeID then
         local info = ask(modernSpell, recipeID)
@@ -450,7 +403,7 @@ local function cooldownSeconds(recipeID, index)
     end
     local spell = callable(rawget(_G, "GetSpellCooldown"))
     if spell and recipeID then
-        -- start, duration, enabled, modRate: both halves, or nothing.
+        -- Answers start, duration, enabled, modRate.
         local ok, start, duration = pcall(spell, recipeID)
         if ok then
             return sound(type(start) ~= "nil", spellRemaining(start, duration, nil, nil))
@@ -459,17 +412,16 @@ local function cooldownSeconds(recipeID, index)
     return nil
 end
 
---- Seconds the recipe `recipeID`, or the row `index` of the older profession window, has left on
---- its cooldown as the client answers now (0 for none left), or nil where no read answers. Reads
---- only, whatever the lane's consent.
+--- Seconds left on the cooldown of recipe `recipeID`, or of row `index` in the older profession
+--- window; 0 for none, nil where no read answers. Stores nothing, so it needs no consent.
 function BBB:ProfessionCooldownSeconds(recipeID, index)
     recipeID, index = positiveInteger(recipeID), positiveInteger(index)
     if recipeID == nil and index == nil then return nil end
     return cooldownSeconds(recipeID, index)
 end
 
--- A stored line's cooldowns an earlier build wrote too long, put right before the line is
--- uploaded again: a walk that finds none running leaves the row it finds.
+-- Corrects cooldowns an older version stored too long: a walk that finds none running never touches
+-- the row.
 function bound.heal(line, now)
     if type(line.cooldowns) ~= "table" then return end
     for i = #line.cooldowns, 1, -1 do
@@ -483,8 +435,7 @@ function bound.heal(line, now)
     if #line.cooldowns == 0 then line.cooldowns = nil end
 end
 
---- Offer one row's cooldown to the line; answers whether a readable cooldown was DROPPED,
---- which the walk state records so `writeLine` does not overwrite it.
+--- Answers true when a readable cooldown was dropped for lack of room.
 local function recordCooldown(line, now, recipeID, index)
     local spellID = positiveInteger(recipeID)
     if not spellID then return false end
@@ -494,8 +445,7 @@ local function recordCooldown(line, now, recipeID, index)
         return false
     end
     line.cooldowns = line.cooldowns or {}
-    -- REFRESHED, never appended twice (a line is swept again and again), and the refresh
-    -- runs BEFORE the cap, so a row already stored is never counted as dropped.
+    -- Before the cap, so a cooldown already stored is never counted as dropped.
     for _, row in ipairs(line.cooldowns) do
         if row.spellId == spellID then
             row.readyAt = math.floor(now + seconds)
@@ -503,8 +453,7 @@ local function recordCooldown(line, now, recipeID, index)
         end
     end
     if #line.cooldowns >= maxCooldowns() then
-        -- A cooldown past the cap is an unsaid drop otherwise: the server reads a
-        -- truncated line as incomplete rather than as a complete short one.
+        -- Reported, so the website does not take a cut list for a complete one.
         return true
     end
     line.cooldowns[#line.cooldowns + 1] =
@@ -514,9 +463,8 @@ end
 
 -- ── The store ───────────────────────────────────────────────────────────────
 
---- PEEK at the store without creating or rescoping anything. Strict about every table a
---- reader walks (a raise inside an OnShow takes the surface down); a corrupt store reads
---- as absent, and the write path decides separately whether to heal.
+--- Never creates or resets the store. A corrupt one reads as absent, since a raise inside an OnShow
+--- takes the window down.
 local function peekStore(self)
     if not laneEnabled() then return nil end
     local db = BBB.CharacterDb()
@@ -530,8 +478,7 @@ local function peekStore(self)
     return store
 end
 
---- The writable store, created on first use and RESET whenever its generation is not the
---- current one: the drain is generation-gated, so another era's rows could never ship.
+--- Reset when the generation changes: only rows of the current one can be uploaded.
 local function writableStore(self, generation)
     local db = BBB.CharacterDb(true)
     local store = db.professions
@@ -545,12 +492,8 @@ end
 
 -- ── Identity ────────────────────────────────────────────────────────────────
 --
--- Carried INLINE rather than as a reference to a characters-lane row, which would make
--- this lane require that lane's grant (ADR 0022 D5). Fail-closed on every axis, through
--- the UPLOAD accessors. The flavour and region are the WIRE's vocabulary
--- (ProfessionsIdentitySchema validates against the flavour enum and the bare region code),
--- through BBB:UploadFlavorAndRegion, never the pool slug, which the server rejected on
--- Retail, Era and SoD.
+-- Game version and region use the website's own codes, not the addon's market key, which the
+-- website refuses here on Retail, Era and SoD. Nil when any part but the faction cannot be read.
 local function identity(self)
     local name = boundedText(BBB:GetPlayerName(), MAX_CHARACTER_BYTES)
     if not name then return nil end
@@ -565,16 +508,14 @@ local function identity(self)
         realm = normalizedRealm,
         gameVersion = gameVersion,
     }
-    -- The realm as the client spells it, a nicety beside the normalized identity: an
-    -- unreadable display name falls back rather than refusing the record.
+    -- For display only, so an unreadable name falls back to the normalized one.
     if type(self.GetRealmDisplayName) == "function" then
         local answered, display = pcall(self.GetRealmDisplayName, self)
         if answered and type(display) == "string" and display ~= "" then
             id.realm = display
         end
     end
-    -- Written only when the client answered: assigning nil deletes the key, and the
-    -- helper drops a record whose faction is not one of the wire's three.
+    -- The desktop app drops a record whose faction it does not know, so an unread one is left out.
     local faction = self:GetUploadFaction()
     if faction then id.faction = faction end
     return id
@@ -582,8 +523,7 @@ end
 
 -- ── The WoW Forever ruleset ─────────────────────────────────────────────────
 --
--- Bridge.lua's ConfirmRulesetKey for a key this file writes under: absent confirms, a
--- raise confirms nothing. Ledger.lua keeps the same helper for its market.
+-- A missing `ConfirmRulesetKey` confirms; one that raises does not.
 local function rulesetConfirms(self, key)
     local confirm = self.ConfirmRulesetKey
     if type(confirm) ~= "function" then return true end
@@ -591,11 +531,8 @@ local function rulesetConfirms(self, key)
     return ok and confirmed == true
 end
 
--- Whether a capture may write at all, asked before anything is written, under two keys:
--- the identity the store already holds (a session that now reads Hardcore can still hold
--- one an earlier capture bound) and the live key about to be bound (a session keyed under
--- an earlier reading). A contradiction re-keys the session (Core.lua
--- ResetRulesetIdentity), whose reach here is ReleaseRulesetProfessionsIdentity.
+-- Asked before anything is written, for the identity already stored and for the one about to be:
+-- the client may report a realm as Hardcore only after an earlier reading said otherwise.
 local function captureConfirmed(self, region)
     local store = peekStore(self)
     local held = store and store.identity
@@ -606,7 +543,6 @@ local function captureConfirmed(self, region)
     return rulesetConfirms(self, region)
 end
 
--- A refusal releases the identity too, where Core's re-key has not already done it.
 local function releaseOnRefusal(self)
     local release = self.ReleaseRulesetProfessionsIdentity
     if type(release) == "function" then pcall(release, self) end
@@ -614,10 +550,9 @@ end
 
 -- ── Line rows ───────────────────────────────────────────────────────────────
 
--- One row per skill line, matched on the client's id where it answers one, else on the
--- source and the NAME. An id-less window that names its line adopts the ENUMERATED row of
--- that name: MoP Classic enumerates lines with ids but opens them in the legacy window,
--- which names the line and no id, and matching id-less rows alone stored it twice.
+-- Matched on the client's id, else on source and name. A window without an id takes the listed line
+-- of the same name: MoP Classic lists its professions with ids but opens them in the older window,
+-- which gives only a name.
 local function findLine(store, source, id, name)
     for _, line in ipairs(store.lines) do
         if id ~= nil and line.id == id then return line end
@@ -634,8 +569,8 @@ local function findLine(store, source, id, name)
     return nil
 end
 
--- A window that answers neither an id nor a name gets no line: the helper drops a nameless
--- row, and a store holding only that went up as `lines: []`, which the service refuses.
+-- No id and no name means no line: the desktop app drops a nameless one, and the website refuses a
+-- store left with none.
 local function ensureLine(store, source, id, name)
     if id == nil and name == nil then return nil end
     local line = findLine(store, source, id, name)
@@ -655,15 +590,14 @@ end
 
 -- ── The enumeration (`linesKnown`) ──────────────────────────────────────────
 --
--- How many skill lines the client says this character HAS, which makes an unopened line
--- honest: without it the site reads "has not opened Alchemy" as "does not have Alchemy".
--- Absent means omitted, never guessed.
+-- The professions the client says the character has, so the website can tell one never opened from
+-- one not learnt. Nil when the client does not say.
 local function enumeratedLines()
     local list = callable(rawget(_G, "GetProfessions"))
     if not list then return nil end
     local ok, a, b, c, d, e, f = pcall(list)
     if not ok then return nil end
-    -- Empty primary slots can precede a learned secondary profession.
+    -- An empty primary slot can come before a learnt secondary profession, so all six are read.
     local slots = { a, b, c, d, e, f }
     local indexes = {}
     for slot = 1, 6 do
@@ -689,7 +623,8 @@ local function enumeratedLines()
     return rows
 end
 
--- A saved tier child may precede its parent's first enumeration by an entire session.
+-- Whether the saved line `child` really belongs to the listed line `parent`. It may have been saved
+-- a whole session before the client first listed the parent.
 local function confirmedChild(child, parent)
     if type(child.id) ~= "number" or not positiveInteger(child.id) then return false end
     local lookup = namespaceMember("C_TradeSkillUI", "GetProfessionInfoBySkillLineID")
@@ -709,20 +644,21 @@ end
 
 local function ensureEnumeratedLine(store, row)
     if row.id and row.name and not findLine(store, "modern", row.id, nil) then
-        -- A legacy window wrote this line before the enumeration reached its slot: it takes
-        -- the id, and the service drops its id-less row for the same name.
+        -- The older window may have stored this line before the client listed it; it takes the id
+        -- now.
         local legacy = findLine(store, "legacy", nil, row.name)
         if legacy and legacy.id == nil and legacy.source == "legacy" then legacy.id = row.id end
         local saved = store.identity.gameVersion == "forever"
             and findLine(store, "modern", nil, row.name) or nil
         if saved and saved.source == "modern" then
-            -- Keep the stored capture and flag the unresolved name collision.
+            -- Another line has this name and is not known to be its child: keep what is stored and
+            -- mark the set incomplete.
             if not confirmedChild(saved, row) then
                 store.truncated = true
                 return nil
             end
-            -- The line stays on the id the service already holds it under: a second id for
-            -- one name would stand beside the first there until it aged out.
+            -- Kept under the id the website already has: a second id would show the profession
+            -- twice there.
             return saved
         end
     end
@@ -731,19 +667,16 @@ end
 
 -- ── The read seam ───────────────────────────────────────────────────────────
 --
--- EVERY ROW READ BELONGS TO CraftSchematics.lua (loaded later, so resolved at call time);
--- a second row walk here would be a second answer to "what does this window contain".
--- This file decides WHEN to read, HOW MUCH per frame, WHAT VIEW the read was, and what
--- of it may be uploaded.
+-- Every row comes from CraftSchematics.lua, so there is one answer to what a window holds. That
+-- file loads later, so it is looked up when called.
 
 local function readerAvailable(self)
     return type(self.CaptureCraftSchematics) == "function"
         and type(self.CraftReadFamily) == "function"
 end
 
--- Another player's book is not this character's: a linked profession, a guild view or a
--- crafting order lists recipes in the same window. Refused through CraftQueue.lua's
--- CraftForeignWindow at call time; a predicate that raises has not said the window is ours.
+-- A linked profession, a guild view or a crafting order shows another player's recipes in the same
+-- window. A check that raises counts as another player's.
 local function foreignWindow(self)
     local read = self.CraftForeignWindow
     if type(read) ~= "function" then return false end
@@ -751,17 +684,13 @@ local function foreignWindow(self)
     return not ok or foreign == true
 end
 
--- The refusal counters that mean an INDEX PRODUCED NO ROW (a header, an unlearnt id, an
--- unanswered `learned`, an unreadable row), bumped while the reader walks. The other four
--- (`nameOnly`, `reagentsUnreadable`, `tooManyReagents`, `targetBound`) are verdicts over
--- rows already counted in `read`.
+-- The reasons an index gave no row. The reader's other refusals concern rows already counted in
+-- `read`.
 local UNPRODUCED_REASONS =
     { "header", "unlearnt", "unreadableLearned", "unreadable" }
 
--- How many INDEXES one read covered: the rows produced plus the indexes refused before
--- one. Fewer than asked for is the end of the family's list. Adding the storability
--- refusals would count rows twice, and on the modern family a short set would then
--- replace a complete one with no `truncated` flag.
+-- Indexes this read covered; fewer than asked for means the end of the list. Adding the reader's
+-- other refusals would count rows twice, and a short set could then replace a complete one.
 local function coveredRows(result)
     local covered = tonumber(result.read) or 0
     local skipped = type(result.skipped) == "table" and result.skipped or {}
@@ -774,13 +703,10 @@ end
 
 -- ── What the sweep was a VIEW of ────────────────────────────────────────────
 --
--- The legacy window is the filtered, expanded view the player is looking at, and this
--- addon never changes the player's filters, so a narrowed sweep may only ADD to a line.
--- An unreadable filter makes the view `unknown`, never `unfiltered`. The reads are
--- Blizzard's own conventions (the name filter's string; slot and sub-class filters by
--- index, index 0 "All" answering 1; the item-level range a typed level sets in TBC and
--- MoP's search box, 0, 0 while none is; MoP's two list toggles); an absent toggle or
--- level getter reads as off, one that raises or answers another shape as unreadable.
+-- The older window shows the player's own filters, which the addon never changes, so a narrowed
+-- walk may only add to a line. An unreadable filter makes the view `unknown`. Index 0 of the slot
+-- and sub-class filters is "All", and the item-level range is 0, 0 while unset. A client without a
+-- toggle or the level filter has it off.
 local FILTER_READS = {
     { name = "GetTradeSkillItemNameFilter", kind = "text" },
     { name = "GetTradeSkillInvSlotFilter", kind = "all", index = 0 },
@@ -790,9 +716,7 @@ local FILTER_READS = {
     { name = "GetOnlyShowSkillUps", kind = "toggle" },
 }
 
--- What one filter read says, as one of three tokens: `none` (nothing narrows the
--- window), `set` (something does), or nil (this client cannot say). A range read
--- answers two values.
+-- `none` (narrows nothing), `set`, or nil where the client cannot say.
 local function filterToken(read, value, second)
     if read.kind == "text" then
         if value == nil then return "none" end
@@ -814,8 +738,8 @@ local function filterToken(read, value, second)
     return nil
 end
 
--- The filter reads plus the row count as ONE comparable string, taken at sweep start and
--- end, so a line assembled from two views is not labelled with the first.
+-- Compared at the start and end of a walk, so a line read under two views is not labelled with the
+-- first.
 local function legacySample()
     local tokens, readable, filtered = {}, true, false
     for i, read in ipairs(FILTER_READS) do
@@ -840,8 +764,7 @@ local function legacySample()
         end
         tokens[i] = token
     end
-    -- A header toggled mid-walk moves the ROW COUNT, which is why the count is sampled
-    -- with the filters.
+    -- Folding a header mid-walk shows in the row count alone.
     local counter = callable(rawget(_G, "GetNumTradeSkills"))
     local rows = counter and tonumber(ask(counter)) or nil
     local count = rows
@@ -855,27 +778,22 @@ local function legacySample()
         rows = count }
 end
 
---- The legacy window's view as sampled here, `{ key, readable, filtered, rows }`, for
---- CraftQueue.lua's known-recipe walk: one sampler, one rule for when a walk may replace.
+--- Shared with CraftQueue.lua, so both walks follow one rule for when a list may be replaced.
 function BBB:ProfessionsLegacyViewSample()
     return legacySample()
 end
 
 -- ── The paced sweep ─────────────────────────────────────────────────────────
 --
--- A legacy row costs a dozen client calls or more, so the walk is PAGED: one bounded
--- window per family per turn, charged for the rows answered, stopping at the elapsed
--- budget. At most one sweep is in flight; a new request supersedes it, and the rows the
--- superseded sweep walked are stored additively under an `unknown` view.
+-- A row of the older window costs a dozen client calls or more, so the walk is spread over frames.
+-- A new walk replaces the one in flight, whose rows are kept as additions.
 local activeSweep = nil
 local lastSweep = { turns = 0, restarts = 0, rowsWalked = 0, rowsPerTurnMax = 0,
     cursor = 1, family = nil, view = nil }
 
 local runTurn, scheduleTurn
 
--- Whether the window a step was planned on is still the one the client shows, and the
--- rank pairs and row counts a plan's windows show now: defined with the line reads below,
--- which they ask.
+-- Defined further down, beside the window reads they use.
 local onPlannedWindow, planRanks, planCounts
 
 local function newFamilyState()
@@ -885,8 +803,6 @@ local function newFamilyState()
         collapsed = false }
 end
 
--- One row the reader answered, offered to the line. A local-only name-tier key is absent
--- from every uploadable string; it still renders in the reader's result.
 local function acceptRow(sweep, step, row)
     local key = travellingKey(row)
     if not key then return end
@@ -900,25 +816,21 @@ local function acceptRow(sweep, step, row)
     if row.hasUnpinnedSlot then state.unpinned[key] = true end
         -- A heal step only collects keys to take off the other lines.
     if not step.line then return end
-        -- A dropped cooldown lands on the WALK's truncation: `writeLine` rewrites the
-        -- line's flag from it.
+        -- Set on the walk, because `writeLine` rewrites the line's own flag from it.
     local dropped = recordCooldown(step.line, sweep.now,
         positiveInteger(row.recipeID), row.index)
     if dropped then state.truncated = true end
 end
 
--- The view token this family's completed walk earns.
 local function viewFor(step)
     local state = step.state
     if state.cursor <= 1 then return "unknown" end
     if step.family == "craft" then
-        -- The Craft API publishes no filter read, so its view is unknown and a craft line
-        -- only grows.
+        -- The Craft API reports no filter, so a craft line only grows.
         return "unknown"
     end
     if step.family == "modern" then
-        -- Filters cannot narrow the modern enumeration; what can move is the
-        -- enumeration itself, and that is compared.
+        -- No filter narrows this list, but the list itself can change during the walk.
         if state.first ~= nil and state.last ~= nil and state.first ~= state.last then
             return "unknown"
         end
@@ -932,9 +844,7 @@ local function viewFor(step)
     return "unfiltered"
 end
 
--- Land the walked set on the line. A `filtered` or `unknown` sweep may add rows and
--- refresh the line, never remove one; only an `unfiltered` sweep drops a recipe the
--- window no longer lists.
+-- Only an `unfiltered` walk may remove a recipe; any other view only adds.
 local function writeLine(sweep, step, view)
     local state, line = step.state, step.line
     local previousRecipes, previousQty, previousSlots =
@@ -982,14 +892,12 @@ end
 
 -- ── The Beast Training heal ─────────────────────────────────────────────────
 --
--- An earlier build stored a hunter's Beast Training window as a profession line, and
--- added its pet abilities to the Enchanting line, which a craft walk never takes back. The
--- Beast Training window, the one place the client SAYS a Craft window is not Enchanting,
--- heals both: the line it names is dropped and every key it lists comes off every craft
--- line. Enchanting keeps everything else.
+-- An older version stored a hunter's Beast Training as a profession and added its abilities to the
+-- Enchanting line. When the client shows that window, the line it names is dropped and every key it
+-- lists comes off the craft lines.
 
--- A stored comma string without the refused keys, whether any came off, and how many
--- tokens stay. `keyOf` reads a token's key.
+-- Answers the string without the refused keys, whether any came off, and how many tokens stay.
+-- `keyOf` reads a token's key.
 local function withoutRefused(text, refused, keyOf)
     local kept, removed = {}, false
     for _, token in ipairs(splitKeys(text)) do
@@ -1006,8 +914,6 @@ end
 local function tokenKey(token) return token end
 local function qtyKey(token) return token:match("^([si]:%d+):%d+$") end
 
--- Take the Beast Training window's keys off every craft line, with the annotations and
--- cooldowns naming them; a line holding none is untouched.
 local function stripRefusedKeys(store, keys)
     if type(store) ~= "table" or type(store.lines) ~= "table" then return end
     local refused, any = {}, false
@@ -1035,14 +941,12 @@ local function stripRefusedKeys(store, keys)
                         table.remove(line.cooldowns, i)
                     end
                 end
-                -- The shape the line had before the pet's row was ever recorded.
                 if #line.cooldowns == 0 then line.cooldowns = nil end
             end
         end
     end
 end
 
--- Drop the id-less craft line the refused window names, if it names one.
 local function dropRefusedCraftLine(store, name)
     if name == nil then return end
     for i = #store.lines, 1, -1 do
@@ -1057,14 +961,14 @@ end
 local function finishFamily(sweep, step, forcedView)
     local state, line = step.state, step.line
     if step.heal then
-        -- A heal step lands no line.
         stripRefusedKeys(sweep.store, state.keys)
     elseif line then
         if state.cursor > 1 or #state.keys > 0 then
             writeLine(sweep, step, forcedView or viewFor(step))
             sweep.view = line.view
         else
-            -- Nothing was walked: a row with an honest absence, not an empty recipe book.
+            -- Nothing was walked, so the line stays marked as never read, not as an empty recipe
+            -- book.
             line.view = line.view or "unknown"
             line.apiFamily = line.apiFamily or step.family
         end
@@ -1090,8 +994,7 @@ local function finishSweep(sweep)
         ranks = planRanks(sweep.plan), counts = planCounts(sweep.plan) }
 end
 
--- Stop a sweep where it stands and land NOTHING more of it: the ruleset the store was
--- keyed under no longer confirms (`sweepConfirmed`). Counters are kept, with no view.
+-- For a changed ruleset: throws the rest of the walk away, where `closeSweep` keeps it.
 local function abandonSweep(sweep)
     if not sweep or activeSweep ~= sweep then return false end
     activeSweep = nil
@@ -1101,10 +1004,8 @@ local function abandonSweep(sweep)
     return true
 end
 
--- The ruleset re-check a walk in flight takes before each commit (every turn, the close,
--- an unsettled list): the reading can move between turns with nothing to notice it. A key
--- the live reading does not confirm stops the walk; a positive Hardcore reading also
--- withdraws the identity.
+-- The client's ruleset answer can change during a walk with no event, so it is asked before every
+-- write.
 local function sweepConfirmed(sweep)
     if rulesetConfirms(sweep.owner, sweep.region) then return true end
     releaseOnRefusal(sweep.owner)
@@ -1112,8 +1013,7 @@ local function sweepConfirmed(sweep)
     return false
 end
 
--- Stop a sweep and keep what it walked, additively: a closed window and a superseding
--- request are the same state, and a half-walked line is never authoritative.
+-- Keeps the walked rows as additions: a half-walked line may never replace a whole one.
 local function closeSweep(sweep)
     if not sweep or activeSweep ~= sweep then return false end
     if not sweepConfirmed(sweep) then return false end
@@ -1124,11 +1024,9 @@ local function closeSweep(sweep)
     return true
 end
 
--- Release the store's normal WoW Forever identity once the client positively reports
--- Hardcore, and stop the walk in flight: the helper uploads the store under that identity,
--- so the recipes would ship as a normal Forever character's. A store with no identity is
--- not uploaded; the binding returns at the next capture. Only a POSITIVE reading releases.
--- For Core's ResetRulesetIdentity and this file's own refusals; never creates the store.
+-- The desktop app uploads the store under its identity, so on a realm the client now reports as
+-- Hardcore the recipes would be filed as a normal WoW Forever character's. A store with no identity
+-- is not uploaded; the next capture sets one. An unreadable answer releases nothing.
 function BBB:ReleaseRulesetProfessionsIdentity()
     if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
         return
@@ -1140,12 +1038,12 @@ function BBB:ReleaseRulesetProfessionsIdentity()
     if type(held) == "table" and held.gameVersion == "forever" then store.identity = nil end
 end
 
--- One family, one window. Returns how many rows of this turn's allowance it spent.
+-- Answers how many rows of `allowance` it used.
 local function readWindow(sweep, step, allowance)
     local state = step.state
     local remaining = maxWalkRows() - (state.cursor - 1)
     if remaining <= 0 then
-        -- The walk bound cut the line off: learnt rows were dropped.
+        -- The walk limit ended this line early, so recipes may be missing.
         state.truncated = true
         state.ended = true
         return 0
@@ -1169,8 +1067,8 @@ local function readWindow(sweep, step, allowance)
     if result.diagnostic == "modern_learned_unreadable" then
         state.unreadable = "learned"
     end
-    -- A modern client that cannot answer `learned` is re-elected to another family, which
-    -- has its own pass; this window contributes the diagnosis only.
+    -- A modern client that cannot say what is learnt is answered by another family, which has its
+    -- own step.
     if result.family ~= step.family then
         state.ended = true
         return 0
@@ -1187,8 +1085,7 @@ local function readWindow(sweep, step, allowance)
     if state.first == nil then state.first = enumerated end
     state.last = enumerated
 
-    -- A COLLAPSED HEADER hides its recipes like a filter and no filter read reports it, so
-    -- a walk that met one (`collapsedHeaders`) may only add.
+    -- A folded header hides recipes and no filter read reports it, so this walk may only add.
     if step.family == "legacy" and (tonumber(result.collapsedHeaders) or 0) > 0 then
         state.collapsed = true
     end
@@ -1202,8 +1099,7 @@ local function readWindow(sweep, step, allowance)
     return covered
 end
 
--- One turn: bounded by the row ceiling and stopped by the elapsed budget before another
--- read; an unreadable profiling clock slows a sweep, never unbounds it.
+-- The row limit holds even where the client has no profiling clock.
 runTurn = function(sweep)
     if activeSweep ~= sweep then return false end
     if not sweepConfirmed(sweep) then return false end
@@ -1222,15 +1118,13 @@ runTurn = function(sweep)
             finishFamily(sweep, step)
         else
             if spent >= ceiling then break end
-            -- THE WINDOW MOVED TO ANOTHER LINE (a profession switch fires no close), or
-            -- became another player's: the next read would land the new window's rows on
-            -- this line. Asked before every read; the walk stops the way a close stops it.
+            -- Switching professions fires no close, and the next read would put the new window's
+            -- recipes on this line. So the window is checked before every read.
             if foreignWindow(sweep.owner) or not onPlannedWindow(step) then
                 moved = true
                 break
             end
-            -- EVERY TURN READS AT LEAST ONCE, or a clock that charges more than the budget
-            -- per call would reschedule forever.
+            -- Each turn reads at least once, or a slow clock would reschedule it forever.
             if reads > 0 and startedAt and budget > 0 then
                 local elapsed = tonumber(ask(clock))
                 if elapsed and elapsed - startedAt >= budget then break end
@@ -1261,8 +1155,8 @@ scheduleTurn = function(sweep)
     local timer = rawget(_G, "C_Timer")
     local after = type(timer) == "table" and callable(timer.After) or nil
     if not after then
-        -- No scheduler: finish the sweep in this call, ITERATIVELY, since the turn calls
-        -- back here and recursion would nest a frame per turn.
+        -- No timer: finish here, in a loop, because `runTurn` calls back and would nest a frame per
+        -- turn.
         if sweep.draining then return end
         sweep.draining = true
         while activeSweep == sweep do
@@ -1279,15 +1173,11 @@ end
 
 -- ── The families this client can answer ─────────────────────────────────────
 --
--- From the published symbols, and LIVENESS decides whether a family is walked (the legacy
--- globals stay exported on a modern client). A present but not live family still gets its
--- row, so "has not opened" differs from "knows nothing".
+-- A modern client still has the older globals, so a family is walked only while it answers. One
+-- that is present but shut still gets its line, so "never opened" differs from "knows nothing".
 
--- The open modern window's line, its rank pair, and its PARENT line where named, from
--- ProfessionInfo `{ professionID, professionName, skillLevel, maxSkillLevel,
--- parentProfessionID?, parentProfessionName?, ... }`: GetChildProfessionInfo for the line
--- the window shows, GetBaseProfessionInfo as the fallback, as Blizzard's professions UI
--- reads it. The rank pair is required on every wire line.
+-- Answers id, name, rank, max rank, parent id, parent name. The child read names the line the
+-- window shows. The website requires the rank pair.
 local PROFESSION_INFO_READS = { "GetChildProfessionInfo", "GetBaseProfessionInfo" }
 
 local function modernLineIdentity()
@@ -1301,7 +1191,6 @@ local function modernLineIdentity()
             end)
             if ok then
                 id = positiveInteger(id)
-                -- A name the wire cannot carry leaves the line nameless (dropped).
                 name = lineName(name)
                 if id or name then
                     return id, name, positiveInteger(rank), positiveInteger(maxRank),
@@ -1313,20 +1202,17 @@ local function modernLineIdentity()
     return nil
 end
 
--- WHICH line id the window's rows belong on. On WoW Forever each classic profession's
--- window shows a CHILD line carrying all its recipes under the parent's own name, while
--- GetProfessions enumerates the PARENT, and the site keeps only one line per name per
--- character. So a child named exactly like the store's parent row folds into it. Retail's
--- children are named for their expansion, match nothing, and keep their own rows.
+-- WoW Forever's window shows a child line under its parent's name while `GetProfessions` lists the
+-- parent, and the website keeps one line per name. So a child named like its parent is stored on
+-- the parent's line. Retail's children carry their expansion's name and keep their own.
 local function lineIdForWindow(store, id, name, parentId, parentName)
     if id == nil or name == nil then return id end
     if parentId == nil or parentId == id then return id end
-    -- A parent the client names differently from the child is not folded.
     if parentName ~= nil and parentName ~= name then return id end
     local parent = findLine(store, "modern", parentId, nil)
     if not parent or parent.name ~= name then return id end
-    -- A window seen before its parent was enumerated already owns the recipes and cooldowns,
-    -- under the id the service holds them by: the parent's empty row gives way to it.
+    -- The child was stored before its parent was listed. It holds the recipes, under the id the
+    -- website knows, so the parent's empty line is dropped.
     if parent.source == "modern" and parent.observedAt == nil
         and parent.recipes == "" and parent.cooldowns == nil then
         local child = findLine(store, "modern", id, nil)
@@ -1342,11 +1228,10 @@ local function lineIdForWindow(store, id, name, parentId, parentName)
     return parentId
 end
 
--- GetTradeSkillLine's "UNKNOWN", 0, 0 with nothing open is a placeholder, not a line.
+-- What `GetTradeSkillLine` answers while no window is open.
 local UNKNOWN_LINE = "UNKNOWN"
 
--- A legacy or craft window's `name, rank, maxRank`, bounded, and a fourth answer true
--- where the client named a line the wire cannot carry.
+-- Name, rank, max rank, and true where the client named a line the website cannot carry.
 local function lineTriple(lineOf)
     if not lineOf then return nil, nil, nil end
     local ok, name, rank, maxRank = pcall(lineOf)
@@ -1355,29 +1240,25 @@ local function lineTriple(lineOf)
     return carried, positiveInteger(rank), positiveInteger(maxRank), uncarried
 end
 
--- The open legacy window's line and rank pair: the ONLY thing that tells two legacy lines
--- apart, since the index walk renumbers between professions.
+-- Row indexes restart in each profession, so only the name tells two apart.
 local function legacyLineIdentity()
     return lineTriple(callable(rawget(_G, "GetTradeSkillLine")))
 end
 
--- The Craft window's line: GetCraftDisplaySkillLine answers the same triple, and the rank
--- pair is required on the wire.
 local function craftLineIdentity()
     return lineTriple(callable(rawget(_G, "GetCraftDisplaySkillLine")))
 end
 
--- The Craft window serves Enchanting AND a hunter's Beast Training on the oldest clients,
--- and only Enchanting is a recipe book. Asked through CraftIsEnchanting, as Blizzard's
--- CraftUI does; FAIL CLOSED: no answer is not Enchanting.
+-- The oldest clients show a hunter's Beast Training in the same window, and only Enchanting holds
+-- recipes. No answer counts as not Enchanting.
 local function craftWindowIsEnchanting()
     local answer = ask(callable(rawget(_G, "CraftIsEnchanting")))
     return answer == true or answer == 1
 end
 
--- Whether the Craft window SAYS it is not Enchanting, which the heal needs before it
--- deletes anything: a raising or absent predicate fails the gate but says nothing, so it
--- heals nothing. Old clients answer 1 or nil, later ones a boolean.
+-- Whether the client says outright that this is not Enchanting, which the heal needs before it
+-- deletes: a missing or raising check says nothing. Older clients answer 1 or nil, later ones a
+-- boolean.
 local function craftWindowRefused()
     local read = callable(rawget(_G, "CraftIsEnchanting"))
     if not read then return false end
@@ -1385,9 +1266,8 @@ local function craftWindowRefused()
     return ok and answer ~= true and answer ~= 1
 end
 
--- WHICH WINDOW a family's step walks, as one token: the line the client names for it now,
--- taken at planning and asked before each read and on each window event, because the
--- client can switch professions with no close. The rank pair is left out.
+-- Names the window a step reads, to notice a switch that fired no close. The rank is left out,
+-- since a craft can raise it.
 local function windowToken(family)
     if family == "modern" then
         local id, name = modernLineIdentity()
@@ -1395,7 +1275,7 @@ local function windowToken(family)
     end
     if family == "legacy" then return "legacy:" .. tostring((legacyLineIdentity())) end
     if family == "craft" then
-        -- Beast Training in the same window is another window, named or not.
+        -- Beast Training in the same window counts as another window.
         if not craftWindowIsEnchanting() then return "craft!" end
         return "craft:" .. tostring((craftLineIdentity()))
     end
@@ -1406,8 +1286,7 @@ onPlannedWindow = function(step)
     return windowToken(step.family) == step.window
 end
 
--- The rank pair each walked window shows now, as one token: a craft that raised the skill
--- moves it, which a filter change or a search keystroke never does. One read per family.
+-- A craft that raises the skill changes this; a filter or a search does not.
 planRanks = function(plan)
     local parts = {}
     for _, step in ipairs(type(plan) == "table" and plan or {}) do
@@ -1429,9 +1308,8 @@ planRanks = function(plan)
     return table.concat(parts, ",")
 end
 
--- The rows each walked window lists now, per step, where only a learnt recipe adds one:
--- an unnarrowed legacy list and a craft window. A search moves a narrowed list's count
--- and a modern enumeration carries unlearnt recipes too, so those answer false.
+-- The rows listed per step, only where a longer list means a newly learnt recipe: an unfiltered
+-- older window and a craft window. False elsewhere.
 planCounts = function(plan)
     local counts = {}
     for i, step in ipairs(type(plan) == "table" and plan or {}) do
@@ -1449,8 +1327,7 @@ planCounts = function(plan)
     return counts
 end
 
--- Whether every family this sweep walks or walked is still on its planned window; a line
--- opened after a family finished ends the sweep too.
+-- Families already walked count too: a window that changed ends the whole walk.
 local function sweepOnPlannedWindows(sweep)
     for _, step in ipairs(sweep.plan) do
         if step.walk and not onPlannedWindow(step) then return false end
@@ -1471,15 +1348,14 @@ local function planFamilies(self, store, sawListUpdate)
         local lineId = lineIdForWindow(store, id, name, parentId, parentName)
         local line = ensureLine(store, "modern", lineId, name)
         if line then
-            -- Folded into its parent's row, the parent's GetProfessionInfo rank stands;
-            -- the child's pair only fills a row that has none.
+            -- On its parent's line the parent's own rank stands; the child's only fills a gap.
             if lineId == id or line.rank == nil then
                 if rank then line.rank = rank end
                 if maxRank then line.maxRank = maxRank end
             end
             if detail.diagnostic == "modern_learned_unreadable" then
-                -- Enumerated with no `learned` answer: a THIRD state, recorded on the
-                -- line rather than resolved into an empty one.
+                -- Listed, but the client will not say what is learnt: recorded, so the line does
+                -- not look empty.
                 line.unreadable = "learned"
             end
             plan[#plan + 1] = { family = "modern", line = line,
@@ -1488,12 +1364,12 @@ local function planFamilies(self, store, sawListUpdate)
         end
     end
 
-    -- A legacy or craft window whose name the wire cannot carry writes no line rather than
-    -- a nameless one findLine would match to any id-less line.
+    -- A name the website cannot carry writes no line: a nameless one would match any line without
+    -- an id.
     if detail.legacyLive then
         local name, rank, maxRank, uncarried = legacyLineIdentity()
         if uncarried then store.truncated = true end
-        -- A line another family is already walking this sweep is that family's to write.
+        -- Another family may already be walking this line.
         local existing = not uncarried and findLine(store, "legacy", nil, name) or nil
         local walked = false
         for _, step in ipairs(plan) do
@@ -1520,7 +1396,6 @@ local function planFamilies(self, store, sawListUpdate)
                 state = newFamilyState(), window = windowToken("craft") }
         end
     elseif detail.craftLive and craftWindowRefused() then
-        -- A Craft window that says it is not Enchanting runs the Beast Training heal.
         dropRefusedCraftLine(store, (craftLineIdentity()))
         plan[#plan + 1] = { family = "craft", line = nil, walk = true, heal = true,
             state = newFamilyState(), window = windowToken("craft") }
@@ -1528,9 +1403,8 @@ local function planFamilies(self, store, sawListUpdate)
     return plan, detail
 end
 
--- Whether this client publishes ANY crafting API, a different question from whether one
--- is live: reading a shut window as "no API" would delete a filled store. The modern half
--- comes from the reader's own verdict.
+-- Whether the client has any crafting API, its window open or shut. Taking a shut window for no API
+-- would delete a filled store.
 local function craftingApiPresent(detail)
     if type(detail) == "table" and detail.modernPresent then return true end
     if callable(rawget(_G, "GetNumTradeSkills")) then return true end
@@ -1538,8 +1412,7 @@ local function craftingApiPresent(detail)
     return false
 end
 
--- The client's locale, carried so the projection can say why a name-keyed line matched
--- nothing in the site's English catalog.
+-- Tells the website why a localized name matched nothing in its English catalogue.
 local function clientLocale()
     local get = callable(rawget(_G, "GetLocale"))
     if not get then return nil end
@@ -1550,23 +1423,19 @@ end
 
 -- ── The capture pass ────────────────────────────────────────────────────────
 
--- Observe what this client can say about this character's professions. Total on every
--- axis it cannot control, and it never raises. The first turn runs here synchronously;
--- a long line continues on its own turns. Answers whether anything was written.
+-- Never raises. The first turn runs at once; a long list goes on over later frames. Answers whether
+-- it captured.
 function BBB:CaptureProfessions(hint)
     if not self:ProfessionsSyncAllowed() then return false end
     local ok, generation = pcall(self.CollectionGeneration, self)
     if not ok or generation == nil then return false end
 
-    -- Another player's window is refused before anything is written.
     if foreignWindow(self) then return false end
 
-    -- No server clock, no capture: every row on this wire is ordered by it.
+    -- The website orders these rows by the server clock, so without it nothing is captured.
     local answered, now = pcall(self.ServerNow, self)
     if not answered or type(now) ~= "number" or now <= 0 then return false end
 
-    -- The WoW Forever ruleset, asked before anything writes; the sweep asks it again
-    -- before each commit.
     local region = self:GetUploadRegionKey()
     if not captureConfirmed(self, region) then
         releaseOnRefusal(self)
@@ -1582,12 +1451,12 @@ function BBB:CaptureProfessions(hint)
     store.identity = id
     store.at = math.floor(now)
     store.clientLocale = clientLocale()
-    -- The store-level `truncated` is THIS sweep's: latched, one transient cut would mark
-    -- the character's whole recipe set incomplete until the next rotation.
+    -- Cleared for each capture, or one cut would mark the recipes incomplete until the next
+    -- generation.
     store.truncated = nil
 
-    -- A row with neither id nor name is one no capture writes and the helper drops; left,
-    -- it would mark the recipe set incomplete on every upload.
+    -- The desktop app drops a line with neither id nor name, and would call the set incomplete at
+    -- every upload.
     for i = #store.lines, 1, -1 do
         local line = store.lines[i]
         if type(line) ~= "table" or (line.id == nil and line.name == nil) then
@@ -1597,7 +1466,7 @@ function BBB:CaptureProfessions(hint)
         end
     end
 
-    -- The enumeration FIRST, so an unopened line exists with `observedAt = nil`.
+    -- The client's list first, so a profession never opened still has a line, with no `observedAt`.
     local enumerated = enumeratedLines()
     if enumerated then
         store.linesKnown = #enumerated
@@ -1617,8 +1486,7 @@ function BBB:CaptureProfessions(hint)
 
     if (#plan == 0 and not craftingApiPresent(detail) and store.linesKnown == nil)
         or #store.lines == 0 then
-        -- Nothing named a line: leave no store rather than an empty one, which the helper
-        -- would send as `lines: []` and the service refuses whole.
+        -- No store rather than an empty one, which the website refuses whole.
         local db = BBB.CharacterDb()
         if db then db.professions = nil end
         return false
@@ -1632,12 +1500,11 @@ function BBB:CaptureProfessions(hint)
     return true
 end
 
--- The list moved under a walk: restart, bounded, since the rows walked came from a list
--- that no longer exists.
+-- The list changed under the walk, so what was walked is stale: start the window again, a limited
+-- number of times.
 local function noteListMoved(self)
     local sweep = activeSweep
     if not sweep then return false end
-    -- Past the restart budget the walk lands what it has, ruleset first.
     if not sweepConfirmed(sweep) then return true end
     sweep.sawListUpdate = true
     local step = sweep.plan[sweep.index]
@@ -1654,7 +1521,7 @@ end
 
 -- ── Read-only accessors ─────────────────────────────────────────────────────
 
--- The store's state for /bbb probe: counts and switches only, never creating the store.
+-- Counts and switches only, for /bbb probe. Never creates the store.
 function BBB:ProfessionsState()
     local store = peekStore(self)
     local lines, observed, recipes = 0, 0, 0
@@ -1679,9 +1546,8 @@ function BBB:ProfessionsState()
     }
 end
 
--- When each recipe cooldown the walks read ends, `{ [spellId] = readyAt }` on the server
--- clock, or that of the recipe `only` alone, for the Crafting pages (Cooldowns.lua,
--- Crafting.lua): empty where the store cannot be read, never creating it.
+-- `{ [spellId] = readyAt }` on the server clock, for every recipe or for `only` alone. Never
+-- creates the store.
 function BBB:ProfessionCooldowns(only)
     local out = {}
     local store = peekStore(self)
@@ -1701,9 +1567,7 @@ function BBB:ProfessionCooldowns(only)
     return out
 end
 
--- What the walk itself did, counters and switches only, for the sweep in flight or the
--- last finished one. Read as BBB._introspect.ProfessionsSweepState by the suites and the
--- in-client checklist's /dump (`BBB` is never a global); /bbb probe reads ProfessionsState.
+-- Counters of the walk in flight or the last one, for the tests and /dump.
 BBB._seams.ProfessionsSweepState = function()
     local sweep = activeSweep
     if sweep then
@@ -1739,18 +1603,14 @@ end
 
 -- ── Wiring ──────────────────────────────────────────────────────────────────
 
---- The panel edges this collector observes, each registered separately and pcall'd
---- (RegisterEvent raises on an event the client does not publish). TRADE_SKILL_LIST_UPDATE
---- is the documented recipe-data signal; the close edges end a walk that spans frames,
---- keeping its rows additively. NEW_RECIPE_LEARNED is the one signal a learn gives on the
---- modern window, whose enumeration lists unlearnt recipes too and so does not grow.
+--- Registered one by one, since an event the client does not know raises. `NEW_RECIPE_LEARNED` is
+--- the only sign of a learnt recipe on the modern window, whose list holds unlearnt ones too.
 local PROFESSION_EVENTS = {
     "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_SHOW", "TRADE_SKILL_CLOSE",
     "CRAFT_SHOW", "CRAFT_UPDATE", "CRAFT_CLOSE", "NEW_RECIPE_LEARNED",
 }
 
---- One fan-out listener, through Collectors' AddEventListener: a bare RegisterEvent would
---- replace whichever module already owned the event.
+--- `RegisterEvent` would replace the module that already owns the event.
 function BBB:InitProfessions()
     if type(self.AddEventListener) ~= "function" then return end
     for _, event in ipairs(PROFESSION_EVENTS) do
@@ -1758,21 +1618,17 @@ function BBB:InitProfessions()
     end
 end
 
--- How long a list update on the window the last sweep finished waits before it is walked
--- again: a craft, a filter or a search keystroke fires one without changing the recipe set,
--- and each walk reads every recipe. The wait ends in one trailing capture. A rank that
--- moved (a craft's skill-up), a list that grew or a learn (a recipe learnt with the window
--- open) is walked at once: the list is gone once the window closes, and a capture still
--- waiting then reads nothing.
+-- Seconds before an updated list is walked again: a craft, a filter or a search key fires an update
+-- without changing the recipes, and a walk reads them all. A changed rank, a longer list or a
+-- learnt recipe is walked at once, since the list is gone when the window closes.
 BBB.PROFESSIONS_RELIST_SECONDS = BBB.PROFESSIONS_RELIST_SECONDS or 10
 
 local relistArmed = false
 
--- Set by a learn and spent by the next list update, which is then walked at once too: the
--- client may answer the recipe as learnt only by that update.
+-- Set by a learnt recipe and cleared by the next list update, which may be the first to show it as
+-- learnt.
 local learntSinceUpdate = false
 
--- Whether a profession window names its line now, through CraftSchematics.lua's one reader.
 local function windowShowing(self)
     local read = self.CraftOpenLine
     if type(read) ~= "function" then return false end
@@ -1780,9 +1636,8 @@ local function windowShowing(self)
     return ok and line ~= nil
 end
 
--- Whether the last sweep walked a window: one planned on a list not ready yet walked
--- nothing, and the list update that says it is ready is the walk itself. Without a walked
--- step there is no planned window either, so `sweepOnPlannedWindows` holds vacuously.
+-- A walk planned on a list not ready yet read nothing, and the update that says it is ready must
+-- not wait.
 local function lastSweepWalked()
     if type(lastSweep.plan) ~= "table" then return false end
     for _, step in ipairs(lastSweep.plan) do
@@ -1800,8 +1655,7 @@ local function listGrew()
     return false
 end
 
--- Whether a list update is the window the last sweep just finished, unchanged in rank and
--- not grown, inside the wait; answers the wait left.
+-- The seconds left before this unchanged window may be walked again, or nil to walk it now.
 local function recentlySwept()
     local at = tonumber(lastSweep.finishedAt)
     local now = tonumber(BBB.ClientCall(rawget(_G, "GetTime")))
@@ -1814,8 +1668,7 @@ local function recentlySwept()
     return wait - (now - at)
 end
 
--- Whether the modern window is still rebuilding its list (a filter change), when Blizzard's
--- own frame yields to the list update that follows. Feature-detected.
+-- A filter change rebuilds the list, and its update is still to come.
 local function dataSourceChanging()
     local changing = namespaceMember("C_TradeSkillUI", "IsDataSourceChanging")
     return changing ~= nil and ask(changing) == true
@@ -1825,9 +1678,7 @@ local function relistLater(self, delay, sawListUpdate)
     if relistArmed then return true end
     local armed = BBB.ClientAfter(delay, function()
         relistArmed = false
-        -- A window closed or switched since is the close's and the show's to observe;
-        -- a sweep that replaced the one this wait was armed for and walked nothing names
-        -- no window to check.
+        -- A window closed or switched meanwhile is left to its own event.
         if activeSweep == nil and self:ProfessionsSyncAllowed() and lastSweepWalked()
             and sweepOnPlannedWindows({ plan = lastSweep.plan }) then
             self:CaptureProfessions({ sawListUpdate = sawListUpdate })
@@ -1838,11 +1689,10 @@ local function relistLater(self, delay, sawListUpdate)
 end
 
 -- ── The player's own casts ──────────────────────────────────────────────────
--- A cooldown recipe that raises no rank fires a list update the wait holds, and a window shut
--- inside the wait is never walked again: a cast is read for its recipe's cooldown as it is
--- cast, on each stored line holding the recipe and in the crafting menu's own reads. The
--- private frame hears the player alone, from a profession event until a cast finds no window and
--- none under way: a craft's own cast may take a minute and outlast its window.
+--
+-- A cooldown craft that raises no rank is held back by the wait, and a window closed within it is
+-- not walked again. So each cast is read for its cooldown as it lands. The watch outlasts the
+-- window while a cast is under way, which may take a minute.
 local castFrame, castArmed = nil, false
 
 local function noteCastCooldown(self, spellId)
@@ -1864,8 +1714,10 @@ end
 local function onCast(frame, event, unit, _, spellId)
     if event ~= "UNIT_SPELLCAST_SUCCEEDED" or BBB.PlainValue(unit) ~= "player" then return end
     local id = positiveInteger(BBB.PlainValue(spellId))
-    -- Cooldowns.lua (Retail and WoW Forever) keeps when the long ones end, the window shut or not.
+    -- Cooldowns.lua (Retail and WoW Forever) also tracks casts made with the window shut.
     if id and callable(BBB.CooldownCast) then pcall(BBB.CooldownCast, BBB, id) end
+    -- LedgerProfit.lua (Retail and WoW Forever) moves what the materials cost onto what they made.
+    if id and callable(BBB.LedgerCraftHeard) then pcall(BBB.LedgerCraftHeard, BBB, id) end
     if not windowShowing(BBB) then
         local casting = BBB.ClientCall(rawget(_G, "UnitCastingInfo"), "player")
         if BBB.PlainValue(casting) ~= nil then return end
@@ -1879,14 +1731,14 @@ local function onCast(frame, event, unit, _, spellId)
         pcall(noteCastCooldown, BBB, id)
     end
     note()
-    -- A client that starts the cooldown only after this event answers it a moment later.
+    -- The client may start the cooldown only after this event, so it is read again.
     local read, left = pcall(BBB.ProfessionCooldownSeconds, BBB, id)
     if not (read and type(left) == "number" and left > GLOBAL_COOLDOWN_SECONDS) then
         BBB.ClientAfter(1, note)
     end
 end
 
--- Where something reads a cast: the crafting menu (Retail and WoW Forever) or this lane.
+-- The crafting menu (Retail and WoW Forever) reads casts without consent, since it uploads nothing.
 local function armCastWatch(self)
     if castArmed or (BBB.FIRST_OPEN ~= true and not self:ProfessionsSyncAllowed()) then return end
     if castFrame == nil then
@@ -1907,14 +1759,10 @@ local function armCastWatch(self)
     castArmed = registered == true
 end
 
---- A profession window said something: the crafting menu's index first, then this lane's
---- consented capture. A closed window ends the walk with what it has; a window showing
---- another line ends it and observes the new one; a list that moved or a learn restarts
---- it (bounded); a list update on the window just swept waits for one trailing capture;
---- a learn with no window showing is the next showing's; anything else on an idle client
---- is a fresh observation.
+--- A close stores what was walked. So does a switch to another window, which is then walked. A
+--- changed list or a learnt recipe restarts the walk in flight.
 function BBB:OnProfessionsPanelEvent(event, ...)
-    -- The in-game menu's index and the long cooldowns, whatever this lane's consent; contained.
+    -- The crafting menu's own index and cooldowns stay on this computer, so they need no consent.
     if type(self.CraftKnownCapture) == "function" then
         pcall(self.CraftKnownCapture, self, event, ...)
     end
@@ -1933,8 +1781,8 @@ function BBB:OnProfessionsPanelEvent(event, ...)
         if not windowShowing(self) then return end
         learntSinceUpdate = true
     end
-    -- A profession switch is a show or list update with no close: the walk lands what it
-    -- walked and the capture below plans the new window as its own line.
+    -- Switching professions fires no close: store what was walked, and the capture below reads the
+    -- new window.
     if activeSweep and (foreignWindow(self) or not sweepOnPlannedWindows(activeSweep)) then
         closeSweep(activeSweep)
     end
@@ -1952,16 +1800,12 @@ function BBB:OnProfessionsPanelEvent(event, ...)
     self:CaptureProfessions({ sawListUpdate = event == "TRADE_SKILL_LIST_UPDATE" })
 end
 
--- A nudge that met a list still being rebuilt asks again this long after, at most this many
--- times in a row: no event follows the rebuild on a window that fired none.
+-- A window that fired no event fires none after its rebuild either, so the nudge asks again, this
+-- many times at most.
 local NUDGE_RETRY_SECONDS, NUDGE_RETRIES = 0.5, 20
 local nudgeArmed, nudgeRetries = false, 0
 
---- The profession overlay's nudge (CraftOverlay.lua CraftKnownNudge) for a window that
---- fires no event: a profession opened from WoW Forever's overview lists its recipes with
---- no TRADE_SKILL_* event. A walk in flight on the open window is left to finish; one
---- whose window moved is closed first. A list still being rebuilt (a profession clicked in
---- place names itself over the last one's recipes) is captured once it settles. Answers
+--- For a window that fires no event: a profession opened from WoW Forever's overview. Answers
 --- whether a capture started.
 function BBB:CaptureProfessionsNudged()
     armCastWatch(self)

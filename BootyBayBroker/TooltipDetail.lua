@@ -1,10 +1,8 @@
--- TooltipDetail.lua — Retail and WoW Forever (`_Mainline.toc` alone lists it): the rows the long form,
--- a held Shift, adds under an item tooltip's prices. The block hands it every figure (Tooltip.lua's
--- `fill`), so it names no price reader; a cost to make is the crafting quote's.
+-- The rows a held Shift adds under an item tooltip's prices, on Retail and WoW Forever.
 local _, BBB = ...
 
 local D = {
-    -- The last item's cost and its oldest price, kept for a second of refills.
+    -- Kept for a second, because a tooltip refills several times a second.
     cost = { id = nil, at = nil, copper = nil, stamp = nil },
 }
 
@@ -12,7 +10,6 @@ local function callable(value) return type(value) == "function" end
 
 local function label(key, fallback) return BBB.LocaleLabel(key, fallback) end
 
--- One of the addon's own answers, or nothing where it has none or it raised.
 local function ask(name, ...)
     local fn = BBB[name]
     if not callable(fn) then return nil end
@@ -28,8 +25,8 @@ end
 
 -- ── The two ways to sell the stack ──────────────────────────────────────────
 
--- What a vendor pays is there to be compared: with no auction sum beside it, it would speak for the
--- vendor where the word says "Auction it", or repeat the game's own Sell Price line.
+-- The vendor's sum shows only beside an auction sum. Alone it would argue against "Auction it" or
+-- repeat the game's own Sell Price line.
 function D.sums(write, fill)
     if fill.bag == nil then return end
     local auction, vendor = fill.ways()
@@ -43,8 +40,7 @@ end
 
 -- ── What disenchanting gives ────────────────────────────────────────────────
 
--- First of all these rows: the block's own last one names the materials, dates the oldest of their
--- prices and says what they bring together.
+-- These rows come first, because the last row of the block above is their heading.
 function D.materials(write, fill)
     local made = fill.materials
     if type(made) ~= "table" then return end
@@ -61,14 +57,13 @@ end
 
 -- ── What it costs to make ───────────────────────────────────────────────────
 
--- The recipes that make `itemId`: the shipped book's on WoW Forever, on Retail the ones this character
--- knows; nil for none.
+-- On WoW Forever every recipe in the shipped book, on Retail only those this character knows.
 function D.makers(itemId)
     if ask("GetGameVersion") == "forever" then return ask("LevelingBookRecipesMaking", itemId), true end
     return ask("CraftMakersOf", itemId), false
 end
 
--- The same in the shape the crafting page prices.
+-- In the shape the Recipes page prices.
 function D.recipes(itemId)
     local out = {}
     local makers, book = D.makers(itemId)
@@ -79,7 +74,7 @@ function D.recipes(itemId)
             if not r.orphan and (r.side == nil or r.side == side) then
                 local reagents = {}
                 for i, need in ipairs(r.reagents) do reagents[i] = { itemId = need.item, qty = need.qty } end
-                -- By its key the price finds what the player chose to make or buy on the Recipes page.
+                -- The key finds what the player chose to make or buy on the Recipes page.
                 out[#out + 1] = { reagents = reagents, outputItemId = itemId, outputQty = r.output.qty,
                     key = "s:" .. r.spell }
             end
@@ -92,8 +87,8 @@ function D.recipes(itemId)
     return out
 end
 
--- The least one of `itemId` costs to make and when the oldest price behind it was read; nil where no
--- recipe makes it or none is wholly priced.
+-- The least one costs to make, and when the oldest price behind that was read. Nil where no recipe
+-- is wholly priced.
 function D.costOf(itemId)
     local least, stamp
     for _, recipe in ipairs(D.recipes(itemId)) do
@@ -126,7 +121,7 @@ end
 
 -- ── What you paid ───────────────────────────────────────────────────────────
 
--- An item that comes in versions has none: the Ledger's rows name the item, not the version.
+-- Nothing for an item that comes in versions: the Ledger records the item, not the version.
 function D.paid(write, itemId)
     local deals = BBB.MarketDeals
     if type(deals) ~= "table" or not callable(deals.versionsDiffer) or deals.versionsDiffer(BBB, itemId) then
@@ -136,8 +131,7 @@ function D.paid(write, itemId)
     if copper then write.figure(label("TOOLTIP_DETAIL_PAID", "you paid, each"), copper) end
 end
 
--- Whether the long form can add a row to this hover, which is then built again as its key goes down
--- and up.
+-- Whether a held Shift would add a row, so that the tooltip is built again when the key changes.
 function D.adds(itemId, fill)
     return fill.bag ~= nil or fill.materials ~= nil or ask("LedgerHolds", itemId) == true
         or (D.makers(itemId)) ~= nil

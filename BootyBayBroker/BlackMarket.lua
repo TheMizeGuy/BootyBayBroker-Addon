@@ -1,28 +1,19 @@
--- BlackMarket.lua — captures Black Market Auction House listings, only while the NPC UI
--- is open: BLACK_MARKET_OPEN -> C_BlackMarket.RequestItems(), then
--- BLACK_MARKET_ITEM_UPDATE -> GetNumItems()/GetItemInfoByIndex(i). Listed in the
--- _Mainline and _Mists TOCs only (TBC and Era carry the API but no BMAH NPC), and a no-op
--- without C_BlackMarket. Each listing is the positional 11-tuple
--- {marketId,itemId,quantity,minBid,minIncrement,currBid,numBids,timeLeft,quality,name,hot}.
+-- Records the Black Market's listings while its window is open. Retail and MoP Classic only: TBC
+-- and Era have the API but no Black Market NPC.
 
 local _, BBB = ...
 
 BBB.BMAH_MAX_LISTINGS = BBB.BMAH_MAX_LISTINGS or 50
 
--- How stale a stocked snapshot must be before an empty read may replace it (see
--- OnBlackMarketItemUpdate); an hour is far below the daily rotation.
+-- An empty read replaces a stocked snapshot only once that snapshot is this old.
 BBB.BMAH_EMPTY_SUPPRESS_SECONDS = BBB.BMAH_EMPTY_SUPPRESS_SECONDS or 3600
 
--- Minimum server-time separation between the first and the confirming empty read of a
--- streak: one quick visit yields two empty reads about a second apart (before
--- RequestItems answers, and at the close). Once a streak is older than this, a later
--- visit's pre-answer read still corroborates it; nothing tells the two apart, and the
--- cost is one snapshot until the next stocked read.
+-- Seconds of server time between the first empty read and the one that confirms it. One visit alone
+-- gives two about a second apart: before the listings arrive, and at the close.
 BBB.BMAH_EMPTY_MIN_SEPARATION = BBB.BMAH_EMPTY_MIN_SEPARATION or 10
 
--- A Copper cell (a non-negative safe integer): anything else, NaN and the infinities
--- included, degrades to 0, since a non-finite value serializes into SavedVariables
--- unreadably.
+-- Anything but a whole number of copper becomes 0: SavedVariables cannot hold NaN or an infinity
+-- readably.
 local function bmahCopper(value)
     local c = tonumber(value)
     if not c or c ~= c or c < 0 or c >= math.huge then return 0 end
@@ -30,13 +21,10 @@ local function bmahCopper(value)
     return c
 end
 
--- The wire's ceiling for the COUNT cells (Postgres int4), spelled the way
--- Inventory.lua spells its own. Money is a separate, wider shape — see bmahCopper.
+-- The server stores counts as 32-bit integers.
 local BMAH_INT4_MAX = 2 ^ 31 - 1
 
--- GetItemInfoByIndex / GetHotItem 17-tuple order (verified per-flavor):
--- name,texture,quantity,itemType,usable,level,levelType,sellerName,minBid,
--- minIncrement,currBid,youHaveHighBid,numBids,timeLeft,link,marketID,quality
+-- After `hot`, the order in which `GetItemInfoByIndex` and `GetHotItem` return their values.
 local function bmahRow(hot, name, _texture, quantity, _itemType, _usable, _level,
                        _levelType, _sellerName, minBid, minIncrement, currBid,
                        _youHaveHighBid, numBids, timeLeft, link, marketID, quality)
@@ -46,20 +34,17 @@ local function bmahRow(hot, name, _texture, quantity, _itemType, _usable, _level
     if type(name) ~= "string" then return nil end -- nil name = no auction at this index
     local itemId = type(link) == "string" and tonumber(link:match("item:(%d+)"))
     if not itemId or itemId <= 0 then return nil end
-    -- Drop a missing or non-positive quantity (the server needs >= 1, and one bad row
-    -- fails the snapshot), in accept form so NaN and the infinities are rejected too,
-    -- within the wire's INT4 range.
+    -- One bad quantity makes the server refuse the whole snapshot.
     local qty = tonumber(quantity)
     if not qty or qty ~= qty or qty <= 0 or qty > BMAH_INT4_MAX
         or qty ~= math.floor(qty) then
         return nil
     end
-    -- timeLeft is a band (wire 0..4; 0 is a recently completed auction). A value outside
-    -- it, or not a number, means the tuple decoded into the wrong cells: reject the row
-    -- rather than fabricate a band, and let the decode-mismatch report speak.
+    -- A band from 0 to 4, where 0 is an auction that just ended. Anything else means the values
+    -- were read into the wrong cells, so the row goes.
     local band = tonumber(timeLeft)
     if not band or band < 0 or band > 4 or band ~= math.floor(band) then return nil end
-    -- Quality (0..8) is descriptive, so degrade the field rather than lose the listing.
+    -- Quality only describes the item, so a bad value does not cost the listing.
     local q = tonumber(quality) or 0
     if q < 0 or q > 8 or q ~= math.floor(q) then q = 0 end
     return {
@@ -77,19 +62,14 @@ local function bmahRow(hot, name, _texture, quantity, _itemType, _usable, _level
     }
 end
 
--- Older builds keyed db.global.bmah by the display realm ("US/Area 52"), so an upgraded
--- install holds a key no new capture writes, invisible to the empty-read guard. Migrate
--- at the point of use, for the realm we stand on only (normalizing another realm's name
--- needs its client); other legacy keys age out through PruneBmahKeys.
+-- Older versions keyed by the realm's display name ("US/Area 52"), which no capture writes now.
+-- Only the current realm's old key can be moved; the rest age out in `PruneBmahKeys`.
 local function migrateLegacyRealmKey(self, bmah, region, key)
     local legacyKey = region .. "/" .. self:GetRealmDisplayName()
-    -- When the two names match, the legacy key is the current one.
     if legacyKey == key then return end
     local legacy = bmah[legacyKey]
     if type(legacy) ~= "table" then return end
-    -- Both present: keep the more recent observation. NormalizeStamp sorts an undatable
-    -- record oldest (an infinity would always win, a NaN always lose and still be
-    -- deleted); oldest still beats absent (-1).
+    -- A record with a corrupt time counts as the oldest, which still beats having none.
     local legacyAt = BBB.NormalizeStamp(legacy, "scannedAt")
     local current = bmah[key]
     local currentAt = type(current) == "table"
@@ -98,13 +78,9 @@ local function migrateLegacyRealmKey(self, bmah, region, key)
     bmah[legacyKey] = nil
 end
 
--- Feed the item-name index from this update's listings (consent-free, local only), so a
--- Black Market item, often obtainable nowhere else, resolves to a name on the desktop. By
--- id only: a listing's name is the auction's display name (a caged pet's species), and a
--- supplied name is authoritative in RecordItemName. An id that resolves nothing records
--- nothing and is asked again on the next update. Once per unique id.
+-- Lets the desktop app name items that may be seen nowhere else. By id only: a listing's own name
+-- can be a caged pet's species, and `RecordItemName` would trust it.
 local function recordListingNames(self, listings)
-    -- Callability, not presence: a truthy non-function would raise and cost the snapshot.
     if type(self.RecordItemName) ~= "function" then return end
     local seen = {}
     for _, row in ipairs(listings) do
@@ -119,15 +95,12 @@ end
 function BBB:InitBlackMarket()
     if not self:BmahCollectionAllowed() then return end
     if not _G.C_BlackMarket then return end -- feature absent on this client
-    -- Capture handler first, the frame's event last and pcall'd: RegisterEvent raises on
-    -- an event the client does not publish, and BLACK_MARKET_OPEN is the plausible
-    -- retirement (the frame's own OnShow still calls RequestItems).
+    -- `RegisterEvent` raises on an event the client does not have, so the one that could go missing
+    -- comes last. The Black Market window also calls `RequestItems` itself when it opens.
     self:RegisterEvent("BLACK_MARKET_ITEM_UPDATE", "OnBlackMarketItemUpdate")
     pcall(self.RegisterEvent, self, "BLACK_MARKET_OPEN", "OnBlackMarketOpen")
 end
 
--- The namespace's type, not its truthiness: a non-table value another addon left there
--- would raise inside the swallowing safecall.
 local function blackMarketApi()
     local C = _G.C_BlackMarket
     if type(C) ~= "table" then return nil end
@@ -148,19 +121,15 @@ function BBB:OnBlackMarketItemUpdate()
     if not region or not self:BmahCollectionAllowed(region) then return end
     local C = blackMarketApi()
     if C == nil then return end
-    -- Through ClientCall (a truthy non-function member would raise); an unreadable or
-    -- non-finite count reads as zero listings.
     local num = tonumber(BBB.ClientCall(C.GetNumItems)) or 0
     if num ~= num or num < 0 or num >= math.huge then num = 0 end
     num = math.floor(num)
-    -- The cap through StoredBound: AppData.lua loads after this file and can leave a
-    -- non-numeric value.
+    -- `AppData.lua` loads after this file and can leave a cap that is not a number.
     local cap = BBB.StoredBound(BBB.BMAH_MAX_LISTINGS, 50)
     local seen = {}
     local listings = {}
-    -- Bound the walk itself (cap * 4): the cap break never advances while rows fail to
-    -- decode, and the event re-fires on every bid. A missing GetItemInfoByIndex walks no
-    -- rows, into the decode-mismatch report; a raising getter costs its row only.
+    -- Rows that do not decode never count toward the cap, and the event fires on every bid, so the
+    -- walk has a bound of its own.
     local byIndex = C.GetItemInfoByIndex
     local walk = type(byIndex) == "function" and math.min(num, cap * 4) or 0
     local function answered(ok, ...)
@@ -175,21 +144,18 @@ function BBB:OnBlackMarketItemUpdate()
             seen[row[1]] = #listings -- marketID -> index, so the hot row can merge
         end
     end
-    -- Listings reported but none decoded is a tuple-shape failure, not an empty market:
-    -- storing it would upload a false empty forever. Refuse, and say so once.
+    -- The client reported listings and none could be read. Stored, that would upload as an empty
+    -- market.
     if num > 0 and #listings == 0 then
         if not self._bmahDecodeWarned then
             self._bmahDecodeWarned = true
-            -- Through the locale table: the player's only account of this failure.
             self:Print(BBB.FormatLabel("CMD_BMAH_DECODE_FAILED",
                 "The Black Market's %d listings could not be read, so nothing was stored.", num))
         end
         return
     end
-    -- The hot item comes from a separate getter and is normally one of the indexed rows:
-    -- merge its flag into that row rather than dropping the duplicate. Only when the
-    -- indexed read found listings: an empty market has no hot auction, and a lone hot row
-    -- would store a one-listing snapshot over a full one.
+    -- The hot item is normally one of the rows above, so its flag goes on that row. With no rows it
+    -- is not asked for: a lone hot row would replace a full snapshot.
     if num > 0 and type(C.GetHotItem) == "function" then
         local hot = bmahRow(true, answered(BBB.ClientCallAll(C.GetHotItem)))
         if hot then
@@ -203,39 +169,33 @@ function BBB:OnBlackMarketItemUpdate()
         end
     end
 
-    -- Names before the identity bails (a name is public item data, not a market
-    -- envelope) and after the hot merge.
+    -- Before the returns below: a name is worth keeping even when the realm or the time is unknown.
     recordListingNames(self, listings)
 
-    -- Fail closed on realm identity: an unresolved realm would key and upload under a
-    -- realm the ingest service cannot map.
+    -- The server cannot place a snapshot whose realm is unknown.
     local normalizedRealm = self:GetUploadRealmName()
     if not normalizedRealm then return end
-    -- No envelope without an honest timestamp: the desktop skips a whole record with a
-    -- non-positive scannedAt.
+    -- The desktop app skips a record with no valid time.
     local scannedAt = self:ServerNow()
     if not scannedAt then return end
-    -- GlobalTable, not `or {}`: a truthy non-table scalar on disk would make the write raise.
     local bmah = self:GlobalTable("bmah")
     if not bmah then return end
-    -- Keyed by the normalized realm (the display name can key one realm two ways); the
-    -- `realm` field stays the display name the desktop uploads.
+    -- The display name can spell one realm two ways, so the key uses the normalized name. The
+    -- `realm` field keeps the display name, which the desktop app uploads.
     local key = region .. "/" .. normalizedRealm
-    -- Before anything reads bmah[key] (see migrateLegacyRealmKey).
+    -- Must run before anything reads `bmah[key]`.
     migrateLegacyRealmKey(self, bmah, region, key)
-    -- An empty read is either the market not readable yet (before RequestItems answers,
-    -- or at the close) or a really emptied market (BLACK_MARKET_NO_ITEMS). A first-ever
-    -- empty is recorded. Over a stocked snapshot an empty needs both corroboration (two
-    -- consecutive empty reads at least BMAH_EMPTY_MIN_SEPARATION apart) and staleness (the
-    -- stocked reading older than BMAH_EMPTY_SUPPRESS_SECONDS). The streak is per market
-    -- key and session-local; not keyed on BLACK_MARKET_OPEN, unverified on Retail.
+    -- An empty read can mean the listings have not arrived, the window is closing, or the market is
+    -- empty. So it replaces a stocked snapshot only when two such reads in a row are far enough
+    -- apart and the snapshot is old. The streak does not lean on `BLACK_MARKET_OPEN`, which is
+    -- unverified on Retail.
     local streaks = self._bmahEmptyStreak
     if type(streaks) ~= "table" then
         streaks = {}
         self._bmahEmptyStreak = streaks
     end
     if #listings == 0 then
-        -- {n = consecutive empty reads, firstAt = server time of the first of them}.
+        -- `n` empty reads in a row, the first at server time `firstAt`.
         local streak = streaks[key]
         if type(streak) ~= "table" then
             streak = { n = 0, firstAt = scannedAt }
@@ -247,8 +207,8 @@ function BBB:OnBlackMarketItemUpdate()
             and #prior.listings > 0 then
             local window = BBB.StoredBound(BBB.BMAH_EMPTY_SUPPRESS_SECONDS, 3600)
             local separation = BBB.StoredBound(BBB.BMAH_EMPTY_MIN_SEPARATION, 10)
-            -- A clock that moved backwards suppresses (the safe direction). The prior's
-            -- stamp goes through NormalizeStamp, so a corrupt one cannot freeze it forever.
+            -- A clock that moved backwards keeps the stocked snapshot too. A corrupt stored time
+            -- counts as the oldest, so it cannot keep the snapshot forever.
             if streak.n < 2
                 or (scannedAt - streak.firstAt) < separation
                 or (scannedAt - BBB.NormalizeStamp(prior, "scannedAt")) < window then
@@ -258,35 +218,28 @@ function BBB:OnBlackMarketItemUpdate()
     else
         streaks[key] = nil
     end
-    -- Identity through `self`; the addon statics (version, schema) on BBB.
     local realm = self:GetRealmDisplayName()
-    -- What the client advertised, so a partial read differs from a smaller market;
-    -- omitted, never fabricated, when the count is not a whole non-negative number.
+    -- How many listings the client reported, so a partial read can be told from a smaller market.
     local advertised = (num == num and num >= 0 and num < math.huge
         and num == math.floor(num)) and num or nil
     bmah[key] = {
         region = region,
         realm = realm,
         gameVersion = self:GetGameVersion(), -- pool slug: 'retail' | 'mists'
-        -- Which addon build produced this snapshot; helpers read keys by name.
         addonVersion = BBB.version,
-        -- On-disk shape version: the 11-cell tuples are read with an exact-length parser.
+        -- Names the shape of the rows, which the desktop app reads by position and exact length.
         svSchema = BBB.SV_SCHEMA,
         collectionGeneration = self:CollectionGeneration(),
         scannedAt = scannedAt,
         listings = listings,
-        -- Local-only, like the owned-auction record's `unattributable`: BmahReport is
-        -- strict, and the desktop reads envelope keys by name.
+        -- Stays on this computer: the upload's format refuses fields it does not know.
         listingsTotal = advertised,
-        -- Counted after the hot merge; true at exactly the cap, over-declaring on purpose.
+        -- Also true at exactly the cap: it may report a cut that did not happen, never hide one.
         truncated = (#listings >= cap)
             or (advertised ~= nil and #listings < advertised),
     }
-    -- The key set needs its own eviction; listings are capped per key.
     self:PruneBmahKeys(key)
-    -- One line per market key per session, after the write: the event re-fires on every
-    -- bid, so per-event printing would nag. An empty read says nothing: the stocked
-    -- capture behind it is the line.
+    -- Once a session for each market, because the event fires again on every bid.
     local announced = self._bmahCaptureAnnounced
     if type(announced) ~= "table" then
         announced = {}

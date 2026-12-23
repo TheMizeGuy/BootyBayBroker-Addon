@@ -1,38 +1,38 @@
 -- BagSpace.lua — which carried stacks cost the player least to give up when loot will not
--- fit: the bag walk, what is left out and why, the ranking by what is really lost with the
--- character's own supplies last, the combine that loses nothing, the loot still waiting and
--- the one drop the list is for, the player's kept list and when a full-bags error brings the
--- list up. Retail and WoW Forever only: `_Mainline.toc` alone lists this file.
+-- fit: the bag walk, what is left out and why, the ranking by what is really lost, the
+-- character's own supplies only where nothing else could go, the combine that loses nothing,
+-- the loot still waiting and the one drop the list is for, the player's kept list and when a
+-- full-bags error brings the list up. Retail and WoW Forever only: `_Mainline.toc` alone lists
+-- this file.
 --
--- It reads prices only through BBB:StackSaleFigures (the player's own sources) and moves
--- nothing. Its figure-carrying reads are on BBB._bagSpaceShared, which the frame takes at
--- load; the public names here carry no figure.
+-- It reads prices only through BBB:StackSaleFigures and, for the greens of an enchanter,
+-- BBB:DisenchantFigures (both the player's own sources) and moves nothing. Its figure-carrying
+-- reads are on BBB._bagSpaceShared, which the frame takes at load; the public names here carry
+-- no figure.
 
 local _, BBB = ...
 
 local P = {}
 
--- Ceilings on what the client may claim, clear of any real client.
+-- Ceilings on what the client may claim; no real client comes near them.
 P.MAX_SLOTS = 400
 P.MAX_QUESTS = 200
 P.MAX_OBJECTIVES = 40
 P.MAX_LOOT = 100
 P.MAX_ITEM_ID = 2 ^ 31 - 1
--- The kept list's structural ceiling: a stored cap (AppData.lua included) cannot raise it
--- past what the SavedVariables budget measured.
+-- The most kept items, whatever cap is stored: the SavedVariables budget was measured with this.
 P.KEPT_CEILING = 200
 P.KEPT_POSITIONS = 400
 -- Enum.LootSlotType.Item.
 P.LOOT_SLOT_ITEM = 1
 -- GetItemInfo's bind type for a quest item.
 P.BIND_QUEST = 4
--- How far under the character's level a consumable's own level may lie and still be a supply.
+-- A consumable may need a level this far under the character's and still be a supply.
 P.SUPPLY_LEVELS = 15
 
--- Profession tools and class reagents a player carries for good. First every item the game's own
--- tables give a tool's category, by profession: what serves as an Arclight Spanner is one,
--- whatever its name (test_bound_gear.lua holds the list to that table). Then Flint and Tinder,
--- Salt Shaker, Thieves' Tools and the four totems.
+-- Tools and class reagents a character carries for good: every item in the game's own tool
+-- categories (test_bound_gear.lua holds the list to that table), then Flint and Tinder, Salt
+-- Shaker, Thieves' Tools and the four totems.
 BBB.BAG_SPACE_TOOL_IDS = {
     -- Mining Pick, Rock Chipper, Vindael's Spectral Pickaxe
     [2901] = true, [6206] = true, [259229] = true,
@@ -56,14 +56,11 @@ local function callable(value) return type(value) == "function" end
 
 local BagSpace = {}
 
--- What a vendor pays for the stack as the ranking counts it: nothing where the slot says
--- the stack has no value.
 function P.vendorOf(s)
     if s.noValue then return 0 end
     return s.vendor
 end
 
--- The larger of the auction figures present, or nil.
 function P.auctionOf(s)
     local b, m = s.buyoutNet, s.marketNet
     if b ~= nil and m ~= nil then return math.max(b, m) end
@@ -83,14 +80,17 @@ function P.named(objectives, name)
     return false
 end
 
--- Why a stack is left out, the first rung that holds, or nil.
+-- Why a stack is not offered, or nil. Deleting cannot be undone, so every doubt leaves the stack
+-- out. Rare and better items are left out because the game asks for a typed word before deleting
+-- one, which our press would skip. A version priced only as its base item is left out because that
+-- figure can be a fraction of its worth.
 function P.leftOutReason(s, kept, toolIds, objectives)
     if s.held then return "player_locked" end
     if s.locked then return "locked" end
     if s.link == nil or s.itemId == nil or (tonumber(s.count) or 0) < 1 or s.unsure or kept == false then
         return "unreadable"
     end
-    if s.quality == nil or s.vendor == nil or s.name == nil then return "loading" end
+    if s.quality == nil or s.vendor == nil or s.name == nil or s.breakLoading then return "loading" end
     if kept[s.itemId] then return "kept" end
     if s.route then return "route" end
     if s.quest or s.classId == 12 or P.named(objectives, s.name) then return "quest" end
@@ -102,14 +102,23 @@ function P.leftOutReason(s, kept, toolIds, objectives)
     if s.quality >= 3 then return "quality" end
     local has = P.hasFigure(s)
     if has and s.versioned then return "unpriced" end
-    local auction = P.auctionOf(s) or 0
-    if math.max(auction, P.vendorOf(s)) <= 0 then return "no_value" end
+    local most = math.max(P.auctionOf(s) or 0, P.vendorOf(s))
+    if most <= 0 then return "no_value" end
     if not has and s.quality ~= 0 then return "unpriced" end
+    -- Its materials with a price alone bring more than that, and one has none.
+    if (s.breakFloor or 0) > most then return "unpriced" end
     return nil
 end
 
--- A candidate's loss and its basis, or nil for a stack neither left out nor a candidate.
+-- A candidate's loss and its basis, or nil for a stack neither left out nor a candidate: what selling
+-- it brings, or for an enchanter's green what breaking it down does, where that is the most.
 function P.lossOf(s)
+    local loss, basis = P.soldFor(s)
+    if loss ~= nil and (s.breakNet or 0) > loss then return s.breakNet, "disenchant" end
+    return loss, basis
+end
+
+function P.soldFor(s)
     local v = P.vendorOf(s)
     if P.hasFigure(s) then
         local auction = P.auctionOf(s)
@@ -123,11 +132,9 @@ function P.lossOf(s)
     return nil
 end
 
--- What the character uses up itself, by the client's own item classes: food, potions, bandages
--- and the like whose level is no more than SUPPLY_LEVELS under the character's (or that have
--- none, or where either cannot be read), ammunition, and the reagents spells take (their own
--- class, or Miscellaneous's Reagent kind, where WoW Forever files nearly all of them; a grey there
--- is junk). Answers "consumable", "ammunition" or "reagent", or nil for anything else.
+-- What the character uses up itself, by the client's item classes: consumables (0) near its level
+-- or of unknown level, ammunition (6) and spell reagents (5). WoW Forever files nearly all of those
+-- reagents under Miscellaneous (15), where a grey one is junk.
 function P.supplyOf(s, level)
     local class = s.classId
     if class == 0 then
@@ -143,12 +150,11 @@ function P.supplyOf(s, level)
     return nil
 end
 
--- A weapon or a piece of armour: what it is worth to its wearer, or for its look, is in no price a
--- vendor pays.
+-- Weapons (2) and armour (4): no price says what one is worth to its wearer, or for its look.
 function P.isGear(s) return s.classId == 2 or s.classId == 4 end
 
--- By `tier`: what the character uses itself after everything else, and any stack whose slot the
--- waiting drop cannot use after that; within one, what costs least to give up first.
+-- By `tier`: any stack whose slot the waiting drop cannot use after everything else, and before those
+-- what the character uses itself; within one, what costs least to give up first.
 function P.rowBefore(a, b)
     if a.tier ~= b.tier then return a.tier < b.tier end
     if a.loss ~= b.loss then return a.loss < b.loss end
@@ -172,15 +178,16 @@ function P.combinable(s)
         and type(s.maxStack) == "number" and s.maxStack > 1 and s.count < s.maxStack
 end
 
--- Whether merging two stacks of one link loses nothing: no refund, and both bound or neither.
+-- A merge can bind the free stack or lose a refund, so both must be bound or neither, with no
+-- refund open.
 function P.mergeable(a, b)
     if a.unsure or b.unsure or a.refundable or b.refundable then return false end
     return (a.bound == true) == (b.bound == true)
 end
 
--- A pair of the part stacks in `group` (one link's, all bound or none, smallest first) that fits in
--- one: the smallest of an ordinary bag onto the smallest other, which frees a slot any loot can use,
--- else, with `reagentRoom`, the smallest onto the next, which frees one of the reagent bag's.
+-- `group` holds one link's part stacks, all bound or none, smallest first. A pair that frees an
+-- ordinary slot comes first, because any loot can use it; one that frees a slot of the reagent bag
+-- needs `reagentRoom`.
 function P.pairIn(group, reagentRoom)
     local function onto(from)
         for _, to in ipairs(group) do
@@ -209,8 +216,7 @@ function P.sourceBefore(a, b)
     return a.slot < b.slot
 end
 
--- The pair to combine, one that frees an ordinary slot first, then the lowest item id's, then
--- the lowest source position; beside it the links of every pair on offer.
+-- The pair to combine, one that frees an ordinary slot first, and the links of every pair on offer.
 function P.combineOf(stacks, reagentRoom)
     local groups, links = {}, {}
     for _, s in ipairs(stacks) do
@@ -238,10 +244,10 @@ function P.combineOf(stacks, reagentRoom)
     return best, offered
 end
 
--- The least one waiting loot item is worth, on what figure ("buyout", "market" or "vendor"),
--- and whether that is all it is worth. A rare, gear that is no junk (what a piece is worth to its
--- looter is no price), a version priced only as its item, an item with no auction figure and one
--- that can never be listed are worth at least that: the list may call such a drop worth more,
+-- The least one waiting loot item is worth, on what figure ("buyout", "market", "vendor" or
+-- "disenchant"), and whether that is all it is worth. A rare, gear that is no junk (what a piece is
+-- worth to its looter is no price), a version priced only as its item, an item with no auction figure
+-- and one that can never be listed are worth at least that: the list may call such a drop worth more,
 -- never not worth a slot. nil where nothing says anything.
 function P.lootWorth(item)
     local quality, worth, basis = item.quality, P.vendorOf(item) or 0, "vendor"
@@ -255,14 +261,15 @@ function P.lootWorth(item)
                 and "buyout" or "market"
         end
     end
+    if (item.breakNet or 0) > worth then worth, basis = item.breakNet, "disenchant" end
     if worth <= 0 then return nil, nil, false end
     return worth, basis, item.locked ~= nil and quality ~= nil and quality < 3
         and (quality == 0 or not P.isGear(item)) and not item.neverListable
         and (own or (not has and quality == 0))
 end
 
--- The least a slot costs among `rows`: any slot for a crafting reagent, one of an ordinary bag for
--- anything else. The character's own supplies count only where nothing else could go.
+-- A crafting reagent can use any slot, other loot only one of an ordinary bag. The character's own
+-- supplies count only when nothing else could go.
 function P.slotCost(rows, reagent)
     local goods, supplies
     for _, row in ipairs(rows) do
@@ -277,13 +284,10 @@ function P.slotCost(rows, reagent)
     return goods or supplies
 end
 
--- What waits in the loot window against the rows: the drop the list is for, the best known,
--- the quest item and the first with no figure at all, how many the player can take, and
--- whether every one is known to be worth no more than some stack it could replace. The drop is
--- the quest item, else the most valuable worth more than such a stack, else the dearest worth at
--- least its figure, else the one with no figure, else the most valuable: the press takes it, so
--- one known to be worth too little comes last. An item that goes in the bags as they are needs no
--- slot, so it counts only where no other waits.
+-- Weighs the waiting loot against the rows. The press takes `drop`, so the order matters: the quest
+-- item, the most valuable that beats a stack, the dearest that may be worth more than its figure,
+-- one with no figure, and last one known to be worth too little. An item that fits as it is counts
+-- only when no other waits. `settled`: nothing waiting is worth a slot.
 function P.weigh(loot, rows)
     local ordinary, any = P.slotCost(rows, false), P.slotCost(rows, true)
     local w, needy = { waiting = 0, settled = true }, false
@@ -313,20 +317,21 @@ function P.weigh(loot, rows)
     return w
 end
 
---- The ranking, with no client call and no clock. `stacks` are the walk's records;
---- `opts = { kept = { [itemId] = true }, toolIds = { [itemId] = true }, objectives =
---- { text, ... }, level = <the character's, or nil>, loot = nil | { lootItem, ... } }`; `kept`
---- false is a list that cannot be read, which may name any stack.
---- Answers `{ rows, combine, pairs, leftOut, verdict, drop, pick, bestLoot, questLoot,
---- unknownLoot }`: each row `{ stack, loss, basis, overLoot, supply }`, cheapest first with the
---- character's supplies after everything else and last what frees no slot the drop can use;
---- `pairs` the links of every pair to combine; `leftOut` a count per reason; `drop` what waits
---- that the list is for, as `bestLoot`, `questLoot` and `unknownLoot` are nil or `{ item, index,
---- name, value, basis, atLeast, beats }` (`atLeast`: it may be worth more than `value`); `pick`
---- the one row that may stand picked without the player's click: the first, where it is a grey at
---- its vendor price in an ordinary bag (gear only where the auction house is known to pay no
---- more), the drop is worth more and it is known not to fit as it is (a loot item's `fits`, and
---- `mayFit` where that cannot be told yet).
+-- `rows` less what the character uses itself, and how many that is, nil for none.
+function P.withoutSupplies(rows)
+    local out, n = {}, 0
+    for _, row in ipairs(rows) do
+        if row.supply then n = n + 1 else out[#out + 1] = row end
+    end
+    return out, n > 0 and n or nil
+end
+
+--- Makes no client call and reads no clock. `opts.kept` false means that the list cannot be read
+--- and may name any stack. Rows are cheapest first, those that free no slot the drop can use last.
+--- What the character uses itself is a row only while nothing else frees such a slot, else it is
+--- left out as "supply". `overLoot` marks a row that costs at least what the drop is worth. `pick`
+--- is the only row picked without the player's click: a grey at its vendor price in an ordinary
+--- bag, when the drop is worth more and is known not to fit. Grey gear needs an auction figure too.
 function BagSpace.rank(stacks, opts)
     stacks = type(stacks) == "table" and stacks or {}
     opts = type(opts) == "table" and opts or {}
@@ -348,6 +353,10 @@ function BagSpace.rank(stacks, opts)
         end
     end
 
+    -- What still loads may be what could go: until it is known no supply is weighed in its place.
+    local loads = leftOut.loading ~= nil
+    if loads then rows, leftOut.supply = P.withoutSupplies(rows) end
+
     local w = P.weigh(type(opts.loot) == "table" and opts.loot or nil, rows)
     local drop = w.drop
     local reagentRoom = drop == nil or drop.item.reagent == true
@@ -368,11 +377,16 @@ function BagSpace.rank(stacks, opts)
     end
 
     local judged = (verdict == "worth_more" or verdict == "leave_it") and not drop.atLeast
+    -- Whether giving up `s` makes the room asked for: the drop's, or with none some in an ordinary bag.
+    local function frees(s) return not s.reagentBag or (drop ~= nil and reagentRoom) end
+    local other = combine ~= nil and frees(combine.from)
     for _, row in ipairs(rows) do
         local usable = reagentRoom or not row.stack.reagentBag
         row.tier = (usable and 0 or 2) + (row.supply and 1 or 0)
         row.overLoot = judged and usable and row.loss >= drop.value
+        other = other or (not row.supply and frees(row.stack))
     end
+    if other and not loads then rows, leftOut.supply = P.withoutSupplies(rows) end
     table.sort(rows, P.rowBefore)
     local first, pick = rows[1], nil
     if verdict == "worth_more" and drop.item.locked == false and not drop.item.fits
@@ -391,7 +405,6 @@ BBB.BagSpace = BagSpace
 
 -- ── Client reads ────────────────────────────────────────────────────────────
 
--- A client function by callability: the namespace's member, else the bare global.
 function P.fn(namespace, member, global)
     local ns = namespace and rawget(_G, namespace)
     if type(ns) == "table" then
@@ -403,7 +416,7 @@ function P.fn(namespace, member, global)
     return nil
 end
 
--- A value tainted code may keep and compare, or nil.
+-- nil for a secret value, which would raise when compared.
 function P.plain(value)
     local isSecret = rawget(_G, "issecretvalue")
     if callable(isSecret) then
@@ -428,13 +441,11 @@ function P.frameNow()
     return nil
 end
 
--- The character's level, or nil where the client gives no plain answer.
 function P.level()
     return P.whole(BBB.PlainValue(BBB.ClientCall(rawget(_G, "UnitLevel"), "player")), 1, 255)
 end
 
--- The carried bags the walk reads: the backpack and the equipped bags by index, never the
--- reagent bag (walked apart), and only those an ordinary item can go in.
+-- Family 0 is a bag that takes any item. Herb bags and quivers have a family of their own.
 function P.plainBag(bag)
     local fn = P.fn("C_Container", "GetContainerNumFreeSlots", "GetContainerNumFreeSlots")
     if fn == nil then return true end
@@ -444,7 +455,7 @@ function P.plainBag(bag)
     return family == nil or family == 0
 end
 
--- Those bags and, second, the equipped ones of a special kind (herbs, arrows).
+-- The bags any item can go in and, second, the special ones. The reagent bag is walked apart.
 function P.walkedBags()
     local containers = BBB.Containers
     local count, reagent = 4, nil
@@ -468,7 +479,7 @@ function P.walkedBags()
     return bags, special
 end
 
--- The kinds of the `special` bags that have a slot free, as the client's family bits.
+-- The family bits of each special bag that has a slot free.
 function P.openKinds(special)
     local fn = P.fn("C_Container", "GetContainerNumFreeSlots", "GetContainerNumFreeSlots")
     local kinds = {}
@@ -481,9 +492,9 @@ function P.openKinds(special)
     return kinds
 end
 
--- Whether a bag of one of `kinds` takes the item: the two share a bit, and a bag or a quiver goes
--- in none of them (MoveAdapter.lua's bagTakes, ItemLockSort.lua's L.fits). nil where the client has
--- not said the item's kind; a loaded item it names none for has none.
+-- A bag takes an item when their family bits share one; a container (1) or a quiver (11) goes in
+-- none. Must agree with `bagTakes` in MoveAdapter.lua and `L.fits` in ItemLockSort.lua. nil until
+-- the client has said the item's kind.
 function P.kindTakes(kinds, item)
     if #kinds == 0 or item.classId == 1 or item.classId == 11 then return false end
     local ok, own = pcall(P.fn("C_Item", "GetItemFamily", "GetItemFamily"), item.itemId)
@@ -500,7 +511,6 @@ function P.kindTakes(kinds, item)
     return false
 end
 
--- The reagent bag's container where the client has one, else nil.
 function P.reagentBag()
     local containers = BBB.Containers
     if type(containers) ~= "table" or not callable(containers.reagentBagIndex) then return nil end
@@ -528,17 +538,16 @@ function P.readApi()
     return nil
 end
 
--- A client's yes or no: true, false, or nil where it says neither plainly.
 function P.flag(raw)
     local value = BBB.PlainValue(raw)
     if value == true or value == false then return value end
     return nil
 end
 
--- Each protection read answers true, false, or nil where it raised or gave no plain answer: that
--- proves nothing, so the stack is left out as unreadable. A read the client lacks says no.
+-- The protection reads below answer nil when one raised or gave no plain answer, and the stack is
+-- then left out. A read the client does not have answers no.
 
--- Whether the slot's own record says the stack is in use, is bound, and opens.
+-- In use, bound, and holds loot, from the slot's own record.
 function P.slotFlags(api, bag, slot)
     if api.modern then
         local ok, info = pcall(api.info, bag, slot)
@@ -551,8 +560,7 @@ function P.slotFlags(api, bag, slot)
     return locked == true, bound == true, loot == true
 end
 
--- Whether a refund is still open for the stack. The first read answers nothing for an item that was
--- not bought.
+-- `GetContainerItemPurchaseInfo` answers nothing for an item that was not bought.
 function P.refundable(bag, slot, location)
     local fn = P.fn("C_Container", "GetContainerItemPurchaseInfo", "GetContainerItemPurchaseInfo")
     if fn ~= nil then
@@ -578,7 +586,7 @@ function P.location(bag, slot)
     if type(api) ~= "table" or not callable(rawget(api, "CreateFromBagAndSlot")) then
         return nil, false
     end
-    -- A static method defined with a colon: the table goes in as `self`.
+    -- Defined with a colon, so the table goes in as `self`.
     local ok, location = pcall(api.CreateFromBagAndSlot, api, bag, slot)
     if not ok then return nil, true end
     if type(location) == "table" then return location, false end
@@ -601,8 +609,7 @@ function P.itemInfo(arg)
     return pcall(fn, arg)
 end
 
--- The item's name, bind type, needed level, class and whether it is a crafting reagent, once
--- per walk; until the client has loaded the item, its class alone.
+-- Until the client has loaded the item, only its class is known.
 function P.itemFacts(id, memo)
     local facts = memo.items[id]
     if facts ~= nil then return facts end
@@ -650,7 +657,6 @@ function P.maxStackOf(link, memo)
     return size
 end
 
--- Whether the client still has to load the item, asked once per walk.
 function P.requestLoad(id, memo)
     if memo.requested[id] then return end
     memo.requested[id] = true
@@ -659,8 +665,7 @@ function P.requestLoad(id, memo)
     if fn ~= nil then pcall(fn, id) end
 end
 
--- What the stack brings, once per item, count and `noValue` (its own flag, or nil for an item in
--- no slot of the bags) per walk.
+-- `noValue` is the slot's own flag, nil for an item that is in no bag slot.
 function P.saleFigures(id, link, count, memo, noValue)
     local key = tostring(link or id) .. "#" .. tostring(count) .. tostring(noValue)
     local held = memo.figures[key]
@@ -682,6 +687,28 @@ function P.newMemo()
     return { items = {}, stacks = {}, figures = {}, requested = {}, listable = {} }
 end
 
+-- What breaking a green down brings a character plainly known to disenchant, into its record `r`:
+-- `breakNet`, after the auction house's cut, `breakAt` the oldest price behind it; `breakFloor`, what its
+-- materials with a price bring where one has none; `breakLoading` while the client still loads the piece.
+-- Neither figure for one that sells for more, at a price of its own and not another version's, nor for one
+-- the game refuses, by the link's line or, of a stack in (bag, slot), by the slot's or a press.
+function P.breakdown(r, memo, bag, slot)
+    if r.quality ~= 2 or not P.isGear(r) or r.link == nil or not callable(BBB.DisenchantFigures) then return end
+    if memo.breaks == nil then memo.breaks = BBB:CanDisenchant() == true end
+    if not memo.breaks then return end
+    local made, loading = BBB:DisenchantFigures(r.itemId, r.link)
+    if loading then
+        r.breakLoading = true
+        P.requestLoad(r.itemId, memo)
+    end
+    if type(made) ~= "table" then return end
+    local sold = not (r.versioned or r.neverListable) and P.auctionOf(r) or 0
+    if (made.net or made.floor or 0) <= math.max(sold, P.vendorOf(r) or 0) then return end
+    local page = BBB.DestroyLocal
+    if bag ~= nil and type(page) == "table" and page.slotRefused(bag, slot) then return end
+    r.breakNet, r.breakFloor, r.breakAt = made.net, made.floor, made.at
+end
+
 function P.onForever()
     local getVersion = BBB.GetGameVersion
     if not callable(getVersion) then return false end
@@ -689,8 +716,8 @@ function P.onForever()
     return ok and version == "forever"
 end
 
--- On WoW Forever an item the shipped suffix table does not list comes in no variants, so
--- the item's figures are its own whatever its link carries.
+-- On WoW Forever an item missing from the shipped suffix table has no versions, so its figures are
+-- its own whatever its link carries.
 function P.foreverPlain(id)
     local rolls = BBB.ItemRollsSuffixes
     if id == nil or not callable(rolls) or not P.onForever() then return false end
@@ -698,8 +725,8 @@ function P.foreverPlain(id)
     return ok and listed == false
 end
 
--- The full name of the version of `itemId` a link names ("... of the Bear"), and on WoW Forever
--- the part after the item's own name; nil for the plain item, which its id names.
+-- The full name of the version a link names ("... of the Bear") and, on WoW Forever, the part after
+-- the item's own name; nil for the plain item.
 function P.versionName(itemId, link)
     local parse = type(BBB.Containers) == "table" and BBB.Containers.ParseItemLink or nil
     if itemId == nil or type(link) ~= "string" or not callable(parse) then return nil end
@@ -714,20 +741,18 @@ function P.versionName(itemId, link)
             if okName and type(name) == "string" and name ~= "" then return name, tail end
         end
     end
-    -- Without the quality icon a crafted piece's link draws in its name.
+    -- A crafted item's link carries its quality icon inside the name.
     local name = link:match("|h%[(.-)%]|h") or ""
     name = name:gsub("|A.-|a", ""):gsub("|T.-|t", ""):gsub("%s+$", "")
     if name == "" then return nil end
     return name
 end
 
--- A stack's own name, its version's where it is one.
 function P.fullName(s)
     return P.versionName(s.itemId, s.link) or s.name
 end
 
--- Whether the character still needs the stack (Needs.lua, Retail and WoW Forever), read once a walk;
--- nil where that could not be read.
+-- Whether the character still needs the stack (Needs.lua); nil when that cannot be read.
 function P.routeKept(bag, slot, memo)
     if type(memo) ~= "table" then return false end
     if memo.keep == nil then
@@ -735,7 +760,8 @@ function P.routeKept(bag, slot, memo)
         if callable(BBB.LevelingKeptStacks) then ok, walk = pcall(BBB.LevelingKeptStacks, BBB) end
         local read = ok and type(walk) == "table" and type(walk.kept) == "table"
         memo.keep = read and walk or false
-        -- No walk at all says that nothing is needed; one that names a need it could not read holds all.
+        -- `LevelingKeptStacks` answers nil when nothing is needed. An answer that cannot be read,
+        -- or that names a need it could not read, leaves every stack unknown.
         memo.needUnread = not read and not (ok and walk == nil) or read and walk.unread == true
     end
     if memo.needUnread then return nil end
@@ -743,9 +769,8 @@ function P.routeKept(bag, slot, memo)
     return type(row) == "table" and row[slot] ~= nil
 end
 
--- One slot as the ranking takes it, or nil for an empty slot; one that does not read is a stack
--- nothing is known of, never a free slot. `light` reads what a merge asks alone: identity, the
--- stack size, whether it is bound and whether a refund is open.
+-- nil is an empty slot. A slot that does not read comes back as an `unsure` stack, never as free
+-- room. `light` reads only what a merge needs.
 function P.readStack(api, bag, slot, memo, light)
     local ok, read, unread = pcall(BBB.Containers.readSlot, api, bag, slot, nil, true)
     if ok and read == nil and not unread then return nil end
@@ -772,7 +797,7 @@ function P.readStack(api, bag, slot, memo, light)
     local facts = P.itemFacts(id, memo)
     r.name, r.classId, r.subclassId = facts.name, facts.classId, facts.subclassId
     r.needsLevel = facts.needsLevel
-    -- BoundGear.lua's reads (it loads after this file) know every way a client answers these two.
+    -- BoundGear.lua loads after this file; its reads know every way a client answers these two.
     local gear = BBB.BoundGear or {}
     local quest = gear.questFlag and gear.questFlag(bag, slot)
     r.quest = facts.bind == P.BIND_QUEST or quest == true
@@ -793,16 +818,18 @@ function P.readStack(api, bag, slot, memo, light)
         r.vendor = vendor
         if figures then
             r.buyoutNet, r.marketNet, r.quote = figures.buyoutNet, figures.marketNet, figures.quote
-            -- Figures of this stack's own version price it as itself.
+            -- These figures are for this very version.
             if figures.exact then r.versioned = false end
             memo.anyFigure = true
         end
+        -- A worth that could not be read is none to go by.
+        if not pcall(P.breakdown, r, memo, bag, slot) then r.unsure = true end
     end
     if r.name == nil or r.vendor == nil or r.quality == nil then P.requestLoad(id, memo) end
     return r
 end
 
--- The quest log's item objectives, finished or not: an empty list where it cannot be read.
+-- Finished objectives count too.
 function P.objectives()
     local out = {}
     local count = P.fn("C_QuestLog", "GetNumQuestLogEntries")
@@ -831,7 +858,7 @@ function P.objectives()
     return out
 end
 
--- The open loot window's items (coin and currency are not items). Nothing in this file takes one.
+-- Coin and currency are left out. Nothing in this file takes loot.
 function P.readLoot(memo)
     local items = {}
     local count = P.fn(nil, nil, "GetNumLootItems")
@@ -886,6 +913,7 @@ function P.readLoot(memo)
                     if figures.exact then item.versioned = false end
                     memo.anyFigure = true
                 end
+                pcall(P.breakdown, item, memo)
                 if facts.name == nil or vendor == nil then P.requestLoad(id, memo) end
             end
             items[#items + 1] = item
@@ -911,8 +939,7 @@ function P.keptCap()
     return math.max(0, math.min(math.floor(cap), P.KEPT_CEILING))
 end
 
--- The stored list as this build reads it, or nil and true where a stored value is there
--- that this build cannot read (and so may not replace).
+-- nil and true for a stored value this build cannot read, which must then not be replaced.
 function P.storedKept(section)
     local ok, list = pcall(P.fetch, section, "spaceKept")
     if not ok then return nil, true end
@@ -930,7 +957,7 @@ function P.storedKept(section)
     return out, false
 end
 
--- The kept items by id, or false where the list cannot be read.
+-- false when the list cannot be read: it may name any item.
 function P.keptSet()
     local section = P.section()
     local list = section and P.storedKept(section)
@@ -946,7 +973,7 @@ function P.storeKept(section, list)
     if #copy == 0 then copy = nil end
     if not pcall(P.assign, section, "spaceKept", copy) then return false end
     for _, fn in ipairs(P.keptListeners) do pcall(fn) end
-    -- No bag event follows, and the ring rests on this list (BagHighlight.lua).
+    -- No bag event follows, and the marks on the bags depend on this list.
     if callable(BBB.RequestBagMarks) then pcall(BBB.RequestBagMarks, BBB) end
     return true
 end
@@ -956,9 +983,7 @@ function BagSpace.onKeptChange(fn)
     if callable(fn) then P.keptListeners[#P.keptListeners + 1] = fn end
 end
 
---- The items the player keeps off the list, by id, ascending. Second answer: true where
---- the list cannot be read (no settings section, or a stored value this build cannot
---- read), which the first answers as none.
+--- The kept item ids, ascending, and true when the list cannot be read.
 function BBB:BagSpaceKept()
     local section = P.section()
     local list, unreadable = nil, section == nil
@@ -970,7 +995,18 @@ function BBB:BagSpaceKept()
     return out, unreadable == true
 end
 
---- Whether the kept list holds its cap, so a Keep would be refused `full`.
+-- The kept items as a set, of the very list it was read from: a write puts another list in its place.
+P.keeps = { list = nil, ids = nil }
+
+--- Whether the player keeps `itemId`, on a plain yes: false where the list cannot be read.
+function BBB:BagSpaceKeeps(itemId)
+    local ok, list = pcall(P.fetch, P.section(), "spaceKept")
+    if not ok or type(list) ~= "table" then return false end
+    local keeps = P.keeps
+    if keeps.list ~= list then keeps.list, keeps.ids = list, P.keptSet() or {} end
+    return keeps.ids[tonumber(itemId)] == true
+end
+
 function BBB:BagSpaceKeptFull()
     local section = P.section()
     if section == nil then return false end
@@ -978,8 +1014,8 @@ function BBB:BagSpaceKeptFull()
     return not unreadable and #list >= P.keptCap()
 end
 
---- Keep `itemId` off the list. Answers true, or false and `invalid`, `unreadable` or
---- `full`: past the cap nothing is added and nothing is let go.
+--- Returns true, or false and `invalid`, `unreadable` or `full`. A full list drops nothing to make
+--- room.
 function BBB:BagSpaceKeep(itemId)
     local id = P.whole(itemId, 1, P.MAX_ITEM_ID)
     if id == nil then return false, "invalid" end
@@ -997,7 +1033,6 @@ function BBB:BagSpaceKeep(itemId)
     return true
 end
 
---- Offer `itemId` on the list again. Answers true, or false and `invalid` or `unreadable`.
 function BBB:BagSpaceOfferAgain(itemId)
     local id = P.whole(itemId, 1, P.MAX_ITEM_ID)
     if id == nil then return false, "invalid" end
@@ -1015,7 +1050,8 @@ function BBB:BagSpaceOfferAgain(itemId)
     return true
 end
 
---- Does a full-bags error while looting bring the list up? False for an unreadable answer.
+--- Whether a full-bags error while looting brings the list up; false when the setting cannot be
+--- read.
 function BBB:BagSpaceAutoShown()
     local section = P.section()
     if section == nil then return false end
@@ -1023,7 +1059,6 @@ function BBB:BagSpaceAutoShown()
     return ok and value ~= false
 end
 
---- Switch it. Answers true, or false and `unreadable`.
 function BBB:SetBagSpaceAutoShown(on)
     local section = P.section()
     if section == nil then return false, "unreadable" end
@@ -1039,8 +1074,8 @@ end
 
 -- ── The reading ─────────────────────────────────────────────────────────────
 
--- `waved`: what the player's X waved off (P.waveOff), until the bags have room. `asked`: the bags
--- filled in a fight with this loot window open.
+-- `waved`: what waited when the player closed the list (P.waveOff), kept until the bags have room.
+-- `asked`: the bags filled in a fight while this loot window was open.
 P.state = { lootOpen = false, shown = false, shownBy = nil, waved = nil, asked = false,
     generation = 0, waiting = {}, registered = {}, last = nil }
 
@@ -1050,9 +1085,8 @@ function P.opts(memo, withLoot)
         loot = (withLoot and P.state.lootOpen) and P.readLoot(memo) or nil }
 end
 
--- Whether a waiting item goes in the bags as they are: a free slot it can use, one of a bag of its
--- own kind included (`kinds`), or part stacks of the same item with room for all of it. Where it
--- does not, the second answer is whether it may once the client has said what it has not yet.
+-- Whether an item goes in as the bags are: a slot it can use is free, or part stacks of it have
+-- room for all. The second answer is true when the client has not said enough to know.
 function P.fits(item, stacks, free, reagentFree, kinds)
     local asReagent, inKind = false, P.kindTakes(kinds, item)
     if (reagentFree or 0) > 0 then asReagent = item.reagent end
@@ -1117,8 +1151,8 @@ function P.walk()
     return result
 end
 
--- Where no price is held for this house at all: "scan" where one of the player's own would bring
--- them, else "none". nil where prices are held, whether or not anything carried has one.
+-- "scan" when a scan by the player would bring prices, else "none". nil when prices are held,
+-- whether or not anything carried has one.
 function P.noPrices()
     local ok, has = false, nil
     if callable(BBB.HasPrices) then ok, has = pcall(BBB.HasPrices, BBB) end
@@ -1128,7 +1162,7 @@ function P.noPrices()
     return read and cause == "scan" and "scan" or "none"
 end
 
--- One walk per frame instant, walked again only once something it read may have moved.
+-- Walks the bags at most once a rendered frame, unless something it read may have changed.
 function P.reading()
     local now = P.frameNow()
     local last = P.state.last
@@ -1141,7 +1175,16 @@ function P.reading()
     return result
 end
 
--- One stack read afresh and judged alone: the record and its row, or its reason.
+-- Whether the list as it stands offers the stack `s`.
+function P.offered(s)
+    for _, row in ipairs(P.reading().rows) do
+        if row.stack.bag == s.bag and row.stack.slot == s.slot then return true end
+    end
+    return false
+end
+
+-- One stack read afresh and judged alone: the record and its row, or its reason. What the character uses
+-- itself is offered only while nothing else is, which the whole list alone can say.
 function P.judge(bag, slot)
     local api = P.readApi()
     if api == nil then return nil end
@@ -1151,7 +1194,9 @@ function P.judge(bag, slot)
     if not P.isWalked(bag) then return record, nil, nil end
     if bag == P.reagentBag() then record.reagentBag = true end
     local result = BagSpace.rank({ record }, P.opts(memo, false))
-    return record, result.rows[1], next(result.leftOut)
+    local row = result.rows[1]
+    if row ~= nil and row.supply and not P.offered(record) then return record, nil, "supply" end
+    return record, row, next(result.leftOut)
 end
 
 function P.frozenOf(row)
@@ -1166,7 +1211,6 @@ function P.position(s)
         reagentBag = s.reagentBag }
 end
 
--- Whether a frozen position is still the stack `s`, unchanged.
 function P.samePosition(at, s)
     return at.bag == s.bag and at.slot == s.slot and at.link == s.link and at.guid == s.guid
         and at.count == s.count
@@ -1223,9 +1267,8 @@ function P.revalidateCombine(frozen, context)
     return true
 end
 
---- The stack in (bag, slot) read afresh, with no figure: `{ link, guid, itemId, count,
---- locked, candidate, leftOut }`, or nil for an empty slot. `candidate` is whether the list
---- would offer it now, `leftOut` the reason it would not.
+--- Reads the slot afresh and carries no price. `candidate`: the list would offer it now. `leftOut`:
+--- why it would not.
 function BBB:BagSpaceStackIdentity(bag, slot)
     local record, row, why = P.judge(bag, slot)
     if record == nil then return nil end
@@ -1233,9 +1276,8 @@ function BBB:BagSpaceStackIdentity(bag, slot)
         count = record.count, locked = record.locked, candidate = row ~= nil, leftOut = why }
 end
 
---- Two slots read afresh for a combine: `{ fromLink, toLink, fromGuid, toGuid, fromCount,
---- toCount, fromLocked, toLocked, maxStack, apart }`, an empty slot's fields nil. `apart`: the two
---- stay two stacks, since a merge would bind one or lose a refund, or nothing says it would not.
+--- Reads both slots afresh. `apart`: a merge would bind one or lose a refund, or nothing says it
+--- would not.
 function BBB:BagSpaceCombineFacts(fromBag, fromSlot, toBag, toSlot)
     local facts = {}
     local api = P.readApi()
@@ -1259,7 +1301,7 @@ end
 
 local shared = {}
 
--- The frame's hook: `shared.onAsk(kind, reason)`, kind "show", "hide" or "repaint".
+-- The frame sets `shared.onAsk(kind, reason)`; `kind` is "show", "hide" or "repaint".
 function P.ask(kind, reason)
     local hook = rawget(shared, "onAsk")
     if callable(hook) then pcall(hook, kind, reason) end
@@ -1285,8 +1327,7 @@ function P.want(event, on)
     end
 end
 
--- Whether the full-bags error may matter. Registration only: an unreadable switch keeps it heard,
--- and the show itself asks the switch again.
+-- A switch that cannot be read keeps the error heard; the show asks the switch again.
 function P.errorWanted()
     if P.state.shown then return true end
     return P.section() == nil or BBB:BagSpaceAutoShown()
@@ -1294,16 +1335,15 @@ end
 
 function P.sync()
     local state = P.state
-    -- A lock pressed or released, and what the character still needs, move what the list offers
-    -- with no bag event: each heard once, here, because both load after this file.
+    -- Neither a lock nor a change in what the character needs sends a bag event. Registered here
+    -- because ItemLock.lua and Needs.lua load after this file.
     local C = BBB.Containers
     if not P.lockHeard and type(C) == "table" and callable(C.onLockChange) then
         P.lockHeard = C.onLockChange(P.changed)
     end
-    -- So does a change of what the character still needs (Needs.lua, which loads later too).
     if not P.needHeard and callable(BBB.NeedsWatch) then P.needHeard = BBB:NeedsWatch(P.changed) end
     if not state.lootOpen then state.asked = false end
-    -- Heard whatever the switch says: opened by hand over a loot window, the list is for its loot.
+    -- Heard even with the switch off: the player can open the list by hand over a loot window.
     P.want("LOOT_OPENED", true)
     P.want("LOOT_CLOSED", true)
     P.want("UI_ERROR_MESSAGE", state.lootOpen and P.errorWanted())
@@ -1318,7 +1358,6 @@ function P.fullBags(message)
         and message == full
 end
 
--- Whether a walked bag has a free slot: true, false, or nil where it cannot be read.
 function P.anyFree()
     local fn = P.fn("C_Container", "GetContainerNumFreeSlots", "GetContainerNumFreeSlots")
     if fn == nil then return nil end
@@ -1330,14 +1369,14 @@ function P.anyFree()
     return false
 end
 
--- What the player waved off stays off until the bags have room again, so looting with full
--- bags does not bring the list back over it at every loot window.
+-- Until the bags have room, a list the player closed stays closed, or it would return at every loot
+-- window.
 function P.lootEdge(state)
     if state.waved ~= nil and P.anyFree() == true then state.waved = nil end
 end
 
--- The player's X over a list a full-bags error brought up: what was waiting and what could be
--- combined then is waved off, with whatever an earlier X did.
+-- The player closed a list that a full-bags error opened. What waited then, and what could be
+-- combined, does not bring it back.
 function P.waveOff()
     local r = P.reading()
     local waved = P.state.waved or { value = 0, pairs = {} }
@@ -1346,8 +1385,8 @@ function P.waveOff()
     P.state.waved = waved
 end
 
--- Whether what waits now is worth the list again after the X: a quest item with no room, a drop
--- worth more than the best one waved off and than some stack it could replace, or another pair.
+-- Whether to show the list again after that: a quest item that does not fit, a drop worth more than
+-- any waved off, or a new pair to combine.
 function P.comesBack(waved)
     local r = P.reading()
     if r.questLoot ~= nil and not r.questLoot.item.fits then return true end
@@ -1359,7 +1398,7 @@ function P.comesBack(waved)
     return false
 end
 
--- Whether the client says the character is in a fight, one it cannot say included.
+-- Also true when the client cannot say.
 function P.fighting()
     local kit = BBB.ActionKit
     return type(kit) ~= "table" or not callable(kit.inCombat) or kit.inCombat("closed")
@@ -1436,20 +1475,17 @@ end
 
 -- ── The seam the frame takes ────────────────────────────────────────────────
 
---- The list as it stands: BBB.BagSpace.rank's answer with `free`, `slots`, `reagentFree`,
---- `reagentSlots`, `loot`, `loading`; `pricesOpen`, whether any carried or waiting item has an
---- auction figure; `noPrices`, why none could ("scan", the player's own is what is missing, or
---- "none"), nil where prices are held; and `room`, whether the drop fits as it is.
+--- BagSpace.rank's answer with the bags' counts. `pricesOpen`: something carried or waiting has an
+--- auction figure. `noPrices`: P.noPrices's word for why none could. `room`: the drop fits as it
+--- is.
 shared.reading = P.reading
 
---- The version a stack is, as P.versionName names it: its full name and the end of it that says
---- which, or nil for a plain item.
 function shared.versionName(stack)
     if type(stack) ~= "table" then return nil end
     return P.versionName(stack.itemId, stack.link)
 end
 
---- The selection a row's click captures; the press acts on it and never on a repainted row.
+--- The press acts on this copy, never on a row that was repainted since.
 function shared.freeze(row)
     if type(row) ~= "table" or type(row.stack) ~= "table" then return nil end
     return P.frozenOf(row)
@@ -1465,8 +1501,8 @@ function shared.freezeCombine(combine)
         to = P.position(combine.to) }
 end
 
---- Whether the list's own pick `frozen` still is what the reading `r` stands picked: the same
---- pair, or the same grey at the same figure.
+--- Whether `frozen` is still what the list picks by itself: the same pair, or the same stack at the
+--- same figure.
 function shared.stands(frozen, r)
     if frozen.kind == "combine" then
         local offer = r.combine
@@ -1478,22 +1514,19 @@ function shared.stands(frozen, r)
         and frozen.basis == pick.basis
 end
 
---- Whether the slot `frozen` leaves empty is one the drop of the reading `r` can use.
+--- Whether the drop can use the slot that `frozen` leaves empty.
 function shared.frees(frozen, r)
     local at = frozen.kind == "combine" and frozen.from or frozen
     return r.drop ~= nil and (not at.reagentBag or r.drop.item.reagent == true)
 end
 
---- Whether a slot the drop of the reading `r` can use stands free.
 function shared.slotFree(r)
     return r.drop ~= nil and (r.free > 0
         or (r.drop.item.reagent == true and (r.reagentFree or 0) > 0))
 end
 
---- The drop a press on `frozen` makes room for, for the press to take once the bags show the
---- slot free: `{ slot, link }`, or nil where nothing waits, there is room as it is, the drop is
---- not worth a slot, the freed one is no use to it, or the game does not plainly say the player
---- can take it.
+--- The drop that a press on `frozen` makes room for, or nil when it needs none, is not worth a slot
+--- or cannot use this one. The game must plainly say that the player can take it.
 function shared.takeFor(frozen, r)
     local item = r.drop and r.drop.item or nil
     if item == nil or r.room or r.verdict == "leave_it" or item.locked ~= false or item.link == nil
@@ -1503,9 +1536,8 @@ function shared.takeFor(frozen, r)
     return { slot = item.slot, link = item.link }
 end
 
---- True, or false and the confirm kit's difference `{ reason, fields, context }`;
---- `context` is the caller's own with `frozen` replaced by what stands now (nil where
---- nothing can be offered in its place).
+--- On false, `context.frozen` is what stands there now, or nil when nothing can be offered in its
+--- place.
 function shared.revalidate(frozen, context)
     if type(frozen) ~= "table" then
         return false, { reason = "identity_unprovable", fields = {}, context = context }
@@ -1514,19 +1546,23 @@ function shared.revalidate(frozen, context)
     return P.revalidateDelete(frozen, context)
 end
 
---- A row's source-and-age words, or nil for a vendor figure.
+--- The source-and-age words of the figure `row` (a row, or a waiting drop with its item as `stack`) goes
+--- by, or nil for a vendor's: a sale's age, or, as the tooltip has it, "disenchant" and its oldest price's.
 function shared.ageText(row)
     if type(row) ~= "table" or row.basis == "vendor" or row.basis == nil then return nil end
-    local quote = row.quote or (type(row.stack) == "table" and row.stack.quote) or nil
+    local stack = type(row.stack) == "table" and row.stack or {}
+    if row.basis == "disenchant" then
+        local age = BBB:AgeSinceText(stack.breakAt)
+        return age and BBB.LocaleLabel("TOOLTIP_DISENCHANT", "disenchant") .. BBB.JoinSeparator() .. age or nil
+    end
+    local quote = row.quote or stack.quote
     if type(quote) ~= "table" or not callable(BBB.PriceAgeText) then return nil end
-    local ok, text = pcall(BBB.PriceAgeText, BBB, quote,
-        row.basis == "market" and "market" or nil, true)
+    local ok, text = pcall(BBB.PriceAgeText, BBB, quote, row.basis == "market" and "market" or nil, true)
     if ok and type(text) == "string" and text ~= "" then return text end
     return nil
 end
 
---- The frame says it is shown: `how` is "loot" for a show the full-bags error asked for,
---- which LOOT_CLOSED takes down again, anything else for one the player asked for.
+--- `how` is "loot" when a full-bags error opened the list; LOOT_CLOSED then closes it.
 function shared.noteShown(how)
     P.state.shown = true
     P.state.shownBy = how == "loot" and "loot" or "command"
@@ -1534,10 +1570,8 @@ function shared.noteShown(how)
     P.sync()
 end
 
---- The frame says it is hidden. `byPlayer`, over a list a full-bags error brought up, waves
---- off what was waiting: such an error brings the list back only for a quest item or something
---- better, until a loot window opens or closes with a free slot in the bags. `/bbb space` still
---- shows it.
+--- `byPlayer`: the player closed it. If a full-bags error had opened it, what waited is waved off
+--- (P.waveOff).
 function shared.noteHidden(byPlayer)
     if byPlayer and P.state.shownBy == "loot" then P.waveOff() end
     P.state.shown, P.state.shownBy = false, nil

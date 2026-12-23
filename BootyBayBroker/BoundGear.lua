@@ -1,15 +1,6 @@
--- BoundGear.lua — which carried soulbound gear the list to sell may offer at vendor price: a
--- common or uncommon weapon or armor piece under the item level worn in every slot it could
--- go in. Never offered: a trinket; a piece with a use, an Equip: line or an item set; one
--- carrying an enchant or a gem; one in one of the game's equipment sets; cosmetic armor, the
--- clothes of the game's events (item level 1), a profession tool or fishing pole, a quest item, or
--- a piece the player keeps off the bag space list. Retail and WoW Forever only: `_Mainline.toc`
--- alone lists this file.
---
--- It reads no price and moves nothing. Every doubt leaves the piece off: a read that raises
--- or answers a secret, a read the client should have and does not, and an item the client
--- has not loaded. Two reads have a fallback: the item info's level stands in for the
--- detailed level read the client lacks, and a client with no quest read has no quest items.
+-- Which carried soulbound gear the list to sell may offer at vendor price: plain weapons and armor
+-- the player has outgrown. Any doubt (a failed or secret read, an item not loaded yet) leaves the
+-- piece off. Retail and WoW Forever only.
 
 local _, BBB = ...
 
@@ -21,14 +12,12 @@ local FISHING_POLE, COSMETIC = 20, 5
 local BIND_QUEST = 4
 local TRINKET, TWO_HAND = "INVTYPE_TRINKET", "INVTYPE_2HWEAPON"
 local TITANS_GRIP, RANGED_SLOT = 46917, 18
--- The item level of the dresses, suits, crowns and masks of the game's events, which nothing else in
--- the data tells from outgrown gear; no leveling piece that binds to its owner has it.
+-- The item level of the game's event clothes, which nothing else in the data tells from outgrown
+-- gear. No leveling piece that binds has it.
 local EVENT_LEVEL = 1
 
--- The worn slots each equip location goes in. A location not here, and no ranged one, has
--- none: a shirt, a tabard, a bag, a quiver, ammunition, the profession slots. A two-hander
--- is measured against the off hand too wherever that hand holds something or could hold a
--- second two-hander (slotsOf).
+-- The worn slots each equip location goes in. Shirts, tabards, bags and profession gear are left
+-- out on purpose, so they are never offered.
 G.SLOTS = {
     INVTYPE_HEAD = { 1 }, INVTYPE_NECK = { 2 }, INVTYPE_SHOULDER = { 3 },
     INVTYPE_CHEST = { 5 }, INVTYPE_ROBE = { 5 }, INVTYPE_WAIST = { 6 }, INVTYPE_LEGS = { 7 },
@@ -37,7 +26,7 @@ G.SLOTS = {
     INVTYPE_WEAPON = { 16, 17 }, INVTYPE_2HWEAPON = { 16, 17 }, INVTYPE_WEAPONMAINHAND = { 16 },
     INVTYPE_WEAPONOFFHAND = { 17 }, INVTYPE_SHIELD = { 17 }, INVTYPE_HOLDABLE = { 17 },
 }
--- Where the paper doll has no ranged slot a ranged weapon goes in the main hand and a relic
+-- Where the paper doll has no ranged slot, a ranged weapon goes in the main hand and a relic
 -- nowhere.
 G.RANGED = { INVTYPE_RANGED = true, INVTYPE_THROWN = true, INVTYPE_RANGEDRIGHT = true,
     INVTYPE_RELIC = true }
@@ -45,19 +34,15 @@ local MAIN_HAND = { 16 }
 
 -- ── The rule ────────────────────────────────────────────────────────────────
 
--- The lines that must each read false, in the order they are asked, and the word each
--- answers when it does not. The kept list is asked last of all (G.judge), so `kept` says
--- it is the one line that holds the piece off.
+-- Each field must read false, or `G.judge` answers the word beside it. The kept list is asked last,
+-- so `kept` means that nothing else holds the piece off.
 local KEEPSAKE = { { "tool", "tool" }, { "trinket", "trinket" }, { "use", "use" },
     { "equip", "equip" }, { "enchanted", "enchant" }, { "inSet", "equipment_set" },
     { "quest", "quest" }, { "itemSet", "item_set" }, { "noValue", "no_value" } }
 
---- Whether `piece` may be offered, measured against `wornLevel(slot)`: the item level
---- worn there, 0 for an empty slot, false where it cannot be read. `piece` holds `bound`,
---- `quality`, `classId`, `subclassId`, `slots` (worn slot ids), `level`, and `tool`,
---- `trinket`, `use`, `equip`, `enchanted`, `itemSet`, `inSet`, `quest`, `kept`,
---- `noValue`, each of which must be false. Answers true, or false and the first line that
---- does not hold, the kept list asked last; nil anywhere is a no.
+--- Whether `piece` may be offered. `wornLevel(slot)` answers the item level worn there, 0 for an
+--- empty slot, false when unreadable. Answers true, or false and the first reason; a nil field is a
+--- no.
 function G.judge(piece, wornLevel)
     if type(piece) ~= "table" then return false, "unread" end
     if piece.bound ~= true then return false, "bound" end
@@ -91,7 +76,6 @@ local function callable(value) return type(value) == "function" end
 
 local function plain(value) return BBB.PlainValue(value) end
 
--- A client answer as a number, or nil for nothing, a secret or anything else.
 local function number(raw)
     local value = plain(raw)
     if type(value) ~= "number" or value ~= value then return nil end
@@ -117,8 +101,7 @@ local function fn(namespace, member, global)
     return nil
 end
 
--- What one id is: class, subclass and equip location, its bind type and whether it is part
--- of an item set (nil where the client has not loaded it) and whether it has a use.
+-- A field stays nil where the client has not loaded the item, which keeps the piece off.
 local function itemFacts(id, memo)
     local facts = memo.items[id]
     if facts ~= nil then return facts end
@@ -154,8 +137,8 @@ local function itemFacts(id, memo)
     return facts
 end
 
--- The item level of a link, or nil. A detailed read that raises or answers a secret is not
--- passed over for the item info's level.
+-- A detailed read that raises or answers a secret means unknown: the item info's level could be the
+-- wrong one, so it stands in only where the detailed read is absent or answers nothing.
 local function levelOf(link, memo)
     local held = memo.levels[link]
     if held ~= nil then return held or nil end
@@ -181,8 +164,8 @@ local function levelOf(link, memo)
     return level
 end
 
--- Whether the link names an enchant or a gem (its item string's fields 2 to 6, where 0 and
--- empty are none), or nil where it does not parse.
+-- Fields 2 to 6 of an item string are the enchant and the gems; 0 and empty mean none. Nil where
+-- the link does not parse.
 local function enchanted(link)
     if type(link) ~= "string" then return nil end
     local body = link:match("|Hitem:([^|]*)|h")
@@ -201,7 +184,7 @@ local function enchanted(link)
     return false
 end
 
--- The level worn in `slot`: 0 empty, false where the client cannot say.
+-- 0 for an empty slot, false where the client cannot say.
 local function wornLevel(slot, memo)
     local held = memo.worn[slot]
     if held ~= nil then return held end
@@ -222,10 +205,9 @@ local function wornLevel(slot, memo)
     return level
 end
 
--- Whether the doll has a ranged slot: { id } where it has one, false where it has none (a
--- ranged weapon then goes in the main hand), "unknown" where nothing says. The paper doll's
--- own answer first; then the slot's name; then a piece worn in slot 18. With nothing in slot
--- 18 and nothing else to ask, Retail's main hand measures; anywhere else it stays unknown.
+-- Where a ranged weapon goes: { slot id }, false where the doll has no ranged slot (it then goes in
+-- the main hand), "unknown" where nothing says. Only Retail may take an empty slot 18 for a missing
+-- one.
 local function rangedRead()
     local doll = rawget(_G, "C_PaperDollInfo")
     local shown = type(doll) == "table" and rawget(doll, "IsRangedSlotShown") or nil
@@ -257,8 +239,8 @@ local function rangedRead()
     return "unknown"
 end
 
--- Whether the character can hold a two-hander in the off hand: nil where the read raises
--- or answers a secret.
+-- Whether the character can hold a two-hander in the off hand. Nil where the read raises or answers
+-- a secret.
 local function titansGrip()
     local known = rawget(_G, "IsPlayerSpell")
     if not callable(known) then return false end
@@ -285,8 +267,8 @@ local function slotsOf(equipLoc, memo)
     return MAIN_HAND
 end
 
--- Whether the stack is in one of the game's equipment sets: the slot's own read where the
--- client has it, else the set manager's lists; false on a client with neither.
+-- The slot's own read where the client has it, else the set manager's lists. A client with neither
+-- has no equipment sets.
 local function inSet(bag, slot, id)
     local read = fn("C_Container", "GetContainerItemEquipmentSetInfo",
         "GetContainerItemEquipmentSetInfo")
@@ -318,8 +300,7 @@ local function inSet(bag, slot, id)
     return false
 end
 
--- Whether the slot calls the stack a quest item or a quest's start: false where the client
--- has no such read.
+-- Also true for an item that starts a quest. A client with no such read has no quest items here.
 local function questFlag(bag, slot)
     local read = fn("C_Container", "GetContainerItemQuestInfo", "GetContainerItemQuestInfo")
     if read == nil then return false end
@@ -336,13 +317,11 @@ local function questFlag(bag, slot)
     return id > 0
 end
 
--- Shared with the list to sell and the tooltip's word (VendorHistory.lua): true, false, or nil for
--- a read that raises or answers a secret, and for a link that does not parse.
+-- Each answers true, false, or nil when unreadable.
 G.inSet, G.questFlag, G.enchanted = inSet, questFlag, enchanted
 
--- Whether the slot's own tooltip data holds a line that opens on the client's Equip: text,
--- and whether one opens on its Use: text, which a spell read that answers nothing cannot
--- rule out: nil where the read is absent, raises, answers a secret or the item has not loaded.
+-- Whether the slot's tooltip has an Equip: line, and whether it has a Use: line, which a spell read
+-- that answers nothing cannot rule out. Nil where the tooltip cannot be read or has not loaded.
 local function equipLine(bag, slot)
     local tips = rawget(_G, "C_TooltipInfo")
     local read = type(tips) == "table" and rawget(tips, "GetBagItem") or nil
@@ -371,7 +350,7 @@ local function equipLine(bag, slot)
     return found, used
 end
 
--- The kept list as a set, or nil where it cannot be read.
+-- Nil where the list cannot be read.
 local function keptSet(memo)
     if memo.kept == nil then
         local set = {}
@@ -405,13 +384,12 @@ local function memoOf(memo)
     return memo
 end
 
---- One paint's memo: what each worn slot, item and link read as. A new paint takes a new one.
+--- What each worn slot, item and link read as, for one paint. Take a new one for the next paint.
 function G.newMemo()
     return memoOf({})
 end
 
---- The piece the rule judges for a carried slot record (VendorHistory.lua's, or
---- Containers.readSlot's), read from the client, and the worn read to judge it with.
+--- What `G.judge` needs for a carried slot record, and the worn read to judge it with.
 function G.piece(slot, memo)
     memo = memoOf(memo)
     local piece = {}
@@ -454,11 +432,9 @@ function G.piece(slot, memo)
     return piece, memo.wornLevel
 end
 
---- Whether the carried stack `slot` (VendorHistory.lua's slot record, or
---- Containers.readSlot's: `id` or `itemId`, `link`, `quality`, `bound`, `noValue`,
---- `bag`, `slot`) may be offered at vendor price as outgrown bound gear. `memo` is one
---- paint's (`BBB.BoundGear.newMemo()`, or any table, filled as it is read; nil reads afresh).
---- Answers true, or false and the first line that kept it off.
+--- Whether the carried stack `slot` may be offered at vendor price as outgrown bound gear: true, or
+--- false and the first reason. `memo` comes from `G.newMemo()` and serves one paint; nil reads
+--- afresh.
 function BBB:BoundGearOffer(slot, memo)
     if type(slot) ~= "table" then return false, "unread" end
     if flag(slot.bound, false) ~= true then return false, "bound" end

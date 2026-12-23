@@ -128,10 +128,10 @@
 --
 --   UI.Sound(key)   play one of the client's interface sounds; true when it was asked for.
 --       keys: press, checkOn, checkOff, tab, menuOpen, menuClose, windowOpen,
---             windowClose, page, coin (UI.SOUND_KEYS). The id is read from SOUNDKIT by
---             name at the call; an unknown key, a client without the id or without
---             PlaySound plays nothing, and so does every key while the player's Settings
---             switch (`sound.enabled`) is off. The caller decides when: never for a
+--             windowClose, page, coin, alert, alarm, sale (UI.SOUND_KEYS). The id is read
+--             from SOUNDKIT by name at the call; an unknown key, a client without the id or
+--             without PlaySound plays nothing, and so does every key while the player's
+--             Settings switch (`sound.enabled`) is off. The caller decides when: never for a
 --             greyed control.
 --
 -- THE FLAT ARM. Radius 0 is flat by definition: one colour texture, and a ring is four
@@ -151,27 +151,27 @@ BBB.UI = BBB.UI or {}
 local UI = BBB.UI
 local Theme = UI.Theme
 
+local floor = math.floor
+
 local Material = {}
 UI.Material = Material
 
 local FOLDER = (type(ADDON_NAME) == "string" and ADDON_NAME ~= "")
     and ("Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\Surfaces\\") or nil
 
--- The diagnostics a degraded arm records, once each.
 local NOTE = {
     art = "material.art", gradient = "material.gradient", blend = "material.blend",
     animation = "material.animation", tile = "material.tile", host = "material.host",
 }
 Material.NOTES = NOTE
 
--- How much of a Round file one corner spans, per radius, and of the Shadow file.
+-- The share of a `Round` file one corner spans, per radius, and of the `Shadow` file.
 local CORNER = { [2] = 0.125, [3] = 0.1875, [4] = 0.25 }
 local SHADOW_CORNER = 0.25
 
--- THE ARC SHEET: one 64-texel cell per corner size, eight by two; the cell for a corner of
--- n physical pixels holds, in its top-left 4n texels, a quarter ring whose outer radius is
--- the corner and whose band is 4 texels, so a ring's corners are one pixel wide at every
--- display ratio. Larger corners take the last cell.
+-- The Arc sheet has one 64-texel cell per corner size. The cell for a corner of n physical pixels
+-- holds, in its top-left 4n texels, a quarter ring 4 texels wide, so the ring is drawn one pixel
+-- wide. Larger corners take the last cell.
 local ARC = { cells = 15, columns = 8, cell = 64, density = 4, width = 512, height = 128 }
 
 local EMPTY = {}
@@ -181,7 +181,6 @@ local function options(opts)
     return EMPTY
 end
 
--- A method call that costs only itself where the client lacks the method or it raises.
 local function call(object, method, ...)
     if type(object) ~= "table" then return false end
     local fn = object[method]
@@ -189,6 +188,18 @@ local function call(object, method, ...)
     local ok, result = pcall(fn, object, ...)
     if not ok then return false end
     return true, result
+end
+
+-- Makes a run of calls under one `pcall`. The run numbers its calls, sets `step` to a call's number
+-- before making it, and makes only those past `from`. So a call that raises, or that the client
+-- lacks, is skipped and the rest are still made.
+local step = 0
+
+local function guarded(run, ...)
+    local outer, from = step, 0
+    step = 0
+    while not pcall(run, from, ...) and step > from do from = step end
+    step = outer
 end
 
 local function has(object, method)
@@ -202,12 +213,11 @@ local function newTexture(frame, layer, sublevel)
     return texture
 end
 
--- Files the client answered false for this session, so each is asked for once.
+-- Files the client refused this session, so each is asked for once.
 local refused = {}
 
--- Put a shipped file on a texture. True when the client loaded it: only an explicit
--- false, or a raise, is a refusal. The filter is asked for first and dropped where a
--- client does not take it.
+-- Only an explicit `false` or a raise is a refusal. The filter is dropped where a client does not
+-- take it.
 local function load(texture, path, wrap)
     if path == nil or refused[path] or not has(texture, "SetTexture") then return false end
     local ok, loaded = pcall(texture.SetTexture, texture, path, wrap, wrap, "TRILINEAR")
@@ -243,9 +253,11 @@ function Handle:Paint(token, alpha)
     return self:Repaint()
 end
 
-function Handle:Recut()
+-- `grid` keeps the frame's pixel ratio and shorter side while the parts of one surface are cut, so
+-- all of them must lie on one frame. Never keep a `grid` for a later cut.
+function Handle:Recut(grid)
     local cut = self.cut
-    if cut ~= nil then cut(self) end
+    if cut ~= nil then cut(self, grid or {}) end
 end
 
 function Handle:SetShown(shown)
@@ -270,7 +282,7 @@ function Handle:Show() self:SetShown(true) end
 function Handle:Hide() self:SetShown(false) end
 function Handle:IsShown() return self.shown end
 
--- A handle on `owner`, kept alive by it and reached by the theme's broadcasts.
+-- Kept on its owner, because the theme holds its followers weakly.
 local function newHandle(owner, token, alpha)
     local handle = setmetatable({ owner = owner, token = token, alpha = alpha, regions = {},
         flat = false, shown = true }, Handle)
@@ -286,9 +298,15 @@ local function newHandle(owner, token, alpha)
     return handle
 end
 
+local function vertexRun(from, regions, r, g, b, a)
+    for i = from + 1, #regions do
+        step = i
+        regions[i]:SetVertexColor(r, g, b, a)
+    end
+end
+
 local function paintVertex(handle, r, g, b, a)
-    local regions = handle.regions
-    for i = 1, #regions do call(regions[i], "SetVertexColor", r, g, b, a) end
+    guarded(vertexRun, handle.regions, r, g, b, a)
 end
 
 local function paintColor(handle, r, g, b, a)
@@ -305,30 +323,46 @@ local function sideOf(frame, method)
     return value
 end
 
--- `units` as a whole number of physical pixels of `frame`, at least one, and no more
--- than half of `within` (the side two of them must share) where that is known.
-local function wholeUnits(frame, units, within)
-    local ratio = Theme.pixelRatio(frame)
-    local pixels = math.floor(units * ratio + 0.5)
+local function ratioOf(frame, grid)
+    local ratio = grid.ratio
+    if ratio == nil then
+        ratio = Theme.pixelRatio(frame)
+        grid.ratio = ratio
+    end
+    return ratio
+end
+
+-- `units` as whole physical pixels: at least one, and at most half of `within`, the side two of
+-- them share.
+local function wholeUnits(ratio, units, within)
+    local pixels = floor(units * ratio + 0.5)
     if within ~= nil then
-        local most = math.floor(within * ratio / 2 + 1e-6)
+        local most = floor(within * ratio / 2 + 1e-6)
         if pixels > most then pixels = most end
     end
     if pixels < 1 then pixels = 1 end
     return pixels / ratio
 end
 
-local function thinSide(frame)
-    local wide, tall = sideOf(frame, "GetWidth"), sideOf(frame, "GetHeight")
-    if wide == nil then return tall end
-    if tall == nil then return wide end
-    return math.min(wide, tall)
+local function thinSide(frame, grid)
+    local thin = grid.thin
+    if thin == nil then
+        local wide, tall = sideOf(frame, "GetWidth"), sideOf(frame, "GetHeight")
+        thin = wide or tall or false
+        if wide ~= nil and tall ~= nil and tall < wide then thin = tall end
+        grid.thin = thin
+    end
+    return thin or nil
 end
 
--- A PIECE occupies columns a..b and rows p..q of a three-by-three grid over its frame,
--- whose inner lines stand one corner in from each edge. Every piece is anchored to the
--- frame's own corners by that one length, so two pieces that share a line compute it
--- the same way and meet exactly: no overlap, no gap.
+local function cornerOf(handle, grid)
+    local owner = handle.owner
+    return wholeUnits(ratioOf(owner, grid), handle.radius, thinSide(owner, grid))
+end
+
+-- A piece covers columns a..b and rows p..q of a three-by-three grid whose inner lines stand one
+-- corner in from each edge. All are anchored to the frame's corners by that one length, so
+-- neighbours meet with no gap and no overlap.
 local SIDE_H = { [0] = "LEFT", "LEFT", "RIGHT", "RIGHT" }
 local SIDE_V = { [0] = "TOP", "TOP", "BOTTOM", "BOTTOM" }
 local INWARD = { [0] = 0, 1, -1, 0 }
@@ -337,31 +371,70 @@ local POINT = {
     BOTTOM = { LEFT = "BOTTOMLEFT", RIGHT = "BOTTOMRIGHT" },
 }
 
-local function place(piece, frame, cell, corner, cornerY)
-    local a, b, p, q = cell[1] - 1, cell[2], cell[3] - 1, cell[4]
-    cornerY = cornerY or corner
-    call(piece, "ClearAllPoints")
-    call(piece, "SetPoint", "TOPLEFT", frame, POINT[SIDE_V[p]][SIDE_H[a]],
-        INWARD[a] * corner, -INWARD[p] * cornerY)
-    call(piece, "SetPoint", "BOTTOMRIGHT", frame, POINT[SIDE_V[q]][SIDE_H[b]],
-        INWARD[b] * corner, -INWARD[q] * cornerY)
+-- Works out once where each piece's two anchors hang: the frame's corner (`from`, `to`), and how
+-- many corner lengths in from it each way (`fromX`, `fromY`, `toX`, `toY`).
+local function settleCells(layouts)
+    for _, cells in pairs(layouts) do
+        for i = 1, #cells do
+            local cell = cells[i]
+            local a, b, p, q = cell[1] - 1, cell[2], cell[3] - 1, cell[4]
+            cell.from, cell.fromX, cell.fromY = POINT[SIDE_V[p]][SIDE_H[a]], INWARD[a], -INWARD[p]
+            cell.to, cell.toX, cell.toY = POINT[SIDE_V[q]][SIDE_H[b]], INWARD[b], -INWARD[q]
+        end
+    end
 end
 
--- The share of the file one band of the grid samples: a piece that spans bands samples
--- the middle one, which is solid.
+local function placeRun(from, regions, layout, frame, x, y, again)
+    for i = floor(from / 3) + 1, #regions do
+        local piece, cell, n = regions[i], layout[i], 3 * i
+        if n - 2 > from then
+            step = n - 2
+            if again then piece:ClearAllPoints() end
+        end
+        if n - 1 > from then
+            step = n - 1
+            piece:SetPoint("TOPLEFT", frame, cell.from, cell.fromX * x, cell.fromY * y)
+        end
+        if n > from then
+            step = n
+            piece:SetPoint("BOTTOMRIGHT", frame, cell.to, cell.toX * x, cell.toY * y)
+        end
+    end
+end
+
+local function hangRun(from, region, owner, again, a, ra, ax, ay, b, rb, bx, by)
+    if again and from < 1 then
+        step = 1
+        region:ClearAllPoints()
+    end
+    if from < 2 then
+        step = 2
+        region:SetPoint(a, owner, ra, ax, ay)
+    end
+    if from < 3 then
+        step = 3
+        region:SetPoint(b, owner, rb, bx, by)
+    end
+end
+
+-- A piece that spans bands samples the middle one, which is solid.
 local function band(k, first, last)
     if first ~= last or first == 2 then return k, 1 - k end
     if first == 1 then return 0, k end
     return 1 - k, 1
 end
 
-local function sample(piece, cell, k)
-    local left, right = band(k, cell[1], cell[2])
-    local top, bottom = band(k, cell[3], cell[4])
-    call(piece, "SetTexCoord", left, right, top, bottom)
+local function sampleRun(from, regions, layout, k)
+    for i = from + 1, #regions do
+        local cell = layout[i]
+        local left, right = band(k, cell[1], cell[2])
+        local top, bottom = band(k, cell[3], cell[4])
+        step = i
+        regions[i]:SetTexCoord(left, right, top, bottom)
+    end
 end
 
--- A fill's pieces by which side is rounded: a square side is one piece with its body.
+-- A fill's pieces by which side is rounded; a square side is one piece with the body.
 local FILL = {
     all = { { 1, 1, 1, 1 }, { 2, 2, 1, 1 }, { 3, 3, 1, 1 }, { 1, 3, 2, 2 },
         { 1, 1, 3, 3 }, { 2, 2, 3, 3 }, { 3, 3, 3, 3 } },
@@ -378,43 +451,86 @@ local LAYOUT = {
     pillH = { { 1, 1, 1, 3 }, { 2, 2, 1, 3 }, { 3, 3, 1, 3 } },
     pillV = { { 1, 3, 1, 1 }, { 1, 3, 2, 2 }, { 1, 3, 3, 3 } },
 }
+settleCells(FILL)
+settleCells(LAYOUT)
 
--- Make the pieces of `layout` on `frame` from one file. Answers false, with the first
--- texture left alone in `handle.regions` for the flat arm to use, when the client does
--- not load the file or cannot make every piece.
+-- `Theme.unsnap` for every piece of a part, under one guard.
+local function unsnapRun(from, regions)
+    for i = floor(from / 2) + 1, #regions do
+        local piece, n = regions[i], 2 * i
+        if n - 1 > from and piece.SetSnapToPixelGrid ~= nil then
+            step = n - 1
+            piece:SetSnapToPixelGrid(false)
+        end
+        if n > from and piece.SetTexelSnappingBias ~= nil then
+            step = n
+            piece:SetTexelSnappingBias(0)
+        end
+    end
+end
+
+-- Makes the pieces past the first: an odd step makes one, the even step after it loads its file.
+-- `buildPieces` tells by the step which of the two failed.
+local function makeRun(from, frame, regions, count, path, layer, sublevel)
+    for i = floor(from / 2) + 2, count do
+        local n = 2 * i - 3
+        if n > from then
+            step = n
+            local piece = frame:CreateTexture(nil, layer, nil, sublevel)
+            if type(piece) ~= "table" then return end
+            regions[i] = piece
+        end
+        step = n + 1
+        if not refused[path]
+            and regions[i]:SetTexture(path, nil, nil, "TRILINEAR") == false then
+            refused[path] = true
+        end
+    end
+end
+
+-- False when the client does not load the file or cannot make every piece. The first texture then
+-- stays in `handle.regions` for the flat arm.
 local function buildPieces(handle, frame, layout, path, layer, sublevel)
     local regions = handle.regions
     local first = newTexture(frame, layer, sublevel)
     if first == nil then return false end
     regions[1] = first
     if not load(first, path) then return false end
-    for i = 2, #layout do
-        local piece = newTexture(frame, layer, sublevel)
-        if piece == nil then
-            for made = #regions, 2, -1 do
-                call(regions[made], "Hide")
-                regions[made] = nil
-            end
-            return false
+    local outer, from = step, 0
+    step = 0
+    while not pcall(makeRun, from, frame, regions, #layout, path, layer, sublevel) do
+        if step % 2 == 1 then break end
+        -- Asks again without the filter, which a client may not take (as in `load`).
+        from = step
+        local piece = regions[from / 2 + 1]
+        if has(piece, "SetTexture") then
+            local ok, loaded = pcall(piece.SetTexture, piece, path, nil, nil)
+            if not ok or loaded == false then refused[path] = true end
         end
-        load(piece, path)
-        regions[i] = piece
     end
-    for i = 1, #regions do Theme.unsnap(regions[i]) end
+    step = outer
+    if #regions < #layout then
+        for made = #regions, 2, -1 do
+            call(regions[made], "Hide")
+            regions[made] = nil
+        end
+        return false
+    end
+    guarded(unsnapRun, regions)
     handle.layout = layout
     return true
 end
 
-local function cutPieces(handle)
-    local corner = wholeUnits(handle.owner, handle.radius, thinSide(handle.owner))
+local function cutPieces(handle, grid)
+    local corner, was = cornerOf(handle, grid), handle.corner
+    if was == corner then return end
     handle.corner = corner
-    local regions, layout = handle.regions, handle.layout
-    for i = 1, #regions do place(regions[i], handle.owner, layout[i], corner) end
+    guarded(placeRun, handle.regions, handle.layout, handle.owner, corner, corner, was ~= nil)
 end
 
 -- ── Gradients ───────────────────────────────────────────────────────────────
 
--- Two colour objects for the whole module: SetGradient reads them at the call.
+-- Shared by every gradient, since `SetGradient` reads them at the call.
 local stops = { low = nil, high = nil, tried = false }
 
 local function gradientStops()
@@ -432,15 +548,13 @@ local function gradientStops()
     return stops.low, stops.high
 end
 
--- Whether `texture` can be given a gradient on this client.
 local function canGrade(texture)
     if has(texture, "SetGradient") and gradientStops() ~= nil then return true end
     Theme.note(NOTE.gradient)
     return false
 end
 
--- From (r1, g1, b1, a1) at the low end to (r2, g2, b2, a2) at the high one: bottom to top
--- when vertical, left to right when horizontal.
+-- Low is the bottom when vertical and the left when horizontal.
 local function grade(texture, orientation, r1, g1, b1, a1, r2, g2, b2, a2)
     local low, high = gradientStops()
     low.r, low.g, low.b, low.a = r1, g1, b1, a1
@@ -448,8 +562,8 @@ local function grade(texture, orientation, r1, g1, b1, a1, r2, g2, b2, a2)
     return call(texture, "SetGradient", orientation, low, high)
 end
 
--- Light is added to what it falls on; a client without blend modes blends it, which at
--- these strengths reads the same.
+-- A client without blend modes blends the light instead of adding it, which looks the same at these
+-- strengths.
 local function blend(texture, mode)
     if mode == nil or mode == "BLEND" then return end
     if has(texture, "SetBlendMode") and call(texture, "SetBlendMode", mode) then return end
@@ -458,20 +572,23 @@ end
 
 -- ── Fill ────────────────────────────────────────────────────────────────────
 
--- How a piece takes the light, from the rows it spans: the top row wears the fill's own
--- tone, the bottom row its darkened foot, and whatever lies between grades from one to
--- the other.
-local TONE_TOP, TONE_FOOT, TONE_GRADED = 0, 1, 2
-
-local function toneOf(cell)
-    if cell[4] == 1 then return TONE_TOP end
-    if cell[3] == 3 then return TONE_FOOT end
-    return TONE_GRADED
+-- The top row is `high`, the bottom row `low`, and the rows between grade from one to the other.
+local function litRun(from, regions, layout, low, high)
+    for i = from + 1, #regions do
+        local piece, cell = regions[i], layout[i]
+        step = i
+        if cell[4] == 1 then
+            piece:SetVertexColor(high.r, high.g, high.b, high.a)
+        elseif cell[3] == 3 then
+            piece:SetVertexColor(low.r, low.g, low.b, low.a)
+        else
+            piece:SetGradient("VERTICAL", low, high)
+        end
+    end
 end
 
 local function paintFill(handle, r, g, b, a)
     local regions, lit = handle.regions, handle.lit
-    -- The top is lifted toward white by `lift`, the foot darkened by `lit`.
     local lift = handle.lift or 0
     local tr, tg, tb = r + (1 - r) * lift, g + (1 - g) * lift, b + (1 - b) * lift
     local fr, fg, fb = r * (1 - lit), g * (1 - lit), b * (1 - lit)
@@ -490,17 +607,10 @@ local function paintFill(handle, r, g, b, a)
         paintVertex(handle, r, g, b, a)
         return
     end
-    local layout = handle.layout
-    for i = 1, #regions do
-        local tone = toneOf(layout[i])
-        if tone == TONE_GRADED then
-            grade(regions[i], "VERTICAL", fr, fg, fb, a, tr, tg, tb, a)
-        elseif tone == TONE_FOOT then
-            call(regions[i], "SetVertexColor", fr, fg, fb, a)
-        else
-            call(regions[i], "SetVertexColor", tr, tg, tb, a)
-        end
-    end
+    local low, high = gradientStops()
+    low.r, low.g, low.b, low.a = fr, fg, fb, a
+    high.r, high.g, high.b, high.a = tr, tg, tb, a
+    guarded(litRun, regions, handle.layout, low, high)
 end
 
 local function litOf(value)
@@ -528,10 +638,9 @@ function Material.fill(frame, opts)
     local first = handle.regions[1]
     if first == nil then return handle end
     if rounded then
-        local k = CORNER[handle.radius]
-        for i = 1, #handle.regions do sample(handle.regions[i], layout[i], k) end
+        guarded(sampleRun, handle.regions, layout, CORNER[handle.radius])
         handle.cut = cutPieces
-        cutPieces(handle)
+        cutPieces(handle, opts.grid or {})
     else
         if handle.radius > 0 then Theme.note(NOTE.art) end
         handle.flat = true
@@ -556,73 +665,114 @@ local function showStrips(handle, shown)
     end
 end
 
--- A ring's pieces in LAYOUT.ring's order: the corners are art, the runs between them
--- colour strips one physical pixel thick.
+-- By index in `LAYOUT.ring`: the corners are art, the runs between them strips one physical pixel
+-- thick.
 local RING_CORNERS = { [1] = { false, false }, [3] = { true, false }, [6] = { false, true },
     [8] = { true, true } }
 local RING_RUNS = {
     [2] = { "TOPLEFT", "TOPRIGHT", "h", 1, 0 }, [7] = { "BOTTOMLEFT", "BOTTOMRIGHT", "h", 1, 0 },
     [4] = { "TOPLEFT", "BOTTOMLEFT", "w", 0, 1 }, [5] = { "TOPRIGHT", "BOTTOMRIGHT", "w", 0, 1 },
 }
+-- The direction inward from each end of a run, as signs for x and y.
+for _, run in pairs(RING_RUNS) do
+    run.x1, run.y1 = run[1]:find("LEFT") and 1 or -1, run[1]:find("TOP") and -1 or 1
+    run.x2, run.y2 = run[2]:find("LEFT") and 1 or -1, run[2]:find("TOP") and -1 or 1
+end
 
--- The texcoords of the arc cell for a corner `pixels` wide, mirrored into its corner.
-local function arcSample(piece, pixels, mirrorX, mirrorY)
+local function arcCell(pixels)
     local n = math.max(1, math.min(ARC.cells, pixels))
     local column = (n - 1) % ARC.columns
     local row = (n - 1 - column) / ARC.columns
     local x0, y0, span = column * ARC.cell, row * ARC.cell, n * ARC.density
-    local left, right = x0 / ARC.width, (x0 + span) / ARC.width
-    local top, bottom = y0 / ARC.height, (y0 + span) / ARC.height
-    if mirrorX then left, right = right, left end
-    if mirrorY then top, bottom = bottom, top end
-    call(piece, "SetTexCoord", left, right, top, bottom)
+    return x0 / ARC.width, (x0 + span) / ARC.width, y0 / ARC.height, (y0 + span) / ARC.height
 end
 
-local function cutRing(handle)
+local function ringRun(from, regions, owner, x, y, again, left, right, top, bottom)
+    local n = 0
+    for i, mirror in pairs(RING_CORNERS) do
+        local piece, cell = regions[i], LAYOUT.ring[i]
+        if again and n + 1 > from then
+            step = n + 1
+            piece:ClearAllPoints()
+        end
+        if n + 2 > from then
+            step = n + 2
+            piece:SetPoint("TOPLEFT", owner, cell.from, cell.fromX * x, cell.fromY * y)
+        end
+        if n + 3 > from then
+            step = n + 3
+            piece:SetPoint("BOTTOMRIGHT", owner, cell.to, cell.toX * x, cell.toY * y)
+        end
+        n = n + 4
+        if n > from then
+            step = n
+            local mirrorX, mirrorY = mirror[1], mirror[2]
+            piece:SetTexCoord(mirrorX and right or left, mirrorX and left or right,
+                mirrorY and bottom or top, mirrorY and top or bottom)
+        end
+    end
+    for i, run in pairs(RING_RUNS) do
+        local strip, dx, dy = regions[i], run[4] * x, run[5] * y
+        if again and n + 1 > from then
+            step = n + 1
+            strip:ClearAllPoints()
+        end
+        if n + 2 > from then
+            step = n + 2
+            strip:SetPoint(run[1], owner, run[1], run.x1 * dx, run.y1 * dy)
+        end
+        n = n + 3
+        if n > from then
+            step = n
+            strip:SetPoint(run[2], owner, run[2], run.x2 * dx, run.y2 * dy)
+        end
+    end
+end
+
+local function cutRing(handle, grid)
     local owner = handle.owner
-    local corner, cornerX, cornerY
+    local corner, cornerX, cornerY, thin
     if handle.capsule ~= nil then
-        -- Round ends: the pill's own cap along it (cutPill's whole pixels) and half the
-        -- thin side across it, so the arcs trace the cap and meet at each end's middle.
-        local ratio = Theme.pixelRatio(owner)
-        local thin = handle.thickness
+        -- Round ends: the cap along the pill, which must match `cutPill`'s, and half the thin side
+        -- across it, so the arcs meet at the middle of each end.
+        local ratio = ratioOf(owner, grid)
+        thin = handle.thickness
             or sideOf(owner, handle.capsule == "v" and "GetWidth" or "GetHeight") or 6
-        corner = math.max(1, math.floor(thin * ratio / 2 + 0.5)) / ratio
+        corner = math.max(1, floor(thin * ratio / 2 + 0.5)) / ratio
         if handle.capsule == "v" then
             cornerX, cornerY = thin / 2, corner
         else
             cornerX, cornerY = corner, thin / 2
         end
     else
-        corner = wholeUnits(owner, handle.radius, thinSide(owner))
+        corner = cornerOf(handle, grid)
         cornerX, cornerY = corner, corner
     end
-    handle.corner = corner
-    local pixels = math.floor(corner * Theme.pixelRatio(owner) + 0.5)
-    local regions = handle.regions
-    for i, mirror in pairs(RING_CORNERS) do
-        place(regions[i], owner, LAYOUT.ring[i], cornerX, cornerY)
-        arcSample(regions[i], pixels, mirror[1], mirror[2])
+    local pixels, again = floor(corner * ratioOf(owner, grid) + 0.5), handle.corner ~= nil
+    if handle.corner == corner and handle.cutPixels == pixels and handle.cutThin == thin then
+        return
     end
-    for i, run in pairs(RING_RUNS) do
-        local strip = regions[i]
-        local dx, dy = run[4] * cornerX, run[5] * cornerY
-        call(strip, "ClearAllPoints")
-        call(strip, "SetPoint", run[1], owner, run[1], (run[1]:find("LEFT") and dx or -dx),
-            (run[1]:find("TOP") and -dy or dy))
-        call(strip, "SetPoint", run[2], owner, run[2], (run[2]:find("LEFT") and dx or -dx),
-            (run[2]:find("TOP") and -dy or dy))
+    handle.corner, handle.cutPixels = corner, pixels
+    if thin ~= nil then handle.cutThin = thin end
+    guarded(ringRun, handle.regions, owner, cornerX, cornerY, again, arcCell(pixels))
+end
+
+local function ringInkRun(from, regions, r, g, b, a)
+    for i = from + 1, #regions do
+        step = i
+        if RING_CORNERS[i] then
+            regions[i]:SetVertexColor(r, g, b, a)
+        else
+            regions[i]:SetColorTexture(r, g, b, a)
+        end
     end
 end
 
 local function paintRing(handle, r, g, b, a)
-    local regions = handle.regions
-    for i = 1, #regions do
-        call(regions[i], RING_CORNERS[i] and "SetVertexColor" or "SetColorTexture", r, g, b, a)
-    end
+    guarded(ringInkRun, handle.regions, r, g, b, a)
 end
 
--- A capsule's runs across its round ends have no length: they are never shown.
+-- A capsule's runs across its round ends have no length, so they are never shown.
 local CAPSULE_SPARE = { h = { [4] = true, [5] = true }, v = { [2] = true, [7] = true } }
 
 local function showRing(handle, shown)
@@ -632,8 +782,8 @@ local function showRing(handle, shown)
     end
 end
 
--- Four art corners and four strips, or false with the first piece left for the flat arm.
-local function buildRing(handle, frame, layer, sublevel)
+-- On false the first piece is left for the flat arm.
+local function buildRing(handle, frame, layer, sublevel, grid)
     local regions, path = handle.regions, file("Arc")
     for i = 1, #LAYOUT.ring do
         local piece = newTexture(frame, layer, sublevel)
@@ -648,7 +798,7 @@ local function buildRing(handle, frame, layer, sublevel)
         regions[i] = piece
         Theme.unsnap(piece)
         local run = RING_RUNS[i]
-        if run ~= nil then Theme.SetPixelSize(piece, 1, run[3]) end
+        if run ~= nil then Theme.SetPixelSize(piece, 1, run[3], ratioOf(frame, grid)) end
     end
     handle.layout = LAYOUT.ring
     return true
@@ -661,16 +811,17 @@ function Material.ring(frame, opts)
     if opts.capsule == "h" or opts.capsule == "v" then
         handle.capsule, handle.thickness = opts.capsule, tonumber(opts.thickness)
     end
+    local grid = opts.grid or {}
     local rounded = (handle.radius > 0 or handle.capsule ~= nil)
-        and buildRing(handle, frame, opts.layer or "BORDER", opts.sublevel or -2)
+        and buildRing(handle, frame, opts.layer or "BORDER", opts.sublevel or -2, grid)
     if rounded then
         handle.paint, handle.cut, handle.show = paintRing, cutRing, showRing
-        cutRing(handle)
+        cutRing(handle, grid)
         handle:Repaint()
         showRing(handle, true)
         return handle
     end
-    -- Four strips, the frame's own border: one per frame, re-tinted for every state.
+    -- The flat arm: the frame's own border strips, one set per frame, re-tinted for every state.
     local spare = handle.regions[1]
     if spare ~= nil then
         call(spare, "Hide")
@@ -689,25 +840,25 @@ end
 
 -- ── Pill and dot ────────────────────────────────────────────────────────────
 
--- The run between the caps samples one texel of the 64-texel disc about its middle
--- column: a span of nothing is a degenerate sample some drawers skip.
+-- The run between the caps samples one texel about the disc's middle column, because some renderers
+-- skip a sample of no width.
 local MID_LOW, MID_HIGH = 0.5 - 1 / 128, 0.5 + 1 / 128
 local PILL_COORDS = {
     h = { { 0, 0.5, 0, 1 }, { MID_LOW, MID_HIGH, 0, 1 }, { 0.5, 1, 0, 1 } },
     v = { { 0, 1, 0, 0.5 }, { 0, 1, MID_LOW, MID_HIGH }, { 0, 1, 0.5, 1 } },
 }
 
-local function cutPill(handle)
+local function cutPill(handle, grid)
     local owner = handle.owner
     local thickness = handle.thickness
         or sideOf(owner, handle.axis == "v" and "GetWidth" or "GetHeight") or 6
-    local ratio = Theme.pixelRatio(owner)
-    local pixels = math.floor(thickness * ratio / 2 + 0.5)
+    local ratio = ratioOf(owner, grid)
+    local pixels = floor(thickness * ratio / 2 + 0.5)
     if pixels < 1 then pixels = 1 end
-    local cap = pixels / ratio
+    local cap, was = pixels / ratio, handle.corner
+    if was == cap then return end
     handle.corner = cap
-    local regions, layout = handle.regions, handle.layout
-    for i = 1, #regions do place(regions[i], owner, layout[i], cap) end
+    guarded(placeRun, handle.regions, handle.layout, owner, cap, cap, was ~= nil)
 end
 
 local function paintSolid(handle, r, g, b, a)
@@ -724,8 +875,7 @@ local function showPill(handle, shown)
     if handle.rim ~= nil then handle.rim:SetShown(shown) end
 end
 
--- A lit pill is rounded by its light: lighter on the side the light comes from (its top
--- when it lies along, its left when it stands), darker on the other.
+-- Lighter on the side the light comes from: the top of a lying pill, the left of a standing one.
 local function paintPill(handle, r, g, b, a)
     local lit = handle.lit
     if handle.flat or not handle.graded or lit <= 0 then
@@ -754,18 +904,18 @@ function Material.pill(frame, opts)
     local layout = handle.axis == "v" and LAYOUT.pillV or LAYOUT.pillH
     local layer, sublevel = opts.layer or "ARTWORK", opts.sublevel
     if buildPieces(handle, frame, layout, file("Disc"), layer, sublevel) then
-        local coords = PILL_COORDS[handle.axis]
+        local coords, grid = PILL_COORDS[handle.axis], opts.grid or {}
         for i = 1, #handle.regions do
             local c = coords[i]
             call(handle.regions[i], "SetTexCoord", c[1], c[2], c[3], c[4])
         end
         handle.cut = cutPill
-        cutPill(handle)
+        cutPill(handle, grid)
         handle.graded = handle.lit > 0 and canGrade(handle.regions[1])
-        -- A rim: the one-pixel capsule round it, the line that shows where it ends.
         if Theme.color(opts.rim) ~= nil then
             handle.rim = Material.ring(frame, { token = opts.rim, capsule = handle.axis,
-                thickness = handle.thickness, layer = layer, sublevel = (sublevel or 0) + 1 })
+                thickness = handle.thickness, layer = layer, sublevel = (sublevel or 0) + 1,
+                grid = grid })
             handle.show = showPill
         end
     elseif handle.regions[1] ~= nil then
@@ -777,7 +927,7 @@ function Material.pill(frame, opts)
     return handle
 end
 
--- An anchor tuple { point, relativeTo, relativePoint, x, y }, as Theme.hairline reads it.
+-- `tuple` is { point, relativeTo, relativePoint, x, y }.
 local function anchor(region, parent, tuple)
     if type(tuple) ~= "table" or type(tuple[1]) ~= "string" then
         call(region, "SetPoint", "CENTER", parent, "CENTER", 0, 0)
@@ -789,8 +939,10 @@ local function anchor(region, parent, tuple)
         tonumber(tuple[4]) or 0, tonumber(tuple[5]) or 0)
 end
 
-local function cutSquare(handle)
-    local size = wholeUnits(handle.owner, handle.size)
+local function cutSquare(handle, grid)
+    local size = wholeUnits(ratioOf(handle.owner, grid), handle.size)
+    if handle.cutSize == size then return end
+    handle.cutSize = size
     call(handle.sized, "SetSize", size, size)
 end
 
@@ -809,23 +961,26 @@ function Material.dot(frame, opts)
         handle.flat = true
     end
     anchor(texture, frame, opts.point)
-    cutSquare(handle)
+    cutSquare(handle, opts.grid or {})
     handle:Repaint()
     return handle
 end
 
 -- ── Shadow ──────────────────────────────────────────────────────────────────
 
-local function cutShadow(handle)
+local function cutShadow(handle, grid)
     local owner, decor = handle.owner, handle.frame
-    local spread = wholeUnits(owner, handle.spread)
-    local drop = handle.drop > 0 and wholeUnits(owner, handle.drop) or 0
-    handle.corner = spread
-    call(decor, "ClearAllPoints")
-    call(decor, "SetPoint", "TOPLEFT", owner, "TOPLEFT", -spread, spread - drop)
-    call(decor, "SetPoint", "BOTTOMRIGHT", owner, "BOTTOMRIGHT", spread, -spread - drop)
-    local regions = handle.regions
-    for i = 1, #regions do place(regions[i], decor, LAYOUT.nine[i], spread) end
+    local ratio = ratioOf(owner, grid)
+    local spread = wholeUnits(ratio, handle.spread)
+    local drop = handle.drop > 0 and wholeUnits(ratio, handle.drop) or 0
+    local was = handle.corner
+    if was == spread and handle.cutDrop == drop then return end
+    handle.corner, handle.cutDrop = spread, drop
+    guarded(hangRun, decor, owner, was ~= nil, "TOPLEFT", "TOPLEFT", -spread, spread - drop,
+        "BOTTOMRIGHT", "BOTTOMRIGHT", spread, -spread - drop)
+    if was ~= spread then
+        guarded(placeRun, handle.regions, LAYOUT.nine, decor, spread, spread, was ~= nil)
+    end
 end
 
 function Material.shadow(frame, opts)
@@ -844,7 +999,8 @@ function Material.shadow(frame, opts)
     end
     local ok, decor = pcall(create, "Frame", nil, frame)
     if not ok or type(decor) ~= "table" then return handle end
-    -- Scenery: outside its owner by design, under it, and never in the mouse's way.
+    -- `_decoration` marks scenery that may lie outside its owner, which the layout tests then
+    -- allow.
     decor._decoration = true
     handle.frame = decor
     local okLevel, level = call(frame, "GetFrameLevel")
@@ -857,30 +1013,31 @@ function Material.shadow(frame, opts)
         return handle
     end
     handle.flat = false
-    for i = 1, #handle.regions do sample(handle.regions[i], LAYOUT.nine[i], SHADOW_CORNER) end
+    guarded(sampleRun, handle.regions, LAYOUT.nine, SHADOW_CORNER)
     handle.cut = cutShadow
-    cutShadow(handle)
+    cutShadow(handle, opts.grid or {})
     handle:Repaint()
     return handle
 end
 
 -- ── Light and shade ─────────────────────────────────────────────────────────
 
--- The run of an edge the light lies on: in from each end by the corner, and in from
--- the edge by a whole number of pixels (out from it, when the offset is negative).
-local function cutLine(handle)
+-- In from each end by the corner, and in from the edge by `offset` pixels (out from it when
+-- negative).
+local function cutLine(handle, grid)
     local owner, line = handle.owner, handle.regions[1]
-    local inset = handle.radius > 0 and wholeUnits(owner, handle.radius, thinSide(owner)) or 0
-    local offset = handle.offset ~= 0 and Theme.px(owner, handle.offset) or 0
-    handle.corner = inset
+    local inset = handle.radius > 0 and cornerOf(handle, grid) or 0
+    local offset = handle.offset ~= 0 and Theme.px(owner, handle.offset, ratioOf(owner, grid)) or 0
+    local was = handle.corner
+    if was == inset and handle.cutOffset == offset then return end
+    handle.corner, handle.cutOffset = inset, offset
     if offset > 0 then inset = inset + offset end
-    call(line, "ClearAllPoints")
     if handle.edge == "bottom" then
-        call(line, "SetPoint", "BOTTOMLEFT", owner, "BOTTOMLEFT", inset, offset)
-        call(line, "SetPoint", "BOTTOMRIGHT", owner, "BOTTOMRIGHT", -inset, offset)
+        guarded(hangRun, line, owner, was ~= nil, "BOTTOMLEFT", "BOTTOMLEFT", inset, offset,
+            "BOTTOMRIGHT", "BOTTOMRIGHT", -inset, offset)
     else
-        call(line, "SetPoint", "TOPLEFT", owner, "TOPLEFT", inset, -offset)
-        call(line, "SetPoint", "TOPRIGHT", owner, "TOPRIGHT", -inset, -offset)
+        guarded(hangRun, line, owner, was ~= nil, "TOPLEFT", "TOPLEFT", inset, -offset,
+            "TOPRIGHT", "TOPRIGHT", -inset, -offset)
     end
 end
 
@@ -895,37 +1052,39 @@ function Material.lip(frame, opts)
     local line = newTexture(frame, opts.layer or "BORDER", opts.sublevel or -4)
     if line == nil then return handle end
     handle.regions[1] = line
-    -- Scenery: a line outside its frame's edge is there by design.
     if handle.offset < 0 then line._decoration = true end
-    Theme.SetPixelSize(line, opts.pixels, "h")
+    local grid = opts.grid or {}
+    Theme.SetPixelSize(line, opts.pixels, "h", ratioOf(frame, grid))
     blend(line, opts.blend or "ADD")
-    cutLine(handle)
+    cutLine(handle, grid)
     handle:Repaint()
     return handle
 end
 
--- A shade falls inward from its edge, in from each end by the corner: from the top or the
--- left inside the frame, or down from the bottom edge outside it (the shadow a raised
--- surface drops on what it stands on).
-local function cutShade(handle)
+-- Falls inward from the top or left edge, or outside, down from the bottom one: the shadow a raised
+-- surface drops.
+local function cutShade(handle, grid)
     local owner, texture = handle.owner, handle.regions[1]
-    local inset = handle.radius > 0 and wholeUnits(owner, handle.radius, thinSide(owner)) or 0
-    local depth = handle.height == "corner" and inset or Theme.snap(owner, handle.height)
+    local inset = handle.radius > 0 and cornerOf(handle, grid) or 0
+    local depth = handle.height == "corner" and inset
+        or Theme.snap(owner, handle.height, ratioOf(owner, grid))
+    local was = handle.corner
     handle.corner = inset
-    call(texture, "ClearAllPoints")
-    if handle.edge == "left" then
-        call(texture, "SetPoint", "TOPLEFT", owner, "TOPLEFT", 0, -inset)
-        call(texture, "SetPoint", "BOTTOMLEFT", owner, "BOTTOMLEFT", 0, inset)
-        call(texture, "SetWidth", depth)
+    if was == inset then
+        depth = handle.cutDepth ~= depth and depth or nil
+    elseif handle.edge == "left" then
+        guarded(hangRun, texture, owner, was ~= nil, "TOPLEFT", "TOPLEFT", 0, -inset,
+            "BOTTOMLEFT", "BOTTOMLEFT", 0, inset)
     elseif handle.edge == "below" then
-        call(texture, "SetPoint", "TOPLEFT", owner, "BOTTOMLEFT", inset, 0)
-        call(texture, "SetPoint", "TOPRIGHT", owner, "BOTTOMRIGHT", -inset, 0)
-        call(texture, "SetHeight", depth)
+        guarded(hangRun, texture, owner, was ~= nil, "TOPLEFT", "BOTTOMLEFT", inset, 0,
+            "TOPRIGHT", "BOTTOMRIGHT", -inset, 0)
     else
-        call(texture, "SetPoint", "TOPLEFT", owner, "TOPLEFT", inset, 0)
-        call(texture, "SetPoint", "TOPRIGHT", owner, "TOPRIGHT", -inset, 0)
-        call(texture, "SetHeight", depth)
+        guarded(hangRun, texture, owner, was ~= nil, "TOPLEFT", "TOPLEFT", inset, 0,
+            "TOPRIGHT", "TOPRIGHT", -inset, 0)
     end
+    if depth == nil then return end
+    handle.cutDepth = depth
+    call(texture, handle.edge == "left" and "SetWidth" or "SetHeight", depth)
 end
 
 local function paintShade(handle, r, g, b, a)
@@ -936,7 +1095,7 @@ local function paintShade(handle, r, g, b, a)
     end
 end
 
--- One white texture for a gradient to tint, or nothing where the client cannot grade.
+-- Nil, and nothing drawn, where the client cannot grade.
 local function gradedTexture(handle, frame, layer, sublevel)
     local texture = newTexture(frame, layer, sublevel)
     if texture == nil then return nil end
@@ -960,10 +1119,9 @@ function Material.shade(frame, opts)
     handle.paint = paintShade
     local texture = gradedTexture(handle, frame, opts.layer or "BACKGROUND", opts.sublevel or -4)
     if texture == nil then return handle end
-    -- Scenery: a shadow under the frame's foot lies outside it by design.
     if handle.edge == "below" then texture._decoration = true end
     handle.cut = cutShade
-    cutShade(handle)
+    cutShade(handle, opts.grid or {})
     handle:Repaint()
     return handle
 end
@@ -986,8 +1144,7 @@ function Material.sheen(frame, opts)
     return handle
 end
 
--- A grain fading with the band it lies on: its alpha at the top and the foot as shares of
--- its token's.
+-- `top` and `bottom` are shares of the token's own alpha.
 local function paintGrainFade(handle, r, g, b, a)
     grade(handle.regions[1], "VERTICAL", r, g, b, a * handle.bottom, r, g, b, a * handle.top)
 end
@@ -1003,7 +1160,7 @@ function Material.grain(frame, opts)
     local fades = opts.top ~= nil or opts.bottom ~= nil
     local drawn = tiles and load(texture, file("Grain"), "REPEAT")
     if not drawn then Theme.note(tiles and NOTE.art or NOTE.tile) end
-    -- A fading grain that cannot grade is drawn nowhere, as the band it fades with.
+    -- A grain that should fade but cannot is not drawn at all.
     if not drawn or (fades and not canGrade(texture)) then
         handle.flat = true
         handle.paint = nil
@@ -1050,25 +1207,25 @@ end
 
 -- ── Bevel ───────────────────────────────────────────────────────────────────
 
--- A square frame's thickness, lit from above: four bands `units` deep inside its edge (in
--- from it by `inset` whole pixels), the top in `token`, the foot in `foot` and the sides
--- graded between the two. Pieces in order: top, bottom, left, right.
-local function span(region, owner, fromPoint, x1, y1, toPoint, x2, y2)
-    call(region, "ClearAllPoints")
-    call(region, "SetPoint", "TOPLEFT", owner, fromPoint, x1, y1)
-    call(region, "SetPoint", "BOTTOMRIGHT", owner, toPoint, x2, y2)
+-- Pieces in order: top, bottom, left, right. The sides grade from the top's token to the foot's.
+local function span(region, owner, again, fromPoint, x1, y1, toPoint, x2, y2)
+    guarded(hangRun, region, owner, again, "TOPLEFT", fromPoint, x1, y1,
+        "BOTTOMRIGHT", toPoint, x2, y2)
 end
 
-local function cutBevel(handle)
+local function cutBevel(handle, grid)
     local owner, regions = handle.owner, handle.regions
-    local depth = wholeUnits(owner, handle.units, thinSide(owner))
-    local inset = handle.inset > 0 and Theme.px(owner, handle.inset) or 0
-    handle.corner = depth
+    local ratio = ratioOf(owner, grid)
+    local depth = wholeUnits(ratio, handle.units, thinSide(owner, grid))
+    local inset = handle.inset > 0 and Theme.px(owner, handle.inset, ratio) or 0
+    local again = handle.corner ~= nil
+    if handle.corner == depth and handle.cutInset == inset then return end
+    handle.corner, handle.cutInset = depth, inset
     local o, d = inset, inset + depth
-    span(regions[1], owner, "TOPLEFT", o, -o, "TOPRIGHT", -o, -d)
-    span(regions[2], owner, "BOTTOMLEFT", o, d, "BOTTOMRIGHT", -o, o)
-    span(regions[3], owner, "TOPLEFT", o, -d, "BOTTOMLEFT", d, d)
-    span(regions[4], owner, "TOPRIGHT", -d, -d, "BOTTOMRIGHT", -o, d)
+    span(regions[1], owner, again, "TOPLEFT", o, -o, "TOPRIGHT", -o, -d)
+    span(regions[2], owner, again, "BOTTOMLEFT", o, d, "BOTTOMRIGHT", -o, o)
+    span(regions[3], owner, again, "TOPLEFT", o, -d, "BOTTOMLEFT", d, d)
+    span(regions[4], owner, again, "TOPRIGHT", -d, -d, "BOTTOMRIGHT", -o, d)
 end
 
 local function paintBevel(handle, r, g, b, a)
@@ -1110,16 +1267,15 @@ function Material.bevel(frame, opts)
     if handle.graded then
         for i = 3, 4 do call(handle.regions[i], "SetColorTexture", 1, 1, 1, 1) end
     end
-    cutBevel(handle)
+    cutBevel(handle, opts.grid or {})
     handle:Repaint()
     return handle
 end
 
 -- ── The host's own art ──────────────────────────────────────────────────────
 
--- The client's inset bevel (its InsetFrameTemplate layout): the four corners, then each
--- edge tiled between two of them as the client's own nine-slice hangs them, the bottom
--- corners kept inside the frame where the client hangs them a unit under it.
+-- The art of the client's `InsetFrameTemplate`: four corners, then each edge tiled between two of
+-- them. The bottom corners stay inside the frame, where the client hangs them a unit under it.
 local INSET = {
     { atlas = "UI-Frame-InnerTopLeft", point = "TOPLEFT" },
     { atlas = "UI-Frame-InnerTopRight", point = "TOPRIGHT" },
@@ -1133,7 +1289,6 @@ local INSET = {
         far = "BOTTOMRIGHT" },
 }
 
--- What the client says of an atlas, or nil where it has none of that name.
 local function atlasInfo(name)
     local api = _G.C_Texture
     local fn = type(api) == "table" and api.GetAtlasInfo or nil
@@ -1187,7 +1342,7 @@ function Material.inset(frame, opts)
                 call(handle.regions[made], "Hide")
                 handle.regions[made] = nil
             end
-            -- A frame that makes no texture says nothing of the client's art.
+            -- A frame that makes no texture says nothing about the client's art.
             if texture ~= nil then Theme.note(NOTE.host) end
             return handle
         end
@@ -1212,14 +1367,14 @@ local function spinnerHidden(holder)
     if handle ~= nil and handle.group ~= nil then call(handle.group, "Stop") end
 end
 
--- The spinner's cut also names its sheet (Theme.glyph): a cut to another number of
--- pixels puts the sheet for them on its mark.
-local function cutSpinner(handle)
-    cutSquare(handle)
+-- Another size in pixels may need another glyph sheet.
+local function cutSpinner(handle, grid)
+    cutSquare(handle, grid)
     local mark = handle.regions[1]
     if mark == nil or handle.flat then return end
-    local units = wholeUnits(handle.owner, handle.size)
-    local glyph = Theme.glyph("spinner", Theme.glyphPixels(handle.owner, units))
+    local ratio = ratioOf(handle.owner, grid)
+    local glyph = Theme.glyph("spinner",
+        Theme.glyphPixels(handle.owner, wholeUnits(ratio, handle.size), ratio))
     if glyph == nil or handle.sheet == glyph.path then return end
     if Theme.loadGlyph(mark, glyph.path) then
         handle.sheet = glyph.path
@@ -1239,14 +1394,15 @@ function Material.spinner(frame, opts)
     handle.frame, handle.sized = holder, holder
     holder._spinner = handle
     anchor(holder, frame, opts.point)
-    cutSquare(handle)
+    local grid = opts.grid or {}
+    cutSquare(handle, grid)
+    local ratio = ratioOf(frame, grid)
     local glyph = Theme.glyph("spinner",
-        Theme.glyphPixels(frame, wholeUnits(frame, handle.size)))
+        Theme.glyphPixels(frame, wholeUnits(ratio, handle.size), ratio))
     local mark = newTexture(holder, "ARTWORK")
     if mark == nil then return handle end
     handle.regions[1] = mark
     call(mark, "SetAllPoints", holder)
-    -- The glyph sheets' one filter (Theme.loadGlyph), so every mark asks for the same.
     if glyph == nil or not Theme.loadGlyph(mark, glyph.path) then
         Theme.note(NOTE.art)
         handle.flat = true
@@ -1278,25 +1434,47 @@ end
 local Surface = {}
 Surface.__index = Surface
 
--- The parts a state can change, each read from the state first and the recipe after; a
--- state that sets one false puts it away.
-local function field(surface, key)
-    local recipe = surface.recipe
-    local states = recipe.states
-    local override = states and surface.state and states[surface.state]
-    if surface.state == nil and surface.quiet then override = recipe.quiet end
-    local value = override and override[key]
-    if value == nil then value = recipe[key] end
-    return value or nil
+-- Both rely on recipes never being changed. `looks`: a recipe's fields as each state wears them,
+-- with rest under `quiet` (true or false). `drawn`: the names that some state draws.
+local looks = setmetatable({}, { __mode = "k" })
+local drawn = setmetatable({}, { __mode = "k" })
+
+-- What the surface wears now: the state's own fields over the recipe's. A field set to `false`
+-- hides its part, and reads nil here.
+local function lookOf(surface)
+    local recipe, state = surface.recipe, surface.state
+    local kept, key = looks[recipe], state
+    if kept == nil then
+        kept = {}
+        looks[recipe] = kept
+    end
+    if key == nil then key = surface.quiet end
+    local look = kept[key]
+    if look == nil then
+        look = {}
+        for name, value in pairs(recipe) do look[name] = value or nil end
+        local over = recipe.quiet
+        if state ~= nil then over = recipe.states and recipe.states[state] end
+        if over and key then
+            for name, value in pairs(over) do look[name] = value or nil end
+        end
+        kept[key] = look
+    end
+    return look
 end
 
--- Whether the recipe draws `key` in any state, so the part is made at build.
+-- Whether any state draws `key`, so the part must be made at build.
 local function uses(recipe, key)
-    if recipe[key] then return true end
-    for _, state in pairs(recipe.states or EMPTY) do
-        if state[key] then return true end
+    local names = drawn[recipe]
+    if names == nil then
+        names = {}
+        for name, value in pairs(recipe) do names[name] = value and true or nil end
+        for _, state in pairs(recipe.states or EMPTY) do
+            for name, value in pairs(state) do names[name] = value and true or names[name] end
+        end
+        drawn[recipe] = names
     end
-    return false
+    return names[key] == true
 end
 
 local function dress(part, token, shown)
@@ -1305,24 +1483,22 @@ local function dress(part, token, shown)
     part:SetShown(shown and token ~= nil)
 end
 
--- The ring a state lights, made where no rest look draws one: most fields are never
--- focused, so the eight pieces wait for the first state that asks for them.
-local function lateRing(surface)
-    if surface.parts.ring ~= nil or field(surface, "ring") == nil then return end
+-- Made at the first state that asks for it, since most fields are never focused.
+local function lateRing(surface, look)
+    if surface.parts.ring ~= nil or look.ring == nil then return end
     surface.parts.ring = Material.ring(surface.frame, { token = "line.focus",
         radius = surface.recipe.radius or 0, sublevel = -1 })
 end
 
--- The lines and shades a state shows, hides or re-tints, each one region.
 local LIGHTS = { "lip", "foot", "shade", "side", "brow", "base", "drop" }
 
 local function apply(surface)
-    local parts, frame = surface.parts, surface.frame
-    local visible = surface.shown and not field(surface, "hidden")
-    local fill, ground = parts.fill, field(surface, "ground")
-    -- A state may light its fill differently: a greyed plate is of one tone.
+    local parts, frame, look = surface.parts, surface.frame, lookOf(surface)
+    local visible = surface.shown and not look.hidden
+    local fill, ground = parts.fill, look.ground
+    -- A state may change the light: a greyed plate is of one tone.
     if fill ~= nil and fill.lit ~= nil and fill.axis == nil then
-        local lit, lift = litOf(field(surface, "lit")), litOf(field(surface, "lift"))
+        local lit, lift = litOf(look.lit), litOf(look.lift)
         if fill.lit ~= lit or fill.lift ~= lift then
             fill.lit, fill.lift = lit, lift
             fill.graded = (lit > 0 or lift > 0) and fill.regions[1] ~= nil
@@ -1333,7 +1509,7 @@ local function apply(surface)
     dress(fill, ground, visible)
     if surface.flat then
         -- The edge names the control where no plate does, so it stays when the fill goes.
-        local edge = field(surface, "flatEdge")
+        local edge = look.flatEdge
         if frame._borderPath ~= nil then
             if surface.shown and edge ~= nil then
                 Theme.paintBorder(frame, edge)
@@ -1345,12 +1521,12 @@ local function apply(surface)
     end
     for i = 1, #LIGHTS do
         local key = LIGHTS[i]
-        dress(parts[key], field(surface, key), visible)
+        dress(parts[key], look[key], visible)
     end
-    dress(parts.edge, field(surface, "edge"), visible)
-    lateRing(surface)
-    dress(parts.ring, field(surface, "ring"), visible)
-    dress(parts.rim, field(surface, "rim"), visible)
+    dress(parts.edge, look.edge, visible)
+    lateRing(surface, look)
+    dress(parts.ring, look.ring, visible)
+    dress(parts.rim, look.rim, visible)
     if parts.grain ~= nil then parts.grain:SetShown(visible) end
     if parts.shadow ~= nil then parts.shadow:SetShown(visible) end
     if parts.bevel ~= nil then parts.bevel:SetShown(visible) end
@@ -1365,12 +1541,10 @@ end
 
 function Surface:State() return self.state end
 
--- The parts a recipe may light, each made at build only where the recipe uses it.
 local PARTS = { "lip", "foot", "shade", "side", "brow", "base", "drop", "edge", "ring", "rim",
     "grain", "shadow", "bevel" }
 
--- Whether `recipe` can be worn by what `surface` was built with: the same shape, and no
--- part it lights that the build did not make.
+-- The same shape, and no part the build did not make. The ring is made later, on demand.
 local function fits(surface, recipe)
     local built = surface.recipe
     if surface.pill == nil and ((recipe.radius or 0) ~= (built.radius or 0)
@@ -1400,7 +1574,8 @@ function Surface:SetRecipe(name)
 end
 
 function Surface:Ink()
-    return field(self, "ink"), not field(self, "inkPlain")
+    local look = lookOf(self)
+    return look.ink, not look.inkPlain
 end
 
 function Surface:SetShown(shown)
@@ -1420,7 +1595,8 @@ function Surface:Repaint()
 end
 
 function Surface:Recut()
-    for _, part in pairs(self.parts) do part:Recut() end
+    local grid = {}
+    for _, part in pairs(self.parts) do part:Recut(grid) end
 end
 
 function Surface:Count()
@@ -1429,12 +1605,10 @@ function Surface:Count()
     return count
 end
 
--- The surfaces whose recipe some hue scope changes, held weakly, for Material.Rehue.
 local hued = setmetatable({}, { __mode = "k" })
 
--- The hue scope over each such surface may have changed (Theme.Rescope): each wears its
--- recipe for the hue it now stands in, its ring made the first time a recipe asks for one
--- the build did not, and keeps the one it wears where the other's shape differs.
+-- Called when a tree may have moved between hue scopes. A surface keeps its recipe where the new
+-- one has another shape.
 function Material.Rehue()
     for surface in pairs(hued) do
         local hue = Theme.hueOf(surface.frame)
@@ -1468,16 +1642,19 @@ function Material.surface(frame, name, opts)
         Surface)
     local huedNames = Theme.HUED_MATERIALS
     if type(huedNames) == "table" and huedNames[name] then hued[surface] = true end
-    local parts = surface.parts
+    local parts, grid = surface.parts, {}
     if type(opts.state) == "string" and opts.state ~= "rest" then surface.state = opts.state end
-    if recipe.shadow then parts.shadow = Material.shadow(frame, { token = recipe.shadow }) end
+    if recipe.shadow then
+        parts.shadow = Material.shadow(frame, { token = recipe.shadow, grid = grid })
+    end
     if opts.pill == "h" or opts.pill == "v" then
         surface.pill = opts.pill
         parts.fill = Material.pill(frame, { token = recipe.ground, axis = opts.pill,
-            lit = recipe.lit, layer = opts.layer or "BACKGROUND", sublevel = -7 })
+            lit = recipe.lit, layer = opts.layer or "BACKGROUND", sublevel = -7, grid = grid })
     else
         parts.fill = Material.fill(frame, { token = recipe.ground, radius = radius,
-            corners = recipe.corners, lit = recipe.lit, lift = recipe.lift, layer = opts.layer })
+            corners = recipe.corners, lit = recipe.lit, lift = recipe.lift, layer = opts.layer,
+            grid = grid })
     end
     if (radius > 0 or surface.pill ~= nil) and parts.fill.flat then
         surface.flat = true
@@ -1488,54 +1665,54 @@ function Material.surface(frame, name, opts)
         apply(surface)
         return surface
     end
-    -- `opts.grain = false`: a ground that rows of words stand on carries no grain.
+    -- `opts.grain = false` is for a ground that rows of words stand on.
     if recipe.grain and opts.grain ~= false then
         parts.grain = Material.grain(frame, { token = recipe.grain })
     end
-    -- The light and shade of a line or a band, each where the recipe uses it in any state.
-    -- A pill is round where a line would end, so it carries none of them.
+    -- A pill is round where a line would end, so it carries none of these.
     local lined = surface.pill == nil
     if lined and uses(recipe, "shade") then
         parts.shade = Material.shade(frame, { token = recipe.shade or "shade", radius = radius,
-            height = recipe.shadeDepth })
+            height = recipe.shadeDepth, grid = grid })
     end
-    -- `opts.sideDepth`: "corner" where rows stand in from the corner (UI.List), so the
-    -- left shade lies in the margin they leave and no opaque row ground cuts it.
+    -- `opts.sideDepth` is "corner" where rows stand in from the corner (`UI.List`): the left shade
+    -- then lies in their margin, where no opaque row ground cuts it.
     if lined and uses(recipe, "side") then
         parts.side = Material.shade(frame, { token = recipe.side or "shade", radius = radius,
-            height = opts.sideDepth or recipe.sideDepth or 4, edge = "left" })
+            height = opts.sideDepth or recipe.sideDepth or 4, edge = "left", grid = grid })
     end
     if lined and uses(recipe, "drop") then
         parts.drop = Material.shade(frame, { token = recipe.drop or "shade", radius = radius,
-            height = recipe.dropDepth or 4, edge = "below" })
+            height = recipe.dropDepth or 4, edge = "below", grid = grid })
     end
     if lined and uses(recipe, "brow") then
         parts.brow = Material.lip(frame, { token = recipe.brow or "brow", radius = radius,
-            blend = "BLEND", offset = -1 })
+            blend = "BLEND", offset = -1, grid = grid })
     end
-    -- `lipInset`: whole pixels in from the edge, where a ring keeps the outermost one.
+    -- `lipInset`: whole pixels in from the edge, where a ring holds the outermost one.
     if lined and uses(recipe, "lip") then
         parts.lip = Material.lip(frame, { token = recipe.lip or "lip", radius = radius,
-            offset = recipe.lipInset })
+            offset = recipe.lipInset, grid = grid })
     end
     if lined and uses(recipe, "base") then
         parts.base = Material.lip(frame, { token = recipe.base or "base", radius = radius,
-            edge = "bottom", blend = "BLEND", offset = recipe.lipInset })
+            edge = "bottom", blend = "BLEND", offset = recipe.lipInset, grid = grid })
     end
     if lined and uses(recipe, "foot") then
         parts.foot = Material.lip(frame, { token = recipe.foot or "foot", radius = radius,
-            edge = "bottom", offset = -1 })
+            edge = "bottom", offset = -1, grid = grid })
     end
     if uses(recipe, "edge") then
-        parts.edge = Material.ring(frame, { token = recipe.edge or "line.hard", radius = radius })
+        parts.edge = Material.ring(frame, { token = recipe.edge or "line.hard", radius = radius,
+            grid = grid })
     end
     if recipe.rim then
         parts.rim = Material.lip(frame, { token = recipe.rim, blend = "BLEND",
-            offset = parts.edge and 1 or 0 })
+            offset = parts.edge and 1 or 0, grid = grid })
     end
     if recipe.bevel then
         parts.bevel = Material.bevel(frame, { token = recipe.bevel, foot = recipe.bevelFoot,
-            units = recipe.bevelUnits, inset = parts.edge and 1 or 0 })
+            units = recipe.bevelUnits, inset = parts.edge and 1 or 0, grid = grid })
     end
     apply(surface)
     return surface
@@ -1543,9 +1720,7 @@ end
 
 -- ── Sound ───────────────────────────────────────────────────────────────────
 
--- The client's own interface sounds, by the name SOUNDKIT gives each: what its own
--- windows play for the same act, so ours follow the player's sound settings and need
--- none of their own.
+-- The client's own sounds, by their `SOUNDKIT` names, so they follow the player's sound settings.
 local SOUNDS = {
     press = "IG_MAINMENU_OPTION_CHECKBOX_ON",
     checkOn = "IG_MAINMENU_OPTION_CHECKBOX_ON",
@@ -1557,17 +1732,18 @@ local SOUNDS = {
     windowClose = "IG_CHARACTER_INFO_CLOSE",
     page = "U_CHAT_SCROLL_BUTTON",
     coin = "LOOT_WINDOW_COIN_SOUND",
-    -- Watch's listing found: the client's own attention sound, which it pairs with
-    -- FlashClientIcon.
+    -- Watch found a listing. The client pairs this sound with `FlashClientIcon`.
     alert = "READY_CHECK",
+    -- A price alert: the client's own alarm clock, as it rings at the time the player set.
+    alarm = "ALARM_CLOCK_WARNING_2",
+    -- An auction sold: the auction house's window as it opens.
+    sale = "AUCTION_WINDOW_OPEN",
 }
 
 UI.SOUND_KEYS = {}
 for key in pairs(SOUNDS) do UI.SOUND_KEYS[#UI.SOUND_KEYS + 1] = key end
 table.sort(UI.SOUND_KEYS)
 
--- The player's Settings switch (Core.lua's `sound` profile cell), a shared upvalue rather
--- than a closure per press. Before the profile exists there is no choice to read.
 local function soundCell()
     local read = BBB.ProfileTable
     if type(read) ~= "function" then return nil end
@@ -1584,7 +1760,7 @@ function UI.Sound(key)
     local kit, play = _G.SOUNDKIT, _G.PlaySound
     local id = type(kit) == "table" and kit[name] or nil
     if type(id) ~= "number" or type(play) ~= "function" then return false end
-    -- forceNoDuplicates: a burst of presses is one click, not a chord.
+    -- The third argument is `forceNoDuplicates`: a burst of presses is one click.
     local ok, willPlay = pcall(play, id, nil, true)
     return ok and willPlay ~= false
 end

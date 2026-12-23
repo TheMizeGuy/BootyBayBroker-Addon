@@ -1,14 +1,17 @@
--- CraftFavor.lua — WoW Forever: what a Waylaid Crate costs for each Merchant's Favor it pays
--- and what a Craftsman's Writ costs for each point of reputation, worked out here alone for the
--- item tooltip's block (WaylaidTooltip.lua), Crafting's Favor tab (UI/FavorFrame.lua) and the
--- gold a recipe sold for Favor comes to (CraftLearn.lua); and what the crates in the bags take, as
--- the character's own need (Needs.lua). It takes the table WaylaidData_Camelot.lua leaves at load.
+-- CraftFavor.lua — WoW Forever: what a Waylaid Crate costs for each Merchant's Favor it pays, less
+-- the coins it pays back, and what a Craftsman's Writ costs for each point of reputation, worked out
+-- here alone for the item tooltip's block (WaylaidTooltip.lua), Crafting's Favor tab
+-- (UI/FavorFrame.lua) and the gold a recipe sold for Favor comes to (CraftLearn.lua); and what the
+-- crates in the bags take, as the character's own need (Needs.lua). What is listed in fewer units than
+-- it takes (ListedUnits.lua) is no way to fill one. It takes the table WaylaidData_Camelot.lua leaves
+-- at load.
 -- Every figure is CraftQueue.lua's quote through the caller's memo, so this file names no price
 -- reader: it prices only the crates, bundles, writs and ordered items that table lists and what a
 -- recipe the character knows makes them from. A crate is trusted only while its own text, as the
 -- client words it, lists the table's bundles.
--- Its one write is the player's own shopping list, from their press; which writs this character has
--- handed in it hands to CraftQueue.lua's copy of it. It searches nothing and buys nothing.
+-- It writes the character's own list of crates and writs, from the player's press and down again as goods
+-- come in, and with the character what that list is for; which writs it has handed in it hands to
+-- CraftQueue.lua's copy of it. It searches nothing and buys nothing.
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
@@ -16,8 +19,8 @@ local label = BBB.LocaleLabel
 local MAX_BUNDLES = 8
 local MAX_LINES = 30
 local FAVOR_CURRENCY = 3402
--- The least a max price stands over the price counted: listings climb within what one crate
--- takes, and a next crate a few copper dearer must not stop the purchase.
+-- A max price stands at least this far over the price counted: listings climb while one crate is
+-- filled, and a few copper must not stop the purchase.
 local CAP_MARGIN = 1.15
 
 local function callable(value) return type(value) == "function" end
@@ -30,7 +33,6 @@ end
 
 local function share(value) return type(value) == "number" and value > 0 and value < 1 end
 
--- One function of a client table, tested for at the call, or nil.
 local function client(space, name)
     local ns = rawget(_G, space)
     if type(ns) ~= "table" then return nil end
@@ -39,8 +41,7 @@ local function client(space, name)
     return nil
 end
 
--- The first answer of a client call as a plain value: nil for a call that is missing, raises
--- or answers a secret.
+-- The first answer of a client call, or nil where the call is missing, raises or answers a secret.
 local function asked(fn, ...)
     if not callable(fn) then return nil end
     local ok, value = pcall(fn, ...)
@@ -48,7 +49,6 @@ local function asked(fn, ...)
     return BBB.PlainValue(value)
 end
 
--- One plain field of a client answer, or nil.
 local function plainField(object, key)
     if type(object) ~= "table" or BBB.PlainValue(object) == nil then return nil end
     local ok, value = pcall(fieldOf, object, key)
@@ -58,8 +58,8 @@ end
 
 -- ── The shipped table ───────────────────────────────────────────────────────
 
--- The rows this file may trust, each poisoned one left out: a crate's array is item and
--- quantity pairs, a writ its rank's place in `ranks` and three counts.
+-- Leaves out every malformed row. A crate row is item and quantity pairs; a writ row is rank, item,
+-- quest and quantity.
 local function takeData(data)
     local out = { crates = {}, writs = {}, sealed = {}, camps = {}, ranks = {} }
     if type(data) ~= "table" then return out end
@@ -70,6 +70,7 @@ local function takeData(data)
                 and (row.favor == nil or count(row.favor)) and (row.coins == nil or count(row.coins))
                 and (row.level == nil or count(row.level))
                 and (row.odd == nil or type(row.odd) == "table")
+                and (row.trades == nil or type(row.trades) == "table")
             for i = 1, n do whole = whole and count(row[i]) end
             if whole then out.crates[id] = row end
         end
@@ -106,10 +107,9 @@ do
 end
 BBB._waylaidData = nil
 
---- Whether this client has the crates: WoW Forever, with the table that lists them.
+--- True on WoW Forever alone, the one client that ships the table.
 function BBB:FavorOffered() return next(D.crates) ~= nil end
 
---- What the table holds item `id` as: "crate", "writ" or "sealed", or nil.
 function BBB:FavorKind(id)
     if D.crates[id] ~= nil then return "crate" end
     if D.writs[id] ~= nil then return "writ" end
@@ -117,8 +117,25 @@ function BBB:FavorKind(id)
     return nil
 end
 
---- What a writ of rank `rank` (1 to 3) pays: `{ reputation, coins }`, `coins` the most its pouch
---- holds in copper, nil where not known; nil for no such rank.
+-- The most units one crate or writ takes of each item; a crate counts as several, since a player
+-- fills any number of them.
+local mostTaken = {}
+do
+    local function takes(item, units) mostTaken[item] = math.max(mostTaken[item] or 0, units) end
+    for id, crate in pairs(D.crates) do
+        takes(id, 2)
+        for i = 1, #crate, 2 do takes(crate[i], crate[i + 1]) end
+    end
+    for id, writ in pairs(D.writs) do
+        takes(id, 1)
+        takes(writ[2], writ[4])
+    end
+end
+
+--- That table, for ListedUnits.lua, which counts how many of each stand listed. Shared: read it only.
+function BBB:FavorGoods() return mostTaken end
+
+--- `rank` is 1 to 3. `coins` is the most the writ's pouch holds, in copper, or nil where not known.
 function BBB:FavorRankPays(rank) return D.ranks[rank] end
 
 -- ── The currency ────────────────────────────────────────────────────────────
@@ -130,7 +147,7 @@ end
 
 local favorName = nil
 
---- Merchant's Favor as the client spells it, kept once read; the locale's word otherwise.
+--- The currency's name as the client spells it, or the locale's word until the client answers.
 function BBB:FavorWord()
     if favorName ~= nil then return favorName end
     local name = plainField(favorInfo(), "name")
@@ -141,7 +158,6 @@ function BBB:FavorWord()
     return label("WAYLAID_FAVOR", "Merchant's Favor")
 end
 
---- The Merchant's Favor this character holds, as the client counts it now, or nil.
 function BBB:FavorHeld()
     local held = plainField(favorInfo(), "quantity")
     if type(held) ~= "number" or held < 0 or held >= 2 ^ 31 or held ~= math.floor(held) then
@@ -152,7 +168,7 @@ end
 
 -- ── A crate's own lines ─────────────────────────────────────────────────────
 
--- The bundle lines last read, refilled at each reading: each quantity and the game's words.
+-- The bundle lines last read, overwritten by each reading: the quantities and the game's own words.
 local quantities, words = {}, {}
 -- The client's names for those bundles, lower-cased.
 local names = {}
@@ -161,9 +177,8 @@ local function uncoloured(text)
     return (text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[^:|]*:", ""):gsub("|r", ""))
 end
 
--- Adds the bundle lines `text` holds after the `n` already read; answers the new count. A
--- line is "- <quantity> <name>", "-: …" in one German line, and no space after the quantity
--- in Chinese.
+-- Adds the bundle lines in `text` after the `n` already read and answers the new count. A line is
+-- "- 20 Tin Ore"; one German line opens with "-:", and Chinese has no space after the quantity.
 local function addPieces(text, n)
     for piece in uncoloured(text):gmatch("[^\r\n]+") do
         local quantity = piece:match("^%s*%-:?%s*(%d+)%s*[^%s%d]")
@@ -177,8 +192,8 @@ local function addPieces(text, n)
     return n
 end
 
--- The client's own name for `item`, in its own language, or nil where it has not loaded it
--- yet: the client is then asked to, so a later reading can.
+-- Nil for a name the client has not loaded yet. It is asked to load it, so a later reading can
+-- succeed.
 local function clientName(item)
     local read = client("C_Item", "GetItemNameByID") or rawget(_G, "GetItemInfo")
     local name = asked(read, item)
@@ -188,8 +203,8 @@ local function clientName(item)
     return nil
 end
 
--- Whether the client reads English, where a crate's lines carry the item names verbatim:
--- kept once read, as the client's language does not change in a session.
+-- Only an English client's crate text carries item names verbatim. Kept once read: the language
+-- cannot change in a session.
 local english = nil
 local function englishClient()
     if english ~= nil then return english end
@@ -199,11 +214,10 @@ local function englishClient()
     return english
 end
 
--- Whether the client's names leave the `n` lines read agreeing with `row`; nil while one of
--- them is not loaded. A line holding another bundle's name is a reorder in every language. On
--- an English client, where the lines hold the names verbatim, a line holding none beside one
--- holding its own is another item in a bundle's place; elsewhere a line can inflect its name (a
--- plural, an adjective's ending, a case), so a line holding none is read by its quantity alone.
+-- Nil while a name is not loaded. In every language, a line holding another bundle's name means the
+-- order differs. On an English client, a line with no name beside a line with its own means another
+-- item stands there. Elsewhere names are inflected, so a line with no name is judged by its
+-- quantity alone.
 local function namesAgree(row, n)
     local loaded = true
     for i = 1, n do
@@ -227,7 +241,7 @@ local function namesAgree(row, n)
     return own == 0 or bare == 0 or not englishClient()
 end
 
--- How many bundle lines the lines of tooltip data `data` hold, or nil where they cannot be read.
+-- Answers the number of bundle lines, or nil where the tooltip data cannot be read.
 local function readBundles(data)
     local lines, n = plainField(data, "lines"), 0
     if type(lines) ~= "table" then return nil end
@@ -249,7 +263,6 @@ local function readBundles(data)
     return n
 end
 
--- Whether the `n` bundle lines last read are `row`'s.
 local function bundlesAgree(row, n)
     if n * 2 ~= #row then return false end
     for i = 1, n do
@@ -258,11 +271,9 @@ local function bundlesAgree(row, n)
     return namesAgree(row, n)
 end
 
---- Whether tooltip data `data` lists crate `id`'s bundles as the table has them, its quantities
---- in its order and no others, under the client's names for its items: equal quantities turned
---- round, or another item at a bundle's quantity, would otherwise price a line by another item's
---- figure. True, false, or nil while a bundle's name is not loaded. `lineText`, a text of the
---- data's, must hold every bundle by itself where given.
+--- True, false, or nil while a bundle's name is not loaded. Quantities alone are not enough: two
+--- equal ones swapped, or another item at the same quantity, would price a line by the wrong item.
+--- `lineText`, where given, must hold every bundle by itself.
 function BBB:FavorTextAgrees(id, data, lineText)
     local row = D.crates[id]
     if row == nil then return false end
@@ -276,10 +287,10 @@ function BBB:FavorTextAgrees(id, data, lineText)
     return bundlesAgree(row, n)
 end
 
---- The game's own words for bundle `i` of the crate FavorTextAgrees last read ("20 Tin Ore").
+--- Bundle `i` of the crate `FavorTextAgrees` last read, in the game's words ("20 Tin Ore").
 function BBB:FavorLineWords(i) return words[i] end
 
---- The sentence `text` opens with where bundle lines, and nothing else, follow it: nil otherwise.
+--- The sentence `text` opens with where only bundle lines follow it, else nil.
 function BBB:FavorLineLead(text)
     if type(text) ~= "string" then return nil end
     local lead = nil
@@ -295,11 +306,10 @@ function BBB:FavorLineLead(text)
     return lead
 end
 
--- The crates whose own text has agreed this session: the client's text does not change in one.
+-- Crates whose text has agreed once: the client's text does not change in a session.
 local agreed = {}
 
--- Whether crate `id`'s own text, read from the client with no hover, still lists the table's
--- bundles; nil while the client has not shown what fills it, or a bundle's name.
+-- Nil while the client has not loaded the crate's text or a bundle's name.
 local function crateAgrees(id)
     if agreed[id] then return true end
     local n = readBundles(asked(client("C_TooltipInfo", "GetItemByID"), id))
@@ -311,9 +321,8 @@ end
 
 -- ── What one crate or writ costs ────────────────────────────────────────────
 
--- How many of `item` the character carries, as the client counts its bags and reagent bag
--- (never a bank), one item at a time so no draw walks the bags: a whole count, and none for
--- anything else.
+-- The client counts the bags and the reagent bag, never a bank. Asking item by item means no draw
+-- walks the bags.
 local function carriedOf(item)
     local n = asked(client("C_Item", "GetItemCount") or rawget(_G, "GetItemCount"), item)
     return count(n) and n or 0
@@ -322,51 +331,58 @@ end
 -- The min buyout beside a market value figure, or nil where nobody lists the item.
 local function listedAt(figure) return type(figure.quote) == "table" and figure.quote.buyout or nil end
 
--- Whether a figure is only what a thing nobody lists would be worth.
+-- Whether a figure is only what an item nobody lists would be worth.
 local function unlisted(figure) return figure.basis == "market" and listedAt(figure) == nil end
 
--- Whether `quantity` of a thing can be had at `figure` now: at its min buyout, from a merchant,
--- at a market value something stands listed no dearer than, or made from materials that each can
--- be had or are held (`holds(item)`). A market value beside no listing, or beside a listing
--- nothing supports the price of, is a worth and no offer.
-local function forSale(figure, quantity, holds)
+-- How many units of `item` stand listed, where fewer than `quantity` do, then when they were counted;
+-- nil where enough do, where nothing as new as `figure` counted them, and for a merchant's goods.
+local function fewer(self, item, figure, quantity)
+    if type(figure.quote) ~= "table" or not callable(self.ListedUnits) then return nil end
+    local n, at = self:ListedUnits(item, figure.quote)
+    if n == nil or n >= quantity then return nil end
+    return n, at
+end
+
+-- Whether `quantity` of `item` can be had at `figure` now: at its min buyout, from a merchant,
+-- at a market value something stands listed no dearer than, or made from materials whose rest, past
+-- what is held (`holds(item)`), each can be had. A market value beside no listing, or beside a listing
+-- nothing supports the price of, is a worth and no offer, and so is a price fewer units stand at.
+local function forSale(self, item, figure, quantity, holds)
     if type(figure) ~= "table" then return false end
     if figure.basis == "made" then
         local crafts = math.ceil(quantity / (tonumber(figure.makes) or 1))
         for _, part in ipairs(type(figure.parts) == "table" and figure.parts or {}) do
-            local wanted = (tonumber(part.qty) or 1) * crafts
-            if not forSale(part.figure, wanted, holds)
-                and holds(part.pricedId or part.itemId) < wanted then
-                return false
-            end
+            local id = part.pricedId or part.itemId
+            local short = (tonumber(part.qty) or 1) * crafts - holds(id)
+            if short > 0 and not forSale(self, id, part.figure, short, holds) then return false end
         end
         return true
     end
-    if figure.basis ~= "market" then return true end
-    local buyout = listedAt(figure)
-    return buyout ~= nil and buyout <= figure.copper
+    if figure.basis == "market" then
+        local buyout = listedAt(figure)
+        if buyout == nil or buyout > figure.copper then return false end
+    end
+    return fewer(self, item, figure, quantity) == nil
 end
 
--- What making one `item` costs by a recipe the character knows, whatever it costs to buy, or nil.
+-- The cost of making one `item`, even where buying it is cheaper, or nil.
 local function madeOf(self, item, memo)
     local part = self:CraftRowMath({ reagents = { { itemId = item, qty = 1 } } }, memo).parts[1]
     return part and part.made or nil
 end
 
--- The figure `quantity` of `item` can be had at: the cheaper of bought and made, or the other of
--- the two where that one cannot be had now. Where neither can, what it would be worth, or false.
+-- The cheaper of bought and made, or the other one where the cheaper cannot be had now. Where
+-- neither can, what the item would be worth, or false.
 local function figureOf(self, item, quantity, memo, holds)
     local figure = self:CraftQuote(item, memo, true, true) or false
-    if not figure or quantity <= 0 or forSale(figure, quantity, holds) then return figure end
+    if not figure or quantity <= 0 or forSale(self, item, figure, quantity, holds) then return figure end
     if figure.basis == "made" then return self:CraftQuote(item, memo, true) or false end
     local made = madeOf(self, item, memo)
-    return made ~= nil and forSale(made, quantity, holds) and made or figure
+    return made ~= nil and forSale(self, item, made, quantity, holds) and made or figure
 end
 
-local function rounded(copper) return math.max(1, math.floor(copper + 0.5)) end
-
---- A round sum of coins with no empty coin after it, "2s 50c" or "1g": what a crate or a writ's
---- pouch pays back. Nil where it cannot be written.
+--- Drops trailing zero coins, so a round sum reads "2s 50c" or "1g". Nil where it cannot be
+--- written.
 function BBB:FavorCoins(copper)
     local text = self:FormatMoneyIcons(copper)
     if type(text) ~= "string" then return nil end
@@ -374,7 +390,6 @@ function BBB:FavorCoins(copper)
     return (text:gsub(" 0|TInterface\\MoneyFrame\\UI%-SilverIcon[^|]*|t$", ""))
 end
 
---- A thing's words with where its figure comes from, where that is not a min buyout.
 function BBB:FavorBasisText(text, basis)
     if basis == "market" then
         return BBB.FormatLabel("WAYLAID_BASIS_MARKET", "%s · market value", text)
@@ -386,16 +401,15 @@ function BBB:FavorBasisText(text, basis)
     return text
 end
 
--- Whether bundle `i` is a cheaper fill than bundle `j`: worth less whole, every unit at its
--- figure, held ones too (what is held could be sold), or as much and more of it held.
+-- Compares the worth of the whole bundle, held units included, because what is held could be sold.
+-- On a tie, the bundle with the larger share already held is cheaper.
 local function cheaper(into, i, j)
     if into.whole[i] ~= into.whole[j] then return into.whole[i] < into.whole[j] end
     return into.have[i] * into.quantity[j] > into.have[j] * into.quantity[i]
 end
 
-local PARTS = { "item", "quantity", "figure", "have", "stand", "whole", "cost" }
+local PARTS = { "item", "quantity", "figure", "have", "stand", "whole", "cost", "few", "counted" }
 
--- An empty reading for FavorCost to fill.
 local function reading()
     local into = {}
     for _, part in ipairs(PARTS) do into[part] = {} end
@@ -403,57 +417,61 @@ local function reading()
 end
 
 -- One thing a crate can be filled with or a writ asks for, into place `i` of `into`: `stand`
--- "held" (all of it), "none" where nobody lists it, the figure's basis otherwise ("buyout",
--- "vendor", "made" or "market"), or false where nothing prices it; `cost` what is left to buy at
--- its figure; and `whole` the worth of all of it, held units too, false for a thing that cannot
--- be had at its figure.
+-- "held" (all of it), "none" where nobody lists it, "few" where fewer units are listed than are lacking
+-- (`few` of them, `counted` then), the figure's basis otherwise ("buyout", "vendor", "made" or "market"),
+-- or false where nothing prices it; `cost` what is left to buy at its figure; and `whole` the worth of all
+-- of it, held units too, false for a thing that cannot be had at its figure.
 local function take(self, into, i, item, quantity, memo, holds)
     local have = math.min(quantity, holds(item))
-    local figure = figureOf(self, item, quantity - have, memo, holds)
-    local stand = false
-    if have == quantity then
+    local lacking = quantity - have
+    local figure = figureOf(self, item, lacking, memo, holds)
+    local stand, few, counted = false, nil, nil
+    if lacking == 0 then
         stand = "held"
     elseif figure then
-        stand = unlisted(figure) and "none" or figure.basis
+        few, counted = fewer(self, item, figure, lacking)
+        stand = (few == 0 or unlisted(figure)) and "none" or few and "few" or figure.basis
     end
-    local cost = figure and stand ~= "none" and figure.copper * (quantity - have) or false
+    local cost = figure and stand ~= "none" and stand ~= "few" and figure.copper * lacking or false
     if stand == "held" then cost = 0 end
     into.item[i], into.quantity[i], into.figure[i], into.have[i] = item, quantity, figure, have
     into.stand[i], into.cost[i] = stand, cost
-    into.whole[i] = figure and (stand == "held" or forSale(figure, quantity - have, holds))
+    into.few[i], into.counted[i] = stand == "few" and few, stand == "few" and counted
+    into.whole[i] = figure and (stand == "held" or forSale(self, item, figure, lacking, holds))
         and figure.copper * quantity or false
 end
 
---- What item `id`, a crate or a writ, costs under `memo`, in `into` (an answer of this call to
---- write over, or nil for a fresh one): its things in the game's order (`n` of them, a writ one),
---- each `item`, `quantity`, `figure`, `have`, `stand`, `whole` and `cost` by place (`take`);
---- `best`, the least worth whole among those that can be had, which the cost for each Favor or
---- point is worked from; `mark`, `best` where it also costs least to buy now, two or more can be
---- had and something is left to buy; `own`, the crate's or writ's own figure; `pays` and `each`,
---- what it pays and what one of that costs with its own figure, in copper before rounding (nil
---- where neither the pay nor a thing to fill it with is known); `coins` what it pays back, the
---- most of it for a writ. `holds(item)` counts what the character holds (the client's own count
---- of the bags where nil).
-function BBB:FavorCost(id, memo, into, holds)
+-- The coins that come off what a crate or a writ costs: a crate's. The most a writ's pouch can hold is
+-- no promise, so none of it does.
+local function comesOff(cost) return not cost.upTo and cost.coins or 0 end
+
+--- Prices `times` (one where nil) of crate or writ `id`, reusing `into` where given; per-bundle
+--- fields are `take`'s. `best` is the cheapest bundle that can be had, by whole worth. `mark` is
+--- set only where `best` is also the least to buy now and there is a choice. `own` is one crate's
+--- or writ's own figure. `coins` is nil where not known, and with `upTo` the most a writ's pouch
+--- can hold. `each` is the unrounded copper for one of `pays`, under zero where a crate's coins
+--- come to more.
+function BBB:FavorCost(id, memo, into, holds, times)
     into = into or reading()
-    holds = holds or carriedOf
+    holds, times = holds or carriedOf, times or 1
     local crate, writ = D.crates[id], D.writs[id]
     local n, odd
     if crate ~= nil then
         n, odd = #crate / 2, crate.odd
-        into.pays, into.coins = crate.favor, crate.coins
-        for i = 1, n do take(self, into, i, crate[2 * i - 1], crate[2 * i], memo, holds) end
+        into.pays, into.coins = crate.favor and crate.favor * times, crate.coins and crate.coins * times
+        for i = 1, n do take(self, into, i, crate[2 * i - 1], crate[2 * i] * times, memo, holds) end
     elseif writ ~= nil then
         local rank = D.ranks[writ[1]]
-        n, into.pays, into.coins = 1, rank.reputation, rank.coins
-        take(self, into, 1, writ[2], writ[4], memo, holds)
+        n, into.pays, into.coins = 1, rank.reputation * times, rank.coins and rank.coins * times
+        take(self, into, 1, writ[2], writ[4] * times, memo, holds)
     else
         return nil
     end
     for i = n + 1, #into.item do
         for _, part in ipairs(PARTS) do into[part][i] = nil end
     end
-    into.n, into.best, into.mark, into.each = n, nil, nil, nil
+    into.n, into.upTo = n, writ ~= nil
+    into.best, into.mark, into.sum, into.each = nil, nil, nil, nil
     local least, ranked, buying = nil, 0, false
     for i = 1, n do
         if into.whole[i] then
@@ -467,38 +485,77 @@ function BBB:FavorCost(id, memo, into, holds)
     if ranked > 1 and buying and into.cost[best] == least then into.mark = best end
     into.own = self:CraftQuote(id, memo, true)
     if into.pays and best and not (odd and odd[into.item[best]]) then
-        local total = into.whole[best] + (into.own and into.own.copper or 0)
-        if total > 0 then into.each = total / into.pays end
+        local total = into.whole[best] + (into.own and into.own.copper * times or 0)
+        if total > 0 then into.sum, into.each = total, (total - comesOff(into)) / into.pays end
     end
     return into
 end
 
---- A cost for each Favor or point (FavorCost's `each`) as every surface draws it: whole copper,
---- never under one.
+--- A cost for each Favor or point (FavorCost's `each`) as every surface draws it: whole copper, a
+--- cost never under one, and under nothing where the coins a crate pays back come to more.
 function BBB:FavorEach(cost)
-    return type(cost) == "table" and cost.each and rounded(cost.each) or nil
+    local each = type(cost) == "table" and cost.each or nil
+    if each == nil then return nil end
+    local whole = math.floor(each + 0.5)
+    return each > 0 and math.max(1, whole) or whole
+end
+
+--- The sum behind it in one clause: what the crate or writ and its goods come to, less a crate's coins
+--- back, with the most a writ's pouch can hold, or that the coins are not known. With no such cost, the
+--- coins alone; nil with neither.
+function BBB:FavorSumText(cost)
+    local sum = cost.sum and self:FavorCoins(math.floor(cost.sum + 0.5)) or nil
+    local back = cost.coins and self:FavorCoins(cost.coins) or nil
+    if back == nil then
+        return sum and BBB.FormatLabel("WAYLAID_SUM_UNKNOWN", "%s in all · coins back: not known", sum) or nil
+    elseif cost.upTo then
+        return sum and BBB.FormatLabel("WAYLAID_SUM_UP_TO", "%s in all, up to %s back", sum, back)
+            or BBB.FormatLabel("WAYLAID_COINS_UP_TO", "up to %s back", back)
+    end
+    return sum and BBB.FormatLabel("WAYLAID_SUM_BACK", "%s in all, less %s back", sum, back)
+        or BBB.FormatLabel("WAYLAID_COINS_BACK", "%s back", back)
 end
 
 -- ── The tab's rows ──────────────────────────────────────────────────────────
 
--- The quests of writs this session saw handed in: the client's own answer can trail its event.
+-- Quests of writs handed in this session: `IsQuestFlaggedCompleted` can lag behind
+-- `QUEST_TURNED_IN`.
 local handedIn = {}
 
---- Whether this character has handed writ `id` in: true only where the client plainly says so. A
---- writ is done once a character.
-function BBB:FavorDone(id)
-    local writ = D.writs[id]
-    if writ == nil then return false end
-    return handedIn[writ[3]] == true
-        or asked(client("C_QuestLog", "IsQuestFlaggedCompleted"), writ[3]) == true
+-- Whether this character has handed the writ of row `writ` in, as the client plainly says; else nil.
+local function handed(writ)
+    if handedIn[writ[3]] then return true end
+    local says = asked(client("C_QuestLog", "IsQuestFlaggedCompleted"), writ[3])
+    if type(says) == "boolean" then return says end
+    return nil
 end
 
--- The writs a text of BBB:FavorWritsText names, as a set; none for a text of another shape.
-local function writsIn(text)
-    local done = {}
+--- A writ can be handed in once a character. True only where the client plainly says so.
+function BBB:FavorDone(id)
+    local writ = D.writs[id]
+    return writ ~= nil and handed(writ) == true
+end
+
+local function characterLevel()
+    local level = asked(rawget(_G, "UnitLevel"), "player")
+    return type(level) == "number" and level or nil
+end
+
+-- The level the lowest writs ask for.
+local LOWEST = math.huge
+for _, rank in ipairs(D.ranks) do LOWEST = math.min(LOWEST, rank.level or math.huge) end
+
+-- The first item id and the digits of a text of BBB:FavorWritsText; nil for a text of another shape.
+local function digitsOf(text)
     local first, digits = (type(text) == "string" and text or ""):match("^(%d+):([01]+)$")
+    return tonumber(first), digits
+end
+
+-- The writs such a text names, as a set.
+local function writsIn(text)
+    local done, first, digits = {}, digitsOf(text)
     for i = 1, first and math.min(#digits, 1000) or 0 do
-        local id = tonumber(first) + i - 1
+        local id = first + i - 1
         if digits:sub(i, i) == "1" and D.writs[id] ~= nil then done[id] = true end
     end
     return done
@@ -506,21 +563,62 @@ end
 
 --- Every writ this character has handed in, with those `before` (such a text) names, for the copy the
 --- player's other characters read (CraftQueue.lua): the first one's item id, then a digit for each
---- item id from it on, 1 for one done. nil for none.
+--- item id from it on, 1 for one done. A single 0 where the client says it did none, so that a
+--- character of a level that can do one is told from one never asked; nil for none on any other.
 function BBB:FavorWritsText(before)
-    local done, first, last = writsIn(before), math.huge, 0
-    for id in pairs(D.writs) do
-        if done[id] or self:FavorDone(id) then
+    local done, first, last, said = writsIn(before), math.huge, 0, true
+    for id, writ in pairs(D.writs) do
+        local has = done[id] or handed(writ)
+        if has then
             done[id], first, last = true, math.min(first, id), math.max(last, id)
+        elseif has == nil then
+            said = false
         end
     end
     local digits = {}
     for id = first, last do digits[#digits + 1] = done[id] and "1" or "0" end
-    return #digits > 0 and ("%d:%s"):format(first, table.concat(digits)) or nil
+    if #digits > 0 then return ("%d:%s"):format(first, table.concat(digits)) end
+    return said and (characterLevel() or 0) >= LOWEST and "1:0" or nil
 end
 
--- The player's other characters of this side that have handed writs in, last seen first: `{ name,
--- done }`, `done` a set of writs.
+--- Which of the player's characters of this side have handed writ `id` in and which have not yet, of
+--- those whose level may take it: "Anna done · Brenna, Cora not yet". The one playing is named only
+--- while it has not, since one it has done says so by itself. Nil where no other character's copy
+--- says either.
+function BBB:FavorWhoText(id)
+    local writ = D.writs[id]
+    if writ == nil or not callable(self.OwnCharacters) or not callable(self.CraftKnownWrits) then return nil end
+    local list, others = self:OwnCharacters(), false
+    if callable(self.CallOwnCharacters) then self:CallOwnCharacters(list) end
+    local done, waiting = {}, {}
+    for _, c in ipairs(list) do
+        local has
+        if c.self then
+            has = handed(writ)
+        else
+            local first, digits = digitsOf(self:CraftKnownWrits(c.key))
+            local at = first and id - first + 1 or nil
+            if at ~= nil then has = at >= 1 and digits:sub(at, at) == "1" end
+        end
+        local into = has and done or nil
+        if has == false and (c.level or 0) >= (D.ranks[writ[1]].level or 0) then into = waiting end
+        if into ~= nil and not (c.self and has) then
+            into[#into + 1] = BBB.SafeEcho(c.called or c.name, 48)
+            others = others or not c.self
+        end
+    end
+    if not others then return nil end
+    local parts = {}
+    if done[1] then
+        parts[1] = BBB.FormatLabel("CRAFT_FAVOR_WHO_DONE", "%s done", table.concat(done, ", "))
+    end
+    if waiting[1] then
+        parts[#parts + 1] = BBB.FormatLabel("CRAFT_FAVOR_WHO_WAITS", "%s not yet", table.concat(waiting, ", "))
+    end
+    return table.concat(parts, BBB.JoinSeparator())
+end
+
+-- The player's other characters of this faction that have handed writs in, last seen first.
 local function othersDone(self)
     local out = {}
     for _, c in ipairs(callable(self.OwnCharacters) and self:OwnCharacters() or {}) do
@@ -530,20 +628,15 @@ local function othersDone(self)
     return out
 end
 
--- Whether this character has taken writ `id`'s quest: true only where the client plainly says so.
+-- True only where the client plainly says the quest is taken.
 local function accepted(id)
     local writ = D.writs[id]
     return writ ~= nil and asked(client("C_QuestLog", "IsOnQuest"), writ[3]) == true
 end
 
-local function characterLevel()
-    local level = asked(rawget(_G, "UnitLevel"), "player")
-    return type(level) == "number" and level or nil
-end
-
--- What this character holds past its bags: its banks and mailbox as CraftStoredCounts reads
--- them, never another character's, or what it bought and has not received where that is more; and
--- a writ whose quest it has taken (`accepted`), whatever the client did with the item.
+-- What this character holds outside its bags: banks and mailbox, or what it bought and has not
+-- received where that is more. A writ whose quest is taken counts as held, whatever the client did
+-- with the item.
 local function storedOf(self, wanted)
     local stored = callable(self.CraftStoredCounts) and self:CraftStoredCounts(wanted) or {}
     local coming = callable(self.BoughtComingItems) and self:BoughtComingItems() or {}
@@ -561,20 +654,18 @@ local function inBags(carried, item)
     return type(carried.byId) == "table" and tonumber(carried.byId[item]) or 0
 end
 
--- Units a fill can use now: the bags' less the ones in stacks the player locked.
+-- Units a fill can use now: stacks the player locked do not count.
 local function free(carried, item)
     local locked = type(carried.heldById) == "table" and tonumber(carried.heldById[item]) or 0
     return math.max(0, inBags(carried, item) - locked)
 end
 
--- One row of the tab: `kind`, `id`, `cost` (FavorCost over everything the character holds),
--- `holds(item)` (what the character holds of anything on the list), `held` (crates or writs),
--- `ready` (how many can be filled or handed in from the bags), `pick` (the thing counted: one the
--- bags hold whole, else one held whole elsewhere, else the best), `had` (whether both halves can be
--- had), `unlisted` (whether nobody lists one: the crate or writ itself, or anything it takes), `each`
--- (what the row costs for each Favor or point, whole copper, only where both can), `above` (its
--- level is over the character's) and `agrees` (whether a crate's own text still lists its
--- bundles: true, false, or nil while the client loads it).
+-- One row of the tab. `ready` is how many can be filled or handed in from the bags; `pick` is the
+-- bundle counted: one whole in the bags, else one held whole elsewhere, else the best, else the one
+-- listed in nearly as many units as it takes. `few` is how many units of that are listed, and
+-- `counted` when, where nothing else is missing. `had` is whether both the crate or writ and a
+-- bundle can be had, and only then does `each` stand. `unlisted` means nobody lists the crate or
+-- writ, or anything it takes. `agrees` is nil while the client loads the crate's text.
 local function rowOf(self, id, memo, carried, stored, level)
     local crate, writ = D.crates[id], D.writs[id]
     local function holds(item)
@@ -600,26 +691,38 @@ local function rowOf(self, id, memo, carried, stored, level)
     row.ready = math.min(free(carried, id) + (stored[id].accepted and 1 or 0), fills)
     if writ then row.ready = math.min(row.ready, 1) end
     row.pick = readyAt or heldAt or row.pick
-    row.had = cost.best ~= nil and (row.held > 0 or forSale(cost.own, 1, holds))
+    local own = row.held > 0 or forSale(self, id, cost.own, 1, holds)
+    if cost.best == nil and row.pick ~= readyAt and row.pick ~= heldAt then
+        local nearest = 0
+        for i = 1, cost.n do
+            local near = cost.few[i] and cost.few[i] / (cost.quantity[i] - cost.have[i]) or 0
+            if near > nearest then nearest, row.pick = near, i end
+        end
+        if own and nearest > 0 then row.few, row.counted = cost.few[row.pick], cost.counted[row.pick] end
+    end
+    row.had = cost.best ~= nil and own
     local unsold = 0
     for i = 1, cost.n do unsold = unsold + (cost.stand[i] == "none" and 1 or 0) end
-    row.unlisted = unsold == cost.n or row.held == 0 and type(cost.own) == "table" and unlisted(cost.own)
+    row.unlisted = unsold == cost.n or row.held == 0 and type(cost.own) == "table"
+        and (unlisted(cost.own) or fewer(self, id, cost.own, 1) ~= nil)
     if row.agrees == false then
-        row.ready = 0
+        row.ready, row.few, row.counted = 0, nil, nil
     elseif row.had then
         row.each = self:FavorEach(cost)
     end
     return row
 end
 
--- Ready first, then the cheapest for each Favor or point, then those with a half nobody sells,
--- and above the character's level last; the writs another character has done stand after them all
--- on one that has done none itself; the item id settles a tie.
+-- Ready first, then the cheapest for each Favor or point, then those with a half nobody sells or
+-- prices, those with too few of it listed after them, and above the character's level last; the writs
+-- another character has done stand after them all on one that has done none itself; the item id settles
+-- a tie.
 local function before(a, b)
     if a.behind ~= b.behind then return b.behind == true end
     if a.above ~= b.above then return b.above end
     if (a.ready > 0) ~= (b.ready > 0) then return a.ready > 0 end
     if (a.each ~= nil) ~= (b.each ~= nil) then return a.each ~= nil end
+    if (a.few ~= nil) ~= (b.few ~= nil) then return b.few ~= nil end
     if a.each ~= nil and a.cost.each ~= b.cost.each then return a.cost.each < b.cost.each end
     return a.id < b.id
 end
@@ -627,7 +730,7 @@ end
 --- The rows of the Favor tab's list `kind` ("crate", every one of them, or "writ", those this
 --- character has not handed in) in the order it lists them, for one paint: `memo` its price memo
 --- (a fresh one where nil), left on `rows.memo`, `carried` its CraftCarried() reading.
---- `rows.figures`, whether prices may be shown (no row then has an `each`); for writs, `rows.done`
+--- `rows.figures`, whether prices may be shown (no row then has an `each` or a `few`); for writs, `rows.done`
 --- of `rows.total` are handed in, and a row's `doneBy` names another of the player's characters that
 --- has.
 function BBB:FavorRows(kind, memo, carried)
@@ -660,17 +763,17 @@ function BBB:FavorRows(kind, memo, carried)
     end
     rows.figures = self:CraftQuotesUsable(memo)
     if not rows.figures then
-        for _, row in ipairs(rows) do row.each = nil end
+        for _, row in ipairs(rows) do row.each, row.few, row.counted = nil, nil, nil end
     end
     table.sort(rows, before)
     return rows
 end
 
---- The Favor tab's row of the crate whose Merchant's Favor costs this character least now, among
---- those it can use that have a price of their own, or nil. Worked out once for a `memo` (a paint's
---- or a tooltip's), and only when asked: it reads every crate and its goods.
+--- The row whose Favor costs this character least now, among crates within its level that have a
+--- price of their own, or nil. It reads every crate and its goods, so it runs only when asked and
+--- once a `memo`.
 function BBB:FavorCheapest(memo)
-    -- "None" is an answer too (false): it is kept as the figure is.
+    -- False means "none", so that answer is kept too.
     local held = nil
     if type(memo) == "table" then held = memo.favorUnit end
     if held == nil then
@@ -687,15 +790,14 @@ function BBB:FavorCheapest(memo)
     return held or nil
 end
 
---- What one Merchant's Favor costs this character now, whole copper: that crate's, and the oldest
---- figure it is worked from; nil with none.
+--- What one Merchant's Favor costs this character now, whole copper: that crate's, nothing where it
+--- pays back more than it costs, and the oldest figure it is worked from; nil with none.
 function BBB:FavorUnitCost(memo)
     local row = self:FavorCheapest(memo)
     if row == nil then return nil end
-    return row.each, self:FavorOldest(row)
+    return math.max(0, row.each), self:FavorOldest(row)
 end
 
---- The oldest of the figures a row's cost for each Favor or point is worked from, or nil.
 function BBB:FavorOldest(row)
     local cost = row.cost
     local oldest, oldestAt = nil, nil
@@ -720,7 +822,7 @@ end
 
 --- Where this character's side hands its sealed crates in, in the shape BBB:TravelTo and
 --- BBB:PinPlace take (`name` and `zone` the client's own words, `near` true where the camp stands
---- beside that place), or nil.
+--- beside that place, `who` the person there, once one of the player's characters handed one in), or nil.
 function BBB:FavorCamp()
     local camp = D.camps[self:GetUploadFaction() or ""]
     if camp == nil then return nil end
@@ -728,60 +830,160 @@ function BBB:FavorCamp()
     local zone = placeName(plainField(asked(client("C_Map", "GetMapInfo"), camp.map), "name"))
     if place == nil and zone == nil then return nil end
     return { name = place or "", zone = zone, uiMapID = camp.map, x = camp.x, y = camp.y,
-        near = camp.near == true }
+        near = camp.near == true, who = callable(self.CrateTaker) and placeName(self:CrateTaker()) or nil }
 end
 
---- The camp in one clause, "Hand in at Three Corners, Redridge Mountains", or nil.
+--- What a search finds `row` by that no name on it says, each on a line of its own: the professions that
+--- gather or make what it takes, and for a crate the place and the zone it is handed in at.
+function BBB:FavorElsewhere(row)
+    local out, crate = {}, D.crates[row.id]
+    local function trades(lines)
+        for _, line in ipairs(lines or {}) do
+            out[#out + 1] = callable(self.LevelingLineName) and self:LevelingLineName(line) or nil
+        end
+    end
+    trades(crate and crate.trades)
+    for i = 1, row.cost.n do
+        trades(callable(self.LevelingBookLinesMaking) and self:LevelingBookLinesMaking(row.cost.item[i]) or nil)
+    end
+    local camp = crate and self:FavorCamp() or nil
+    if camp ~= nil then out[#out + 1] = camp.name .. "\n" .. (camp.zone or "") end
+    return table.concat(out, "\n")
+end
+
+--- The camp in one clause, "Hand in to Marcy Baker at Three Corners, Redridge Mountains", without the
+--- person where not known, or nil.
 function BBB:FavorCampText(camp)
     if camp == nil or not callable(self.PlaceWhereText) then return nil end
     local where = self:PlaceWhereText(camp)
     if where == nil then return nil end
+    if camp.who and camp.near then
+        return BBB.FormatLabel("WAYLAID_HAND_IN_TO_NEAR", "Hand in to %s near %s", camp.who, where)
+    elseif camp.who then
+        return BBB.FormatLabel("WAYLAID_HAND_IN_TO", "Hand in to %s at %s", camp.who, where)
+    end
     if camp.near then return BBB.FormatLabel("WAYLAID_HAND_IN_NEAR", "Hand in near %s", where) end
     return BBB.FormatLabel("WAYLAID_HAND_IN", "Hand in at %s", where)
 end
 
 -- ── Shop this ───────────────────────────────────────────────────────────────
 
---- The shopping list a crate or writ and its goods go on: one of its own, so what the craft
---- queue wrote on the crafting menu's is never counted as this errand's.
-function BBB:FavorListName() return label("WAYLAID_FAVOR", "Merchant's Favor") end
+--- The shopping list this character's crates and writs and their goods go on: one of its own, so what the
+--- craft queue wrote on the crafting menu's is never counted as this errand's.
+function BBB:FavorListName()
+    local name = label("WAYLAID_FAVOR", "Merchant's Favor")
+    return callable(self.ShoppingPressList) and self:ShoppingPressList(name) or name
+end
 
--- What Shop this was last pressed for this session, by crate or writ: how many (`times`), the thing
--- they take (`item`, `quantity` of it for one) and the `figure` it was counted at.
-local errands = {}
--- The list lines those presses wrote, by line id: `rev`, the line's revision after the last of them
--- (false for a line the player made or changed), and `by`, what of it stands for each errand. The
--- revisions are Bought.lua's marks, which outlast the session; what stands for which errand does not.
-local written = {}
+-- What Shop this was last pressed for, by crate or writ: how many (`times`), the thing they take (`item`,
+-- `quantity` of it for one), the `figure` it was counted at, whether that was a made one (`made`) and whether
+-- any of them was held or bought since (`had`): then none left means they are used. Kept with the character
+-- as "id:times:item:flags", in the order of their presses, the oldest going past the cap; read once a
+-- session, the figure of a made thing again as it is asked for.
+local FAVOR_ERRANDS_MAX = 80
+local ERRANDS_VERSION = 1
+local kept = nil
 
--- What the player's own list `listName` asks for by item: `left` units to buy, `typed` where its max
--- price, or having none, is the player's own, and the `line` a press can raise; then the list's id.
-local function listed(self, listName)
-    local held, listId = {}, nil
-    for id, mark in pairs(callable(self.BoughtLineMarks) and self:BoughtLineMarks() or {}) do
-        written[id] = written[id] or { rev = mark.rev, by = {} }
+local function errandStore(create)
+    local ok, db = pcall(BBB.CharacterDb, create)
+    if not ok or type(db) ~= "table" then return nil end
+    local held = rawget(db, "favorErrands")
+    if held == nil and create then
+        held = { v = ERRANDS_VERSION }
+        db.favorErrands = held
     end
+    return type(held) == "table" and rawget(held, "v") == ERRANDS_VERSION and held or nil
+end
+
+-- How many of `item` one crate or writ `id` takes, or nil where that is nothing that fills it.
+local function takenBy(id, item)
+    local crate, writ = D.crates[id], D.writs[id]
+    if writ ~= nil then return writ[2] == item and writ[4] or nil end
+    for i = 1, crate ~= nil and #crate or 0, 2 do
+        if crate[i] == item then return crate[i + 1] end
+    end
+    return nil
+end
+
+local function errands()
+    if kept ~= nil then return kept end
+    local held = errandStore(false)
+    local text = held and rawget(held, "rows")
+    kept = {}
+    local n = 0
+    for id, times, item, flags in (type(text) == "string" and text or ""):gmatch("(%d+):(%d+):(%d+):([0-3])") do
+        id, times, item, flags = tonumber(id), tonumber(times), tonumber(item), tonumber(flags)
+        local quantity = takenBy(id, item)
+        if quantity ~= nil and count(times) and kept[id] == nil and n < FAVOR_ERRANDS_MAX then
+            n = n + 1
+            kept[id] = { seq = n, times = times, item = item, quantity = quantity, made = flags % 2 == 1, had = flags > 1 }
+        end
+    end
+    return kept
+end
+
+local function saveErrands()
+    local ids, rows = {}, {}
+    for id in pairs(errands()) do ids[#ids + 1] = id end
+    table.sort(ids, function(a, b) return kept[a].seq < kept[b].seq end)
+    while #ids > FAVOR_ERRANDS_MAX do kept[table.remove(ids, 1)] = nil end
+    for i, id in ipairs(ids) do
+        local e = kept[id]
+        rows[i] = ("%d:%d:%d:%d"):format(id, e.times, e.item, (e.made and 1 or 0) + (e.had and 2 or 0))
+    end
+    local held = errandStore(#rows > 0)
+    if held ~= nil then held.rows = #rows > 0 and table.concat(rows, ";") or nil end
+end
+
+-- One of crate or writ `id` is here: once none is left, what was shopped for is done with.
+local function noteHad(id)
+    local e = errands()[id]
+    if e == nil or e.had then return end
+    e.had = true
+    saveErrands()
+end
+
+-- The player's own crates' list by item: `left` units to buy and the `line` a press can raise with its `mark`
+-- (Bought.lua's); `typed`, whether its max price, or having none, is the player's own: a figure they typed,
+-- or a line changed since a press of ours last wrote it.
+local function listed(self)
+    local held, listName, marks = {}, self:FavorListName(), self:BoughtLineMarks()
     for _, list in ipairs(self:ShoppingLocalLists()) do
-        if listId == nil and list.name:lower() == listName:lower() then
-            listId = list.id
-            for _, line in ipairs(list.lines) do
-                local entry = held[line.itemId] or { left = 0 }
-                entry.left = entry.left + (tonumber(line.remaining) or 0)
-                local mark = written[line.id]
-                entry.typed = entry.typed or line.capBasis == "manual"
-                    or (line.capCopper ~= nil and not (mark and mark.rev == line.rev))
-                if line.suffix == nil then entry.line = line end
-                held[line.itemId] = entry
+        for _, line in ipairs(list.name:lower() == listName:lower() and list.lines or {}) do
+            local entry = held[line.itemId] or { left = 0 }
+            held[line.itemId] = entry
+            entry.left = entry.left + (tonumber(line.remaining) or 0)
+            if line.suffix == nil then
+                local mark = marks[line.id]
+                entry.line, entry.mark = line, mark
+                entry.typed = mark == nil or mark.rev ~= line.rev
+                    or (line.capCopper ~= nil and line.capBasis == "manual")
             end
         end
     end
-    return held, listId
+    return held
 end
 
--- What `times` of errand `e` (`errands`) take, drawn from `left` (item -> units held, less what was
+-- Runs `write`, a write of ours to that list. It leaves each line it wrote marked at its new revision, by which
+-- a max price of ours is told from the player's: one that was theirs is marked behind it. Answers the list as
+-- it was, then what `write` does.
+local function keepingPrices(self, write)
+    local prior = listed(self)
+    local a, b, c, d = write()
+    for item, entry in pairs(listed(self)) do
+        local mark, was = entry.mark, prior[item]
+        if was ~= nil and was.typed and mark ~= nil and mark.rev == entry.line.rev and mark.rev > 0 then
+            self:BoughtSetLineMark(entry.line.id, item, mark.rev - 1, mark.wrote, mark.had, mark.spare)
+        end
+    end
+    return prior, a, b, c, d
+end
+
+-- What `times` of errand `e` (errands) take, drawn from `left` (item -> units held, less what was
 -- drawn before): `{ itemId, short, figure, goods, cost }` a line still lacking, the crate or writ
 -- first and then the goods (`goods` true), or what a made one is made from; `cost` is false for a
--- line nobody lists and nil for one that cannot be had at its figure or that nothing prices.
+-- line nobody lists and nil for one that cannot be had at its figure or that nothing prices, `few` of
+-- it listed where that is why, `counted` then.
 local function drawn(self, id, e, times, left, memo)
     local recipe = { reagents = { { itemId = id, qty = 1 }, { itemId = e.item, qty = e.quantity } } }
     local sums = { parts = { { itemId = e.item, qty = e.quantity, figure = e.figure or nil } } }
@@ -795,9 +997,13 @@ local function drawn(self, id, e, times, left, memo)
         if short > 0 and not covered[line.itemId] then
             local entry = { itemId = line.pricedId or line.itemId, short = short, figure = figure,
                 goods = line.itemId ~= id }
-            if figure and unlisted(figure) then
+            local few, counted = nil, nil
+            if figure then few, counted = fewer(self, entry.itemId, figure, short) end
+            if figure and (few == 0 or unlisted(figure)) then
                 entry.cost = false
-            elseif figure and forSale(figure, short) then
+            elseif few ~= nil then
+                entry.few, entry.counted = few, counted
+            elseif figure and forSale(self, entry.itemId, figure, short, function(item) return left[item] or 0 end) then
                 entry.cost = figure.copper * short
             end
             lines[#lines + 1] = entry
@@ -806,64 +1012,118 @@ local function drawn(self, id, e, times, left, memo)
     return lines
 end
 
--- The errands but `own` that still have a line in `on` (`listed`), lowest id first: one the player
--- took off the list is over.
-local function others(on, own)
-    local seen, ids = { [own] = true }, {}
-    for _, entry in pairs(on) do
-        local mark = entry.line and written[entry.line.id]
-        for id in pairs(mark and mark.by or {}) do
-            if not seen[id] then seen[id], ids[#ids + 1] = true, id end
-        end
+-- Marks in `into` what a filling with `item`, counted at `figure`, draws on: the thing and what a made one
+-- is made from.
+local function drawsOn(self, item, figure, into)
+    into[item] = true
+    for id in pairs(self:CraftMadeItems({ parts = { { itemId = item, qty = 1, figure = figure } } })) do
+        into[id] = true
     end
-    table.sort(ids)
-    return ids
 end
 
--- What this character holds of everything `row` can ask for, less what the session's other errands
--- take of it first (`left`, item -> units); what of each item the list asks for on their account
--- (`theirs`), and what more their presses put there than they lack now (`spare`): stock and list
--- serve each errand once. Read once a `memo`.
+-- What the thing errand `e` takes is made from, as it was counted, or nil for one bought; false while nothing
+-- prices a made one, whose materials are then not known.
+local function madeFrom(self, e, memo)
+    if e.figure == nil and e.made then
+        e.figure = madeOf(self, e.item, memo)
+        if e.figure == nil and self:CraftMakers(e.item, memo)[1] ~= nil then return false end
+    end
+    return e.figure or nil
+end
+
+-- What this character holds of `wanted` (a set of items) and of all the errands but `own` take, each unit
+-- serving one of them, the lowest id first: `left`, item -> units none of them takes; `lacks`, what they lack
+-- of each item; `stands`, the goods beside that of a crate the player took off the list, none of which was
+-- held yet: they stay on it, take nothing held and are never added; `over`, the errands that are done with,
+-- their crates used or their lines taken off; `draws`, the items they are for; and `unsure`, true where what
+-- one is made from is not known.
+local function claims(self, wanted, own, memo, carried)
+    local on, ids = next(errands()) ~= nil and listed(self) or {}, {}
+    local out = { lacks = {}, stands = {}, over = {}, draws = {}, unsure = false }
+    for id, e in pairs(errands()) do
+        if id ~= own then
+            local figure = madeFrom(self, e, memo)
+            out.unsure = out.unsure or figure == false
+            ids[#ids + 1], out.draws[id] = id, true
+            drawsOn(self, e.item, figure or nil, out.draws)
+        end
+    end
+    for item in pairs(out.draws) do wanted[item] = true end
+    table.sort(ids)
+    local stored, left, taken = storedOf(self, wanted), {}, {}
+    for id in pairs(wanted) do left[id] = inBags(carried, id) + stored[id].bank end
+    -- What errand `id` lacks for `times`, summed on `into` where a line of it is on the list still.
+    local function draws(id, times, into, goodsOnly)
+        local rest, wanting = {}, false
+        for item, units in pairs(left) do rest[item] = units end
+        local lines = drawn(self, id, errands()[id], times, rest, memo)
+        for _, line in ipairs(lines) do
+            wanting = wanting or (on[line.itemId] ~= nil and on[line.itemId].left > 0)
+        end
+        if #lines > 0 and not wanting then
+            out.over[#out.over + 1] = id
+            return left
+        end
+        for _, line in ipairs(lines) do
+            if line.goods or not goodsOnly then into[line.itemId] = (into[line.itemId] or 0) + line.short end
+        end
+        return rest
+    end
+    for _, id in ipairs(ids) do
+        local e, line = errands()[id], on[id]
+        e.had = e.had or left[id] > 0 or (line ~= nil and line.line ~= nil and line.line.bought > 0)
+        local times = math.min(e.times, left[id] + (line and line.left or 0))
+        if times > 0 then
+            left = draws(id, times, out.lacks, false)
+        elseif e.had or (D.writs[id] ~= nil and handed(D.writs[id])) then
+            out.over[#out.over + 1] = id
+        else
+            taken[#taken + 1] = id
+        end
+    end
+    for _, id in ipairs(taken) do draws(id, errands()[id].times, out.stands, true) end
+    out.left = left
+    return out
+end
+
+-- The same past `row`'s own errand, for everything that can fill it. Read once a `memo`.
 local function stockFor(self, row, memo, carried)
     local held = memo.favorStock
     if held ~= nil and held.id == row.id then return held end
     local wanted = { [row.id] = true }
-    local function reach(item, figure)
-        wanted[item] = true
-        for id in pairs(self:CraftMadeItems({ parts = { { itemId = item, qty = 1, figure = figure } } })) do
-            wanted[id] = true
-        end
-    end
-    for i = 1, row.cost.n do reach(row.cost.item[i], madeOf(self, row.cost.item[i], memo)) end
-    local on = next(errands) ~= nil and listed(self, self:FavorListName()) or {}
-    local ids = others(on, row.id)
-    for _, id in ipairs(ids) do
-        wanted[id] = true
-        reach(errands[id].item, errands[id].figure or nil)
-    end
-    local stored = storedOf(self, wanted)
-    held = { id = row.id, left = {}, theirs = {}, spare = {} }
-    local lacking = {}
-    for id in pairs(wanted) do held.left[id] = inBags(carried, id) + stored[id].bank end
-    for _, id in ipairs(ids) do
-        -- Those handed in since take nothing any more.
-        local times = math.min(errands[id].times, held.left[id] + (on[id] and on[id].left or 0))
-        for _, line in ipairs(times > 0 and drawn(self, id, errands[id], times, held.left, memo) or {}) do
-            lacking[line.itemId] = (lacking[line.itemId] or 0) + line.short
-        end
-    end
-    for item, entry in pairs(on) do
-        local mark, put = entry.line and written[entry.line.id], 0
-        for _, id in ipairs(ids) do put = put + (mark and mark.by[id] or 0) end
-        held.theirs[item] = math.min(lacking[item] or 0, put, entry.left)
-        held.spare[item] = put - held.theirs[item]
-    end
+    for i = 1, row.cost.n do drawsOn(self, row.cost.item[i], madeOf(self, row.cost.item[i], memo), wanted) end
+    held = claims(self, wanted, row.id, memo, carried)
+    held.id = row.id
     memo.favorStock = held
     return held
 end
 
+-- What the list is to keep of each item for the errands `state` (claims) speaks of. A line marked by a build
+-- that kept no errands stands, unless one of these is for it.
+local function wantedBy(self, state)
+    local want = {}
+    for _, units in ipairs({ state.lacks, state.stands }) do
+        for item, n in pairs(units) do want[item] = (want[item] or 0) + n end
+    end
+    for item, entry in pairs(listed(self)) do
+        if entry.mark ~= nil and entry.mark.wrote == nil and not state.draws[item] then want[item] = math.huge end
+    end
+    return want
+end
+
+--- What `times` of `row` cost (FavorCost) past everything this character holds and no other errand
+--- takes, for the lines of what they take; then the place of the thing counted at that number: the
+--- row's own, or where so many of it cannot be had the cheapest that can.
+function BBB:FavorTimes(row, times, memo, carried)
+    local left = stockFor(self, row, memo, carried).left
+    local cost = self:FavorCost(row.id, memo, nil, function(item) return left[item] or 0 end, times)
+    local pick = row.pick
+    if row.ready < times and cost.stand[pick] ~= "held" and not cost.whole[pick] then pick = cost.best or pick end
+    return cost, pick
+end
+
 --- What `times` of `row` with its thing at place `pick` still lack, past everything this character
---- holds and no other errand of the session takes: a line each as `drawn` answers them, whether the
+--- holds and no other errand takes: a line each as `drawn` answers them, whether the
 --- goods are made or bought judged at that number; then the figure the goods are counted at and the
 --- units this row may take of what is held, by item. With no `pick`, the row's own; and nothing lacks
 --- where the bags fill that many with several things.
@@ -880,7 +1140,7 @@ function BBB:FavorShopLines(row, times, pick, memo, carried)
     return drawn(self, row.id, errand, times, left, memo), figure, own
 end
 
--- Whether another player's scan is behind a figure, or behind one it is made from.
+-- Whether another player's scan is behind a figure, or behind a material of it.
 local function theirs(figure)
     if type(figure) ~= "table" then return false end
     for _, part in ipairs(figure.basis == "made" and figure.parts or {}) do
@@ -889,13 +1149,14 @@ local function theirs(figure)
     return type(figure.quote) == "table" and figure.quote.fromPeer == true
 end
 
--- The most one unit of the goods may cost before another way is the better buy: the price at
--- which `row` would come to what the next cheapest crate or writ costs for each Favor or point,
--- or this one filled another way; nil where there is none, where its own price is not known, or
--- where any figure compared is another player's, which is shown and never paid by.
+-- The unit price of the goods at which the next cheapest crate, writ or bundle becomes the better
+-- buy. Nil where there is none or the row's own price is unknown, and where another player's scan
+-- is behind any figure compared: such a price is shown but never paid by.
 local function nextBest(row, pick, rows)
     local cost = row.cost
     if not cost.own or not cost.pays or theirs(cost.own) then return nil end
+    -- What the sum holds beside the goods: the crate, less the coins it pays back.
+    local beside = cost.own.copper - comesOff(cost)
     local least = nil
     local function consider(each)
         if each and (least == nil or each < least) then least = each end
@@ -913,55 +1174,52 @@ local function nextBest(row, pick, rows)
     for i = 1, cost.n do
         if i ~= pick then
             if theirs(cost.figure[i]) then return nil end
-            consider(cost.whole[i] and (cost.whole[i] + cost.own.copper) / cost.pays)
+            consider(cost.whole[i] and (cost.whole[i] + beside) / cost.pays)
         end
     end
     if least == nil then return nil end
-    return math.floor((least * cost.pays - cost.own.copper) / cost.quantity[pick])
+    return math.floor((least * cost.pays - beside) / cost.quantity[pick])
 end
 
--- The list lines with a purchase the client has not answered yet, by key.
-local function purchasing(self)
-    local out = {}
-    for _, row in ipairs(callable(self.AHBuyPending) and self:AHBuyPending() or {}) do
-        if type(row) == "table" and row.taskUid ~= nil then out[row.taskUid] = true end
+--- Every item the crates and writs shopped for take, `{ [itemId] = true }`, whether or not a line of it stands.
+function BBB:FavorTakes()
+    local out, memo = {}, self:CraftQuoteMemo()
+    for id, e in pairs(errands()) do
+        out[id] = true
+        drawsOn(self, e.item, madeFrom(self, e, memo) or nil, out)
     end
     return out
 end
 
--- Books what errand `id` now asks of each item (`asks`) on the lines of its list, `ahead` what
--- those were ahead of the press (`listed`). A line the player made or changed keeps no revision.
-local function book(self, id, asks, ahead)
-    for item, entry in pairs((listed(self, self:FavorListName()))) do
-        local line, was = entry.line, ahead[item]
-        local mark = line and written[line.id]
-        if line ~= nil and (asks[item] or mark) then
-            local ours = was == nil or was.line == nil or (mark ~= nil and mark.rev == was.line.rev)
-            mark = mark or { by = {} }
-            mark.rev, mark.by[id] = ours and line.rev, asks[item]
-            written[line.id] = mark
-            local moved = was == nil or was.line == nil or was.line.rev ~= line.rev
-            if ours and moved and callable(self.BoughtSetLineMark) then
-                self:BoughtSetLineMark(line.id, item, line.rev)
-            end
-        end
-    end
+--- What Shop this put on the list for the crates and writs of this character, lowered to what they still take
+--- past what it holds, as the other presses' lists are (BBB:CraftSettleList): goods that came in and crates
+--- filled since. Answers how many lines went down or away.
+function BBB:FavorShopSettle()
+    local name = self:FavorListName()
+    if next(errands()) == nil or next((self:BoughtWanted(name))) == nil then return 0 end
+    local carried = self:CraftCarried()
+    if carried.readable ~= true then return 0 end
+    local state = claims(self, {}, nil, self:CraftQuoteMemo(), carried)
+    if state.unsure then return 0 end
+    local want, rows = wantedBy(self, state), {}
+    for item, units in pairs(state.lacks) do rows[#rows + 1] = { itemId = item, qty = units } end
+    local _, moved = keepingPrices(self, function() return self:CraftSettleList(name, want, rows) end)
+    -- An errand that is over is forgotten once its goods are off the list, which another list may hold up.
+    local stands = false
+    for _, units in pairs(want) do stands = stands or units == math.huge end
+    for _, id in ipairs(stands and {} or state.over) do errands()[id] = nil end
+    saveErrands()
+    return tonumber(moved) or 0
 end
 
---- "Shop this": bring the player's Merchant's Favor list to what `times` of the crate or writ `id`
---- with the goods at place `pick` (the row's own where nil) still lack, past what this character
---- holds. The press changes only its own errand's share of the list: what is missing is added, and
---- what its last press of the session asked for past that goes, but for a line the player changed or
---- bought from. So a second press writes nothing, and another filling takes the first one's place.
---- Read again from the game in the press. A max price stands on the goods alone, the crate's own
---- price being what it is: at least CAP_MARGIN over the player's own figure for them (none where
---- they have none), or up to where another crate would be the better buy or a purchase would stop to
---- ask about it, and never over one the player typed; one it set follows the market at each press.
---- Answers the list's id, how many lines it wrote and every line wanted, or nil, a code and a
---- sentence: "changed" where a crate's own text no longer lists its bundles, "held" where nothing is
---- lacking.
+--- Brings the Favor list to what `times` of `id`, filled with bundle `pick` (the row's own where
+--- nil), still lack beside the other errands. What a press wrote that no errand lacks any more
+--- goes, except a line whose quantity the player changed, so a second press writes nothing. Only
+--- the goods get a max price; it follows the market at each press and never replaces one the player
+--- typed. Answers the list's id, the lines written and the lines wanted; or nil, a code and a
+--- sentence ("changed": the crate's text no longer lists its bundles; "held": nothing lacks).
 function BBB:FavorShop(kind, id, times, pick)
-    if not (callable(self.ShoppingLocalAddItems) and callable(self.ShoppingLocalLists)
+    if not (callable(self.BoughtListWrite) and callable(self.ShoppingLocalLists)
         and callable(self.CraftCarried)) then
         return nil, "no_lists"
     end
@@ -974,82 +1232,71 @@ function BBB:FavorShop(kind, id, times, pick)
     if row == nil then return nil, "gone" end
     if row.agrees ~= true then return nil, "changed" end
     local lines, figure = self:FavorShopLines(row, times, pick, memo, carried)
-    if #lines == 0 then return nil, "held" end
+    if #lines == 0 then
+        self:FavorShopSettle()
+        return nil, "held"
+    end
     pick = pick or row.pick
-    local goods, asks = 0, {}
-    for _, line in ipairs(lines) do
-        asks[line.itemId] = line.short
+    local beside, goods, asks = stockFor(self, row, memo, carried), 0, {}
+    beside.draws[id] = true
+    drawsOn(self, row.cost.item[pick], figure or nil, beside.draws)
+    local want = wantedBy(self, beside)
+    for i, line in ipairs(lines) do
+        want[line.itemId] = (beside.lacks[line.itemId] or 0) + (beside.stands[line.itemId] or 0) + line.short
+        asks[i] = { itemId = line.itemId, qty = (beside.lacks[line.itemId] or 0) + line.short }
         if line.goods then goods = goods + 1 end
     end
-    local name, beside = self:FavorListName(), stockFor(self, row, memo, carried)
-    local on, listId = listed(self, name)
-    -- What the list asks for of `item` past what the other errands lack.
-    local function mineOf(item) return (on[item] and on[item].left or 0) - (beside.theirs[item] or 0) end
-    local ceiling = callable(self.ShoppingLocalCapCeiling) and self:ShoppingLocalCapCeiling() or nil
-    local add, caps, cut, waiting = {}, {}, {}, purchasing(self)
+    local prior, listId, code, sentence = keepingPrices(self, function()
+        return self:BoughtListWrite(self:FavorListName(), want, asks, beside.unsure)
+    end)
+    if listId == nil then return nil, code, sentence end
+    local ceiling, now = callable(self.ShoppingLocalCapCeiling) and self:ShoppingLocalCapCeiling() or nil, listed(self)
     for _, line in ipairs(lines) do
-        local held = on[line.itemId]
-        local wanted = line.short - mineOf(line.itemId)
-        -- "manual", the store's own word for no max price, is the player's alone.
-        local entry = { itemId = line.itemId, qty = wanted, basis = line.goods and "buyout" or nil }
+        local entry, was = now[line.itemId], prior[line.itemId]
         local own, basis, worth = nil, nil, nil
-        if line.goods and not (held and held.typed) then
+        if line.goods and entry ~= nil and entry.line ~= nil and not (was ~= nil and was.typed) then
             own, basis, worth = self:CraftOwnFigure(line.itemId, line.figure)
         end
         if own then
             local most = math.ceil(own * CAP_MARGIN)
-            -- The room up to the next best buy is one sum, so it is the one line's where the
-            -- goods are one line, and nobody's where they are several.
+            -- The room up to the next best buy is one sum for all the goods, so it can raise a max
+            -- price only where the goods are a single line.
             local room = goods == 1 and line.itemId == row.cost.item[pick] and nextBest(row, pick, rows)
             local bound = BBB.PriceStepBuyBound(worth, BBB.AH_BUY_CAP_HELD_MULTIPLIER)
             if room and bound and room > bound then room = bound end
             if room and room > most then most = room end
             if ceiling and most > ceiling then most = ceiling end
-            entry.capCopper, entry.basis = most, basis
-        end
-        if wanted > 0 then
-            add[#add + 1] = entry
-        elseif own and held and held.line and held.line.capCopper ~= entry.capCopper then
-            caps[#caps + 1] = { key = held.line.key, capCopper = entry.capCopper, basis = entry.basis }
-        end
-    end
-    for item, held in pairs(on) do
-        local line = held.line
-        local mark = line and written[line.id]
-        -- Units held that this errand gives up can serve another, whose line this one never wrote.
-        local put = mark and (mark.by[id] or 0)
-        local over = put and math.min(mineOf(item) - (asks[item] or 0), put + (beside.spare[item] or 0)) or 0
-        if over > 0 and mark.rev == line.rev and line.bought == 0 and not waiting[line.key] then
-            cut[#cut + 1] = { key = line.key, qty = line.qty - over }
+            if entry.line.capCopper ~= most
+                and self:ShoppingLocalSetLine(entry.line.key, { capCopper = most, basis = basis }) then
+                local mark = entry.mark or {}
+                self:BoughtSetLineMark(entry.line.id, line.itemId, entry.line.rev + 1, mark.wrote, mark.had, mark.spare)
+            end
         end
     end
-    if #add > 0 then
-        local ok, list, code, sentence = pcall(self.ShoppingLocalAddItems, self, name, add)
-        if not ok then return nil, "store_unreadable" end
-        if list == nil then return nil, code, sentence end
-        listId = list
-    end
-    for _, line in ipairs(caps) do
-        self:ShoppingLocalSetLine(line.key, { capCopper = line.capCopper, basis = line.basis })
-    end
-    for _, line in ipairs(cut) do
-        if line.qty > 0 then
-            self:ShoppingLocalSetLine(line.key, { qty = line.qty })
-        else
-            self:ShoppingLocalRemoveLine(line.key)
+    local held, last = errands(), 0
+    for _, over in ipairs(beside.over) do held[over] = nil end
+    for _, e in pairs(held) do last = math.max(last, e.seq) end
+    held[id] = { seq = last + 1, item = row.cost.item[pick], quantity = row.cost.quantity[pick], times = times,
+        figure = figure or nil, made = type(figure) == "table" and figure.basis == "made", had = row.held > 0 }
+    saveErrands()
+    -- The lines that are not as they were.
+    local written, after = 0, listed(self)
+    for item, entry in pairs(after) do
+        local was, line = prior[item] and prior[item].line, entry.line
+        if line ~= nil and (was == nil or was.qty ~= line.qty or was.capCopper ~= line.capCopper) then
+            written = written + 1
         end
     end
-    errands[id] = { item = row.cost.item[pick], quantity = row.cost.quantity[pick], figure = figure, times = times }
-    book(self, id, asks, on)
-    return listId, #add + #caps + #cut, lines
+    for item, entry in pairs(prior) do
+        if entry.line ~= nil and (after[item] == nil or after[item].line == nil) then written = written + 1 end
+    end
+    return listId, written, lines
 end
 
 -- ── What carried crates take ────────────────────────────────────────────────
 
---- What the Waylaid Crates in this character's bags still need kept for them (Needs.lua), `{ [itemId]
---- = units }`: each crate the filling the character carries most of, one carried whole first. None
---- for a crate with nothing of it carried, nor for one whose own text no longer lists the table's
---- things. By the client's own counts: no bag is walked.
+--- Units the crates in the bags still need, by item, so they are kept: each crate counts the bundle
+--- the character carries most of. A crate with nothing carried for it needs nothing.
 function BBB:CrateNeeds()
     local out = {}
     for id, crate in pairs(D.crates) do
@@ -1074,27 +1321,65 @@ end
 -- ── What this character hands in ────────────────────────────────────────────
 
 -- The copy its others read is written as the client says a writ was handed in, and once more after
--- login, when the client first says its quests are read: the login's own may come before that.
+-- login, when the client first says its quests are read: the login's own may come before that. Who a
+-- sealed crate is handed to is read off the hand-in's own page, and kept once a crate has left the bags
+-- with its quest.
 do
     local quests = {}
+    -- That page: its `quest`, the person's `name`, the sealed `crates` carried then and, once the client
+    -- says the quest is handed in, the frame time it did (`at`).
+    local page = nil
+    local PAGE_SECONDS = 10
+    local function sealedCarried()
+        local n = 0
+        for id in pairs(D.sealed) do n = n + carriedOf(id) end
+        return n
+    end
+    local function openPage()
+        page = nil
+        local crates, unit = sealedCarried(), rawget(_G, "UnitName")
+        local name, quest = asked(unit, "questnpc") or asked(unit, "npc"), asked(rawget(_G, "GetQuestID"))
+        if crates > 0 and type(name) == "string" and quest ~= nil then
+            page = { quest = quest, name = name, crates = crates }
+        end
+    end
+    local function crateTaken()
+        if page == nil or page.at == nil then return end
+        local time = asked(rawget(_G, "GetTime")) or page.at
+        if time - page.at > PAGE_SECONDS then
+            page = nil
+        elseif sealedCarried() < page.crates then
+            if callable(BBB.CrateTakerSeen) then BBB:CrateTakerSeen(page.name) end
+            page = nil
+        end
+    end
     for _, writ in pairs(D.writs) do quests[writ[3]] = true end
     local create = rawget(_G, "CreateFrame")
     local ok, frame = false, nil
     if callable(create) and next(quests) ~= nil then ok, frame = pcall(create, "Frame") end
     if ok and type(frame) == "table" and callable(frame.SetScript) and callable(frame.RegisterEvent) then
-        -- The crates the bags held last: one coming or going is told to the lists (Needs.lua).
+        -- Crates the bags held last, so `Needs.lua` hears of one coming or going.
         local crates = {}
         frame:SetScript("OnEvent", function(self, event, quest)
             if event == "BAG_UPDATE_DELAYED" then
                 local moved = false
                 for id in pairs(D.crates) do
                     local n = carriedOf(id)
-                    if crates[id] ~= n then crates[id], moved = n, true end
+                    if crates[id] ~= n then
+                        crates[id], moved = n, true
+                        if n > 0 then noteHad(id) end
+                    end
                 end
                 if moved and callable(BBB.NeedsChanged) then BBB:NeedsChanged() end
-                return
+                return crateTaken()
+            elseif event == "QUEST_COMPLETE" then
+                return openPage()
             elseif event == "QUEST_TURNED_IN" then
                 quest = BBB.PlainValue(quest)
+                if page ~= nil and page.quest == quest then
+                    page.at = asked(rawget(_G, "GetTime")) or 0
+                    crateTaken()
+                end
                 if quest == nil or not quests[quest] then return end
                 handedIn[quest] = true
             else
@@ -1103,6 +1388,7 @@ do
             end
             if callable(BBB.CraftKnownMirror) then BBB:CraftKnownMirror() end
         end)
+        pcall(frame.RegisterEvent, frame, "QUEST_COMPLETE")
         pcall(frame.RegisterEvent, frame, "QUEST_TURNED_IN")
         pcall(frame.RegisterEvent, frame, "QUEST_LOG_UPDATE")
         pcall(frame.RegisterEvent, frame, "BAG_UPDATE_DELAYED")
@@ -1111,8 +1397,7 @@ end
 
 -- ── Crafting's Favor tab ────────────────────────────────────────────────────
 
--- The tab UI/FavorFrame.lua left at load with the window's other files, on a client that has the
--- crates.
+-- `UI/FavorFrame.lua` leaves its pane here at load, and only a client with the crates registers it.
 do
     local pane = rawget(BBB, "_favorPane")
     BBB._favorPane = nil

@@ -1,15 +1,7 @@
--- BagFinder.lua — the ring and the padlock in a bag addon no adapter of BagAddons.lua serves,
--- Retail and WoW Forever (`_Mainline.toc` alone lists it). Its slots are known by the game's own bag
--- item button (ContainerFrameItemButtonTemplate) and nothing else: one that answers the two
--- questions its click asks, GetBagID and GetID, and shows the picture of the stack in the carried
--- slot they name. A window is found by the first slot under the pointer (ItemLockReach.lua tells),
--- or by one look through the screen after the bag key opened another addon's window. One that held
--- F.SLOTS slots, or a button for every kind of thing carried, is a bag window: remembered for the
--- session, and followed while the bags show in it. A panel with less in it is let go.
---
--- A frame is asked whether it is forbidden before anything else, and nothing more where it is or
--- will not say. What one rendered frame may ask is bounded, and with the bags shut nothing runs.
--- Nothing is written or hooked onto a frame of theirs. Not a price surface.
+-- Draws the ring and the padlock in bag addons that BagAddons.lua has no adapter for, on Retail and
+-- WoW Forever. It knows a slot only by the game's own bag item button
+-- (`ContainerFrameItemButtonTemplate`). It writes and hooks nothing on another addon's frame, and
+-- nothing runs while the bags are shut.
 
 local _, BBB = ...
 
@@ -29,29 +21,28 @@ local function number(value)
 end
 
 local F = {
-    -- Frames looked at in one rendered frame; a hover's climb to a window not known yet (PARENTS
-    -- more) may come on top.
+    -- Frames looked at in one rendered frame; climbing from a hovered slot to a window not known
+    -- yet may add `PARENTS`.
     LOOKS = 100,
-    -- The most frames one look through takes in all, and how many of a window's buttons that wear
-    -- something of ours are asked again in one rendered frame, by turns, until one of them moved.
+    -- `REACH`: the most frames one look takes in. `WORN`: how many buttons we drew on are checked
+    -- again in one rendered frame, by turns.
     REACH = 6000, WORN = 12,
-    -- Seconds from the bag key to the look through the screen, and to a second one for a window
-    -- still being built; how many of them a session makes where none finds a window.
+    -- Seconds from the bag key to the look through the screen, and to a second look for a window
+    -- still being built; then how many looks a session makes when none finds a window.
     WAIT = 0.1, LATER = 1, TRIES = 6,
-    -- Seconds between two looks through a window that shows, and how many of them wait for an addon
-    -- that fills its window or paints its pictures late.
+    -- `PACE`: seconds between two looks through an open window. `LATE`: how many looks to wait for
+    -- an addon that fills its window or paints its pictures late.
     PACE = 0.2, LATE = 10,
     PARENTS = 12,
-    -- A frame with this share of the screen's height and this share of its width can be a UI suite's
-    -- own screen, not a window.
+    -- A frame that covers these shares of the screen's height and width can be a UI suite's own
+    -- screen, not a window.
     TALL = 0.9, WIDE = 0.45,
-    -- Fewer slots are no bag window (a button for one item) but where they show every kind of thing
-    -- carried: one that never held more rests until it opens again or another slot is met in it, at
-    -- once where a look takes more than LOOKS frames.
+    -- A window with fewer slots can be a button for one item, so it is no bag window unless it
+    -- shows every kind of thing carried.
     SLOTS = 5,
     -- A button this much wider than high is a list row: what we draw goes round its picture.
     ROW = 1.5,
-    -- What the game's overlay leaves of a button a search ruled out.
+    -- Opacity of our art on a button that a search has ruled out.
     DIMMED = 0.2,
     MAX_SLOT = 400, PAIRS = 24,
     ASKS = { "GetBagID", "GetID", "GetItemButtonIconTexture", "HasItem" },
@@ -79,7 +70,6 @@ function F.now()
     return ok and number(BBB.PlainValue(now)) or nil
 end
 
--- Whether `n` more frames may be looked at in this rendered frame.
 function F.room(n)
     local now = F.now()
     if now == nil then return false end
@@ -87,7 +77,7 @@ function F.room(n)
     return F.spent + n <= F.LOOKS
 end
 
--- Whether nothing more may be asked of `frame`: the first question of any.
+-- Ask this first of any frame: one that is forbidden, or will not say, is asked nothing more.
 function F.barred(frame)
     frame = BBB.PlainValue(frame)
     local ask = A.field(frame, "IsForbidden")
@@ -121,10 +111,10 @@ function F.children(frame)
     return ok and list or {}
 end
 
--- A look through the shown frames of `stack` and under them, the last first, which F.advance takes
--- up again each rendered frame until it is done. `visit` is told each of the game's bag item
--- buttons, asks up to `need` - 1 more questions, and answers true to pass over what is left under
--- the same frame of `stack`, "under" to have what hangs in that button looked at too.
+-- A look through the shown frames of `stack` and their children, last first, spread over rendered
+-- frames by F.advance. `visit` gets each bag item button and may ask `need` - 1 more questions. It
+-- returns true to skip the rest under the same frame of `stack`, or "under" to look inside the
+-- button too.
 function F.walk(stack, need, visit)
     return { stack = stack, n = #stack, top = #stack, looks = 0, need = need, visit = visit,
         stock = F.stock() }
@@ -169,7 +159,6 @@ function F.carried(bag)
     return F.bags[bag] == true
 end
 
--- The carried slot a button names, or nil.
 function F.slotOf(button)
     local bag, slot = A.slot(A.read(button, "GetBagID"), A.read(button, "GetID"))
     if bag == nil or slot > F.MAX_SLOT or not F.carried(bag) then return nil end
@@ -191,21 +180,21 @@ function F.picture(bag, slot)
     return held[slot]
 end
 
--- Whether the button shows the picture of the stack in the slot it names: another character's view
--- carries the same slot numbers and other pictures. nil for an empty slot, and for a button that
--- shows none: it is not painted yet, or a second one in it or beside it draws the stack.
+-- Another character's view has the same slot numbers but other pictures, which is how this tells
+-- them apart. nil for an empty slot, and for a button with no picture: it is not painted yet, or
+-- another button in it or beside it draws the stack.
 function F.shows(button, bag, slot)
     local picture = F.picture(bag, slot)
     if not picture then return nil end
     local icon = A.read(button, "GetItemButtonIconTexture")
     local shown = number(A.read(icon, "GetTextureFileID")) or tonumber(A.read(icon, "GetTexture"))
-    -- The game's own documents have the id never nil, so no file is a 0.
+    -- The client documents the file id as never nil, so a texture with no file answers 0.
     if shown == nil or shown == 0 then return nil end
     return shown == picture
 end
 
--- How strongly the button's picture is drawn: a search fades the picture, or lays one of the game's
--- two overlays over it, and neither reaches a frame hung in the button.
+-- A search fades the picture or lays one of the game's two overlays over it, and neither reaches a
+-- frame of ours on the button.
 function F.strength(button)
     local alpha = number(A.read(A.read(button, "GetItemButtonIconTexture"), "GetAlpha")) or 1
     for _, key in ipairs(F.OVERLAYS) do
@@ -225,17 +214,14 @@ function F.size(frame)
     return width * own / base, height * own / base
 end
 
--- Whether the frame shows only what lies inside it, as a scroll area does.
 function F.clips(frame)
     return A.read(frame, "DoesClipChildren") == true or A.read(frame, "GetObjectType") == "ScrollFrame"
 end
 
--- The window a slot hangs in: the largest frame over it that is neither the screen nor a suite's own
--- frame, which is as high as the screen, or nearly as high and nearly as wide. The smallest that
--- holds every slot can be the inside of a scroll area, taller than its window and without the
--- title, and is no screen however long its list. Where nothing smaller holds the slot, a window as
--- high as the screen is one, short of its whole width. nil where there is none, and for the game's
--- own.
+-- The window a slot hangs in: the largest frame over it that is neither the screen nor a UI suite's
+-- screen-sized frame. The smallest frame that holds every slot will not do: it can be the inside of
+-- a scroll area, without the title and taller than its window. A window as high as the screen
+-- counts only when nothing smaller holds the slot. nil for the game's own bags.
 function F.rootOf(button)
     local screenWidth, screenHeight = F.size(rawget(_G, "UIParent"))
     local wide, tall = F.size(button)
@@ -265,14 +251,12 @@ function F.rootOf(button)
 end
 A.rootOf = F.rootOf
 
--- Each feature the finder draws: not one another adapter keeps to itself.
 function F.features(body)
     for _, id in ipairs(A.order) do
         if not A.any("keeps", id) then body(id, A.features[id]) end
     end
 end
 
--- Whether any of them would draw: the ring's box is ticked, or a stack is locked.
 function F.wanted()
     local any = false
     F.features(function(_, spec)
@@ -286,9 +270,9 @@ end
 function F.record(root)
     local record = F.roots[root]
     if record == nil then
-        -- `size` the slots of the last look, `live` whether they were this character's, `counts`
-        -- whether it is a bag window (F.settle), `hides` whether it was seen to hide itself, `page` what
-        -- of it hides as the bags shut where it does not (F.page).
+        -- `size`: slots in the last look. `live`: they were this character's. `counts`: it is a bag
+        -- window (F.settle). `hides`: it was seen to hide itself. `page`: the part that hides as
+        -- the bags shut, where the window itself stays (F.page).
         record = { root = root, buttons = {}, code = {}, n = 0, size = 0, counts = false, live = false,
             wearing = {}, turn = 0, look = 0 }
         F.roots[root] = record
@@ -296,12 +280,11 @@ function F.record(root)
     return record
 end
 
--- Whether the bags show in it, as far as is known.
 function F.visible(record) return A.read(record.page or record.root, "IsVisible") == true end
 
--- A look that met no slot: the window can stay on the screen as the bags in it shut, being a suite's
--- frame or one of several pages. What hid then, the largest frame over a slot of the look before, is
--- what shows as they open again; one that stays hidden while slots show elsewhere is not.
+-- A window can stay on screen when the bags in it shut, as a UI suite's frame or one of several
+-- pages. When a look meets no slot, the largest hidden frame over an earlier slot becomes the page
+-- to watch; one that stays hidden while slots show elsewhere is dropped.
 function F.page(record)
     if record.met then
         if not F.visible(record) then record.page = nil end
@@ -319,8 +302,9 @@ function F.page(record)
     end
 end
 
--- One slot of the window as it stands: what it names and how strongly it shows that, as one number,
--- 0 where it shows no carried stack. "under" where it shows no picture of its own (F.walk).
+-- `code` is (bag * 1000 + slot) * 100 plus the picture's strength in twentieths, or 0 for no
+-- carried stack. Returns "under" for a button with no picture of its own, so that F.walk looks
+-- inside it.
 function F.note(record, button)
     F.known[button], record.met = record, true
     if A.claimed[button] then
@@ -340,14 +324,14 @@ function F.note(record, button)
     end
     record.n = record.n + 1
     record.buttons[record.n], record.code[record.n] = button, code
-    -- One the look before did not count is drawn anew: its slot may hold another stack since.
+    -- The last look did not count it, so its slot may hold another stack by now.
     if F.counted[button] ~= record.look - 1 then F.drawn[button] = nil end
     F.counted[button] = record.look
     return bare and "under" or nil
 end
 
--- Whether the slots of this look show every kind of thing carried, by its picture: all the window of
--- an addon that stands one button for many stacks has for a character with few goods.
+-- Compares pictures, because some addons show one button for many stacks. This lets the window of a
+-- character with few goods count as a bag window.
 function F.showsAll(record)
     local numSlots, shown, any = A.field(BBB.Containers, "numSlots"), {}, false
     for i = 1, record.n do
@@ -366,7 +350,6 @@ function F.showsAll(record)
     return any
 end
 
--- What our art goes round: the button, or a list row's picture.
 function F.anchorOf(button)
     local width, height = number(A.read(button, "GetWidth")), number(A.read(button, "GetHeight"))
     if not width or not height or width <= height * F.ROW then return button end
@@ -396,9 +379,8 @@ function F.between(a, b)
     return max(0, across)
 end
 
--- The gap the window lays between its slots: the least beside any of the first few, twice the room
--- a list row leaves round its picture, and twice what a clipping frame leaves at its sides; nil
--- where nothing says.
+-- The gap the window leaves between slots: the least beside any of the first few, twice the room a
+-- list row leaves round its picture, or twice what a clipping frame leaves at its sides.
 function F.measure(record)
     local rects, gap = {}, nil
     local function least(value) gap = gap and min(gap, value) or value end
@@ -436,7 +418,7 @@ function F.measure(record)
     return gap
 end
 
--- What we draw on one button, round `anchor`, for the slot `index` names; 0 takes it down.
+-- `index` is bag * 1000 + slot, or 0 to take our art down.
 function F.draw(button, index, strength, anchor)
     local bag, slot = floor(index / 1000), index % 1000
     F.worn[button] = nil
@@ -453,9 +435,9 @@ function F.draw(button, index, strength, anchor)
     end)
 end
 
--- A look through the window done. Its slots are this character's where most show the pictures of
--- what the carried slots hold; each button that changed is drawn, and all of them where the room
--- between them did: an addon can turn its grid into a list, or space it anew, with the bags open.
+-- The slots are this character's when most show the pictures of what the carried slots hold. When
+-- the gap changed, every button we drew on is drawn again: an addon can turn its grid into a list
+-- with the bags open.
 function F.settle(record)
     record.live, record.size = record.agree > record.differ, record.n
     record.counts = record.counts or record.live and (record.slots >= F.SLOTS or F.showsAll(record))
@@ -471,7 +453,8 @@ function F.settle(record)
         local again = F.drawn[button] ~= code or F.drawnAt[button] ~= F.fresh
         if not again and F.worn[button] ~= nil then again = moved or F.round[button] ~= F.anchorOf(button) end
         if again then
-            -- A look can take several rendered frames: one dealt anew since is left to the next.
+            -- A look can take several rendered frames, so this button may have been given another
+            -- slot since.
             if code > 0 then
                 local bag, slot = F.slotOf(button)
                 if bag == nil or bag * 1000 + slot ~= floor(code / 100) or not F.shows(button, bag, slot) then
@@ -490,8 +473,7 @@ function F.settle(record)
     for i = #record.wearing, wearing + 1, -1 do record.wearing[i] = nil end
 end
 
--- What wore something of ours and is no slot of this look, put away by its addon or naming no carried
--- slot now, keeps none of it: it may come back for another stack.
+-- Takes our art off buttons this look did not count: one may come back for another stack.
 function F.strip(record)
     for i = 1, #record.wearing do
         local button = record.wearing[i]
@@ -502,9 +484,8 @@ function F.strip(record)
     end
 end
 
--- A button something of ours shows on that names another slot now, or shows another picture, loses
--- it. A few are asked by turns; a list that is scrolled deals them all anew, so one that moved has
--- the rest asked in the same rendered frame. Answers whether any had.
+-- Takes our art off a button that now names another slot or shows another picture. A few are asked
+-- by turns, but scrolling a list changes them all, so one that moved has the rest asked at once.
 function F.check(record)
     local list, moved = record.wearing, false
     local left = min(#list, F.WORN)
@@ -535,7 +516,7 @@ function F.follow(record)
         record.look, record.slots, record.met = record.look + 1, 0, false
         record.walk = F.walk({ record.root }, 1, function(button) return F.note(record, button) end)
     end
-    -- F.measure climbs once from the slots to the window.
+    -- F.measure climbs from a slot to the window, up to `PARENTS` frames.
     if not F.advance(record.walk) or not F.room(F.PARENTS) then return end
     local large = record.walk.looks > F.LOOKS
     record.walk = nil
@@ -547,7 +528,8 @@ function F.follow(record)
     record.blank = found and 0 or record.blank + 1
     local late = record.blank >= F.LATE
     record.dear = not record.counts and record.n < F.SLOTS and (large or late)
-    -- Let go; the bags in it shut, or its slots put away for good; or nothing of ours wanted on it.
+    -- Stop following: it costs too much for the few slots it holds, its bags are shut, or we have
+    -- nothing to draw on it.
     if record.dear or (not record.met and (late and not record.hides or not F.visible(record)))
         or (not F.wanted() and (found or late)) then
         return F.rest(record)
@@ -561,7 +543,8 @@ function F.tick()
     local busy = false
     for _, record in pairs(F.roots) do
         if record.active then
-            -- Where a page of it hid, a look tells bags shut from another page turned to.
+            -- When a page of the window hid, only a look can tell shut bags from a turn to another
+            -- page.
             if A.read(record.root, "IsVisible") == true then
                 busy = true
                 F.follow(record)
@@ -571,8 +554,8 @@ function F.tick()
             end
         end
     end
-    -- What is left of the rendered frame's looks goes to the look through the screen, until a window
-    -- is found.
+    -- The looks left in this rendered frame go to the search of the screen, until it finds a
+    -- window.
     if F.sweep ~= nil then
         busy = true
         if F.advance(F.sweep) or F.done or F.found() then F.sweep = nil end
@@ -588,8 +571,8 @@ function F.heard(event, bag)
     for _, record in pairs(F.roots) do record.nextAt, record.again = nil, true end
 end
 
--- Every rendered frame and the bags' events, only while a window that shows is followed or the
--- screen is looked through.
+-- Hears rendered frames and bag events only while there is a window to follow or a screen to
+-- search.
 function F.run(on)
     if F.running == on then return end
     if F.driver == nil then
@@ -612,9 +595,9 @@ end
 
 function F.rest(record) record.active, record.walk = false, nil end
 
--- A frame of ours in their window, or in the page of it that hides, hears the bags show, with no hook
--- on it: one unit large, and of no weight in a window sized by what it holds. Made and moved out of
--- combat, so the end of a fight tries again.
+-- A frame of ours inside their window hears it open, so theirs needs no hook. It is one unit large
+-- and ignored by layout, so it cannot resize the window. It is made and moved only out of combat;
+-- the end of a fight tries again.
 function F.hang(record)
     local home = record.page or record.root
     if record.hub == false or record.home == home or not A.calm() then return end
@@ -646,7 +629,7 @@ function F.wake(record)
     F.run(true)
 end
 
--- What stands on its buttons was judged before it shut.
+-- Every button is drawn again: what stands on them was judged before the window shut.
 function F.opened(record)
     record.dear = false
     F.fresh = F.fresh + 1
@@ -656,8 +639,8 @@ end
 
 -- ── Finding ─────────────────────────────────────────────────────────────────
 
--- A slot button of another addon's: its window, where it is not known yet, is looked through, and so
--- is one at rest since it held no slot.
+-- The slot button under the pointer: its window is looked through if it is not known yet, or if it
+-- was at rest with no slots.
 function F.seen(button)
     F.bags = nil
     local record = F.known[button]
@@ -674,10 +657,8 @@ function F.seen(button)
     end
 end
 
--- Whether it is a bag window with slots showing in it.
 function F.opens(record) return record.counts and record.size > 0 and F.visible(record) end
 
--- Whether a bag window of this character's was found.
 function F.found()
     for _, record in pairs(F.roots) do
         if record.counts then return true end
@@ -685,9 +666,8 @@ function F.found()
     return false
 end
 
--- Where another addon's window came up and none is known, the screen is looked through, its newest
--- frames first. A slot an adapter draws on is found already. A second window of one addon's is left
--- to the pointer.
+-- Looks through the screen, newest frames first, once another addon's bag window came up and none
+-- is known. A second window of that addon is found only by the pointer.
 function F.search()
     F.done = F.done or F.found()
     if F.done or F.tries >= F.TRIES or F.sweep ~= nil or not A.replaced() then return end
@@ -736,8 +716,8 @@ A.found = {
         return record and record.gap or nil
     end,
     reached = function(id) return F.found() and not A.any("keeps", id) end,
-    -- A window at rest, nothing of ours wanted as it was last looked through, is not known to be
-    -- another character's still.
+    -- A window can go to rest because nothing of ours was wanted on it, so `live` says nothing sure
+    -- about one at rest, and it counts as this character's.
     shown = function()
         for _, record in pairs(F.roots) do
             if (record.live or not record.active) and F.opens(record) then return true end
@@ -751,7 +731,7 @@ A.found = {
         end
         return out
     end,
-    -- Every button is to be drawn again, at the next look through each window that shows.
+    -- Draws every button again at the next look through each open window.
     renew = function()
         F.fresh = F.fresh + 1
         for _, record in pairs(F.roots) do
@@ -770,7 +750,7 @@ do
             if event == "PLAYER_LOGIN" then
                 pcall(F.listen)
             else
-                -- A window found in the fight has nothing of ours to hear it open yet.
+                -- A window found during a fight has no frame of ours in it yet to hear it open.
                 for _, record in pairs(F.roots) do pcall(F.visible(record) and F.wake or F.hang, record) end
             end
         end)

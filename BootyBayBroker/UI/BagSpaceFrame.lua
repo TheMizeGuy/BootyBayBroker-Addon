@@ -1,51 +1,44 @@
--- UI/BagSpaceFrame.lua — the bag space list: the carried stacks that cost least to give
--- up, the combine that loses nothing, the drop still waiting, and the one press that
--- deletes or combines the picked stack. Brought up by a full-bags error it stands beside
--- the loot window, short, and only one line for a drop not worth a slot. Retail and WoW
--- Forever only: `_Mainline.toc` alone lists this file.
---
--- It draws only what BagSpace.lua's reading hands it and names no price reader; the
--- press is BagSpaceAdapter.lua's, bound through its binder inside the player's click.
+-- The bag space list (Retail and WoW Forever): the carried stacks that cost least to give up, the
+-- combine that loses nothing, the drop still waiting, and the one press that deletes or combines
+-- the picked stack. A full-bags error brings it up, short, beside the loot window.
 
 local _, BBB = ...
 
--- The reading's figure-carrying reads, taken off BBB as this file loads.
+-- The reads that carry figures, taken off `BBB` at load so that nothing else can reach them.
 local shared = BBB._bagSpaceShared
 BBB._bagSpaceShared = nil
 if type(shared) ~= "table" then return end
 
 local UI = BBB.UI
--- Captured as a function and resolved at call time: Locales\enUS.lua loads after this.
 local label = BBB.LocaleLabel
 
--- The file's private functions and its state, in one table.
 local F = { WIDTH = 380, HEIGHT = 470, HEADER = 28, PAD = 12, FOOT = 28 }
 
--- The list a full-bags error brought up: three rows in view, and one where a stopped press
--- draws its difference over the bar.
+-- The list a full-bags error brings up: three rows in view, and one where a stopped press draws its
+-- difference over the bar.
 F.LOOT_HEIGHT = 290
 F.ROWS_MIN, F.LOOT_ROWS_MIN = 120, 56
--- How long the drop a press was for may take to leave the loot window before the line says a
--- slot is free, and how many characters of reasons an empty list holds.
+-- `TAKE_SECONDS`: how long the drop may take to leave the loot window before the line says a slot
+-- is free. `EMPTY_CHARS`: how many characters of reasons an empty list holds.
 F.TAKE_SECONDS = 1.5
 F.EMPTY_CHARS = 78
--- How long the game may take over a press before the bar names the wait, folding the list.
+-- How long the game may take over a press before the bar says it is waiting, which folds the list.
 F.QUIET_WAIT = 2
--- The stand-down of a click that landed as what waits, its figures, whether the press takes it, or
--- the list's own pick changed.
+-- The click is stood down because what it was for changed: the drop, its figures, whether the press
+-- takes it, or the list's own pick.
 F.MOVED_ON = "moved_on"
 
--- Frame strata, lowest first: the list never stands above the loot window.
+-- Lowest first: the list never stands above the loot window.
 F.STRATA = { BACKGROUND = 1, LOW = 2, MEDIUM = 3, HIGH = 4, DIALOG = 5, FULLSCREEN = 6,
     FULLSCREEN_DIALOG = 7, TOOLTIP = 8 }
 
--- Adapter refusals that carry the confirm kit's own difference.
+-- Refusals that bring a difference the confirm button can draw.
 F.DIFF_WORDS = { slot_changed = true, count_changed = true, combine_changed = true,
     left_out = true, identity_unreadable = true }
 
--- The left-out reasons in the order a tie is listed.
-F.OUT_ORDER = { "player_locked", "quest", "bound", "kept", "route", "tool", "unpriced", "no_value",
-    "opens", "quality", "refundable", "equipment_set", "locked", "loading", "unreadable" }
+-- The order in which reasons with equal counts are listed.
+F.OUT_ORDER = { "player_locked", "quest", "bound", "kept", "route", "supply", "tool", "unpriced",
+    "no_value", "opens", "quality", "refundable", "equipment_set", "locked", "loading", "unreadable" }
 
 function F.callable(value) return type(value) == "function" end
 
@@ -69,10 +62,8 @@ function F.name(text)
     return nil
 end
 
--- Figures are drawn only while the in-game price kill switch is on.
 function F.figures() return BBB.IN_GAME_PRICE_DELIVERY_ENABLED ~= false end
 
--- Money in a sentence, its coins named at the number face's size.
 function F.money(copper)
     if not F.figures() or not F.callable(BBB.FormatMoneyIcons) then return nil end
     local ok, text = pcall(BBB.FormatMoneyIcons, BBB, copper)
@@ -175,7 +166,6 @@ F.TEXT = {
     end,
 }
 
--- A sentence for each word the press can be refused with, and the kit's own codes.
 F.FAIL = {
     cursor_busy = F.TEXT.cursorBusy, cursor_unreadable = F.TEXT.cursor,
     cursor_mismatch = F.TEXT.cursor, slot_changed = F.TEXT.moved,
@@ -193,8 +183,10 @@ F.CLEARED = { item_changed = F.TEXT.cleared, qty_changed = F.TEXT.cleared,
     identity_unprovable = F.TEXT.cleared, price_changed = F.TEXT.clearedPrice,
     player_locked = F.TEXT.held }
 
--- Why a pick was let go: a stack the character now needs says the keep's own clause.
+-- Why a pick was let go: a stack the character now needs says the keep's own clause, and one of its own
+-- supplies nothing, the list drawn now holding, or still reading, what can go in its place.
 function F.clearedText(diff)
+    if type(diff) == "table" and diff.leftOut == "supply" then return nil end
     local reason = type(diff) == "table" and diff.reason or ""
     local frozen = type(diff) == "table" and diff.frozen or nil
     if type(frozen) == "table" and diff.leftOut == "route" and F.callable(BBB.LevelingKeepText) then
@@ -204,8 +196,7 @@ function F.clearedText(diff)
     return (F.CLEARED[reason] or F.TEXT.cleared)()
 end
 
--- Whether a pick names a stack the player locked since it was made: a repaint lets it go (the
--- press's own commit refuses it either way).
+-- A repaint lets go of a pick the player has since locked. The press refuses it either way.
 function F.heldPick(frozen)
     local function held(at)
         return type(at) == "table" and BBB.Containers.playerHeld(at.bag, at.slot)
@@ -220,7 +211,6 @@ function F.failText(word)
     return fn()
 end
 
--- Each left-out reason's words for `n` stacks.
 F.OUT_WORDS = {
     quest = function(n)
         if n == 1 then return BBB.FormatLabel("BAG_SPACE_OUT_QUEST_ONE", "%d quest item", n) end
@@ -237,6 +227,9 @@ F.OUT_WORDS = {
     kept = function(n) return BBB.FormatLabel("BAG_SPACE_OUT_KEPT", "%d kept", n) end,
     route = function(n)
         return BBB.FormatLabel("BAG_SPACE_OUT_ROUTE", "%d you still need", n)
+    end,
+    supply = function(n)
+        return BBB.FormatLabel("BAG_SPACE_OUT_SUPPLY", "%d for your own use", n)
     end,
     unpriced = function(n)
         return BBB.FormatLabel("BAG_SPACE_OUT_UNPRICED", "%d with no price to judge by", n)
@@ -267,14 +260,12 @@ F.OUT_WORDS = {
     end,
 }
 
---- What `n` stacks a list left out for `reason` read as ("2 bound"), shared with the merchant panel's
---- hover: nil for a reason with no words here.
+--- "2 bound", for this list and the merchant panel's hover; nil for a reason with no words here.
 function UI.LeftOutWords(reason, n)
     local words = F.OUT_WORDS[reason]
     return words ~= nil and words(n) or nil
 end
 
--- The left-out reasons, largest counts first, and their total.
 function F.leftOutReasons(leftOut)
     if type(leftOut) ~= "table" then return nil, 0 end
     local rank = {}
@@ -294,21 +285,19 @@ function F.leftOutReasons(leftOut)
     return reasons, total
 end
 
--- "20 left out"; the reasons are the line's hover.
 function F.leftOutText(leftOut)
     local reasons, total = F.leftOutReasons(leftOut)
     if reasons == nil then return nil end
     return BBB.FormatLabel("BAG_SPACE_LEFT_OUT", "%d left out", total)
 end
 
--- A text's characters as drawn: no texture, no colour, a letter of any alphabet as one.
+-- Characters as drawn: no texture or colour codes, and a letter of any alphabet counts as one.
 function F.chars(text)
     text = text:gsub("|A.-|a", ""):gsub("|T.-|t", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
     return #(text:gsub("[\128-\191]", ""))
 end
 
--- What an empty list says under "18 left out": the counts the hover holds, largest first, as
--- many as its lines take. Second answer: whether that is every one.
+-- As many counts as fit, largest first; the second value says whether that is all of them.
 function F.leftOutCounts(leftOut)
     local text = nil
     for _, reason in ipairs(F.leftOutReasons(leftOut) or {}) do
@@ -320,7 +309,6 @@ function F.leftOutCounts(leftOut)
     return text, true
 end
 
--- The list's empty box: how many stacks it left out and why, or that there are none at all.
 function F.emptyText()
     if F.view == "kept" then return F.TEXT.keptEmpty() end
     local r = F.reading or {}
@@ -334,7 +322,6 @@ function F.emptyCounts()
     return (F.leftOutCounts(r.leftOut))
 end
 
--- The foot's hover: one reason per line.
 function F.footEnter(owner)
     local reasons = F.view == "list" and F.reading ~= nil
         and F.leftOutReasons(F.reading.leftOut) or nil
@@ -359,20 +346,17 @@ function F.footLeave(owner)
     end
 end
 
--- A row's source words: "vendor price", or the age words of the figure it was judged on.
 function F.sourceText(row)
     if type(row) ~= "table" then return nil end
     if row.basis == "vendor" then return F.TEXT.vendor() end
     return shared.ageText(row)
 end
 
--- A waiting item's own name, or "an item": never another loot entry's.
+-- Never another loot entry's name.
 function F.lootName(entry)
     return F.name(type(entry) == "table" and entry.name or nil) or F.TEXT.anItem()
 end
 
--- The drop the list is for: its name, what it is worth on which figure, and whether that is
--- not worth a slot.
 function F.dropText(r)
     local drop, name = r.drop, F.lootName(r.drop)
     if drop.value == nil then
@@ -381,7 +365,7 @@ function F.dropText(r)
     local vendor = drop.basis == "vendor"
     local money = F.money(drop.value)
     local words = vendor and F.TEXT.vendor()
-        or shared.ageText({ basis = drop.basis, quote = drop.item.quote })
+        or shared.ageText({ basis = drop.basis, stack = drop.item })
     if money == nil or words == nil then
         return BBB.FormatLabel("BAG_SPACE_WAITING_PLAIN", "Still to loot: %s", name)
     end
@@ -423,8 +407,7 @@ function F.combineText(combine)
         F.name(from.name) or F.TEXT.anItem())
 end
 
--- The picked row's line: the row itself shows the item, its count, its figure and its
--- source, so a delete's line says only that it is permanent.
+-- A delete's line says only that it is permanent, since the picked row shows everything else.
 function F.selectedText()
     local frozen = F.selected
     if frozen == nil then return nil end
@@ -435,7 +418,7 @@ function F.selectedText()
     return F.TEXT.permanent()
 end
 
--- The sentence that replaces the press while `word` stops it.
+-- The sentence that stands in the press's place while `word` stops it.
 function F.gateText(word, kind)
     if word == "disabled" and kind == "combine" then return F.TEXT.combineOff() end
     if word == "paused" and F.callable(BBB.ActionFamilyReleaseOffText) then
@@ -466,8 +449,8 @@ F.KEPT_COLUMNS = { { key = "item", titleId = "ITEM", cell = "item", flex = true 
 
 function F.BLANK() return "" end
 
--- The item cell of a row: a version by its full name, the end that says which never cut, and
--- by its own link, so the hover is the stack the row stands for.
+-- Bound by its own link, so the hover is the very stack. `tail` is the end of a version's name,
+-- which no cell cuts.
 function F.bindItem(cell, model)
     if model.name ~= nil then
         cell:BindItem(model.itemId, model.name, model.quality, model.link, model.tail)
@@ -519,11 +502,10 @@ function F.makeProvider(columns)
     return provider
 end
 
--- What a row says after its figure's source, or nil: that giving it up loses at least what the
--- drop is worth, that it frees a slot of the reagent bag, or what the character uses it as.
+-- `overLoot`: giving the row up loses at least what the drop is worth.
 function F.mark(row, r, figure)
-    -- Beside a drawn figure alone, and never where the header already says the drop is not
-    -- worth a slot.
+    -- Only beside a drawn figure, and never where the header already says the drop is not worth a
+    -- slot.
     if figure and row.overLoot == true and r.verdict ~= "leave_it" then
         return F.TEXT.overLoot()
     elseif row.stack.reagentBag then
@@ -535,12 +517,11 @@ end
 
 function F.rowId(stack) return ("d:%d:%d"):format(stack.bag, stack.slot) end
 
--- The rows as the reading hands them: the combine first, then each candidate. A figure
--- is drawn only beside its source words.
+-- A figure is drawn only beside the words that say where it is from.
 function F.rowsOf(r)
     local rows, byId = {}, {}
-    -- The combine row names its item like every other row; its words go on the
-    -- subline, which runs the row's width, and its figure cells stay empty.
+    -- The combine's words go on the subline, which runs the row's width, and its figure cells stay
+    -- empty.
     if r.combine ~= nil then
         local from = r.combine.from or {}
         local entry = { id = "c", combine = r.combine, link = from.link, itemId = from.itemId,
@@ -590,7 +571,7 @@ function F.setSelection(id)
     F.programmatic = nil
 end
 
--- Arm the press on the picked row, held for the settle time from now.
+-- Armed from now: the press takes no click until its settle time has passed.
 function F.arm(frozen)
     local press = F.press
     if press == nil or F.pending() then return false end
@@ -617,33 +598,30 @@ function F.clearSelection(why)
     F.setSelection(nil)
 end
 
--- Which drop the list is for, as one word: another drop is another list.
 function F.dropKey(r)
     local item = r ~= nil and r.drop and r.drop.item or nil
     return item and ("%s|%s"):format(tostring(item.slot), tostring(item.link or item.name)) or ""
 end
 
--- What is drawn of that drop: the verdict, and its worth and on which figure, which mark the rows
--- too. A stack is given up by what stood on the screen, so a press goes by these.
+-- Everything drawn about the drop. The player gives a stack up by what stood on the screen, so a
+-- click is checked against this.
 function F.dropDrawn(r)
     local drop = r ~= nil and r.drop or nil
     return drop and ("%s|%s|%s|%s|%s"):format(F.dropKey(r), tostring(r.verdict), tostring(drop.value),
         tostring(drop.basis), tostring(drop.atLeast)) or ""
 end
 
--- Whether the press on the picked stack takes the drop the header names, by the reading `r`. Noted
--- as `F.takes` at each pick and repaint: a stack given up for a drop is not given up once that
--- drop would not be taken.
+-- Whether the press would also take the drop the header names. Noted as `F.takes` at each pick and
+-- repaint: a stack given up for a drop is not given up once that drop would not be taken.
 function F.takesDrop(r)
     local frozen = F.selected
     return frozen ~= nil and frozen.kind == "delete" and shared.takeFor(frozen, r) ~= nil
 end
 
--- What the list picks by itself, as it is shown and once for each later drop the bags have no
--- room for: the combine, which loses nothing, or the grey the reading stands picked. `F.own`
--- marks the pick as the list's; anything better is the player's to pick. `F.pickedFor` is the drop
--- the last one was made for: nil as the list is shown, "" where none waits or nothing could be
--- picked yet.
+-- By itself the list picks only the combine, which loses nothing, or the grey item the reading
+-- offers; anything better is the player's to pick. It does so as it is shown, and once for each
+-- later drop without room. `F.own` marks such a pick. `F.pickedFor` is the drop the last one was
+-- for: nil as the list is shown, "" where none waits or nothing could be picked yet.
 function F.pickOwn()
     if F.view ~= "list" then return end
     local r, first = F.reading, F.pickedFor == nil
@@ -667,16 +645,15 @@ function F.pickOwn()
     F.arm(frozen)
 end
 
--- A click on the row the list picked keeps it, as the player's own pick from then on: the next
--- one lets it go.
+-- The first click on the list's own pick makes it the player's; the next one lets it go.
 function F.keepsPick(id)
     if F.own ~= true or id ~= F.selectedId then return false end
     F.own = nil
     return true
 end
 
--- The list's selection moved. Only the player's own click reaches here: every selection
--- this file makes itself is made under `programmatic`.
+-- Only the player's own click gets past `programmatic`, which this file sets round every selection
+-- it makes.
 function F.onSelection(list)
     if F.programmatic then return end
     local ok, ids = F.call(list, "Selection")
@@ -705,7 +682,7 @@ function F.onSelection(list)
     end
     F.selected, F.selectedRow, F.selectedId, F.own = frozen, entry.row, id, nil
     F.takes = F.takesDrop(F.reading)
-    -- The row stays under the pointer that clicked it.
+    -- The row the player clicked stays under the pointer, so the list does not scroll to it.
     F.revealed = id
     F.arm(frozen)
     F.paintBar()
@@ -713,10 +690,9 @@ end
 
 -- ── The press ───────────────────────────────────────────────────────────────
 
--- Inside the player's click: what waits and what it is worth, that the press still takes it and the
--- list's own pick held to what the player was shown, the stack re-read against what was frozen, the
--- press prepared with the drop it makes room for, and the hidden seam bound to the commit for this
--- click alone.
+-- Runs inside the player's click, before anything is deleted. The drop and its worth must be what
+-- the player was shown, the list's own pick must still stand, and the stack must match what was
+-- frozen. Only then is the hidden button bound, for this click alone.
 function F.revalidate(ctx)
     F.standDown = nil
     local frozen = type(ctx) == "table" and ctx.frozen or nil
@@ -728,8 +704,11 @@ function F.revalidate(ctx)
     end
     local ok, diff = shared.revalidate(frozen, ctx)
     if not ok then
-        -- A stack a held leveling route now needs: the next paint lets the pick go, saying so.
-        if type(diff) == "table" and diff.leftOut == "route" then F.requestPaint() end
+        -- A stack the character now needs, or a supply of its own beside something else that could go, or
+        -- that still loads: the next paint lets the pick go.
+        if type(diff) == "table" and (diff.leftOut == "route" or diff.leftOut == "supply") then
+            F.requestPaint()
+        end
         return false, diff
     end
     local prepared, word, refusal = BBB:BagSpacePrepare(frozen, shared.takeFor(frozen, r))
@@ -747,7 +726,7 @@ function F.revalidate(ctx)
     return true
 end
 
--- Presses the seam the revalidation bound, inside the same click.
+-- Presses the button `F.revalidate` bound, inside the same click.
 function F.perform(ctx)
     F.answer = nil
     local ok, handler = F.call(F.seam, "GetScript", "OnClick")
@@ -769,8 +748,7 @@ function F.perform(ctx)
     return true
 end
 
--- What a settled flight leaves: the selection gone and one sentence, or none while the game is
--- asked for the drop the press made room for (F.ageTake).
+-- Leaves one sentence, or none while the game is still asked for the drop (`F.ageTake`).
 function F.afterFlight(outcome, flight, detail)
     F.clearSelection(nil)
     local frozen = flight.frozen or {}
@@ -800,8 +778,8 @@ function F.afterFlight(outcome, flight, detail)
     end
 end
 
--- A drop the game was asked for that still waits after a moment was not taken: the slot is the
--- player's to fill, or, where something else took it, the list picks for the drop again.
+-- A drop that still waits after a moment was not taken. With a slot free the player fills it; where
+-- something else took the slot, the list picks for the drop again.
 function F.ageTake(r)
     local took, now = F.took, F.now()
     if took == nil then return end
@@ -817,7 +795,7 @@ function F.ageTake(r)
     end
 end
 
--- The bags say how the press ended: the button is settled from that observation.
+-- The bags say how the press ended, and the button is settled from that.
 function F.settleFlight()
     local flight = F.flight
     if flight == nil then return end
@@ -831,7 +809,7 @@ function F.settleFlight()
     F.afterFlight(outcome, flight, detail)
 end
 
--- The kit's own unknown is let go once the bags say what became of the stack.
+-- An unknown outcome stays latched until the bags show what became of the stack.
 function F.releaseLatch()
     local uid = F.unknownUid
     if uid == nil or F.flight ~= nil then return end
@@ -852,16 +830,16 @@ function F.outcome(_, result, code)
             F.call(F.bar, "ClearDiff")
             F.call(F.bar, "SetState", "idle")
             if word == F.MOVED_ON then
-                -- The list drawn now says what changed, and the next click waits on it.
+                -- The list drawn now shows what changed, and the next click waits the settle time
+                -- again.
                 if F.selected ~= nil then F.arm(F.selected) end
                 F.paint()
             else
                 F.paintBar()
             end
         elseif code == "price_changed" then
-            -- The kit's review now holds the stack at its new figure: the pick follows it,
-            -- and the list is drawn again now, so the picked row shows that figure beside
-            -- its source before the next press acts.
+            -- The button now holds the stack at its new figure. The pick follows it, and the list
+            -- is drawn again at once, so the row shows that figure before the next press acts.
             local ok, ctx = F.call(F.press, "Context")
             local fresh = ok and type(ctx) == "table" and ctx.frozen or nil
             if type(fresh) == "table" and fresh.kind == "delete" then
@@ -898,7 +876,7 @@ function F.shown()
     return ok and shown == true
 end
 
--- An empty block is hidden: the stack places no child that measures nothing.
+-- An empty block is hidden, because the stack places no child without a height.
 function F.setBlock(block, text)
     if block == nil then return end
     if type(text) == "string" and text ~= "" then
@@ -939,7 +917,7 @@ function F.paintBar()
             bar:SetState("idle")
             F.setLine(F.gateText(word, kind))
         elseif F.bare(r) then
-            -- The list's own empty state says why.
+            -- The empty list itself says why.
             bar:SetPrimary(nil)
             bar:SetSecondary(nil)
             bar:SetState("idle")
@@ -947,15 +925,14 @@ function F.paintBar()
         else
             if bar:Primary() ~= press then
                 bar:SetPrimary(press)
-                -- Mounted again as a gate lifts: armed from now, so the kit holds a click
-                -- that lands as the press appears.
+                -- Armed from now, so a click that lands as the press appears is held back.
                 if F.selected ~= nil then F.arm(F.selected) end
             end
             if F.selected == nil then F.call(press, "SetUIEnabled", false) end
             local delete = F.selected ~= nil and F.selected.kind == "delete"
             bar:SetSecondary(delete and F.keep or nil)
             local said, picked = F.said or F.why, F.selectedText()
-            -- A pressable Delete always stands beside its line, which says it is permanent.
+            -- A Delete that can be pressed always stands beside the line that says it is permanent.
             if delete and said ~= nil and picked ~= nil then
                 F.setLine(said .. "\n" .. picked)
             else
@@ -968,16 +945,14 @@ end
 
 function F.height() return F.how == "loot" and F.LOOT_HEIGHT or F.HEIGHT end
 
--- Whether a list loot brought up is its one line alone: the drop is not worth a slot, and
--- nothing else is to be said or pressed.
+-- One line alone: the drop is not worth a slot, and nothing else is to be said or pressed.
 function F.wantsOneLine(r)
     return F.how == "loot" and F.view == "list" and r.verdict == "leave_it"
         and F.selected == nil and F.flight == nil and not F.pending()
         and F.said == nil and F.why == nil and F.took == nil
 end
 
--- The frame as tall as what it shows: its whole height, or the one line's. Its top stays, and
--- the stack is laid at the new size in the same call.
+-- The frame's top edge stays where it is; only its height changes.
 function F.fit()
     local width, height = F.WIDTH - 2 * F.PAD, F.height()
     if F.oneLine then
@@ -992,8 +967,8 @@ function F.fit()
     F.reveal()
 end
 
--- The picked row stays in view as the list folds (a stopped press draws its difference over the
--- bar) and as the list picks another; where the player scrolled to since is theirs.
+-- Scrolls to the picked row only as the list folds or another row is picked, so the player's own
+-- scrolling stands.
 function F.reveal()
     local _, rows = F.call(F.list, "VisibleRows")
     if F.selectedId ~= nil and (rows ~= F.inView or F.selectedId ~= F.revealed) then
@@ -1025,7 +1000,8 @@ function F.bare(r) return #(r.rows or {}) == 0 and r.combine == nil end
 
 function F.paintFoot(r)
     local text = F.view == "list" and F.leftOutText(r.leftOut) or nil
-    -- An empty list says the count itself, and here once more only where its hover holds more.
+    -- An empty list shows the counts itself, so the foot repeats them only where its hover holds
+    -- more.
     if text ~= nil and F.bare(r) and not r.loading and select(2, F.leftOutCounts(r.leftOut)) then
         text = nil
     end
@@ -1042,8 +1018,7 @@ function F.paintFoot(r)
     F.call(F.keptButton, "Refresh")
 end
 
--- An outcome sentence holds only while what it describes stands: the free-slot count it
--- was said over, and the loot window it named.
+-- A sentence about an outcome goes once the free slots change or the loot window it named closes.
 function F.ageSaid(r)
     if F.said == nil then
         F.saidMark = nil
@@ -1066,7 +1041,7 @@ function F.paint()
     if type(r) ~= "table" then return end
     F.reading = r
     F.ageTake(r)
-    -- A loot or merchant window that opened under a list already shown moves it aside.
+    -- A loot or merchant window that opened under the list moves it aside.
     local loot, merchant = F.lootFrame() ~= nil, F.merchantFrames() ~= nil
     local moved = (loot and not F.lootShown) or (merchant and not F.merchantShown)
     F.lootShown, F.merchantShown = loot, merchant
@@ -1075,9 +1050,9 @@ function F.paint()
     local changed = moved or drawn ~= F.drawn
     F.dropShown, F.drawn = drop, drawn
     if F.selected ~= nil and not F.pending() and F.flight == nil then
-        -- The list's own pick follows the list. The player's is let go where its stack
-        -- changed, one locked since in the lock's word whatever else moved, or where the drop
-        -- it was picked for would not be taken.
+        -- The list's own pick follows the list. The player's is dropped where its stack changed,
+        -- where it was locked since (said before any other reason), or where the drop it was picked
+        -- for would no longer be taken.
         local ok, diff
         if F.own then
             ok = shared.stands(F.selected, r)
@@ -1092,8 +1067,8 @@ function F.paint()
             F.clearSelection(diff and F.clearedText(diff) or nil)
             if diff == nil and shared.slotFree(r) then F.said = F.TEXT.doneLoot() end
         elseif changed then
-            -- The press moved under the pointer, or stands for another drop or other figures of
-            -- it: armed from now.
+            -- The press moved under the pointer, or now stands for another drop or other figures,
+            -- so its settle time starts again.
             F.arm(F.selected)
         end
         F.takes = F.takesDrop(r)
@@ -1106,7 +1081,7 @@ function F.paint()
         rows, byId = F.keptRows()
         if F.keptId ~= nil and byId[F.keptId] == nil then F.keptId = nil end
     elseif F.oneLine then
-        -- No figure stands in a list that is not drawn.
+        -- A list that is not drawn holds no figures.
         rows, byId = {}, {}
     else
         rows, byId = F.rowsOf(r)
@@ -1128,8 +1103,7 @@ function F.paint()
     if F.callable(UI.ArmPriceRetraction) then UI.ArmPriceRetraction(F.frame, F.paint) end
 end
 
--- One repaint per frame for whatever asked: the next frame, so every listener of the
--- event that asked (the press's own among them) has heard it first.
+-- One repaint a frame, on the next one, so that every listener of the event has heard it first.
 function F.requestPaint()
     if F.paintDue or not F.shown() then return end
     F.paintDue = true
@@ -1139,14 +1113,14 @@ end
 
 -- ── Placement ───────────────────────────────────────────────────────────────
 
--- A frame's edges in the screen's own units: a frame drawn at another scale (a resized
--- minimap, a bag addon's window) reports them in its own.
+-- In the screen's own units: a frame at another scale, such as a resized minimap, reports its edges
+-- in its own.
 function F.edges(frame)
     local scale = 1
     local okOwn, own = F.call(frame, "GetEffectiveScale")
     local okScreen, screen = F.call(_G.UIParent, "GetEffectiveScale")
     if okOwn and okScreen then
-        -- A scale the client keeps secret leaves the edges' units unknown: no rectangle.
+        -- A secret scale leaves the edges' units unknown, so there is no rectangle.
         own, screen = BBB.PlainValue(own), BBB.PlainValue(screen)
         if type(own) ~= "number" or type(screen) ~= "number" or own <= 0 or screen <= 0 then
             return nil
@@ -1170,7 +1144,7 @@ function F.shownFrame(frame)
     return frame
 end
 
--- The minimap and the addon's launcher on its ring, where drawn.
+-- The minimap and our launcher button, where visible.
 function F.furniture()
     local out = {}
     local okLauncher, launcher = false, nil
@@ -1182,8 +1156,8 @@ function F.furniture()
     return out
 end
 
--- The column at `cx` dropped just under the furniture it meets, or nil where it meets none
--- or the screen has no room under it: both stand at the top, so the list keeps its side.
+-- The column at `cx` dropped just under the minimap or launcher it meets, or nil where it meets
+-- neither or has no room below.
 function F.below(cx, furniture, gap, screenTop)
     local half, tall, top = F.WIDTH / 2, F.height(), nil
     for _, rect in ipairs(furniture) do
@@ -1195,8 +1169,7 @@ function F.below(cx, furniture, gap, screenTop)
     return { cx, top - gap - tall / 2 }
 end
 
--- The places at the loot window's side, the nearest answer to a drop first: right of it, left
--- of it, their tops level, then under it, then over it; only those wholly on the screen.
+-- Right of the loot window, left of it, under it, then over it; only places wholly on the screen.
 function F.besideLoot(loot, gap, w, h)
     local half, tall, out = F.WIDTH / 2, F.height(), {}
     local function add(left, top)
@@ -1213,7 +1186,7 @@ function F.besideLoot(loot, gap, w, h)
     return out
 end
 
--- The pointer in the screen's units, or nil.
+-- In the screen's own units.
 function F.pointer()
     local read = rawget(_G, "GetCursorPosition")
     if not F.callable(read) then return nil end
@@ -1229,7 +1202,6 @@ end
 
 function F.lootFrame() return F.shownFrame(rawget(_G, "LootFrame")) end
 
--- The merchant's window and this addon's own merchant dock beside it, where shown.
 function F.merchantFrames()
     local out = {}
     out[#out + 1] = F.shownFrame(rawget(_G, "MerchantFrame"))
@@ -1241,8 +1213,7 @@ function F.merchantFrames()
     return out
 end
 
--- The bag windows that are shown, the game's own and another addon's (BagAddons.lua): the list must
--- not sit on the items it ranks.
+-- The list must not cover the items it ranks.
 function F.bagFrames()
     local out = {}
     out[#out + 1] = F.shownFrame(rawget(_G, "ContainerFrameCombinedBags"))
@@ -1254,6 +1225,14 @@ function F.bagFrames()
     if type(reach) == "table" and F.callable(reach.windows) then
         for _, window in ipairs(reach.windows()) do out[#out + 1] = window end
     end
+    return out
+end
+
+--- The open bag windows' rectangles, `{ left, right, top, bottom }` in the screen's own units, for a
+--- panel that keeps clear of them (UI/AHDock.lua's at the screen's edge).
+function UI.OpenBagEdges()
+    local out = {}
+    for _, shown in ipairs(F.bagFrames()) do out[#out + 1] = F.edges(shown) end
     return out
 end
 
@@ -1277,12 +1256,9 @@ function F.coversLess(a, b)
     return false
 end
 
--- Where the list stands: where the player dragged it this session, else, brought up by loot,
--- at the loot window's side, else the right half of the screen, else the left, else beside a
--- window it avoids; clear of a shown loot window, bag window, merchant window, merchant dock,
--- minimap or launcher that reports its edges wherever the screen has the room; never in a
--- stratum above the loot window. A list loot brings up never opens under the pointer, which
--- just clicked the corpse.
+-- In order: where the player dragged it this session, beside the loot window, the right half of the
+-- screen, the left half, then beside a window it avoids. Brought up by loot, it never opens under
+-- the pointer, which just clicked the corpse. It never stands above the loot window.
 function F.place()
     local frame = F.frame
     local parent = _G.UIParent
@@ -1316,7 +1292,7 @@ function F.place()
             candidates[#candidates + 1] = at
         end
     end
-    -- Each place at mid-height, then its column dropped under the furniture it meets.
+    -- Each place at mid-height, then dropped under the minimap or launcher it meets.
     local function add(cx)
         candidates[#candidates + 1] = { cx, h / 2 }
         candidates[#candidates + 1] = F.below(cx, furniture, gap, h)
@@ -1329,13 +1305,13 @@ function F.place()
     end
     add(w - gap - half)
     add(gap + half)
-    -- The first place on screen that covers nothing; where none does, the one covering least of
-    -- the loot window, then of the other windows it avoids, then of the minimap and launcher.
+    -- The first place that covers nothing, else the one that covers least of the loot window, then
+    -- of the other windows, then of the minimap and launcher.
     local pick, least = { gap + half, h / 2 }, nil
     for index, at in ipairs(candidates) do
         local rect = rectAt(at[1], at[2])
-        -- Where the player dragged it answers for the windows alone: by the minimap, or under
-        -- the pointer, is theirs to choose.
+        -- Where the player dragged it, the minimap and the pointer do not count: that spot was
+        -- their choice.
         local theirs = index == 1 and F.moved ~= nil
         local pointed = px ~= nil and not theirs and rect[1] <= px and px <= rect[2]
             and rect[4] <= py and py <= rect[3]
@@ -1409,8 +1385,8 @@ function F.buildBar(host)
     local bar = UI.ActionBar(host, {})
     if bar == nil then return nil end
     F.bar = bar
-    -- The commit seam: never shown, takes no mouse. The adapter's binder sets its click,
-    -- and the press's perform presses it inside the player's own click.
+    -- Never shown. The adapter binds the commit to this button's click, and `F.perform` presses it
+    -- inside the player's own click.
     F.seam = UI.Button(bar, { width = 1, height = 1 })
     F.call(F.seam, "EnableMouse", false)
     F.call(F.seam, "Hide")
@@ -1420,7 +1396,8 @@ function F.buildBar(host)
         width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
         actionBar = bar,
         revalidate = F.revalidate,
-        -- The click re-reads the stack it acts on, so the age of the arm proves nothing more.
+        -- The click re-reads the stack it acts on, so how long ago the press was armed proves
+        -- nothing more.
         freshnessFromRevalidate = true,
         -- Drawn ready only once it takes the click.
         drawSettle = true,
@@ -1456,12 +1433,12 @@ function F.buildFoot(host)
     end)
     F.foot = UI.TextBlock(row, { maxLines = 1, font = "small", color = "text.low" })
     if F.foot ~= nil then
-        -- Centred on the row, as the Kept button is; the block is as tall as its words.
+        -- Centred on the row, as the Kept button is.
         F.call(F.foot, "SetPoint", "LEFT", row, "LEFT", 0, 0)
         F.call(F.foot, "SetPoint", "RIGHT", F.keptButton or row,
             F.keptButton and "LEFT" or "RIGHT", -8, 0)
-        -- The reasons on hover, over the words alone and above the block: the block's own
-        -- hover is for words it cut. Motion only, so a click reaches what is beneath.
+        -- Over the words alone and above the block, whose own hover is only for words it cut.
+        -- Motion only, so a click reaches what is beneath.
         local okTip, tip = pcall(_G.CreateFrame, "Frame", nil, row)
         if okTip and type(tip) == "table" then
             F.call(tip, "SetPoint", "TOPLEFT", F.foot, "TOPLEFT", 0, 0)
@@ -1521,8 +1498,7 @@ function F.build()
         F.reveal()
         F.flowing = nil
     end)
-    -- Handles on the frame for every region that draws words, the price fence's walk
-    -- among their readers.
+    -- Plain fields, because the price tests find drawn text by walking a frame's named fields.
     frame.bar, frame.verdict, frame.line = bar, F.verdict, F.line
     frame.press, frame.keep, frame.offer = F.press, F.keep, F.offer
     frame.footRow = F.buildFoot(host)
@@ -1570,8 +1546,7 @@ function F.show(how)
     return true
 end
 
--- Shown again with its parent (the interface hidden and shown): drawn afresh, as a show
--- draws it.
+-- Shown again with its parent, after the interface was hidden, so it is drawn afresh.
 function F.onShow()
     if F.showing or not F.shown() then return end
     F.listen(true)
@@ -1579,7 +1554,7 @@ function F.onShow()
     F.paint()
 end
 
--- Every figure goes with the frame: a hidden region still carries its words.
+-- A hidden region still carries its words, so every figure goes with the frame.
 function F.onHide()
     F.listen(false)
     if not F.pending() and F.flight == nil then F.clearSelection(nil) end
@@ -1615,12 +1590,12 @@ function F.onKeep()
     end
     local ok, kept, why = pcall(BBB.BagSpaceKeep, BBB, frozen.itemId)
     if not ok or (kept ~= true and why ~= "full") then
-        -- Nothing was saved: the row stays, and so does the pick.
+        -- Nothing was saved, so the row and the pick stay.
         F.said = F.TEXT.keepFailed()
         F.paint()
         return
     end
-    -- Another row stands picked in place of one the list picked itself.
+    -- The list picks another row only in place of its own pick.
     if F.own then F.pickedFor = nil end
     F.clearSelection(nil)
     if kept ~= true then
@@ -1657,13 +1632,13 @@ shared.onAsk = function(kind, reason)
     end
 end
 
---- The list's frame once it was first shown, else nil: for a picture or a test to read.
+--- For tests and captured pictures; nil until the list is first shown.
 function UI.BagSpaceFrame()
     return F.frame
 end
 
---- `/bbb space` and a click on the bag value line: show the list, or hide it where it stands;
---- the whole of it where it stands as its one line.
+--- `/bbb space` and a click on the bag value line. A list standing as its one line opens whole
+--- instead of closing.
 function BBB.BagSpaceToggle()
     if F.shown() and not F.oneLine then return F.hide(true) end
     return F.show("command")

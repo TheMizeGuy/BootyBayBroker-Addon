@@ -1,13 +1,17 @@
 -- FarmsView.lua — WoW Forever only: the Farm routes page, the window's sidebar row under
 -- Leveling. One ranked list of what a player can go and do, solo farms and the route core's
 -- mining routes alike, by gold an active hour (Farms.lua's model, in its order: no sort, search
--- or money box of the player's), each row its kind's glyph and name, its main drop, what it
--- needs and its figure; over it the title with the Now line beside it (what runs, a ride or a
--- trip, with its one press), the stamp line, drawn in every state, and the bar (the kind, the
--- zone, "Fits me" and the basis); and under it the selected row and nothing else: a head band
--- that never scrolls (its name, its figure and its one press), then a strip of its figures and
+-- or money box of the player's), each row its kind's glyph and name (a kill area's its zone and
+-- the creature killed most there), its main drop, what it needs and its figure; over it the title
+-- with the Now line beside it (what runs, a ride or a trip, with its one press), the stamp line,
+-- drawn in every state, and the bar (the kind, the zone, "Fits me" and the basis); and under it
+-- the selected row and nothing else: a head band that never scrolls (its name, its figure and
+-- that figure's age, how far it lies and its one press), then a strip of its figures and
 -- its body, the breakdown of its figure, its rare drops and, for a mining farm, a press for
--- each route of its zone. Nothing on the page moves when a ride or a trip starts or ends. It
+-- each route of its zone. That one press sets the player off, on a route of the farm's zone, on
+-- a trip or with the game's own map pin, and the window then closes. The Market opens the page
+-- held to the farms that give one item (BBB:FarmsShowItem), the most of it first, until the page
+-- is left. Nothing on the page moves when a ride or a trip starts or ends. It
 -- draws what the model answers and nothing else: it names no price reader, reads the client
 -- only through its one door (F.ask) and moves no money. Registered on WoW Forever but Hardcore
 -- where the routes are offered or the shipped document lists a farm; nothing is decoded or
@@ -22,38 +26,28 @@ local floor = math.floor
 
 local SECTION_ID = "routes"
 
--- The page's measures: rows, the list's least rows, its rows below TALL units of page (SHORT,
--- one fewer where the bar takes two lines) and the pane's least height from TALL up (PANE);
--- padding, gaps, lines; the stamp line's least height (STAMP) and a mark's width (MARK). The
--- list: the Farm column's least width (FARM), the Main drop's (LEAD), how far an unfit row's
--- art fades (LOW_ALPHA) and the drops its hover names (DROPS). The bar: the zone chooser's
--- least and most width, its list's width and rows, and a zone name's bytes. The pane: its head
--- band (BAND), a strip cell's least width and height (KPI_W, KPI_H), the body's two columns
--- (the left's share, the gap, the width under which they stack) and the breakdown's and a
--- route press's rows. The Now line: its name gives way to NOW_NAME units, then to NOW_LEAST
--- (its ellipsis), before its clause does, each of its parts keeps the room a wider face takes
--- past its words (UI.FaceRoom), as the client may draw one; it looks again every
--- TICK seconds while a farm's trip runs, and a trip asked for counts as leading for SETTLE
--- seconds until Ferryman reports it. A player on the farm's own map within NEAR yards of its
--- centre is at the farm: no Directions press. A control sized to its words keeps SLACK past
--- them, as a face may draw a hair wider.
+-- Sizes are in UI units; `NAMES`, `IDENTITY`, `TICK`, `SETTLE` and `AGES` in seconds, `NEAR` in
+-- yards, `LOWERED` and `MARKED` in percent. From a page height of `TALL` up the pane keeps `PANE`
+-- and the list takes the rest; under it the list keeps `SHORT` rows. `SETTLE` is how long a trip
+-- just asked for counts as leading before Ferryman reports it. `SLACK` is room past a control's
+-- words, since a typeface may draw a hair wider than it measures. A kill area asks the client for
+-- the names of its first `ASKED` creatures and says `MORE` of them past the one it is named by.
 local M = {
     ROW = 20, HEADER = 22, LEAST = 3, SHORT = 7, TALL = 600, PANE = 265, PAD = 8, GAP = 4,
     LINE = 18, STAMP = 12, MARK = 14, BAR = 22, BAR_GAP = 8, NOW_NAME = 48, NOW_LEAST = 16,
     NAMES = 0.25, IDENTITY = 5, NEAR = 300, SLACK = 6, TICK = 2, SETTLE = 5,
     ZONES_MIN = 120, ZONES_MAX = 220, ZONES_POPUP = 220, ZONES_ROWS = 10, ZONE_BYTES = 120,
     BAND = 42, KPI_W = 124, KPI_H = 32, KPI_GAP = 8, LEFT = 0.62, COLUMN_GAP = 16, TWO = 600,
-    TABLE = 6, PRESS = 20, HEAD_LINE = 16, HERO_COIN = 14, LOWERED = 90,
+    TABLE = 6, PRESS = 20, HEAD_LINE = 16, HERO_COIN = 14, LOWERED = 90, MARKED = 75,
+    ASKED = 3, MORE = 2,
     FARM = 200, LEAD = 170, LOW_ALPHA = 0.55, DROPS = 3,
-    -- The stamp line and the selected row's ages are said again every AGES seconds while shown.
     AGES = 30,
 }
 
--- What the page holds between paints: the frames, the model's last answer, the selection.
 local V = { dirty = true, shown = false, opened = false }
 
--- The doors: a client global by its literal name, and an addon accessor, each answer
--- through the secret predicate.
+-- Client calls go through `F.ask` and other files' accessors through `F.shared`: both answer
+-- nothing usable where a value is secret, which would raise in any comparison.
 local F = {}
 
 local function callable(v) return type(v) == "function" end
@@ -89,7 +83,7 @@ local function plainAll(ok, ...)
     return "read", ...
 end
 
---- The one door to a client answer: "read" and the answers, or "absent", "raised", "secret".
+--- Answers "read" and the values, or "absent", "raised" or "secret".
 function F.ask(name, ...)
     local fn = F.member(name)
     if fn == nil then return "absent" end
@@ -101,7 +95,6 @@ function F.only(state, ...)
     return ...
 end
 
---- The door to another file's accessor on the addon; nil where absent, raised or secret.
 function F.shared(name, ...)
     local fn = BBB[name]
     if not callable(fn) then return nil end
@@ -119,8 +112,7 @@ W.KIND = {
     d = function() return label("FARMS_KIND_DUNGEONS", "Dungeons") end,
 }
 
--- Why a ride leads nowhere now, by BBB:FarmRouteWaiting's word: a lower-case clause after
--- the ride's name on the Now line, WARN marking the ones that need the player.
+-- Keyed by `BBB:FarmRouteWaiting`'s word: lower-case clauses that follow the ride's name.
 W.WAIT = {
     far = function() return label("FARM_ROUTE_WAIT_FAR", "too far from the route") end,
     away = function() return label("FARM_ROUTE_WAIT_FAR", "too far from the route") end,
@@ -135,8 +127,7 @@ W.WAIT = {
 }
 W.WARN = { refused = true, timer = true, clock = true }
 
--- Why the routes the list would hold are held back, by BBB:FarmRouteWithheld's word, and what
--- the player can do.
+-- Keyed by `BBB:FarmRouteWithheld`'s word.
 W.WITHHELD = {
     missing = function()
         return label("FARM_ROUTE_WITHHELD_MISSING",
@@ -157,8 +148,6 @@ W.WITHHELD = {
     end,
 }
 
--- Why a row does not fit, one clause each: the row's hover, while its Needs cell says in the
--- caution ink what it lacks.
 W.UNFIT = {
     level = function() return label("FARMS_UNFIT_LEVEL_TIP", "Above your level.") end,
     elite = function() return label("FARMS_UNFIT_ELITE_TIP", "Elite creatures too strong for your level.") end,
@@ -166,22 +155,20 @@ W.UNFIT = {
     profession = function()
         return label("FARMS_UNFIT_PROFESSION_TIP", "You have not learned this profession.")
     end,
-    skill = function() return label("FARMS_UNFIT_SKILL_TIP", "Most nodes here need more skill.") end,
+    skill = function() return label("FARMS_UNFIT_SKILL_TIP", "Needs more skill than you have.") end,
     rogue = function() return label("FARMS_UNFIT_ROGUE_TIP", "Pickpocketing needs a Rogue.") end,
     unread = function() return label("FARMS_UNFIT_UNREAD_TIP", "Your level or class could not be read.") end,
 }
 
 -- A row's marks are symbols, each with its one clause on hover: elite creatures and creatures
 -- above the character tint the kind's glyph, and after the figure "?" says some drops have no
--- price and "~" that few runs lowered it by a tenth or more (LOWERED).
+-- price and "~" that few runs lowered it by a quarter or more (MARKED).
 W.ELITE_TIP = function() return label("FARMS_MARK_ELITE_TIP", "Elite creatures.") end
 W.UNPRICED_TIP = function() return label("FARMS_MARK_UNPRICED_TIP", "Some drops have no price here.") end
 W.THIN, W.UNPRICED = "~", "?"
 
--- Each kind of row's glyph from the theme's atlas; a mining zone wears the page's own pick.
 W.GLYPH = { k = "kindKill", m = "navRoutes", h = "kindHerb", r = "kindRoute", d = "kindKill" }
 
--- What a row's figure is, in one clause: players' measured pace, or a route's ceiling.
 W.KIND_TIP = {
     farm = function() return label("FARMS_KIND_FARM_TIP", "What players earn here, at your prices.") end,
     route = function()
@@ -189,7 +176,6 @@ W.KIND_TIP = {
     end,
 }
 
--- A dungeon farm's method in the words its name gains beside the other farm of its instance.
 function W.method(method)
     if method == 2 then return label("FARMS_NAME_PICK", "Pickpocketing") end
     return W.KIND.k()
@@ -218,7 +204,7 @@ function W.boundTip(row)
     return nil
 end
 
--- The words before a route's figure, which is a ceiling.
+-- A route's figure is a ceiling, hence "Up to".
 function W.upTo() return label("FARMS_UP_TO_LEAD", "Up to") end
 
 W.MISSING = {
@@ -230,7 +216,6 @@ W.MISSING = {
     herbalism = function() return label("FARMS_KIND_HERBALISM", "Herbalism") end,
 }
 
--- A list of words as one phrase: "a", "a and b", "a, b and c".
 function W.join(words)
     if #words <= 1 then return words[1] or "" end
     local head = table.concat(words, ", ", 1, #words - 1)
@@ -246,7 +231,6 @@ function W.missing(list)
     return W.join(words)
 end
 
--- Why no figure is drawn, by the shared cause's word: the Leveling page's own sentences.
 function W.cause(cause)
     if cause == "off" then
         return label("CRAFT_LEVEL_NO_PRICES_OFF", "Prices are switched off in the addon.")
@@ -264,13 +248,12 @@ function W.cause(cause)
     return label("CRAFT_LEVEL_NO_PRICES_SCAN", "Scan the auction house.")
 end
 
--- A figure as every farm surface rounds it (Farms.lua's BBB.FarmRound).
 function W.rounded(copper)
     return BBB.FarmRound(copper)
 end
 
 
--- Coins for a figure, its empty lower coins dropped; nil for none or nothing.
+-- Drops the lower coins that are zero; nil for nothing.
 function W.exact(copper)
     if type(copper) ~= "number" or copper <= 0 then return nil end
     local text = F.shared("FormatMoneyIcons", copper)
@@ -283,7 +266,6 @@ function W.exact(copper)
     return text
 end
 
--- "about 13g": the estimate a row and the detail lead with.
 function W.about(copper)
     local coins = W.exact(W.rounded(copper))
     if coins == nil then return nil end
@@ -296,27 +278,38 @@ function W.band(min, max)
     return BBB.FormatLabel("FARMS_BAND", "%d–%d", min, max)
 end
 
--- A gathering farm whose creatures are above the character: counted softly, never unfit.
+-- Gathering among creatures above the character is a warning, never unfit.
 W.DANGER_TIP = function() return label("FARMS_DANGER_TIP", "Creatures here are above your level.") end
 
--- The client's word for a zone; every region that draws it takes it through the sanitized route.
 function W.zone(name)
     if type(name) == "string" and name ~= "" then return name end
     return label("FARMS_ZONE_UNREAD", "Unnamed zone")
 end
 
--- A row's name: "zone · lead item" or "zone · Coin, vendor goods", the band added where two kill
--- areas of one zone share a lead and the centre where they share the band too; a mining or
--- herbalism zone's the zone alone (V.names adds its kind where two shown rows would share it), and
--- a dungeon's its instance alone (V.names adds its method where two shown rows share the
--- instance); a route's "zone · 9-min route".
-function W.name(row, onArrive)
+-- What the client calls creature `id`, or nil while it has sent no name; with `onArrive` one not
+-- held yet is asked for.
+function W.creature(id, onArrive)
+    if id == nil then return nil end
+    local name = F.shared("CreatureName", id, onArrive)
+    return type(name) == "string" and name ~= "" and name or nil
+end
+
+-- A row's name. A kill area's is "zone · the creature killed most there", that creature after it,
+-- where the caller says each row's drop beside it (`said`) and the client has sent the name;
+-- until then, and where it does not, "zone · lead item" or "zone · Coin, vendor goods", the band
+-- added where two kill areas of one zone share a lead and the centre where they share the band
+-- too. A mining or herbalism zone's is the zone alone (V.names adds its kind where two shown rows
+-- would share it), and a dungeon's its instance alone (V.names adds its method where two shown
+-- rows share the instance); a route's "zone · 9-min route".
+function W.name(row, onArrive, said)
     local name = row.name or {}
     local zone = W.zone(name.zone)
     if row.kind == "r" then
         return BBB.FormatLabel("FARM_ROUTE_NAME", "%s · %d-min route", zone, W.minutes(row))
     end
     if row.kind == "m" or row.kind == "h" or row.kind == "d" then return zone end
+    local creature = said and W.creature(row.creature, onArrive) or nil
+    if creature ~= nil then return BBB.FormatLabel("FARMS_NAME", "%s · %s", zone, creature), creature end
     local lead
     if name.lead ~= nil then
         lead = callable(UI.ItemName) and UI.ItemName(name.lead, onArrive) or nil
@@ -334,20 +327,22 @@ function W.name(row, onArrive)
     return text
 end
 
--- A route's lap in whole minutes, one at the least.
 function W.minutes(row)
     if type(row.minutes) == "number" then return row.minutes end
     return math.max(1, floor((tonumber(row.lap) or 0) / 60 + 0.5))
 end
 
--- The Main drop's words: its lead item's name, or coin and vendor goods where it lists none.
-function W.leadName(row, onArrive)
-    if row.lead == nil then return label("FARMS_LEAD_COIN", "Coin, vendor goods") end
-    local name = callable(UI.ItemName) and UI.ItemName(row.lead, onArrive) or nil
-    return name or BBB.FormatLabel("FARMS_ITEM_UNREAD", "Item %d", row.lead)
+-- An item's name as the client gives it, its number until it has.
+function W.itemName(item, onArrive)
+    local name = callable(UI.ItemName) and UI.ItemName(item, onArrive) or nil
+    return name or BBB.FormatLabel("FARMS_ITEM_UNREAD", "Item %d", item)
 end
 
--- An item's art as the client names it, the coin's for a row that lists none; nil for none.
+function W.leadName(row, onArrive)
+    if row.lead == nil then return label("FARMS_LEAD_COIN", "Coin, vendor goods") end
+    return W.itemName(row.lead, onArrive)
+end
+
 function W.icon(item)
     if item == nil then return callable(UI.Theme and UI.Theme.icon) and UI.Theme.icon("gold") or nil end
     local state, icon = F.ask("C_Item.GetItemIconByID", item)
@@ -355,8 +350,6 @@ function W.icon(item)
     return nil
 end
 
--- The Needs cell: a kill area's level band; a gathering zone's or a route's profession and the
--- skill its main nodes need, the profession alone where that is not known.
 function W.needs(row)
     if row.kind == "k" then
         local fit = type(row.fit) == "table" and row.fit or {}
@@ -387,15 +380,26 @@ function W.needsSamples(dungeons)
 end
 
 -- The mark after a row's figure: "?" where some drops have no price, else "~" where few runs
--- lowered it by a tenth or more; nil for none.
+-- lowered it by a quarter or more; nil for none.
 function W.markOf(row)
     if row.unpriced then return W.UNPRICED end
-    if (row.adjPct or 100) <= M.LOWERED then return W.THIN end
+    if (row.adjPct or 100) <= M.MARKED then return W.THIN end
     return nil
 end
 
--- A route's zone's measured mining beside its ceiling, or that none was measured there; nil
--- where its farm's figure may not be drawn.
+-- A stamp's age as the hovers say it, or nil where it dates nothing.
+function W.oldest(stamp)
+    if type(stamp) ~= "table" or type(stamp.text) ~= "string" then return nil end
+    return BBB.FormatLabel("FARMS_STAMP_OLDEST", "Oldest price: %s", stamp.text)
+end
+
+-- The same age after a figure, on the figure's own line.
+function W.aged(stamp)
+    if type(stamp) ~= "table" or type(stamp.text) ~= "string" then return nil end
+    return (BBB.JoinSeparator():gsub("^%s+", "")) .. stamp.text
+end
+
+-- Nil where the zone's farm figure may not be drawn.
 function W.measured(row)
     local zone = W.zone(row.name and row.name.zone)
     if row.measured == false then
@@ -406,9 +410,9 @@ function W.measured(row)
     return BBB.FormatLabel("FARM_ROUTE_MEASURED", "Players mining in %s make about %s an active hour.", zone, coins)
 end
 
--- A gold amount whose coins after the gold are as wide as the widest of `copper`'s and
--- `held`'s (any copper, then any silver, then gold alone): the Gold column's `lower`. A figure
--- under a gold has no gold coin to line up and counts for nothing here.
+-- The Gold column lines figures up on the gold coin, so it reserves the widest silver and copper
+-- any row draws: any copper, then any silver, then gold alone. A figure under a gold has no gold
+-- coin to line up.
 function W.lowerOf(copper, held)
     if copper < 10000 then return held end
     local rank = (copper % 100 > 0) and 3 or ((copper % 10000 > 0) and 2 or 1)
@@ -421,7 +425,8 @@ end
 
 -- One order, the model's: nothing sorts. A row is a thing: its kind's glyph and its name, its
 -- main drop, what it needs and its gold an active hour. The main drop gives way first, then
--- the needs; a name too wide is cut in its middle and said whole on the row's hover.
+-- the needs; a name too wide is cut in its middle and said whole on the row's hover. Other sets
+-- are made from this one (V.columnsOf).
 V.COLUMNS = {
     { key = "name", titleKey = "FARMS_COL_FARM", titleFallback = "Farm", cell = "glyph", flex = true,
         min = M.FARM, cut = "middle", sortable = false },
@@ -439,29 +444,54 @@ V.COLUMNS = {
         end },
 }
 
--- Separate Needs column table when dungeons are listed so UI.List re-measures wider level/class samples.
-function V.columnsWithDungeons()
-    if V.dungeonColumns ~= nil then return V.dungeonColumns end
-    local cols = {}
+-- The columns of list `vm`: Needs wide enough for a dungeon's words where one is listed, and, on
+-- a list held to an item, how many of it an active hour with its art in the main drop's place. That
+-- count is what such a list was opened for, so Needs gives way before it. One table a set, so
+-- UI.List measures each once.
+function V.columnsOf(vm)
+    local dungeons, held = vm.dungeons == true, vm.item ~= nil
+    if not dungeons and not held then return V.COLUMNS end
+    local key = (dungeons and "dungeons" or "") .. (held and "held" or "")
+    V.columnSets = V.columnSets or {}
+    local cols = V.columnSets[key]
+    if cols ~= nil then return cols end
+    cols = {}
     for i, col in ipairs(V.COLUMNS) do
+        local copy = {}
+        for k, v in pairs(col) do copy[k] = v end
         if col.key == "needs" then
-            local copy = {}
-            for k, v in pairs(col) do copy[k] = v end
-            copy.sample = function(measure) return W.widest(measure, W.needsSamples(true)) end
-            cols[i] = copy
-        else
-            cols[i] = col
+            if dungeons then copy.sample = function(measure) return W.widest(measure, W.needsSamples(true)) end end
+            if held then copy.dropOrder = 1 end
+        elseif col.key == "lead" and held then
+            copy.titleKey, copy.titleFallback, copy.width, copy.dropOrder = "FARMS_COL_COUNT", "Count", nil, 2
+            copy.sample = "9999"
+            copy.hint = function()
+                local header = V.vm ~= nil and V.vm.header or {}
+                if (header.loops or 0) > 0 then
+                    return label("FARMS_COL_COUNT_TIP_ROUTES",
+                        "How many an active hour. A route's count assumes no one else mines it.")
+                end
+                return label("FARMS_COL_COUNT_TIP", "How many an active hour.")
+            end
         end
+        cols[i] = copy
     end
-    V.dungeonColumns = cols
+    V.columnSets[key] = cols
     return cols
 end
 
--- The theme's ink for a token, as r, g, b, a.
+-- Whether what each row gives is said beside its name: the Main drop column on screen, or the item
+-- the list is held to named over it. A kill area's name then says its creature.
+function V.dropSaid()
+    if V.vm ~= nil and V.vm.item ~= nil then return true end
+    local ok, shown = call(V.container and V.container.list, "ColumnShown", "lead")
+    return ok and shown == true
+end
+
 function V.ink(region, token)
     local theme = UI.Theme
     if region == nil or type(theme) ~= "table" then return end
-    -- A state's hue is no palette token: a pooled cell keeps a neutral one under it.
+    -- A state's hue is no palette token, so a pooled cell keeps a neutral ink under it.
     local hued = token == "warn" or token == "info"
     if callable(region.SetInk) then
         pcall(region.SetInk, region, hued and "text.mid" or token)
@@ -478,8 +508,6 @@ function V.ink(region, token)
     if r ~= nil then call(region, "SetTextColor", r, g, b, a) end
 end
 
--- A row's glyph, its kind's own, and its ink: the ok hue on the row ridden or led to, the row's
--- own ink, or the caution hue over elite creatures or creatures above the character.
 function V.glyphOf(row)
     if row.id ~= nil and (row.id == V.riddenId or row.id == V.led) then return W.GLYPH[row.kind], "ok" end
     local token = "text.hi"
@@ -491,13 +519,11 @@ function V.glyphOf(row)
     return W.GLYPH[row.kind], token
 end
 
--- The list's ids are the rows' ordinals (the cache keys on them); `ordOf` maps a farm's id
--- to its ordinal and `rows` an ordinal to its row. A row's hover is titled with its whole name.
--- A row's words and art are made the first time anything reads them (V.ensure): a paint makes
--- those of the rows in view alone.
+-- Ids are row ordinals, which the cache keys on. A row's words and art are made on first read, so a
+-- paint pays only for the rows in view.
 function V.makeProvider()
     local provider = { columns = V.COLUMNS, cache = UI.RowCache(V.COLUMNS), rows = {}, index = {},
-        ordOf = {}, figure = {}, leadWords = {}, mark = {}, unknown = {}, icon = {}, filled = {},
+        ordOf = {}, figure = {}, leadWords = {}, mark = {}, unknown = {}, icon = {}, filled = {}, lone = {},
         hoverHeadKeys = { name = true } }
     local rowCache, get = provider.cache, provider.cache.Get
     function rowCache.Get(self, index, key)
@@ -522,13 +548,11 @@ function V.makeProvider()
         local cell = cells.name
         if cell ~= nil and callable(cell.SetGlyph) then
             cell:SetGlyph(V.glyphOf(farm))
-            -- The client's words go the sanitized route.
             cell:SetUntrusted(cache:Get(id, "name"))
             cell:SetInk(low and "text.low" or "text.hi")
         end
         cell = cells.lead
         if cell ~= nil and callable(cell.SetIcon) then
-            -- The item's art beside its name, no item of its own: the row's hover is the farm's.
             cell:SetIcon(self.icon[id], low and M.LOW_ALPHA or 1)
             cell:SetUntrusted(cache:Get(id, "lead"))
             cell:SetInk(low and "text.low" or "text.hi")
@@ -556,13 +580,15 @@ function V.makeProvider()
 end
 
 -- A row's hover under its whole name: up to three of its drops by gold with how many an
--- active hour (a dungeon's an hour with its resets), what kind of figure it is, and the clause
--- of each mark it wears. Read when the pointer comes, from the last paint's model.
+-- active hour (a dungeon's an hour with its resets), what kind of figure it is and how old its
+-- oldest price is, and the clause of each mark it wears. Read when the pointer comes, from the
+-- last paint's model.
 function V.rowHover(row)
     local lines = {}
     local vm = V.vm
     local figures = vm ~= nil and vm.prices ~= "off" and vm.prices ~= "closed"
-    local items = V.memo ~= nil and BBB:FarmsDrops(row.id, V.memo) or nil
+    local items, stamp
+    if V.memo ~= nil then items, stamp = BBB:FarmsDrops(row.id, V.memo) end
     local drops = {}
     for _, entry in ipairs(items or {}) do
         if entry.kind == "item" then drops[#drops + 1] = entry end
@@ -587,6 +613,8 @@ function V.rowHover(row)
         lines[#lines + 1] = W.KIND_TIP.farm()
         if row.kind == "d" then lines[#lines + 1] = W.dungeonTip(row.method) end
     end
+    local oldest = figures and W.oldest(stamp) or nil
+    if oldest then lines[#lines + 1] = oldest end
     local bound = figures and W.boundTip(row) or nil
     if bound then lines[#lines + 1] = bound end
     local unfit = row.fits == false and W.UNFIT[row.reason] or nil
@@ -599,9 +627,7 @@ function V.rowHover(row)
     return lines
 end
 
--- What two visible rows of one name share, read off ids, never words, since item names
--- arrive late: a route's zone and minutes; a mining or herbalism zone's zone; a dungeon's
--- instance; a kill area's zone, lead and band.
+-- Compares ids, never words, since item names arrive late.
 function V.clashKey(row)
     if row.kind == "r" then return ("r:%s:%s"):format(tostring(row.map), tostring(W.minutes(row))) end
     if row.kind == "m" or row.kind == "h" then return "z:" .. tostring(row.map) end
@@ -612,10 +638,8 @@ function V.clashKey(row)
     return ("k:%s:%s:%s"):format(tostring(row.map), tostring(name.lead), band)
 end
 
--- What tells the visible rows' names apart where two would read alike, read off ids alone: two
--- routes of one zone and length by their spot counts, a mining and a herbalism zone by their
--- kind, the two dungeon farms of one instance by their method, and what still clashes (two kill
--- areas) by its centre.
+-- How to tell apart rows whose names would read alike: routes by spot count, gathering zones by
+-- kind, dungeons by method, and whatever still clashes by its centre.
 function V.clashes(rows)
     local keys, count, again, placed, how = {}, {}, {}, {}, {}
     for i, row in ipairs(rows) do
@@ -640,10 +664,29 @@ function V.clashes(rows)
     return { keys = keys, again = again, placed = placed, how = how }
 end
 
--- Row `i`'s name as V.clashes tells it apart.
+-- Whether another shown kill area of row `i`'s zone is named by a creature of that name: two
+-- creatures may share one.
+function V.sameCreature(rows, i, creature)
+    for j, other in ipairs(rows) do
+        if j ~= i and other.kind == "k" and other.map == rows[i].map and W.creature(other.creature) == creature then
+            return true
+        end
+    end
+    return false
+end
+
+-- Row `i`'s name as V.clashes tells it apart; a kill area named by its creature takes its centre
+-- only beside another of that name, and answers the creature and whether it did.
 function V.nameAt(rows, clash, i, onArrive)
     local row = rows[i]
-    local name = W.name(row, onArrive)
+    local name, creature = W.name(row, onArrive, V.dropSaid())
+    if creature ~= nil then
+        local shared = V.sameCreature(rows, i, creature)
+        if shared and type(row.where) == "table" and row.where.x ~= nil then
+            name = BBB.FormatLabel("FARMS_NAME_COORDS", "%s · %d, %d", name, row.where.x, row.where.y)
+        end
+        return name, creature, shared
+    end
     if clash.how[i] == "spots" then
         name = BBB.FormatLabel("FARMS_NAME_BAND", "%s (%s)", name,
             BBB.FormatLabel("FARM_ROUTE_SPOTS", "%d spots", row.spots))
@@ -659,42 +702,60 @@ function V.nameAt(rows, clash, i, onArrive)
     return name
 end
 
--- The visible rows' names, each told apart where two would read alike.
 function V.names(rows, onArrive)
     local clash, names = V.clashes(rows), {}
     for i in ipairs(rows) do names[i] = V.nameAt(rows, clash, i, onArrive) end
     return names
 end
 
--- The cache's words a row makes when first read.
 V.LAZY = { name = true, lead = true, needs = true }
 
--- The listed rows' names as the list draws them, by row id; nil for a row it does not list.
 V.rowNames = setmetatable({}, { __index = function(_, id)
     local provider = V.provider
     local i = provider ~= nil and provider.ordOf[id] or nil
     return i ~= nil and provider.cache:Get(i, "name") or nil
 end })
 
--- Row `i`'s words and art, made once a fill.
 function V.ensure(provider, i)
     local row = provider.rows[i]
     if row == nil or provider.filled[i] then return end
     provider.filled[i] = true
-    local cache, repaint = provider.cache, V.scheduleNames
-    cache:Set(i, "name", V.nameAt(provider.rows, provider.clash, i, repaint))
-    cache:Set(i, "lead", W.leadName(row, repaint))
-    provider.icon[i] = W.icon(row.lead)
+    local cache, repaint, item = provider.cache, V.scheduleNames, provider.item
+    provider.dropSaid = V.dropSaid()
+    local name, creature, shared = V.nameAt(provider.rows, provider.clash, i, repaint)
+    cache:Set(i, "name", name)
+    if creature ~= nil then
+        -- Of two areas one creature names, the one made first took no centre where the other's name was
+        -- not held yet: the names are made once more.
+        local key = row.map .. ":" .. creature
+        if shared and provider.lone[key] then
+            provider.lone[key] = nil
+            repaint()
+        elseif not shared then
+            provider.lone[key] = true
+        end
+    end
+    cache:Set(i, "lead", item ~= nil and W.count(row.held) or W.leadName(row, repaint))
+    provider.icon[i] = W.icon(item or row.lead)
     cache:Set(i, "needs", W.needs(row))
 end
 
--- Fill the provider from one view model: each row's figure and marks, and the Gold column's
--- largest figure and widest coins after the gold, which its width and its gold x follow; a
--- row's words and art wait for the first read of them (V.ensure).
+-- A new width may take the Main drop column away or bring it back, and the kill areas' names with
+-- it: made again where the names on hand were made for the other.
+function V.renamed()
+    local provider = V.provider
+    if provider == nil or provider.dropSaid == nil or provider.dropSaid == V.dropSaid() or V.renaming then return end
+    V.renaming = true
+    V.redrawNames()
+    V.renaming = nil
+end
+
 function V.fill(provider, vm)
     provider.cache:InvalidateAll()
     provider.rows, provider.index, provider.ordOf, provider.filled = {}, {}, {}, {}
     provider.figure, provider.leadWords, provider.mark, provider.unknown, provider.icon = {}, {}, {}, {}, {}
+    provider.lone = {}
+    provider.dropSaid, provider.item = nil, type(vm) == "table" and vm.item or nil
     local rows = type(vm) == "table" and vm.rows or {}
     local figures = type(vm) == "table" and vm.prices ~= "off" and vm.prices ~= "closed"
     provider.clash = V.clashes(rows)
@@ -712,12 +773,10 @@ function V.fill(provider, vm)
         end
     end
     V.goldMost, V.goldLower = most > 0 and most or nil, lower
-    provider.columns = (type(vm) == "table" and vm.dungeons == true) and V.columnsWithDungeons() or V.COLUMNS
+    provider.columns = type(vm) == "table" and V.columnsOf(vm) or V.COLUMNS
 end
 
--- The list's own state, read through resolvers each paint: one sentence and no title, so it
--- folds at the state's own width rather than a title's measured one, and the one press that
--- shows the rows again where a filter hid them all (`action`, set each paint).
+-- No title, so the sentence folds at the state's full width and not at a title's measured one.
 V.EMPTY = {
     titleResolver = function() return V.emptyTitle end,
     becauseResolver = function() return V.emptyBecause end,
@@ -732,16 +791,16 @@ function V.emptyWords(state)
     return nil, label("FARMS_NO_FARMS", "No farm data.")
 end
 
--- The empty state's press: where nothing fits, "Fits me" off with the kind and the zone back to
--- all; where a filter hid every row, the kind and the zone back to all; none where there is no
--- row at all.
+-- The empty state's press: where nothing fits, every farm with the kind and the zone back to all,
+-- "Fits me" going off for it, under an item only as long as that holds the list; where a filter hid
+-- every row, the kind and the zone back to all; none where there is no row at all.
 V.EMPTY_ACTIONS = {
     no_fit = { captionResolver = function() return label("FARMS_SHOW_ALL_FARMS", "Show all farms") end,
         onClick = function()
             V.wantReveal = true
             BBB:FarmsSetKind("all")
             BBB:FarmsSetZone(nil)
-            BBB:FarmsSetFits(false)
+            BBB:FarmsShowUnfit()
         end },
     no_match = { captionResolver = function() return label("FARMS_SHOW_ALL", "Show all") end,
         onClick = function()
@@ -751,7 +810,6 @@ V.EMPTY_ACTIONS = {
         end },
 }
 
--- A pick in the list: shown under it, the pane at its top.
 function V.pick(list)
     if V.mirroring then return end
     local ok, ids = call(list, "Selection")
@@ -765,8 +823,6 @@ function V.pick(list)
     end
 end
 
--- A row picked from the pane or the Now line: selected in the list, scrolled into view and
--- shown, the pane at its top.
 function V.select(id)
     local container, provider = V.container, V.provider
     if container == nil or provider == nil or provider.ordOf[id] == nil then return end
@@ -776,13 +832,11 @@ function V.select(id)
     V.refreshDetail()
 end
 
--- The pane's body back at its top.
 function V.paneTop()
     local stack = V.container and V.container.scroll
     if stack ~= nil and callable(stack.ScrollTo) then pcall(stack.ScrollTo, stack, 0) end
 end
 
--- The listed row of the loop ridden, or nil.
 function V.riddenRow(provider)
     local map, id = BBB:FarmRouteRiding()
     if map == nil then return nil end
@@ -790,8 +844,7 @@ function V.riddenRow(provider)
     return provider.ordOf[row] ~= nil and row or nil
 end
 
--- The selection on screen as V.selected says; `reveal` scrolls the list to it where it lies
--- outside the rows in view, which only the player's own pick, filter or basis asks.
+-- `reveal` scrolls the list to the row; only the player's own pick, filter or basis asks for it.
 function V.mirror(list, provider, reveal)
     if list == nil or not callable(list.Selection) or not callable(list.SetSelection) then return end
     local wanted = V.selected ~= nil and provider.ordOf[V.selected] or nil
@@ -805,8 +858,6 @@ function V.mirror(list, provider, reveal)
     if reveal and wanted ~= nil then call(list, "RevealId", wanted) end
 end
 
--- The row a ride or a farm's trip runs for, where the list holds it: the route ridden, else
--- the farm led to or stood at.
 function V.runningRow(provider)
     local ridden = V.riddenRow(provider)
     if ridden ~= nil then return ridden end
@@ -815,9 +866,6 @@ function V.runningRow(provider)
     return nil
 end
 
--- The row shown. Every open starts the list at its top with the first row as ranked, or with
--- the row a ride or a trip runs for where the list holds it, scrolled to; wherever the
--- selection is no longer listed, the first row.
 function V.choose(vm, provider)
     if V.opened then
         V.opened = false
@@ -830,7 +878,6 @@ function V.choose(vm, provider)
         local running = V.runningRow(provider)
         V.selected = running or (first and first.id) or nil
         if running ~= nil and V.atTop then V.wantReveal = true end
-        -- Another row shown: its pane from its top.
         if V.selected ~= before then V.paneTop() end
     end
     return V.selected
@@ -838,15 +885,12 @@ end
 
 -- ── The pane ────────────────────────────────────────────────────────────────
 
--- The breakdown's columns: how many an active hour (a dungeon's an hour with its resets), what
--- one is worth, their product and that figure's own source and age. The age gives way first,
--- its hover keeping it, then each.
--- `each` and `gold` are the largest figures the rows draw, `ages` the age words they hold,
--- which size the age column.
+-- `each` and `gold` are the largest figures the rows draw and `ages` their age words; they size the
+-- columns.
 function V.itemColumnsFor(each, gold, ages)
     ages = ages or {}
     local key = tostring(each) .. ":" .. tostring(gold) .. ":" .. table.concat(ages, "\1")
-    -- One breakdown is drawn at a time: the newest set alone is kept.
+    -- Only one breakdown is drawn at a time, so only the newest set is kept.
     local held = V.itemSets and V.itemSets[key]
     if held ~= nil then return held end
     held = {
@@ -872,16 +916,15 @@ function V.itemColumnsFor(each, gold, ages)
     return held
 end
 
--- The widest figure of a column as the largest amount of as many digits: a few known figures
--- never move the column between rows of one size.
+-- Rounds up to all nines, so the column keeps its width between rows of one size.
 function W.worst(copper)
     if type(copper) ~= "number" or copper <= 0 then return nil end
     local digits = #tostring(floor(copper + 0.5))
     return 10 ^ digits - 1
 end
 
--- The rows the breakdown draws: its items, the most gold first, as many as leave room for its
--- coin and vendor goods within TABLE rows, the rest as one row, then the coin and vendor goods.
+-- Items by gold, then coin and vendor goods, within `TABLE` rows; the items that do not fit share
+-- one row.
 function V.tableRows(items)
     local list, tail = {}, {}
     for _, entry in ipairs(type(items) == "table" and items or {}) do
@@ -906,7 +949,6 @@ function V.tableRows(items)
     return list
 end
 
--- `listOf()` answers the list the provider fills, for its hover.
 function V.makeItemProvider(listOf)
     local provider = { columns = V.itemColumnsFor(nil, nil, nil), index = {}, rows = {}, full = {},
         listOf = listOf }
@@ -946,7 +988,6 @@ function V.makeItemProvider(listOf)
     return provider
 end
 
--- The widest of `words` as `measure` sizes them, for a column's sample.
 function W.widest(measure, words)
     local widest, text = 0, ""
     for _, word in ipairs(words) do
@@ -956,8 +997,7 @@ function W.widest(measure, words)
     return text
 end
 
--- A count an hour: whole from 100 up, else to one decimal where it is not whole, so count
--- times each reads true, in the locale's decimal mark; under a tenth, "<0.1".
+-- One decimal under 100, so that count times each reads true.
 function W.count(n)
     if type(n) ~= "number" or n ~= n then return "" end
     if n >= 100 then return tostring(floor(n + 0.5)) end
@@ -975,10 +1015,7 @@ local function disenchantFallbackName()
         or label("MARKET_COL_BUYOUT", "Min buyout")
 end
 
--- One item's source and age: an auction figure's own words, a merchant's word for a vendor
--- figure, and the other figure's name where the basis asked for had none. A disenchanted drop's
--- figure is its material's, named before its words except in `short` (a cell's), which leaves
--- the name to the hover so the cell is no wider than an auction figure's.
+-- `short` is for a cell: it leaves the disenchanted material's name to the hover.
 function W.age(item, short)
     if item.basis == "vendor" then return label("FARMS_SOURCE_VENDOR", "vendor") end
     if item.basis == "disenchant" then
@@ -1004,8 +1041,6 @@ function W.age(item, short)
     return words
 end
 
--- A breakdown row's name: the item's, "Coin", "Vendor goods", or how many more drops one row
--- holds.
 function W.entryName(entry)
     if entry.kind == "coin" then return label("FARMS_ROW_COIN", "Coin") end
     if entry.kind == "goods" then return label("FARMS_ROW_GOODS", "Vendor goods") end
@@ -1014,13 +1049,12 @@ function W.entryName(entry)
     return name or BBB.FormatLabel("FARMS_ITEM_UNREAD", "Item %d", entry.id)
 end
 
--- A row's gold as the breakdown draws it, to the copper.
 function W.gold(copper)
     if type(copper) ~= "number" or copper ~= copper or copper < 0 then return nil end
     return floor(copper + 0.5)
 end
 
--- The breakdown's own rows' ids: no item's.
+-- Negative, so none can be an item's id.
 V.ROW_IDS = { coin = -1, goods = -2, other = -3 }
 
 function V.fillItems(provider, detail)
@@ -1033,10 +1067,9 @@ function V.fillItems(provider, detail)
         local id = entry.kind == "item" and entry.id or V.ROW_IDS[entry.kind]
         provider.index[i], provider.rows[i] = id, entry
         provider.cache:Set(id, "item", W.entryName(entry))
-        -- Coin and vendor goods are counted by the kill: their Count and Each stay blank.
+        -- Coin and vendor goods are counted by the kill, so their Count and Each stay blank.
         provider.cache:Set(id, "count", entry.kind == "item" and W.count(entry.count) or "")
-        -- An item's figure is drawn only beside the words naming its source and age; coin is
-        -- the game's own and vendor goods a vendor's.
+        -- An item's figure is drawn only beside the words that name its source and age.
         local age
         if entry.kind == "item" then
             age = entry.copper and W.age(entry) or nil
@@ -1053,8 +1086,8 @@ function V.fillItems(provider, detail)
         provider.full[id] = age
         if entry.kind == "item" and entry.basis == "disenchant" and age ~= nil then provider.de[id] = true end
         if entry.kind == "other" then
-            -- Its figure's sources and ages: each drop's on hover, the oldest auction one's in its
-            -- cell, as every other row says its own.
+            -- One row for many drops: the hover lists each one's source and age, the cell shows the
+            -- oldest auction price's.
             local names, oldest, vendor = {}, nil, false
             for _, item in ipairs(entry.entries) do
                 local words = item.copper and W.age(item) or nil
@@ -1081,7 +1114,6 @@ function V.fillItems(provider, detail)
     return #provider.index
 end
 
--- The pane's hovers: what the derived figures are, how pace is measured, a lowered figure.
 W.GOLD_TIP = function()
     return label("FARMS_GOLD_TIP", "What players earn here, at your prices.")
 end
@@ -1100,8 +1132,8 @@ end
 W.LAP_TIP = function() return label("FARM_ROUTE_LAP_TIP", "Riding, mining and fights included.") end
 W.NEEDS_UNKNOWN_TIP = function() return label("FARMS_NEEDS_UNKNOWN_TIP", "Some nodes have no known skill.") end
 
--- This session (Yours): this player's own loot on the row's map, as a total and its active
--- minutes, and from 30 active minutes as a rate. Nil leaves the cell empty.
+-- This player's own loot on the row's map this session: a total, or a rate once there are 30 active
+-- minutes.
 function W.session(yours)
     if type(yours) ~= "table" or type(yours.events) ~= "number" or yours.events < 1 then return nil end
     if yours.rate ~= nil then
@@ -1113,6 +1145,18 @@ function W.session(yours)
     return coins and BBB.FormatLabel("FARMS_KPI_LOOTED", "Looted %s · %d min", coins, minutes)
 end
 
+-- This character's last finished run in the row's zone, kept over a logout: the words its session's
+-- cell had when it ended, at that day's prices, and on hover how long it ran and when it ended. A run
+-- whose age cannot be said is not drawn.
+function W.lastRun(last)
+    local words = W.session(last)
+    local ago = words ~= nil and F.shared("AgeSinceText", last.at) or nil
+    if type(ago) ~= "string" or ago == "" then return nil end
+    return words,
+        BBB.FormatLabel("FARMS_LAST_TIP", "%d active minutes, %s, at that day's prices.",
+            math.max(1, floor(last.seconds / 60 + 0.5)), ago)
+end
+
 W.YOURS_TIP = {
     k = function()
         return label("FARMS_YOURS_TIP_KILL", "Your loot here this session at your prices; waits over 5 minutes left out.")
@@ -1122,7 +1166,7 @@ W.YOURS_TIP = {
     end,
 }
 
--- A hover over `region`, a frame of its own (a text region takes no pointer).
+-- A text region takes no pointer, so the hover needs a frame of its own.
 function V.hoverOver(parent, region, bodyFn)
     local hover = UI.Frame(parent, {})
     if hover == nil then return nil end
@@ -1135,8 +1179,7 @@ end
 
 -- ── The strip of figures ────────────────────────────────────────────────────
 
--- Its slots by kind of row, in order: each stands where it stands on every row of its kind,
--- blank where it has nothing; where one line is short a blank slot gives way first, then Chests.
+-- Slots keep their place on every row of a kind, blank where there is nothing to say.
 V.KPI = {
     k = { "unit", "pace", "chests", "session" },
     m = { "unit", "pace", "needs", "chests", "session" },
@@ -1169,10 +1212,9 @@ W.KPI = {
             or label("FARMS_KPI_CHESTS", "Chests nearby")
     end,
     session = function() return label("FARMS_KPI_SESSION", "This session") end,
+    last = function() return label("FARMS_KPI_LAST", "Last run in this zone") end,
 }
 
--- Each slot's widest words, for its width: every kind's label (`labels`, the small face) and
--- the widest value it holds (`values`, the body face).
 function W.kpiSamples(key, dungeons)
     if key == "unit" then
         local labels = { W.KPI.unit("k"), W.KPI.unit("m") }
@@ -1206,10 +1248,9 @@ function W.kpiSamples(key, dungeons)
         out[#out + 1] = W.session({ events = 1, rate = copper }) or ""
         out[#out + 1] = W.session({ events = 1, copper = copper, seconds = 5940 }) or ""
     end
-    return { W.KPI.session() }, out
+    return { W.KPI.session(), W.KPI.last() }, out
 end
 
--- A route's lap and spots: "9 min · 15 spots", under two minutes in seconds.
 function W.lap(seconds, spots)
     if type(seconds) ~= "number" or type(spots) ~= "number" then return nil end
     local whole = floor(seconds + 0.5)
@@ -1246,8 +1287,6 @@ function V.buildKpi(host)
     return strip
 end
 
--- A slot's width: the widest of its words measured on the page's probes, past SLACK, never
--- under KPI_W; kept until the text scale changes (V.kpiWidths).
 function V.kpiWidth(key)
     local dungeons = V.vm ~= nil and V.vm.dungeons == true
     local slot = dungeons and (key .. ":d") or key
@@ -1272,9 +1311,8 @@ function V.kpiWidth(key)
     return widest
 end
 
--- The strip laid at its width: its slots in order, left to right; where they do not stand on
--- one line a slot with nothing to say gives way first, then Chests, and the rest run on in as
--- many lines as they need. Answers its height.
+-- Where the slots do not fit on one line, empty ones give way first, then Chests; the rest wrap.
+-- Answers the height.
 function V.layKpi(strip)
     local slots = strip.slots
     if #slots == 0 then return 0 end
@@ -1318,8 +1356,6 @@ function V.layKpi(strip)
     return height
 end
 
--- One slot's words, its hover and its ink. A slot with nothing to say draws nothing, its label
--- included, and keeps its place.
 function V.setCell(strip, key, labelText, value, tip, token)
     local cell = strip.cells[key]
     if cell == nil then return end
@@ -1331,7 +1367,6 @@ function V.setCell(strip, key, labelText, value, tip, token)
     V.ink(cell.value, token or "text.hi")
 end
 
--- The strip of the row `detail` shows; nil clears it.
 function V.paintKpi(strip, detail)
     if strip == nil then return end
     if detail == nil then
@@ -1377,28 +1412,32 @@ function V.paintKpi(strip, detail)
     local chests = kind ~= "d" and type(detail.chests) == "number" and detail.chests > 0
         and tostring(detail.chests) or nil
     V.setCell(strip, "chests", W.KPI.chests(kind), chests)
-    -- This session stands on the row ridden or led to, or on its map's only row: Yours is
-    -- counted by map, so on any other row it would be a neighbour's.
+    -- Session loot is counted by map, so it shows only on the row in use or on the map's only row;
+    -- elsewhere it could be a neighbour's.
     local own = kind ~= "d" and (detail.alone == true or (V.led ~= nil and V.led == detail.id)
         or (kind == "r" and V.riddenId == detail.id))
     local session = own and figures and W.session(detail.yours) or nil
     local yours = detail.yours
-    V.setCell(strip, "session", W.KPI.session(), session, session and function()
-        local tip = (kind == "k" and W.YOURS_TIP.k or W.YOURS_TIP.node)()
-        local stamp = type(yours) == "table" and yours.stamp or nil
-        if type(stamp) == "table" and type(stamp.text) == "string" then
-            tip = tip .. "\n" .. BBB.FormatLabel("FARMS_STAMP_OLDEST", "Oldest price: %s", stamp.text)
-        end
-        return tip
-    end or nil)
     strip.sessionShown = session ~= nil
+    -- Where it does not, and before its first gain, the last run finished in the zone stands in its place,
+    -- on every row of the zone: a run is kept by its zone, which its label says. After a /reload the session goes
+    -- on with nothing counted here yet: its own cell waits for the next gain, and shows no older run.
+    local last, lastTip = nil, nil
+    if figures and session == nil and not (own and detail.looting) then last, lastTip = W.lastRun(detail.last) end
+    if last ~= nil then
+        V.setCell(strip, "session", W.KPI.last(), last, function() return lastTip end)
+    else
+        V.setCell(strip, "session", W.KPI.session(), session, session and function()
+            local tip = (kind == "k" and W.YOURS_TIP.k or W.YOURS_TIP.node)()
+            local oldest = W.oldest(type(yours) == "table" and yours.stamp or nil)
+            return oldest and (tip .. "\n" .. oldest) or tip
+        end or nil)
+    end
     setShown(strip, true)
 end
 
 -- ── The body ────────────────────────────────────────────────────────────────
 
--- The rare drops' columns: the item, and one in how many units drops it, as wide as the
--- widest odds the rows hold (`odds`, its words).
 function V.rareColumnsFor(odds)
     V.rareSets = V.rareSets or {}
     local held = V.rareSets[odds]
@@ -1435,7 +1474,6 @@ function V.makeRareProvider()
     return provider
 end
 
--- A farm's rare drops at vendor pay, each one in how many units.
 function V.fillRare(provider, detail, figures)
     provider.cache:InvalidateAll()
     provider.index, provider.tips = {}, {}
@@ -1454,8 +1492,8 @@ function V.fillRare(provider, detail, figures)
     return #provider.index
 end
 
--- A mining farm's routes of its zone: a heading and one press a route the list holds, each
--- selecting that route's row.
+-- A mining farm's routes of its zone (V.loopsOf): a heading and one press a route, each selecting that
+-- route's row.
 function V.buildRoutes(host)
     local block = UI.Frame(host, { height = 1 })
     if block == nil then return nil end
@@ -1465,7 +1503,7 @@ function V.buildRoutes(host)
     for i = 1, 3 do
         local press = UI.Button(block, { kind = "ghost", height = M.PRESS, font = "small",
             justify = "LEFT",
-            onClick = function() if block.ids and block.ids[i] then V.select(block.ids[i]) end end })
+            onClick = function() V.reveal(block.ids ~= nil and block.ids[i] or nil) end })
         if press ~= nil then
             press.figure = UI.Label(press, { font = "small", color = "text.hi", justify = "RIGHT",
                 point = { "RIGHT", press, "RIGHT", -M.PAD, 0 } })
@@ -1482,23 +1520,23 @@ function V.buildRoutes(host)
     return block
 end
 
--- The routes of map `map` the list holds, in its order: their rows.
+-- The rows of map `map`'s routes, in the list's order whether or not the list shows them: those "Fits
+-- me" allows, or all of them where it allows none.
 function V.loopsOf(map)
-    local out = {}
-    for _, row in ipairs(V.provider and V.provider.rows or {}) do
-        if row.kind == "r" and row.map == map and #out < 3 then out[#out + 1] = row end
+    local all, out = V.vm ~= nil and V.vm.routes ~= nil and V.vm.routes[map] or {}, {}
+    local fitting = V.filters ~= nil and V.filters.fits == true
+    for _, row in ipairs(all) do
+        if not (fitting and row.fits == false) then out[#out + 1] = row end
     end
-    return out
+    return #out > 0 and out or all
 end
 
--- The block for `rows` (V.loopsOf's) under the zone's name, or none.
 function V.paintRoutes(block, rows, zone)
     if block == nil then return 0 end
     block.ids = {}
     block.headText = (#rows > 0) and BBB.FormatLabel("FARMS_ROUTES_IN", "Routes in %s", W.zone(zone)) or nil
-    -- The zone's name is the client's word: the sanitized route.
     block.head:SetUntrusted(block.headText)
-    -- Two routes of one length tell themselves apart by their spot counts.
+    -- Two routes of one length are told apart by their spot counts.
     local lengths = {}
     for _, row in ipairs(rows) do lengths[W.minutes(row)] = (lengths[W.minutes(row)] or 0) + 1 end
     for i, press in ipairs(block.lines) do
@@ -1539,7 +1577,6 @@ function V.buildBody(host)
     return body
 end
 
--- A list placed at `x`, `y` of the body, `w` by `h`; hidden at no height.
 local function placeList(body, list, x, y, w, h)
     if list == nil then return end
     setShown(list, h > 0)
@@ -1556,9 +1593,7 @@ local function textWidth(region)
     return type(w) == "number" and w or 0
 end
 
--- The body laid at its width: two columns (the breakdown at the left, the routes and rare
--- drops at the right) where it is TWO units or wider and the right one holds anything, else
--- one; a route's breakdown alone at the full width. Answers its height.
+-- Two columns from `TWO` units up when the right one holds anything, else one. Answers the height.
 function V.layBody(body)
     local width = body.width
     if type(width) ~= "number" or width <= 0 then return 0 end
@@ -1604,8 +1639,8 @@ end
 
 -- ── The head band ───────────────────────────────────────────────────────────
 
--- A farm's head band: its name, its figure and Directions in Row A; in Row B its level band
--- and place, or the clause a refused trip leaves. The route's is FarmRouteView.lua's card.
+-- A farm's head band: its name, its figure with that figure's age, and its press in Row A; in
+-- Row B its creatures or level band and how far it lies. The route's is FarmRouteView.lua's card.
 function V.buildHead(host)
     local band = UI.Frame(host, { height = M.BAND })
     if band == nil then return nil end
@@ -1637,17 +1672,21 @@ function V.buildHead(host)
     band.mark = UI.Label(band, { font = "small", color = "text.mid",
         point = { "LEFT", band.rowA, "LEFT", 0, 0 } })
     band.mark:SetResolver(function() return V.heroText and V.heroMark or nil end)
+    -- How old its oldest price is; it gives way first where the band is short of room.
+    band.age = UI.Label(band, { font = "small", color = "text.low",
+        point = { "LEFT", band.rowA, "LEFT", 0, 0 } })
+    band.age:SetResolver(function() return V.heroText and W.aged(V.heroStamp) or nil end)
     band.facts = UI.Label(band.rowB, { font = "small", color = "text.mid",
         point = { "LEFT", band.rowB, "LEFT", 0, 0 } })
-    band.facts:SetResolver(function() return V.factsText end)
     band.heroHover = V.hoverOver(band, band.hero, function()
         local tip = V.heroDungeon and (W.KIND_TIP.farm() .. "\n" .. W.dungeonTip(V.heroMethod)) or W.GOLD_TIP()
+        local oldest = W.oldest(V.heroStamp)
+        if oldest then tip = tip .. "\n" .. oldest end
         if V.boundTip then tip = tip .. "\n" .. V.boundTip end
         if V.lowered then tip = tip .. "\n" .. V.lowered end
         if V.unpricedTip then tip = tip .. "\n" .. V.unpricedTip end
         return tip
     end)
-    -- A name the band cuts says itself whole on hover.
     band.titleHover = UI.Frame(band.rowA, {})
     if band.titleHover ~= nil then
         call(band.titleHover, "SetPoint", "TOPLEFT", band.title, "TOPLEFT", 0, 0)
@@ -1660,16 +1699,18 @@ function V.buildHead(host)
             end })
         end
     end
-    -- The place line's hover: why it wears the caution ink, and its words whole where cut.
+    -- The place line's hover: a kill area's creatures with their shares, else the line whole where
+    -- it is cut; then what the line leaves out and why it wears the caution ink (V.factsBody).
     band.factsHover = UI.Frame(band, {})
     call(band.factsHover, "EnableMouse", true)
     if callable(UI.AttachTooltip) and band.factsHover ~= nil then
         UI.AttachTooltip(band.factsHover, {
             captionFn = function()
+                if #V.shares() > 0 then return W.KIND.k() end
                 local ok, cut = call(band.facts, "IsTruncated")
                 return ok and BBB.PlainValue(cut) == true and V.factsText or nil
             end,
-            bodyFn = function() return V.factsTip end,
+            bodyFn = V.factsBody,
         })
     end
     function band:SetTextWidth(width)
@@ -1688,13 +1729,14 @@ local function textHeight(region)
     return type(h) == "number" and h or 0
 end
 
--- The farm's band laid at its width (FarmRouteView.lua's BBB.FarmBandLay), its hovers over
--- their words.
 function V.layHead(band)
     if band == nil or not callable(BBB.FarmBandLay) then return end
     BBB.FarmBandLay({ width = band.width, rowA = band.rowA, rowB = band.rowB, name = band.title,
-        figure = { band.hero, band.mark, band.unit }, facts = band.facts, presses = { band.go } })
+        figure = { band.hero, band.mark, band.unit, band.age }, yields = band.age, facts = band.facts,
+        say = V.sayFacts, presses = { band.go } })
     local figure = textWidth(band.hero) + textWidth(band.mark) + textWidth(band.unit) + 2 * M.GAP
+    local okAge, aged = call(band.age, "IsShown")
+    if okAge and BBB.PlainValue(aged) ~= false then figure = figure + textWidth(band.age) + M.GAP end
     call(band.heroHover, "ClearAllPoints")
     call(band.heroHover, "SetPoint", "TOPLEFT", band.hero, "TOPLEFT", 0, 0)
     call(band.heroHover, "SetPoint", "BOTTOMLEFT", band.hero, "BOTTOMLEFT", 0, 0)
@@ -1711,8 +1753,6 @@ function V.layHead(band)
     call(band.factsHover, "SetWidth", math.max(1, facts))
 end
 
--- The pane: the head band that never scrolls, and under it the strip and the body in one
--- scrolling stack.
 function V.buildPane(host, container)
     local pane = UI.Panel(host, {})
     if pane == nil then return nil end
@@ -1747,21 +1787,18 @@ function V.buildPane(host, container)
     return pane
 end
 
--- A paint's layout: the pane's own stack, the page's, and the pane's again at the size the page
--- gave it (one pass of the pane's stack leaves a table it just filled short of its rows).
+-- The pane is laid twice: one pass of its stack leaves a table it just filled short of its rows.
 function V.layOut()
     V.layPane()
     call(V.stack, "Reflow")
     V.layPane()
+    V.renamed()
 end
 
--- A list painted with its pane a frame behind: the page's stack laid again where the list's
--- height moved.
 function V.layMoved()
     if V.listHeight ~= (V.listSpec and V.listSpec.height) then call(V.stack, "Reflow") end
 end
 
--- The pane laid at its size: the bands told their width, the scrolling stack reflowed.
 function V.layPane()
     local container = V.container
     if container == nil or container.pane == nil then return end
@@ -1775,15 +1812,14 @@ function V.layPane()
     call(container.scroll, "Reflow")
 end
 
--- ── The bar: the kind, the zone, "Fits me" and the basis ────────────────────
+-- ── The bar ─────────────────────────────────────────────────────────────────
 
--- The zone chooser's choice for every zone.
 V.ALL_ZONES = "all"
 
 function V.buildBar(host)
     local bar = UI.Frame(host, { height = M.BAR })
     if bar == nil then return nil end
-    -- One kind at a time, a route counting as mining.
+    -- One kind at a time; a route counts as mining.
     bar.kind = UI.ChipGroup(bar, {
         chips = {
             { id = "all", text = function() return label("FARMS_KIND_ALL", "All") end },
@@ -1802,7 +1838,6 @@ function V.buildBar(host)
     if bar.kind ~= nil and callable(bar.kind.SetChipShown) then
         bar.kind:SetChipShown("d", false)
     end
-    -- A filter, never a sort or a search: every zone with a row, the player's first.
     if callable(UI.Dropdown) then
         bar.zone = UI.Dropdown(bar, {
             dynamic = true, width = M.ZONES_MIN, popupWidth = M.ZONES_POPUP, height = M.BAR,
@@ -1837,8 +1872,8 @@ function V.buildBar(host)
             if not BBB:FarmsSetBasis(id) then V.repaintBar() end
         end,
     })
-    -- Left to right the kind, the zone and the box, each on the line it fits; the basis at the
-    -- right end of the last line, or at the start of a line of its own where that is too narrow.
+    -- Kind, zone and box wrap left to right; the basis stands at the right end of the last line, or
+    -- on a line of its own.
     function bar:Lay(width)
         local line, x = 0, 0
         local function place(frame, w)
@@ -1880,14 +1915,12 @@ function V.buildBar(host)
     return bar
 end
 
--- A press the store could not keep: the bar back to what is stored.
+-- Puts the bar back to what is stored after a press that could not be saved.
 function V.repaintBar()
     local container = V.container
     if container ~= nil then V.paintBar(container.bar, BBB:FarmsFilters(V.vm and V.vm.dungeons), V.vm) end
 end
 
--- The bar as the stored filters say, without a press of its own: the basis greyed where no
--- auction figure is held, saying why on its hover.
 function V.paintBar(bar, filters, vm)
     if bar == nil then return end
     if bar.kind ~= nil then
@@ -1914,7 +1947,6 @@ function V.paintBar(bar, filters, vm)
     V.paintZones(bar, vm, filters)
 end
 
--- Why no auction figure is drawn, as the Leveling page says it.
 function V.causeOf(vm)
     if vm.prices == "unavailable" then
         return BBB.FormatLabel("FARMS_STAMP_UNREAD", "Vendor value only: %s not read", W.missing(vm.missing))
@@ -1922,9 +1954,8 @@ function V.causeOf(vm)
     return W.cause(vm.cause)
 end
 
--- The zone chooser's width, held until the text scale changes: "All zones" or, as a measure,
--- the longest of the old world's zone names, whichever is wider, never the data's, so the bar
--- keeps one shape in every state, no data included; a longer name is whole in its list.
+-- Sized to the longest of the old world's zone names, never to the data's, so the bar keeps one
+-- shape in every state.
 M.ZONE_SAMPLE = "Western Plaguelands"
 
 function V.zoneWidthNow()
@@ -1944,7 +1975,6 @@ function V.zoneWidthNow()
     return V.zoneW
 end
 
--- The zone chooser's choices from the model's (`vm.zones`), every zone first.
 function V.paintZones(bar, vm, filters)
     local chooser = bar and bar.zone
     if chooser == nil then return end
@@ -1967,18 +1997,18 @@ end
 
 -- ── The stamp line ──────────────────────────────────────────────────────────
 
--- The line under the title, STAMP units tall in every state, so the bar never moves: the
--- oldest price behind the figures and how many rows show, or, with the warn mark, what keeps
--- the figures back; its hover the cause, the counts, the table's date and the realm.
+-- The line under the title, STAMP units tall in every state, so the bar never moves: how many
+-- rows show, after the item the list is held to, which a small cross lets go, and before both,
+-- with the warn mark, what keeps the figures back; its hover the cause, the oldest price of the
+-- whole list, the counts, the table's date and the realm.
 function V.buildStamp(host)
     local stamp = UI.Frame(host, { height = M.STAMP })
     if stamp == nil then return nil end
     stamp.mark = callable(UI.Badge) and UI.Badge(stamp, { width = M.MARK, height = M.STAMP, state = "warn",
         point = { "LEFT", stamp, "LEFT", 0, 0 } }) or nil
     stamp.text = UI.Label(stamp, { font = "body", color = "text.mid" })
-    stamp.text:SetResolver(function() return stamp.said end)
     call(stamp.text, "SetWordWrap", false)
-    -- A line of the body face measures the line's height, whatever it says.
+    -- Never shown: it measures the height of one line of the body face.
     stamp.probe = UI.Label(stamp, { font = "body", hideOnRefusal = false })
     stamp.probe:SetResolver(function() return "Ag" end)
     call(stamp.probe, "Hide")
@@ -1992,19 +2022,47 @@ function V.buildStamp(host)
                 bodyFn = function() return stamp.tip end })
         end
     end
-    function stamp:Say(text, tip, warn)
+    -- The cross that lists every farm again stands after the words, past the line's hover, and
+    -- takes a click GAP units round it.
+    stamp.letGo = callable(UI.IconButton) and UI.IconButton(stamp, { glyph = "close", size = M.STAMP, glyphSize = 10,
+        tooltipFn = function() return label("FARMS_SHOW_ALL", "Show all") end,
+        onClick = function()
+            V.wantReveal = true
+            BBB:FarmsSetItem(nil)
+        end }) or nil
+    call(stamp.letGo, "SetHitRectInsets", -M.GAP, -M.GAP, -M.GAP, -M.GAP)
+    setShown(stamp.letGo, false)
+    -- `held`: the list is held to an item, so the cross stands. A client's word may be in `text`.
+    function stamp:Say(text, tip, warn, held)
         self.said, self.tip = text, tip
-        local marked = warn == true and text ~= nil and self.mark ~= nil
-        call(self.text, "ClearAllPoints")
-        call(self.text, "SetPoint", "LEFT", self, "LEFT", marked and (M.MARK + M.GAP) or 0, 0)
-        call(self.text, "SetPoint", "RIGHT", self, "RIGHT", 0, 0)
-        call(self.text, "SetHeight", self:ContentHeight())
-        setShown(self.mark, marked)
-        self.text:Refresh()
+        self.marked = warn == true and text ~= nil and self.mark ~= nil
+        self.held = held == true and self.letGo ~= nil
+        self.text:SetUntrusted(text)
+        self:Place()
         setShown(self.hover, text ~= nil)
     end
-    -- STAMP units, or a line of the body face where the text scale makes it taller: the same in
-    -- every state.
+    function stamp:Place()
+        local left, line = self.marked and (M.MARK + M.GAP) or 0, self:ContentHeight()
+        call(self.text, "ClearAllPoints")
+        call(self.text, "SetPoint", "LEFT", self, "LEFT", left, 0)
+        call(self.text, "SetHeight", line)
+        if self.held then
+            local words = math.ceil(textWidth(self.text)) + M.SLACK
+            if self.width ~= nil then words = math.max(1, math.min(words, self.width - left - line)) end
+            call(self.text, "SetWidth", words)
+            call(self.letGo, "SetSize", line, line)
+            call(self.letGo, "ClearAllPoints")
+            call(self.letGo, "SetPoint", "LEFT", self.text, "RIGHT", 0, 0)
+        else
+            call(self.text, "SetPoint", "RIGHT", self, "RIGHT", 0, 0)
+        end
+        setShown(self.mark, self.marked)
+        setShown(self.letGo, self.held)
+    end
+    function stamp:SetTextWidth(width)
+        if type(width) == "number" and width > 0 then self.width = width end
+        self:Place()
+    end
     function stamp:ContentHeight()
         local line = math.ceil(textHeight(self.probe))
         return line > M.STAMP and line or M.STAMP
@@ -2013,14 +2071,14 @@ function V.buildStamp(host)
     return stamp
 end
 
--- The stamp line's words, whether they warn, and its hover. Only a price warning stands in the
--- oldest price's place (the prices switched off or a source closed, the realm, region or
--- faction not read, vendor value only); then, past a row shown, how many show; then, where
--- the character is not read, that. The hover holds each warning's cause.
+-- The stamp line's words, whether they warn, and its hover. A price warning first (the prices
+-- switched off or a source closed, the realm, region or faction not read, vendor value only);
+-- then the item the list is held to; then, past a row shown, how many show; then, where the
+-- character is not read, that. The hover holds each warning's cause and the list's oldest price;
+-- each farm's own age stands beside its figure in the pane and on its row's hover.
 function V.stampModel(vm)
     local header = vm.header or {}
     local shown, stamp = header.shown or 0, header.stamp
-    -- With no row at all there is no figure to say anything of.
     local any = vm.state ~= "no_farms"
     local price
     if any and (vm.prices == "off" or vm.prices == "closed") then
@@ -2032,14 +2090,14 @@ function V.stampModel(vm)
     elseif type(stamp) == "table" and stamp.vendor and shown > 0 then
         price = { label("FARMS_STAMP_VENDOR", "Vendor value only") }
     end
-    local clause
-    if price ~= nil then
-        clause = price[1]
-    elseif type(stamp) == "table" and type(stamp.text) == "string" then
-        clause = BBB.FormatLabel("FARMS_STAMP_OLDEST", "Oldest price: %s", stamp.text)
+    local clause = price ~= nil and price[1] or nil
+    if vm.item ~= nil then
+        local item = W.itemName(vm.item, V.scheduleNames)
+        clause = clause and BBB.FormatLabel("FARMS_STAMP_THEN", "%s · %s", clause, item) or item
     end
-    if clause ~= nil and shown > 0 then
-        clause = BBB.FormatLabel("FARMS_STAMP_SHOWN", "%s · %d shown", clause, shown)
+    if shown > 0 then
+        clause = clause and BBB.FormatLabel("FARMS_STAMP_SHOWN", "%s · %d shown", clause, shown)
+            or BBB.FormatLabel("FARMS_STAMP_ROWS", "%d shown", shown)
     end
     local lines = {}
     if price ~= nil and price[2] ~= nil then lines[#lines + 1] = price[2] end
@@ -2049,16 +2107,25 @@ function V.stampModel(vm)
         clause = clause ~= nil and BBB.FormatLabel("FARMS_STAMP_THEN", "%s · %s", clause, words) or words
         lines[#lines + 1] = BBB.FormatLabel("FARMS_FIT_UNKNOWN_TIP", "Not read: %s.", W.missing(vm.fitMissing))
     end
+    local oldest = price == nil and W.oldest(stamp) or nil
+    if oldest then lines[#lines + 1] = oldest end
     local rest = V.stampTipText(vm)
     if rest ~= nil then lines[#lines + 1] = rest end
     return clause, price ~= nil or unread, #lines > 0 and table.concat(lines, "\n") or nil
 end
 
+-- The stamp line said from the last paint's model.
+function V.sayStamp(vm)
+    local warn
+    V.stampText, warn, V.stampTip = V.stampModel(vm)
+    local stamp = V.container and V.container.stamp
+    if stamp ~= nil then stamp:Say(V.stampText, V.stampTip, warn, vm.item ~= nil) end
+end
+
 -- ── The withheld line ───────────────────────────────────────────────────────
 
--- Over the list, only while routes are held back: one sentence (W.WITHHELD), folding onto a
--- second line where the page is too narrow for it, and whole on the hover where cut there.
--- Before the client has folded it, it measures a line (STAMP) so the list leaves it room.
+-- Shown only while routes are held back. Before the client has folded the text it measures zero, so
+-- it claims one line for the list to leave room.
 function V.buildWithheld(host)
     if not callable(UI.TextBlock) then return nil end
     local line = UI.TextBlock(host, { font = "body", color = "text.mid", maxLines = 2 })
@@ -2084,25 +2151,25 @@ end
 
 -- ── The Now line ────────────────────────────────────────────────────────────
 
--- The sentinel the row's name stands as while the line's words are put together, so they
--- split round it in any language's order.
+-- Stands in for the row's name while a sentence is put together, so the sentence can be split round
+-- it in any language's word order.
 W.NAME = "\001"
 
 V.PRESS_WORDS = {
     stop = function() return label("FARM_ROUTE_STOP", "Stop") end,
     directions = function() return label("FARMS_DIRECTIONS", "Directions") end,
     ride = function() return label("FARM_ROUTE_RIDE", "Ride") end,
+    pin = function() return label("TRAVEL_PIN", "Map pin") end,
 }
 
--- What Directions and Ride do, a few words on their hover.
+-- What Directions, Ride and Map pin do, a few words on their hover.
 V.PRESS_TIPS = {
     directions = function() return label("FARMS_DIRECTIONS_TIP", "The arrow leads you to this farm.") end,
     ride = function() return label("FARM_ROUTE_RIDE_TIP", "The arrow leads you round this route.") end,
+    pin = function() return label("FARMS_PIN_TIP", "Puts your map pin on this farm.") end,
 }
 
--- What runs, on the title's row (the header's status slot, so nothing under it moves when it
--- comes or goes): a mark, the run's words with the row's name a press that selects that row,
--- and one press.
+-- Stands in the header's status slot, so nothing under it moves when it comes or goes.
 function V.buildNow(host)
     local now = UI.Frame(host, { height = UI.SECTION_TITLE_ROW or 24 })
     if now == nil then return nil end
@@ -2113,8 +2180,6 @@ function V.buildNow(host)
     now.tail = UI.Label(now, { font = "small", color = "text.mid" })
     now.tail:SetResolver(function() return now.tailText end)
     for _, region in ipairs({ now.lead, now.name, now.tail }) do call(region, "SetWordWrap", false) end
-    -- The hover over the words after the name: the line whole where it is cut, and This
-    -- session's age where it shows.
     now.hover = UI.Frame(now, {})
     if now.hover ~= nil then
         call(now.hover, "EnableMouse", true)
@@ -2123,8 +2188,8 @@ function V.buildNow(host)
                 bodyFn = function() return now.tip end })
         end
     end
-    -- The name takes a press: a frame of its own over its words, above the line's hover, since
-    -- a text region takes no pointer.
+    -- The name takes a press: a frame over its words and above the line's hover, since a text
+    -- region takes no pointer.
     now.pick = UI.Frame(now, { kind = "Button" })
     if now.pick ~= nil then
         call(now.pick, "SetPoint", "TOP", now, "TOP", 0, 0)
@@ -2164,20 +2229,16 @@ function V.buildNow(host)
     return now
 end
 
--- `words` split round the row's name: what comes before it, after it, and whether it is there.
 function V.splitName(words)
     local at = words:find(W.NAME, 1, true)
     if at == nil then return words, nil, false end
     return words:sub(1, at - 1), words:sub(at + #W.NAME), true
 end
 
--- The Now line's parts, by key: what a line not drawn hides, each whether or not it was built.
 V.NOW_PARTS = { "mark", "lead", "name", "tail", "pick", "hover", "press" }
 
--- The Now line laid at its width, at the right of the title's row: the press at the right
--- end, then the words, This session given up first and then the name cut in its middle, whole
--- on its hover. Each part keeps the room a face may draw it wider in, so none is cut and none
--- runs into the next; no clause opens on punctuation hugging the name.
+-- When room is short, This session goes first, then the name is cut in its middle, then the clause.
+-- Each part keeps the room a wider typeface would take, so none runs into the next.
 function V.layNow(now)
     local model, width = now.model, now.width
     local drawn = model ~= nil and type(width) == "number" and width > 1
@@ -2206,7 +2267,6 @@ function V.layNow(now)
     now.nameText = model.name
     now.name:SetUntrusted(model.name)
     local function wide(region) return math.ceil(textWidth(region)) end
-    -- Each part stands the room a wider face takes past its words.
     local function past(w) return UI.FaceRoom(w) end
     local function span(w) return w + past(w) end
     local lw, nw, tw, named = 0, 0, 0, false
@@ -2222,8 +2282,8 @@ function V.layNow(now)
             if span(lw) + span(nw) + span(tw) <= room then break end
         end
     end
-    -- This session gone, the name gives way to NOW_NAME, then to its ellipsis (NOW_LEAST), and
-    -- only then the clause; both whole on hover.
+    -- The name gives way to `NOW_NAME`, then to its ellipsis (`NOW_LEAST`), and only then the
+    -- clause.
     local nameW, tailW = named and nw or 0, tw
     for _, least in ipairs({ M.NOW_NAME, M.NOW_LEAST }) do
         if named and span(lw) + span(nameW) + span(tailW) > room then
@@ -2259,7 +2319,6 @@ function V.layNow(now)
     at(now.tail, x + span(lw) + span(nameW), tailW, past(tailW))
     V.ink(now.lead, ink)
     V.ink(now.tail, ink)
-    -- The name takes a press wherever it stands: it shows its row, filters let go where needed.
     if now.pick ~= nil then
         call(now.pick, "ClearAllPoints")
         call(now.pick, "SetPoint", "TOPLEFT", now, "TOPLEFT", x + span(lw), 0)
@@ -2278,18 +2337,15 @@ end
 
 -- ── What runs ───────────────────────────────────────────────────────────────
 
--- A row's name as the list names it, else as its row would be named, else its zone's.
 function V.rowName(id)
     if id ~= nil and V.rowNames ~= nil and V.rowNames[id] ~= nil then return V.rowNames[id] end
     local detail = V.memo ~= nil and BBB:FarmsDetail(id, V.memo) or nil
-    if detail ~= nil then return W.name(detail, V.scheduleNames) end
+    if detail ~= nil then return (W.name(detail, V.scheduleNames, V.dropSaid())) end
     local kind, num = tostring(id):match("^(%a):(%d+):")
     local map = kind == "d" and ("i:" .. num) or tonumber(num)
     return map and W.zone(V.zoneOf(map)) or nil
 end
 
--- This session for the row ridden, as the Now line says it, and its hover; nil where no
--- figure may be drawn or nothing was looted on its map.
 function V.nowSession(row)
     local vm = V.vm
     if vm == nil or V.memo == nil or vm.prices == "off" or vm.prices == "closed" then return nil end
@@ -2300,32 +2356,24 @@ function V.nowSession(row)
     return words, W.sessionTip(yours), type(stamp) == "table" and stamp.text ~= nil, yours
 end
 
--- The Now line's This session hover: its rule, and its oldest price's age where one counts.
 function W.sessionTip(yours)
     local tip = W.YOURS_TIP.node()
-    local stamp = type(yours) == "table" and yours.stamp or nil
-    if type(stamp) == "table" and type(stamp.text) == "string" then
-        tip = tip .. "\n" .. BBB.FormatLabel("FARMS_STAMP_OLDEST", "Oldest price: %s", stamp.text)
-    end
-    return tip
+    local oldest = W.oldest(type(yours) == "table" and yours.stamp or nil)
+    return oldest and (tip .. "\n" .. oldest) or tip
 end
 
--- The farm's trip Ferryman holds under the farms' source: its state word, zone and place; nil
--- where it holds none or answers no state word.
 function V.tripRead()
     local state, map, x, y = F.shared("FarmTripState")
     if type(state) ~= "string" or state == "" then return nil end
     return state, map, x, y
 end
 
--- The game's clock, or nil.
 function V.clock()
     local read, t = F.ask("GetTime")
     return read == "read" and type(t) == "number" and t or nil
 end
 
--- Whether Ferryman's trip is to `trip`'s place: until it has reported this trip, a trip
--- elsewhere is the one it held before.
+-- Until Ferryman has reported this trip, a trip elsewhere is the one it held before.
 function V.tripsPlace(trip, map, x, y)
     return map == trip.map and type(x) == "number" and type(y) == "number"
         and math.abs(x - trip.x) < 1e-4 and math.abs(y - trip.y) < 1e-4
@@ -2336,8 +2384,9 @@ end
 -- ago and Ferryman reports no trip of its place over (nothing decided in the frame it was
 -- asked for, when Ferryman still holds what it held before); once it is over, "at" while the
 -- player stands on the farm's map within NEAR yards of its centre, else "ended"; nil once the
--- player has left the farm the trip reached. A trip seen over is stopped once, so Ferryman
--- forgets it and the same press again is a new trip.
+-- player has left the farm the trip reached, and for one gone from Ferryman while the page was closed
+-- (`unseen`), as one that reached the farm is. A trip seen over is stopped once, so Ferryman forgets
+-- it and the same press again is a new trip.
 function V.tripPhase(trip)
     if trip.pending then return "leading" end
     if not trip.ended then
@@ -2355,32 +2404,44 @@ function V.tripPhase(trip)
         trip.ended, trip.failed = true, (ours and state == "failed") or nil
         BBB:FarmTripStop()
         trip.arrived = V.atFarm(trip) or nil
-        return trip.arrived and "at" or "ended"
+        if trip.arrived then return "at" end
+        if trip.unseen and not ours then
+            V.trip = nil
+            return nil
+        end
+        return "ended"
     end
-    -- A trip that ended short of the farm stays ended: passing the farm later is no arrival.
+    -- Passing the farm later is no arrival.
     if not trip.arrived then return "ended" end
     if V.atFarm(trip) then return "at" end
     V.trip = nil
     return nil
 end
 
--- Whether the player stands on `trip`'s map within NEAR yards of its farm's centre.
 function V.atFarm(trip)
     local yards = BBB:FarmsPlayerMap() == trip.map and F.shared("FarmPlaceYards", trip.map, trip.x, trip.y) or nil
     return type(yards) == "number" and yards <= M.NEAR
 end
 
--- A trip that ended short: failed where Ferryman says so, else ended.
 function W.ended(failed)
     if failed then return BBB.FormatLabel("FARMS_NOW_FAILED", "Trip failed: %s", W.NAME) end
     return BBB.FormatLabel("FARMS_NOW_ENDED", "Trip ended: %s", W.NAME)
 end
 
--- What the Now line says: nil while nothing runs or ended; else { kind, row, name, words (the
--- name as W.NAME), short (without This session), press ("stop", "directions", "ride" or nil),
--- state (the mark's), warn, tip, figure (This session drew an auction figure) }.
+-- Nil while nothing runs. Else `words` with the name as `W.NAME`, `short` without This session,
+-- `press` ("stop", "directions", "ride" or nil), and `figure` where an auction figure was drawn.
 function V.nowModel()
     local refused = V.refused
+    -- Where the map took no pin, the farm's place on it stands after the name, which gives way first;
+    -- a pin set while the game's map could not open, in a fight above all, is said as set.
+    if refused ~= nil and refused.pin == "none" then
+        return { kind = "refused", row = refused.id, name = refused.name, state = "warn", warn = true,
+            words = BBB.FormatLabel("TRAVEL_PIN_REFUSED", "No map pin here: %s",
+                BBB.FormatLabel("FARMS_NAME_COORDS", "%s · %d, %d", W.NAME, refused.x, refused.y)) }
+    elseif refused ~= nil and refused.pin == "set" then
+        return { kind = "pinned", row = refused.id, name = refused.name, state = "ok",
+            words = BBB.FormatLabel("FARMS_NOW_PINNED", "Map pin set: %s", W.NAME) }
+    end
     if refused ~= nil and refused.why == "gone" then
         return { kind = "refused", row = refused.id, name = refused.name, state = "warn", warn = true,
             words = BBB.FormatLabel("FARM_ROUTE_GONE", "Route not available: %s", W.NAME) }
@@ -2407,7 +2468,7 @@ function V.nowModel()
                 words = BBB.FormatLabel("FARMS_NOW_LEADING", "Leading you to %s", W.NAME) }
         end
         local riding = BBB.FormatLabel("FARM_ROUTE_STRIP_BARE", "Riding %s", W.NAME)
-        -- Left far where Ferryman takes trips: Ride hands a trip back to the route.
+        -- The ride was left far behind and Ferryman takes trips: Ride leads back to the route.
         if (word == "far" or word == "away") and BBB:FarmRouteDirectionsOffered(map, routeId) then
             return { kind = "away", row = row, name = name, press = "ride", state = "info",
                 words = riding, short = riding }
@@ -2436,6 +2497,7 @@ function V.nowModel()
     local trip = V.trip
     local phase = trip ~= nil and V.tripPhase(trip) or nil
     if phase == "leading" then
+        trip.unseen = nil
         return { kind = "leading", farm = true, row = trip.id, name = trip.name, press = "stop", state = "ok",
             words = BBB.FormatLabel("FARMS_NOW_LEADING", "Leading you to %s", W.NAME) }
     elseif phase == "at" then
@@ -2448,8 +2510,7 @@ function V.nowModel()
     return nil
 end
 
--- The Now line painted from what runs now, the row led to marked in the list; answers whether
--- it drew an auction figure.
+-- Answers whether an auction figure was drawn.
 function V.paintNow(container)
     local model = V.nowModel()
     V.now = model
@@ -2464,9 +2525,7 @@ function V.paintNow(container)
     return model ~= nil and model.figure == true
 end
 
--- While a farm's trip runs, or the player stands at the farm it led to, and the page shows, the
--- Now line looks again every TICK seconds: neither the trip's end nor the player's leaving the
--- farm has an event of the page's. A trip that ended short asks for no look.
+-- Polled, since neither the trip's end nor the player leaving the farm raises an event here.
 function V.armNow()
     local trip = V.trip
     if V.nowArmed or not V.shown or trip == nil or (trip.ended and not trip.arrived) then return end
@@ -2474,7 +2533,6 @@ function V.armNow()
     if F.ask("C_Timer.After", M.TICK, V.nowTick) ~= "read" then V.nowArmed = false end
 end
 
--- The look, protected as every path of the page is: one that raises falls to the error state.
 function V.nowTick()
     V.nowArmed = false
     if not pcall(V.nowLook) then V.fail() end
@@ -2492,35 +2550,36 @@ function V.nowLook()
     end
 end
 
--- The Now line's name: its row selected and scrolled to. Where a filter hides it, the kind and
--- the zone go back to all, and Fits me off where the row does not fit, and the paint shows it.
-function V.showRunning()
-    local model = V.now
-    local id = model and model.row
+-- The Now line's name: its row shown.
+function V.showRunning() V.reveal(V.now ~= nil and V.now.row or nil) end
+
+-- Row `id` selected and scrolled to. Where a filter hides it, the kind and the zone go back to all,
+-- the item the list is held to is let go, and Fits me goes off where the row does not fit, and the
+-- paint shows it.
+function V.reveal(id)
     if id == nil then return end
     if V.provider ~= nil and V.provider.ordOf[id] ~= nil then return V.select(id) end
     V.revealRow, V.wantReveal = id, true
-    local detail = V.memo ~= nil and BBB:FarmsDetail(id, V.memo) or nil
+    BBB:FarmsSetItem(nil)
     local filters = BBB:FarmsFilters()
+    local detail = V.memo ~= nil and BBB:FarmsDetail(id, V.memo) or nil
     if detail ~= nil and detail.fits == false and filters.fits then BBB:FarmsSetFits(false) end
     if filters.kind ~= "all" then BBB:FarmsSetKind("all") end
     if filters.zone ~= nil then BBB:FarmsSetZone(nil) end
 end
 
--- The Now line's press.
 function V.nowPress()
     local model = V.now
     if model == nil then return end
     if model.press == "stop" then
         V.stop()
     elseif model.press == "directions" then
-        V.directions(model.row)
+        V.go(model.row)
     elseif model.press == "ride" then
         V.ride(model.row)
     end
 end
 
--- Stop: the route ridden, its trip with it, and the farm's trip, or what waits for its frame.
 function V.stop()
     V.refused, V.pendingRide = nil, nil
     if V.trip ~= nil then
@@ -2531,13 +2590,10 @@ function V.stop()
     V.afterPress()
 end
 
--- Ferryman applies the last trip call of a frame alone: where a stop this press made waits for
--- its frame (BBB:FarmTripStopWaits), `fn` asks for the next trip two frames later, so both
--- stand: the client runs two zero-delay timers in no promised order, so the frame after the stop
--- may run ours before Ferryman's own. Answers whether it waits.
-function V.later(fn)
-    local waits = callable(BBB.FarmTripStopWaits) and BBB:FarmTripStopWaits() == true
-    if waits and F.ask("C_Timer.After", 0, function()
+-- `fn` two frames later, past what another file left for the next one: the client runs two zero-delay
+-- timers in no promised order. Answers whether it waits; without a timer it runs in the call.
+function V.twoFrames(fn)
+    if F.ask("C_Timer.After", 0, function()
         if F.ask("C_Timer.After", 0, fn) ~= "read" then fn() end
     end) == "read" then
         return true
@@ -2546,16 +2602,24 @@ function V.later(fn)
     return false
 end
 
---- The page's own Stop, as its Now line's press does it: the route ridden with its trip, or a
---- farm's trip. Answers what it stopped: "ride", "trip" or nil.
+-- Ferryman applies the last trip call of a frame alone: where a stop this press made waits for
+-- its frame (BBB:FarmTripStopWaits), `fn` asks for the next trip after it, so both stand. Answers
+-- whether it waits.
+function V.later(fn)
+    if callable(BBB.FarmTripStopWaits) and BBB:FarmTripStopWaits() == true then return V.twoFrames(fn) end
+    fn()
+    return false
+end
+
+--- Answers what it stopped: "ride", "trip" or nil.
 function BBB:FarmsStop()
     local what = nil
     local trip = V.trip
     if BBB:FarmRouteRiding() ~= nil or V.pendingRide ~= nil then
         what = "ride"
     elseif trip ~= nil and not trip.ended then
-        -- Only a trip that waits for its frame or one Ferryman took the stop of was stopped:
-        -- one Ferryman no longer runs (the player's own in its place) is not said.
+        -- A trip Ferryman no longer runs, such as one the player replaced with their own, is not
+        -- reported as stopped.
         if trip.pending or BBB:FarmTripStop() == true then what = "trip" end
         trip.ended = true
     end
@@ -2563,17 +2627,63 @@ function BBB:FarmsStop()
     return what
 end
 
+-- The window out of the way once a press set the player off: the road is what they look at now.
+-- Leaving the page keeps what runs, which the next opening says. A press that waited for its frame
+-- closes no page the player has turned to meanwhile.
+function V.leave()
+    if V.shown then call(V.window, "Hide") end
+end
+
+-- The same after a ride of route `size` of `map` began: at once where a trip leads there, else once the
+-- follower's first look, a frame on, finds nothing that keeps it from leading. What it finds is said on
+-- the page alone, which then stays.
+function V.leaveRiding(map, size)
+    if BBB:FarmRouteWaiting() == "trip" then return V.leave() end
+    V.twoFrames(function()
+        local ridingMap, ridingId = BBB:FarmRouteRiding()
+        local word = BBB:FarmRouteWaiting()
+        if ridingMap == map and ridingId == size and (word == nil or word == "trip") then V.leave() end
+    end)
+end
+
+function V.detailOf(id)
+    if V.detail ~= nil and V.detail.id == id then return V.detail end
+    return V.memo ~= nil and BBB:FarmsDetail(id, V.memo) or nil
+end
+
+-- Set the player off to farm `id` by the way V.wayOf names, read again from where they now stand.
+function V.go(id)
+    local detail = V.detailOf(id)
+    local way, route = V.wayOf(detail)
+    if way == "ride" then return V.ride(route) end
+    if way == "pin" then return V.pin(detail) end
+    V.directions(id)
+end
+
+-- The game's own map pin on farm `detail`, in the place of whichever pin the map holds. Off the
+-- player's own map the game's map opens on it, since the game marks a pin over the world only near
+-- the player. A pin the map does not take, and one no map could show, leave the page open and say so.
+function V.pin(detail)
+    V.refused, V.pendingRide = nil, nil
+    BBB:FarmRouteForgetEnded()
+    local where, name = detail.where, V.rowName(detail.id)
+    local taken, seen = F.shared("PinPlace", { name = "", zone = W.zone(detail.name and detail.name.zone),
+        uiMapID = where.map, x = where.x / 100, y = where.y / 100 }, true)
+    if taken == true and seen == true then return V.leave() end
+    V.refused = { id = detail.id, name = name, x = where.x, y = where.y, pin = taken == true and "set" or "none" }
+    V.afterPress()
+end
+
 -- Directions to farm `id`: read again from where the player now stands, then the trip to its
 -- centre under its name; a ride stops first, as one thing runs at a time, and so does a trip of
 -- the farms' that Ferryman still holds over, which the same trip asked again would be taken
--- for. A trip Ferryman takes is the page's to say until it ends; one it refuses is said in
--- its place.
+-- for. A trip Ferryman takes closes the window, and is the page's to say until it ends; one it
+-- refuses is said in its place.
 function V.directions(id)
     V.refused, V.pendingRide = nil, nil
     BBB:FarmRouteForgetEnded()
-    local detail = (V.detail ~= nil and V.detail.id == id) and V.detail
-        or (V.memo ~= nil and BBB:FarmsDetail(id, V.memo)) or nil
-    if detail == nil or not V.tripOffered(detail) then return V.afterPress() end
+    local detail = V.detailOf(id)
+    if detail == nil or V.wayOf(detail) ~= "directions" then return V.afterPress() end
     if BBB:FarmRouteRiding() ~= nil then BBB:FarmRouteStop() end
     local state = V.tripRead()
     if state ~= nil and BBB:FarmTripOver(state) then BBB:FarmTripStop() end
@@ -2588,6 +2698,7 @@ function V.directions(id)
         local taken = BBB:FarmTripTo(trip.map, trip.x, trip.y, name)
         if taken == true then
             trip.at = V.clock()
+            return V.leave()
         else
             V.trip = nil
             if taken == false then
@@ -2605,8 +2716,9 @@ end
 -- takes trips, hand Ferryman a trip back to it. Far from it where Ferryman takes trips,
 -- the press hands Ferryman the trip there and the ride follows on arrival; a farm's trip stops
 -- first, and so does another route ridden whose own trip leads, and where a stop waits for its
--- frame the ride starts the frame after. What the game or Ferryman refuses is said in the Now
--- line, and a refused switch leaves the route ridden as it was.
+-- frame the ride starts the frame after. A ride that leads closes the window (V.leaveRiding). What
+-- the game or Ferryman refuses is said in the Now line, and a refused switch leaves the route ridden
+-- as it was.
 function V.ride(id)
     local map, size = tostring(id):match("^r:(%d+):(%a+)$")
     map = tonumber(map)
@@ -2639,14 +2751,13 @@ function V.ride(id)
         else
             ok, why = BBB:FarmRouteRide(map, size)
         end
-        if not ok then V.refused = { id = id, name = name, route = true, why = why ~= "trip" and why or nil } end
+        if ok then return V.leaveRiding(map, size) end
+        V.refused = { id = id, name = name, route = true, why = why ~= "trip" and why or nil }
         V.afterPress()
     end)
     if waits then V.afterPress() end
 end
 
--- After a press: the pane, the list's marks and the Now line painted again from the last
--- paint's model.
 function V.afterPress()
     V.refreshDetail()
 end
@@ -2668,7 +2779,6 @@ function V.build(container, win)
     if header == nil then return true end
     container.header, V.header = header, header
     stack:Add(header, { measure = true })
-    -- The Now line stands on the title's row in every state, so nothing under it moves.
     container.now = V.buildNow(header)
     if container.now ~= nil and callable(header.Mount) then header:Mount("status", container.now) end
     container.stamp = V.buildStamp(host)
@@ -2680,6 +2790,15 @@ function V.build(container, win)
     container.list = UI.List(host, { sectionId = SECTION_ID, emptyState = V.EMPTY, stateFill = true,
         selectionMode = "single", itemHover = false, onSelectionChanged = V.pick,
         keepsPick = function() return true end })
+    local laid = container.list ~= nil and container.list.SetListSize or nil
+    if callable(laid) then
+        -- The list lays its columns for a new width on the frame after it, and the names follow them.
+        function container.list:SetListSize(...)
+            local done = laid(self, ...)
+            V.renamed()
+            return done
+        end
+    end
     V.listSpec = { height = M.HEADER + M.LEAST * M.ROW }
     if container.list ~= nil then stack:Add(container.list, V.listSpec) end
     V.probe = UI.Label(host, { hideOnRefusal = false })
@@ -2691,8 +2810,8 @@ function V.build(container, win)
     V.provider = V.makeProvider()
     V.itemProvider = V.makeItemProvider(function() return container.body and container.body.items end)
     V.rareProvider = V.makeRareProvider()
-    -- Shown again with the section still open (the interface hidden and shown): what changed
-    -- meanwhile is painted before the frame draws.
+    -- The interface was hidden and shown with the section open: paint what changed before the frame
+    -- draws.
     call(container, "HookScript", "OnShow", function()
         if V.dirty and V.shown and not pcall(V.refresh) then V.fail() end
     end)
@@ -2700,7 +2819,7 @@ function V.build(container, win)
     return true
 end
 
--- What stands over the list and its gap, and the gap under it, in units.
+-- The height of everything over the list, gaps included.
 function V.aboveList()
     local container = V.container
     local above = 0
@@ -2712,8 +2831,7 @@ function V.aboveList()
         local shown = child ~= nil and (not okShown or BBB.PlainValue(isShown) ~= false)
         local h = 0
         if shown and child == container.bar and type(width) == "number" then
-            -- The bar at the page's width now: a resize lays the list before the stack tells
-            -- the bar its new width.
+            -- A resize lays the list before the stack tells the bar its new width.
             h = child:Lay(width)
         elseif shown and callable(child.ContentHeight) then
             local fine, value = pcall(child.ContentHeight, child)
@@ -2725,11 +2843,8 @@ function V.aboveList()
     return above + M.GAP
 end
 
--- The list's height. With TALL units of page or more the pane keeps PANE and the list takes
--- the rest in whole rows; under it the list keeps SHORT rows (one fewer where the bar takes two
--- lines) and the pane the rest, never fewer than LEAST. The list keeps that height however few
--- rows it holds, so the pane stands at one place in every state; with no row, its own state
--- fills the page under the bar and no pane is drawn.
+-- The list keeps its height however few rows it holds, so the pane never moves. With no row, the
+-- list's own state fills the page.
 function V.layList(ranked)
     local spec, container = V.listSpec, V.container
     if spec == nil then return end
@@ -2752,8 +2867,6 @@ end
 
 -- ── Paint ───────────────────────────────────────────────────────────────────
 
--- The stamp line's hover past its warnings: how many farms and routes show, the table's last
--- day and the realm and faction the figures are for.
 function V.stampTipText(vm)
     local header, lines = vm.header or {}, {}
     local routes = header.loops or 0
@@ -2784,8 +2897,7 @@ function V.stampTipText(vm)
     return #lines > 0 and table.concat(lines, "\n") or nil
 end
 
--- A year-month-day date as the player's short date ("Nov 21"), read as a UTC day; the date as
--- written where the kit cannot.
+-- Reads the date as a UTC day; answers it as written where it cannot be formatted.
 function W.shortDate(text)
     local y, m, d = tostring(text):match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
     y, m, d = tonumber(y), tonumber(m), tonumber(d)
@@ -2800,9 +2912,8 @@ function W.shortDate(text)
     return type(words) == "string" and words ~= "" and words or text
 end
 
--- Clear every figure: the list's rows and the pane.
 function V.clear()
-    -- A rank under way and a pane owed go with the page first, whatever its clearing meets.
+    -- First, so that a raise while clearing cannot leave a rank running or a pane owed.
     V.job, V.paneOwed = nil, nil
     pcall(BBB.FarmsPainted, BBB, nil)
     local container = V.container
@@ -2824,7 +2935,6 @@ function V.clear()
     V.vm, V.memo, V.loading, V.detailMemo, V.paneHeld, V.paneDrew = nil, nil, nil, nil, nil, nil
 end
 
--- The hero's coins: a figure rounded as every farm figure, at the band's coin size.
 function W.hero(copper)
     local shown = W.rounded(copper)
     if shown == nil then return nil end
@@ -2838,7 +2948,6 @@ function W.hero(copper)
     return BBB.FormatLabel("FARMS_ABOUT", "About %s", text)
 end
 
--- A place's words under a name that already says its zone: its centre, or nil for none.
 function W.where(where)
     where = where or {}
     if where.x ~= nil and where.y ~= nil then
@@ -2847,20 +2956,116 @@ function W.where(where)
     return nil
 end
 
--- The farm's band: every word gone.
+-- Whether the player stands in the zone of gathering farm `detail`, whose middle holds nothing.
+function V.inZone(detail)
+    return (detail.kind == "m" or detail.kind == "h") and detail.where ~= nil
+        and BBB:FarmsPlayerMap() == detail.where.map
+end
+
+-- How far the farm lies: its yards, or that it is on another continent. Where the player's place is
+-- not read, and in the zone of a gathering farm, its centre. The second answer says whether it is that.
+function V.placeWords(detail)
+    local where = detail.where
+    if where == nil or where.x == nil or where.y == nil then return nil, false end
+    if not V.inZone(detail) then
+        local yards, far = F.shared("FarmPlaceYards", where.map, where.x / 100, where.y / 100)
+        if type(yards) == "number" and yards == yards and yards >= 0 and yards < 1e6 then
+            return BBB.FormatLabel("TRAVEL_YARDS", "%s yd", BBB.GroupDigits(("%.0f"):format(yards))), false
+        end
+        if far == "far" then return label("FARMS_PLACE_FAR", "On another continent"), false end
+    end
+    return W.where(where), true
+end
+
+-- A kill area's level band in words, nil for any other farm.
+function W.levels(detail)
+    local band = detail.kind == "k" and type(detail.fit) == "table" and W.band(detail.fit.min, detail.fit.max) or nil
+    return band and BBB.FormatLabel("FARMS_LEVELS", "Levels %s", band) or nil
+end
+
+-- The line under the farm's name, answered whole and kept in its forms, the fullest first: a kill
+-- area's creatures past the one its name says, one fewer each time, then its level band where the name
+-- says none or it does not fit this character; and with each how far it lies, last of all alone. A
+-- dungeon's is the level it needs. With `onArrive` a creature's name not held yet is asked for.
+function V.factsOf(detail, onArrive)
+    local forms, place = {}, nil
+    local function add(what, levels)
+        local text = (what and place) and BBB.FormatLabel("FARMS_FACTS", "%s · %s", what, place) or what or place
+        if text ~= nil then forms[#forms + 1] = { text = text, levels = levels } end
+    end
+    V.factsForms = forms
+    if detail.kind == "d" then place = W.needs(detail) else place, V.placeCentre = V.placeWords(detail) end
+    if place == "" then place = nil end
+    if detail.kind == "k" then
+        local names, said = {}, {}
+        if V.titleCreature ~= nil then said[V.titleCreature] = true end
+        for i, each in ipairs(detail.creatures or {}) do
+            local name = i <= M.ASKED and W.creature(each.id, onArrive) or nil
+            if name ~= nil and not said[name] and #names < M.MORE then
+                names[#names + 1], said[name] = name, true
+            end
+        end
+        for n = #names, 1, -1 do add(table.concat(names, ", ", 1, n)) end
+        local levels = (V.titleCreature == nil or detail.fits == false) and W.levels(detail) or nil
+        if levels ~= nil then add(levels, true) end
+    end
+    add(nil)
+    return forms[1] and forms[1].text or nil
+end
+
+-- That line drawn `step` forms shorter; answers false, with nothing drawn, past the shortest.
+function V.sayFacts(step)
+    local form = V.factsForms ~= nil and V.factsForms[step + 1] or nil
+    if form == nil then return false end
+    V.levelsSaid = form.levels == true
+    V.container.detail.facts:SetUntrusted(form.text)
+    return true
+end
+
+-- The shown kill area's creatures as its hover lists them, each with its share of the kills; empty
+-- where the client has named none. The ones past the first few are asked for here, as the pointer comes.
+function V.shares()
+    local lines = {}
+    for _, each in ipairs(V.headDetail ~= nil and V.headDetail.creatures or {}) do
+        local name = W.creature(each.id, V.scheduleNames)
+        if name ~= nil then
+            lines[#lines + 1] = BBB.FormatLabel("FARMS_NAME", "%s · %s", name,
+                BBB.FormatLabel("MARKET_PERCENT", "%d%%", each.pct))
+        end
+    end
+    return lines
+end
+
+-- The hover's lines: those creatures, what the line leaves out of the level band and the place on the
+-- map, and why the line wears the caution ink.
+function V.factsBody()
+    local lines, detail = V.shares(), V.headDetail
+    if detail ~= nil then
+        local levels = not V.levelsSaid and W.levels(detail) or nil
+        local place = not V.placeCentre and W.where(detail.where) or nil
+        lines[#lines + 1] = (levels and place) and BBB.FormatLabel("FARMS_FACTS", "%s · %s", levels, place)
+            or levels or place
+    end
+    if V.factsTip ~= nil then lines[#lines + 1] = V.factsTip end
+    return #lines > 0 and table.concat(lines, "\n") or nil
+end
+
 function V.clearHead(band)
     V.titleText, V.heroText, V.factsText, V.factsTip, V.lowered = nil, nil, nil, nil, nil
     V.heroMark, V.unpricedTip, V.heroDungeon, V.heroMethod, V.boundTip = nil, nil, nil, nil, nil
+    V.titleCreature, V.heroStamp, V.headDetail, V.placeCentre, V.levelsSaid = nil, nil, nil, nil, nil
+    V.factsForms = nil
     if band == nil then return end
     band.title:SetUntrusted(nil)
-    for _, region in ipairs({ band.hero, band.unit, band.mark, band.facts }) do region:Refresh() end
+    band.facts:SetUntrusted(nil)
+    for _, region in ipairs({ band.hero, band.unit, band.mark, band.age }) do region:Refresh() end
     setShown(band.go, false)
     setShown(band.heroHover, false)
 end
 
--- The selected farm's band: its name, its figure and Directions; under them its level band and
--- place, in the caution ink where it does not fit or its creatures are above the character,
--- the reasons on hover.
+-- The selected farm's band: its name, its figure and its press; under them its creatures or level
+-- band and how far it lies, in the caution ink where it does not fit or its creatures are above
+-- the character, the reasons on hover.
 function V.paintHead(band, detail)
     setShown(band, detail ~= nil)
     if detail == nil then
@@ -2872,7 +3077,9 @@ function V.paintHead(band, detail)
     named.name = { zone = detail.name and detail.name.zone, lead = detail.name and detail.name.lead }
     local listed = (detail.kind == "m" or detail.kind == "h" or detail.kind == "d") and V.rowNames
         and V.rowNames[detail.id] or nil
-    V.titleText = listed or W.name(named, V.scheduleNames)
+    V.headDetail = detail
+    V.titleText, V.titleCreature = listed, nil
+    if listed == nil then V.titleText, V.titleCreature = W.name(named, V.scheduleNames, V.dropSaid()) end
     band.title:SetUntrusted(V.titleText)
     local figures = detail.prices ~= "off" and detail.prices ~= "closed"
     V.heroDungeon = detail.kind == "d"
@@ -2882,15 +3089,8 @@ function V.paintHead(band, detail)
     V.lowered = figures and (detail.adjPct or 100) <= M.LOWERED and W.LOWERED(100 - detail.adjPct) or nil
     V.unpricedTip = figures and detail.unpriced and W.UNPRICED_TIP() or nil
     V.heroMark = figures and W.markOf(detail) or nil
-    if V.heroDungeon then
-        local need = W.needs(detail)
-        V.factsText = need ~= "" and need or nil
-    else
-        local levels = detail.kind == "k" and type(detail.fit) == "table" and W.band(detail.fit.min, detail.fit.max) or nil
-        local place = W.where(detail.where)
-        levels = levels and BBB.FormatLabel("FARMS_LEVELS", "Levels %s", levels) or nil
-        V.factsText = (levels and place) and BBB.FormatLabel("FARMS_FACTS", "%s · %s", levels, place) or levels or place
-    end
+    V.heroStamp = figures and detail.stamp or nil
+    V.factsText = V.factsOf(detail, V.scheduleNames)
     local unfit = detail.fits == false and W.UNFIT[detail.reason] or nil
     local notes = {}
     if unfit then notes[#notes + 1] = unfit() end
@@ -2903,75 +3103,100 @@ function V.paintHead(band, detail)
     V.layTrip(V.container.detail, detail)
 end
 
--- Directions: offered for a farm with a centre where a trip can be handed over and the player
--- is not at the farm: off its own map, more than NEAR yards from its centre, or where neither
--- is read.
-function V.tripOffered(detail)
-    if type(detail) ~= "table" or detail.kind == "d" then return false end
+-- What the farm's one press does, nil for none. "ride" and the row of the route it rides: a mining
+-- farm whose zone has routes, the first of them (V.loopsOf), since the middle of a zone holds
+-- nothing to mine. Else to the farm's centre: "directions", a trip, where Ferryman takes one, and
+-- "pin", the game's own map pin, where none does. None there for a farm with no centre, for one the
+-- player stands at (on its map within NEAR yards of its centre), and for a gathering farm in whose
+-- zone they stand.
+function V.wayOf(detail)
+    if type(detail) ~= "table" or detail.kind == "d" then return nil end
+    local route = detail.kind == "m" and V.loopsOf(detail.map)[1] or nil
+    if route ~= nil then return "ride", route.id end
     local where = detail.where
-    if where == nil or where.x == nil or where.y == nil then return false end
-    if not (callable(BBB.FarmTripOffered) and BBB:FarmTripOffered()) then return false end
-    if BBB:FarmsPlayerMap() ~= where.map then return true end
-    local yards = F.shared("FarmPlaceYards", where.map, where.x / 100, where.y / 100)
-    return type(yards) ~= "number" or yards > M.NEAR
+    if where == nil or where.x == nil or where.y == nil or V.inZone(detail) then return nil end
+    if BBB:FarmsPlayerMap() == where.map then
+        local yards = F.shared("FarmPlaceYards", where.map, where.x / 100, where.y / 100)
+        if type(yards) == "number" and yards <= M.NEAR then return nil end
+    end
+    if callable(BBB.FarmTripOffered) and BBB:FarmTripOffered() then return "directions" end
+    return F.shared("PinOffered") == true and "pin" or nil
 end
 
 -- Whether row `id` runs with Stop, read from what runs and never from the Now line's words:
 -- its farm's trip leads or waits for its frame, its route is about to ride, or it is ridden and
--- not left far where a trip back to it is offered.
+-- not left far where a trip back to it is offered. A mining farm runs with any route of its zone,
+-- since its press rides one.
 function V.running(id)
     if id == nil then return false end
     local trip = V.trip
     if trip ~= nil and trip.id == id and not trip.ended then return true end
-    if V.pendingRide ~= nil then return V.pendingRide.id == id end
+    local mined = type(id) == "string" and id:match("^m:(%d+):") or nil
+    local function of(route) return route == id or (mined ~= nil and route:match("^r:(%d+):") == mined) end
+    if V.pendingRide ~= nil then return of(V.pendingRide.id) end
     local map, size = BBB:FarmRouteRiding()
-    if map == nil or ("r:%s:%s"):format(tostring(map), tostring(size)) ~= id then return false end
+    if map == nil or not of(("r:%s:%s"):format(tostring(map), tostring(size))) then return false end
     local word = BBB:FarmRouteWaiting()
     return not ((word == "far" or word == "away") and BBB:FarmRouteDirectionsOffered(map, size))
 end
 
--- The press at Row A's right end: Stop while the farm is led to, else Directions where it is
--- offered; none at the farm.
+-- The press at Row A's right end: Stop while the farm is led to or ridden, else what V.wayOf
+-- answers, and none where it answers nothing.
 function V.layTrip(band, detail)
     if band == nil then return end
-    local led = V.running(detail.id)
-    local go = band.go ~= nil and (led or V.tripOffered(detail))
     if band.go ~= nil then
-        band.goTip = not led and V.PRESS_TIPS.directions or nil
-        if go then
-            call(band.go, "SetWords", led and V.PRESS_WORDS.stop or V.PRESS_WORDS.directions)
+        local does = V.running(detail.id) and "stop" or V.wayOf(detail)
+        band.goTip = does ~= nil and V.PRESS_TIPS[does] or nil
+        if does ~= nil then
+            call(band.go, "SetWords", V.PRESS_WORDS[does])
             local ok, w = call(band.go, "FitWidth")
             w = ok and BBB.PlainValue(w) or nil
             if type(w) == "number" and w > 0 then call(band.go, "SetWidth", w) end
         end
-        setShown(band.go, go)
+        setShown(band.go, does ~= nil)
     end
-    for _, region in ipairs({ band.hero, band.unit, band.mark, band.facts }) do region:Refresh() end
+    band.facts:SetUntrusted(V.factsText)
+    for _, region in ipairs({ band.hero, band.unit, band.mark, band.age }) do region:Refresh() end
     V.ink(band.facts, V.factsWarn and "warn" or "text.mid")
     V.layHead(band)
 end
 
--- The farm band's press: Stop the trip it leads, or Directions there.
+-- The selected row's band as time and the player move on: its figure's age where that changed
+-- (`dated`), and how far a farm lies and what its press does.
+function V.sayHead(container, dated)
+    local detail = V.detail
+    if detail.kind == "r" then
+        if dated and container.card ~= nil then container.card:Paint(V.loopOf(detail), V.running(detail.id)) end
+        return
+    end
+    local facts = V.factsOf(detail)
+    if not dated and facts == V.factsText then return end
+    V.factsText = facts
+    V.layTrip(container.detail, detail)
+    V.paneHeld = V.paneKey(V.memo, detail.id)
+end
+
+-- The farm band's press: Stop what it leads to, or the way there.
 function V.headPress()
     local detail = V.detail
     if detail == nil then return end
-    if V.running(detail.id) then V.stop() else V.directions(detail.id) end
+    if V.running(detail.id) then V.stop() else V.go(detail.id) end
 end
 
--- What the selected loop's band draws, from its detail.
 function V.loopOf(detail)
     local figures = detail.prices ~= "off" and detail.prices ~= "closed"
     local tip = W.KIND_TIP.route()
     local measured = W.measured(detail)
     if measured ~= nil and (figures or detail.measured == false) then tip = tip .. "\n" .. measured end
+    local oldest = figures and W.oldest(detail.hover) or nil
+    if oldest then tip = tip .. "\n" .. oldest end
     return { map = detail.map, id = detail.route,
-        name = V.rowNames and V.rowNames[detail.id] or W.name(detail, V.scheduleNames),
+        name = V.rowNames and V.rowNames[detail.id] or (W.name(detail, V.scheduleNames, V.dropSaid())),
         lap = detail.lap, spots = detail.spots, copper = figures and detail.copper or nil,
-        where = W.where(detail.where), tip = tip }
+        age = figures and W.aged(detail.stamp) or nil, where = W.where(detail.where), tip = tip }
 end
 
--- The pane under the list: the selected row and nothing else, its band, strip and body; none
--- for nil. Answers whether a figure the list does not carry was drawn.
+-- Answers whether it drew an auction figure that the list does not carry.
 function V.paintPane(container, detail)
     local loop = detail ~= nil and detail.kind == "r"
     V.paintHead(container.detail, (detail ~= nil and not loop) and detail or nil)
@@ -3000,33 +3225,29 @@ function V.paintPane(container, detail)
     return drew
 end
 
--- Whether the strip drew This session with an auction figure behind it, which the page's prices
--- take back with the rest.
 function V.sessionDrew(container, detail)
     local yours = detail ~= nil and detail.yours or nil
     return container.kpi ~= nil and container.kpi.sessionShown == true and type(yours) == "table"
         and type(yours.stamp) == "table" and yours.stamp.text ~= nil
 end
 
--- The route ridden's name as the list names it, else as its row would be named.
 function V.riddenName(rowId)
     if rowId ~= nil and V.rowNames ~= nil and V.rowNames[rowId] ~= nil then return V.rowNames[rowId] end
     local map, id = BBB:FarmRouteRiding()
     if map == nil then return nil end
     local detail = V.memo ~= nil and BBB:FarmsDetail(("r:%s:%s"):format(tostring(map), tostring(id)), V.memo) or nil
-    if detail ~= nil then return W.name(detail, V.scheduleNames) end
+    if detail ~= nil then return (W.name(detail, V.scheduleNames, V.dropSaid())) end
     return W.zone(V.zoneOf(map))
 end
 
 -- What the pane shows rests on: its row and the name the list gives it, its paint's memo and that
--- memo's state, what runs on the row or is offered there, and a mining farm's listed routes; a
--- paint where none moved leaves the pane as it stands.
+-- memo's state, the item the list is held to, what runs on the row or its press does, and a mining
+-- farm's routes; a paint where none moved leaves the pane as it stands.
 function V.paneKey(memo, id)
     local detail = V.detail ~= nil and V.detail.id == id and V.detail or nil
     local parts = { tostring(id), tostring(memo and memo.broken), tostring(V.riddenId), tostring(V.led),
         tostring(id ~= nil and V.running(id)), tostring(id ~= nil and V.rowNames[id]),
-        tostring(detail ~= nil and V.tripOffered(detail)) }
-    -- A mining farm's routes are the listed ones of its zone.
+        tostring((V.wayOf(detail))), tostring(V.vm ~= nil and V.vm.item) }
     local map = type(id) == "string" and tonumber(id:match("^m:(%d+):")) or nil
     if map ~= nil then
         for _, row in ipairs(V.loopsOf(map)) do parts[#parts + 1] = row.id end
@@ -3034,14 +3255,12 @@ function V.paneKey(memo, id)
     return table.concat(parts, "|")
 end
 
--- One paint of the whole page from `vm`, BBB:FarmsViewModel's answer under `memo` (asked here
--- where none is given): the list, then the pane; answers whether an auction figure is drawn.
+-- Answers whether an auction figure is drawn.
 function V.paint(memo, vm)
     V.paintList(memo, vm)
     return V.paintPaneOf(memo)
 end
 
--- The list's part of a paint: the bar, the stamp, the rows, the Now line and the selection.
 function V.paintList(memo, vm)
     local container = V.container
     vm = vm or BBB:FarmsViewModel(memo)
@@ -3051,9 +3270,7 @@ function V.paintList(memo, vm)
     BBB:FarmsPainted(memo)
     V.filters = BBB:FarmsFilters(vm.dungeons)
     V.paintBar(container.bar, V.filters, vm)
-    local warn
-    V.stampText, warn, V.stampTip = V.stampModel(vm)
-    if container.stamp ~= nil then container.stamp:Say(V.stampText, V.stampTip, warn) end
+    V.sayStamp(vm)
     V.paintWithheld(container.withheld)
     local provider, list = V.provider, container.list
     V.fill(provider, vm)
@@ -3064,7 +3281,6 @@ function V.paintList(memo, vm)
     V.listHeight = V.listSpec and V.listSpec.height
     V.layList(vm.state == "ranked")
     list:SetProvider(provider)
-    -- The Now line's row, asked for with a filter hiding it, is shown once the list holds it.
     if V.revealRow ~= nil and provider.ordOf[V.revealRow] ~= nil then
         V.selected, V.revealRow, V.wantReveal = V.revealRow, nil, true
         V.paneTop()
@@ -3076,20 +3292,16 @@ function V.paintList(memo, vm)
     end
     local reveal = V.wantReveal == true
     V.wantReveal = nil
-    -- The player's own pick, filter or basis press shows the selected row from its top.
     if reveal then V.paneTop() end
     V.mirror(list, provider, reveal)
 end
 
--- The pane's part of a paint under `memo`: the selected row's detail, painted again only where
--- what it rests on moved, and the page laid out where anything moved; answers whether the page
--- draws an auction figure.
 function V.paintPaneOf(memo)
     local container, vm, selected = V.container, V.vm, V.selected
     local key = V.paneKey(memo, selected)
     if V.detail ~= nil and rawequal(V.detailMemo, memo) and V.paneHeld == key then
-        -- A filter's paint of the row already shown: the pane stands, and with the list's height
-        -- unmoved nothing is laid again.
+        -- A filter's paint of the row already shown: with the list's height unmoved, nothing is
+        -- laid again.
         if V.listHeight == (V.listSpec and V.listSpec.height) then
             return vm.auction == true or V.paneDrew == true or V.nowDrew == true
         end
@@ -3103,9 +3315,8 @@ function V.paintPaneOf(memo)
     return vm.auction == true or V.paneDrew == true or V.nowDrew == true
 end
 
--- A paint that drew a figure keeps it honest while shown: a price window's end repaints it
--- whole at once (V.retract), and its ages move on the page's own tick (V.armAges); one that drew
--- none stands both down.
+-- While auction figures show, the end of their price window repaints the page at once and their
+-- ages tick.
 function V.armRetraction(drew)
     local owner = V.container
     if owner == nil then return end
@@ -3123,9 +3334,10 @@ function V.retract() return V.refresh(true) end
 
 -- ── The age tick ────────────────────────────────────────────────────────────
 
--- While a dated figure shows, every AGES seconds the stamp line, the selected row's breakdown
--- and This session's words are said again as the clock reads them (BBB:FarmsReword), from the
--- figures the last paint read: nothing is read, ranked or rebuilt.
+-- While a dated figure shows, every AGES seconds the stamp line's hover, the selected row's own age
+-- and its breakdown's, and This session's words are said again as the clock reads them
+-- (BBB:FarmsReword), from the figures the last paint read, and how far the farm lies from where
+-- the player now stands: nothing is ranked or rebuilt, and no price is read.
 function V.armAges()
     if V.agesArmed or not V.shown or not V.dated then return end
     V.agesArmed = true
@@ -3140,21 +3352,17 @@ end
 function V.agesLook()
     local container, vm = V.container, V.vm
     if not V.shown or container == nil or vm == nil or V.memo == nil or not V.visible() then return end
-    -- The price switch off takes every figure back at once.
+    -- The price switch going off takes every figure back at once.
     if BBB.IN_GAME_PRICE_DELIVERY_ENABLED ~= true then return V.refresh(true) end
-    local said, shown = false, false
-    if V.job == nil then said, shown = BBB:FarmsReword(vm, V.detail) end
-    if said then
-        local warn
-        V.stampText, warn, V.stampTip = V.stampModel(vm)
-        if container.stamp ~= nil then container.stamp:Say(V.stampText, V.stampTip, warn) end
-    end
+    local said, shown, dated = false, false, false
+    if V.job == nil then said, shown, dated = BBB:FarmsReword(vm, V.detail) end
+    if said then V.sayStamp(vm) end
+    if V.detail ~= nil then V.sayHead(container, dated) end
     local body = container.body
     if shown and V.detail ~= nil and body ~= nil then
         body.counts.items = V.fillItems(V.itemProvider, V.detail)
         if body.items ~= nil then body.items:SetProvider(V.itemProvider) end
     end
-    -- The Now line's This session: its oldest price's words said again in place.
     local now = V.now
     if V.job == nil and now ~= nil and type(now.yours) == "table" then
         BBB:FarmsReword(nil, { yours = now.yours })
@@ -3164,7 +3372,6 @@ function V.agesLook()
     V.armAges()
 end
 
--- A raised paint falls to the shell's error state with every figure cleared.
 function V.fail()
     pcall(V.clear)
     V.armRetraction(false)
@@ -3173,7 +3380,7 @@ function V.fail()
     if win ~= nil and callable(win.SetSectionState) then pcall(win.SetSectionState, win, SECTION_ID, "error") end
 end
 
--- Whether the page is on screen; off screen, it repaints when shown.
+-- Off screen, it marks the page to be painted when shown.
 function V.visible()
     local ok, visible = call(V.container, "IsVisible")
     if ok and BBB.PlainValue(visible) == true then return true end
@@ -3181,8 +3388,7 @@ function V.visible()
     return false
 end
 
--- Farms switched off: the page is one line and the press that turns Farms on again, the
--- shell's state over it, every figure cleared; on again, the state goes. Answers whether off.
+-- The switched-off page, with the press that turns Farms on again.
 V.OFF = {
     titleResolver = function() return "" end,
     becauseResolver = function() return label("FARMS_SWITCHED_OFF", "Farms are off.") end,
@@ -3190,12 +3396,11 @@ V.OFF = {
         onClick = function() BBB:FarmsSetOn(true) end },
 }
 
--- The farm off list taking the page down, or a Hardcore reading after login: the switched-off
--- state with no press to turn it on.
+-- Taken down by the farm off list or on Hardcore: the same state with no press to turn it on.
 V.WITHHELD = { titleResolver = V.OFF.titleResolver, becauseResolver = V.OFF.becauseResolver }
 
--- Which of three states the page draws is kept: on, off with its Turn on press, or taken down
--- without it, so a move between the last two redraws it.
+-- Three states are kept apart, so that a move between "off" and "withheld" redraws the page.
+-- Answers whether it is off.
 function V.offState()
     local withheld = BBB:FarmsWithheld() or not BBB:FarmsOffered()
     local off = BBB:FarmsOn() == false or withheld
@@ -3215,10 +3420,8 @@ function V.offState()
     return off
 end
 
---- Repaint the page where it is on screen; off screen it repaints when shown. Its rank runs in
---- turns (BBB:FarmsJob): the first in this call, the rest a frame apart, the page keeping its
---- last paint, or the list's own reading state before its first, until the rank is done. `now`
---- (a price window's end) runs every turn at once, so no figure outlives its source.
+--- The rank runs in turns a frame apart while the last paint stays up. `now`, for a price window's
+--- end, runs every turn at once so no figure outlives its source.
 function V.refresh(now)
     V.armed = false
     local container = V.container
@@ -3245,8 +3448,6 @@ function V.refresh(now)
         return false
     end
     V.job = job
-    -- A raise anywhere in a turn or a paint falls to the shell's error state, never a page left
-    -- reading or a rank left half done.
     local done, answer = pcall(now == true and V.finish or V.turn, now == true and job or true)
     if not done then
         V.job = nil
@@ -3256,9 +3457,6 @@ function V.refresh(now)
     return answer
 end
 
--- One turn of the rank under way, and its paint once it is done: in the same call where the
--- first turn finished it, else in a frame of its own. A source the last paint drew from that
--- closed under the rank has the rest run at once.
 function V.turn(first)
     local job = V.job
     if job == nil or not V.visible() then return false end
@@ -3268,15 +3466,15 @@ function V.turn(first)
         V.fail()
         return false
     end
-    -- A source the last paint drew from that closed, or prices it may no longer read, take every
-    -- figure back in this frame, the rank done or not.
+    -- Prices that closed, or that may no longer be read, take every figure back in this frame,
+    -- whether the rank is done or not.
     if V.lapsed(job) then return V.finish(job) end
     if state == "done" then
         if first == true then
             V.job = nil
             return V.paintWith(job.memo, vm)
         end
-        -- A rank of several turns paints in frames of its own: the list, then the pane.
+        -- A rank of several turns paints the list and the pane in frames of their own.
         if not job.painting then
             job.painting = true
         elseif not job.listed then
@@ -3286,8 +3484,8 @@ function V.turn(first)
                 V.fail()
                 return false
             end
-            -- This rank's list stands beside no pane of the last one's: the pane is empty until
-            -- the next frame paints it.
+            -- The new list never stands beside the last rank's pane: the pane is empty for this
+            -- frame.
             V.detail, V.detailMemo, V.paneHeld = nil, nil, nil
             V.paintPane(V.container, nil)
             V.layMoved()
@@ -3311,8 +3509,8 @@ function V.armTurn()
     return true
 end
 
--- A frame's turn, for the rank it was armed for: where a whole repaint is on its way it runs
--- none, and where a newer rank took its first turn this frame that rank's next waits a frame.
+-- Skips where a whole repaint is on its way, and waits a frame where a newer rank already took its
+-- first turn in this one.
 function V.turnTick()
     local job = V.turnFor
     V.turnArmed, V.turnFor = false, nil
@@ -3327,7 +3525,6 @@ function V.turnTick()
     end
 end
 
--- Every turn left of `job` now, then its paint.
 function V.finish(job)
     if job == nil then return false end
     while true do
@@ -3344,12 +3541,11 @@ function V.finish(job)
     end
 end
 
--- Whether a source the last paint read from has closed under `job`'s rank, as its reads found.
+-- Whether a price source the last paint drew from has closed since.
 function V.lapsed(job)
     local memo = job.memo
     if memo.broken then return true end
-    -- No figure may be read now (the price switch off, the identity unread) where the page draws
-    -- one, its retraction armed or not yet (a list painted ahead of its pane, vendor value only).
+    -- No figure may be read now, yet the page draws one.
     local drawn = V.dated or (V.vm ~= nil and V.vm.prices ~= "off" and V.vm.prices ~= "closed")
     if memo.gated == false and drawn then return true end
     local was, now = V.memo and V.memo.open, memo.open
@@ -3358,7 +3554,6 @@ function V.lapsed(job)
         or false
 end
 
--- Before the page's first paint: the list's own reading state, and no pane.
 function V.reading()
     local container = V.container
     if V.loading or container == nil then return end
@@ -3371,8 +3566,8 @@ function V.reading()
     call(V.stack, "Reflow")
 end
 
--- One paint under `memo` from `vm`. A source that closed during its last reads takes back what
--- its first ones drew: one paint more on the same memo, which then reads as closed.
+-- A price source that closed during the paint's last reads takes back what its first ones drew: one
+-- more paint on the same memo, which now reads as closed.
 function V.paintWith(memo, vm)
     local painted, drew = pcall(V.paint, memo, vm)
     if painted and memo.broken and V.vm ~= nil and V.vm.prices ~= "closed" then
@@ -3387,7 +3582,6 @@ function V.paintWith(memo, vm)
     return true
 end
 
--- The pane's part of a paint whose list a frame before drew, closed as V.paintWith closes one.
 function V.paneWith(memo)
     local painted, drew = pcall(V.paintPaneOf, memo)
     if painted and memo.broken and V.vm ~= nil and V.vm.prices ~= "closed" then
@@ -3402,9 +3596,8 @@ function V.paneWith(memo)
     return true
 end
 
--- A kind, zone or Fits me press: the list made again from the last paint's rank on its memo,
--- nothing read or ranked again; a rank under way, a new basis or no paint yet takes a whole
--- repaint. One a frame, none where a whole repaint is already on its way.
+-- A filter reuses the last paint's rank; only a new basis, a rank under way or no paint yet takes a
+-- whole repaint.
 function V.filtersSoon()
     if V.armed or V.filtersArmed then return true end
     V.filtersArmed = true
@@ -3429,8 +3622,8 @@ function V.refilter()
         V.fail()
         return false
     end
-    -- Another row shown: the pane stands down for this frame and paints in the next, so the press's
-    -- own frame holds the list alone and no figure of a row it no longer lists stays drawn.
+    -- The press's own frame draws the list alone and the pane follows in the next, so no figure
+    -- stays drawn for a row no longer listed.
     if V.paneKey(memo, V.selected) ~= V.paneHeld and F.ask("C_Timer.After", 0, V.paneSoon) == "read" then
         V.paneOwed = memo
         V.detail, V.paneHeld = nil, nil
@@ -3441,7 +3634,6 @@ function V.refilter()
     return V.paneWith(memo)
 end
 
--- The pane a filter's list left for this frame, where the page still shows that paint.
 function V.paneSoon()
     local memo = V.paneOwed
     V.paneOwed = nil
@@ -3449,8 +3641,6 @@ function V.paneSoon()
     if not pcall(V.paneWith, memo) then V.fail() end
 end
 
--- A pick or a press: the Now line, the list's marks and the pane painted again under the last
--- paint's memo; the list is not ranked again.
 function V.refreshDetail()
     local container, memo = V.container, V.memo
     if container == nil or V.vm == nil or memo == nil then return V.refresh() end
@@ -3475,10 +3665,6 @@ function V.refreshDetail()
     return true
 end
 
--- A ride started, switched or stopped, or its waiting word changed: the Now line, the list's
--- marks, the selected row's band and its strip of figures painted again at once from the last
--- paint's model; nothing is ranked. This session it draws is taken back with the page's prices,
--- and a source that closed during its reads takes back the whole paint.
 function V.refreshRoutes()
     local container = V.container
     if container == nil or V.vm == nil then return V.schedule() end
@@ -3508,7 +3694,6 @@ function V.refreshRoutes()
     return true
 end
 
--- A new size lays the page out again; nothing is ranked or read.
 function V.relayout()
     if V.vm == nil or V.container == nil then return end
     V.layList(V.vm.state == "ranked")
@@ -3516,7 +3701,6 @@ function V.relayout()
     V.layPane()
 end
 
--- The zone's name of map `map`: as the last paint's rows read it, else the model's.
 function V.zoneOf(map)
     if map == nil then return nil end
     for _, row in ipairs(V.vm and V.vm.rows or {}) do
@@ -3525,8 +3709,7 @@ function V.zoneOf(map)
     return BBB:FarmsZoneName(map)
 end
 
--- One repaint a frame for what the page hears, dropped where a paint came first; without a
--- timer the work runs in the call.
+-- At most one repaint a frame.
 function V.runScheduled()
     if V.armed and not pcall(V.refresh) then V.fail() end
 end
@@ -3539,8 +3722,6 @@ function V.schedule()
     return true
 end
 
--- Gains heard in one frame: one repaint of the detail after them; without a timer the work runs
--- in the call.
 function V.yoursSoon()
     if V.yoursArmed then return end
     V.yoursArmed = true
@@ -3552,8 +3733,8 @@ function V.yoursNow()
     if V.shown then V.refreshDetail() end
 end
 
--- Item names that arrived: the names drawn again from the last paint, once for a batch,
--- nothing ranked or read again.
+-- Item and creature names that arrived: the names drawn again from the last paint, once for a
+-- batch, nothing ranked or read again.
 function V.scheduleNames()
     if V.namesArmed then return true end
     V.namesArmed = true
@@ -3570,26 +3751,27 @@ function V.redrawNames()
     end
     local painted = pcall(function()
         V.fill(V.provider, vm)
-        -- What runs names its row as the list now does.
         for _, key in ipairs({ "trip", "refused", "pendingRide" }) do
             local held = V[key]
             if held ~= nil and V.rowNames[held.id] ~= nil then held.name = V.rowNames[held.id] end
         end
         container.list:SetProvider(V.provider)
         V.mirror(container.list, V.provider)
+        if vm.item ~= nil then V.sayStamp(vm) end
         V.paintNow(container)
         if V.detail ~= nil then
             V.paintPane(container, V.detail)
             V.paneHeld = V.paneKey(V.memo, V.detail.id)
         end
         V.layOut()
+        -- The place line's hover lists a kill area's creatures: a name that came joins it.
+        if callable(UI.RefreshTooltip) and container.detail ~= nil then UI.RefreshTooltip(container.detail.factsHover) end
     end)
     V.namesArmed = false
     if not painted then V.fail() end
 end
 
--- While the page shows prices unavailable, identity is asked again every IDENTITY seconds
--- and the page painted again when what is missing changes; it stops once hidden or read.
+-- Asks for realm, region and faction again while prices are unavailable for want of them.
 function V.watchIdentity()
     if V.identityArmed or not V.shown or V.vm == nil or V.vm.prices ~= "unavailable" then return end
     V.identityArmed = true
@@ -3603,7 +3785,6 @@ end
 
 function V.identityLook()
     local vm = V.vm
-    -- The interface hidden: the show repaints, so nothing looks until then.
     if not V.shown or vm == nil or vm.prices ~= "unavailable" or not V.visible() then return end
     if BBB:FarmsIdentityMissing() ~= table.concat(vm.missing or {}, ",") then
         V.refresh()
@@ -3616,10 +3797,8 @@ end
 
 local entry = {
     build = function(container, win) return V.build(container, win) end,
-    -- The sidebar is built once: its row stands only where Farms was on then, never where the
-    -- farm off list takes the page down, and only where the page holds something: the routes
-    -- offered or a farm in the yields document in use (opened here, at the window's first
-    -- build, so one refused when first read gives the page no row).
+    -- The sidebar is built once, so this is read once. `BBB:FarmsPageHolds` opens the yields
+    -- document, so a document refused on reading gives the page no row.
     navShown = function()
         local ok, shown = pcall(function()
             return BBB:FarmsOffered() and BBB:FarmsOn() ~= false and not BBB:FarmsWithheld() and BBB:FarmsPageHolds()
@@ -3632,9 +3811,11 @@ local entry = {
     end,
     refresh = function() return V.refresh() end,
     deactivate = function()
-        -- What ended or was refused was said while the page showed; what runs is said again.
+        -- What ended or was refused has been said; what still runs is said again on the next open.
         V.shown, V.refused, V.revealRow, V.job = false, nil, nil, nil
         if V.trip ~= nil and V.trip.ended and not V.trip.arrived then V.trip = nil end
+        if V.trip ~= nil then V.trip.unseen = true end
+        BBB:FarmsSetItem(nil)
         BBB:FarmsShowing(false)
         BBB:FarmRouteForgetEnded()
         pcall(V.clear)
@@ -3647,8 +3828,6 @@ local entry = {
 }
 BBB.FARMS_VIEW = { M = M, V = V, W = W, F = F }
 
--- The page's measures of words (the strip's slots, the zone chooser) are kept until the text
--- scale changes; the locale does not change within a session.
 V.themeListener = {
     OnThemeChanged = function(_, kind)
         if kind == nil or kind == "scale" then V.kpiWidths, V.zoneW = nil, nil end
@@ -3656,10 +3835,8 @@ V.themeListener = {
 }
 if callable(UI.OnThemeChange) then UI.OnThemeChange(V.themeListener) end
 
--- The page is a section where the routes are offered or a copy of the yields document lists a
--- farm (read off its header: nothing decoded), and never where the farm off list takes it down;
--- asked at load and again when the routes are offered or identity may have changed, which is
--- past the login file's delivered copy.
+-- Reads only the yields document's header, nothing decoded. Asked at load and again when routes are
+-- offered or identity may have changed, since the desktop app's copy can arrive after load.
 function V.offer()
     if V.registered or not callable(UI.RegisterSection) or not BBB:FarmsOffered() then return false end
     if BBB:FarmsWithheld() then return false end
@@ -3669,29 +3846,58 @@ function V.offer()
     return V.registered
 end
 
---- Whether the Farm routes page is offered on this client: a section of the window, the page's
---- own test still answering yes (BBB:FarmsOffered: a Hardcore reading after login takes it
---- down), not taken down by the farm off list, and holding something (BBB:FarmsPageHolds). The
---- one test of the Settings Farms row, the help's route row, /bbb route and the page's status row.
+--- The one test for the Settings row, the help's route row, `/bbb route` and the status row.
+--- `BBB:FarmsOffered` is asked again because a Hardcore reading can arrive after login.
 function BBB:FarmsPageOffered()
     return V.registered == true and BBB:FarmsOffered() and not BBB:FarmsWithheld() and BBB:FarmsPageHolds()
 end
 
---- Whether the page holds something to show: the routes offered, or a farm in the yields
---- document in use, which this opens where it is not open yet.
+--- Whether a press elsewhere may bring the page up on the farms that give `item`: the page offered,
+--- Farms on, the section not hidden, and a farm or a route giving it (BBB:FarmsGive).
+function BBB:FarmsLeadTo(item)
+    return BBB:FarmsPageOffered() and BBB:FarmsOn() ~= false and UI.SectionReachable(SECTION_ID) == true
+        and BBB:FarmsGive(item)
+end
+
+--- Only from the player's press, with the window open: the page held to the farms that give `item`,
+--- the most of it an active hour first, "Fits me" as the player left it. Answers whether it shows.
+function BBB:FarmsShowItem(item)
+    if not BBB:FarmsLeadTo(item) or not BBB:FarmsSetItem(item) then return false end
+    if UI.ShowSection(SECTION_ID) == true then return true end
+    BBB:FarmsSetItem(nil)
+    return false
+end
+
+--- Opens the yields document where it is not open yet.
 function BBB:FarmsPageHolds() return BBB:FarmRouteOffered() or BBB:FarmsHoldFarm() end
 
+--- The page opened on `row` (a view model's: its id, kind and map), one that fits this character: a
+--- kind or a zone picked that hides it goes back to all. Answers whether the page is on screen.
+function BBB:FarmsShowRow(row)
+    if type(row) ~= "table" or type(row.id) ~= "string" or not callable(UI.ShowSection) then return false end
+    -- As stored: before the page has ranked this session, a choice of dungeons reads as all.
+    local filters = BBB:FarmsFilters(true)
+    if not filters.kinds[row.kind == "r" and "m" or row.kind] then BBB:FarmsSetKind("all") end
+    if filters.zone ~= nil and filters.zone ~= row.map then BBB:FarmsSetZone(nil) end
+    if UI.ShowSection(SECTION_ID) ~= true then return false end
+    -- An opening starts on its first row; this one starts on `row`, drawn already or once ranked.
+    V.opened = false
+    if V.job == nil and V.provider ~= nil and V.provider.ordOf ~= nil and V.provider.ordOf[row.id] ~= nil then
+        V.select(row.id)
+    else
+        V.revealRow, V.wantReveal = row.id, true
+    end
+    return true
+end
+
 BBB:FarmsListen(function(reason, map)
-    -- A gain counted on a map: only that map's detail repaints, at most once a frame, the list
-    -- not ranked again.
     if reason == "yours" then
         local ridden = BBB:FarmRouteRiding()
         if V.shown and ((V.detail ~= nil and V.detail.map == map) or ridden == map) then V.yoursSoon() end
         return
     end
     if not V.registered and reason == "identity" then V.offer() end
-    -- Farms switched either way, or the page's own test answering otherwise: what the page led to
-    -- is forgotten (FarmRoute.lua stops the trip) and the page follows at once, shown or not.
+    -- Forget what the page led to; `FarmRoute.lua` stops the trip itself.
     if reason == "farms" or reason == "ruleset" then
         V.trip, V.refused, V.pendingRide = nil, nil, nil
         if V.container == nil then return end
@@ -3712,7 +3918,6 @@ BBB:FarmRouteListen(function(what)
         V.offer()
         return
     end
-    -- A ride starting, switching or stopping, or its word changing, forgets a refusal said.
     if what == "ride" or what == "waiting" then V.refused = nil end
     if not V.shown then return end
     if what == "ride" or what == "waiting" then V.refreshRoutes() else V.schedule() end

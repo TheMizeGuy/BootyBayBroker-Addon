@@ -1,22 +1,14 @@
--- CraftOverlayClassic.lua — cost, sell value and profit inside the legacy profession
--- windows: TradeSkillFrame (Classic Era, TBC, MoP Classic) and the Enchanting CraftFrame.
--- The window adapter half of the overlay; the reads, money, words and widgets are
--- CraftOverlay.lua's, reached through `BBB:CraftOverlayRegister`. One paint
--- (`BBB:CraftOverlayPaint`) draws a cell per visible recipe row and a detail block
--- under the reagents, so the two stand or fall together.
--- Read-only toward Blizzard: the Create button must run DoTradeSkill / DoCraft from
--- untainted code, so this file only post-hooks (`hooksecurefunc`, under pcall), writes no
--- global or Blizzard frame field, and calls only the detail scroll frame's own
--- `UpdateScrollChildRect`, and only when the block's layout changed.
+-- Cost and profit inside the old profession windows: `TradeSkillFrame` (Classic Era, TBC, MoP
+-- Classic) and the Enchanting `CraftFrame`. Read-only toward Blizzard: the Create button must reach
+-- `DoTradeSkill` and `DoCraft` from untainted code. So only post-hook, write no global or Blizzard
+-- frame field, and call no Blizzard method that changes a frame but `UpdateScrollChildRect`.
 
 local _, BBB = ...
 
 local function callable(value) return type(value) == "function" end
 
--- A Blizzard global, read without ever writing one.
 local function global(name) return rawget(_G, name) end
 
--- A method call on anything that may not be a frame, contained: answers `ok, result`.
 local function call(object, method, ...)
     if type(object) ~= "table" then return false end
     local fn = object[method]
@@ -24,7 +16,6 @@ local function call(object, method, ...)
     return pcall(fn, object, ...)
 end
 
--- A method's numeric answer, or nil.
 local function measure(object, method)
     local ok, value = call(object, method)
     value = ok and tonumber(value) or nil
@@ -42,7 +33,6 @@ local function visible(object)
     return ok and (answer == true or answer == 1)
 end
 
--- A client function's first answer, guarded, or nil.
 local function ask(name, ...)
     local fn = global(name)
     if not callable(fn) then return nil end
@@ -52,8 +42,6 @@ local function ask(name, ...)
 end
 
 -- ── The two windows ─────────────────────────────────────────────────────────
--- The trade-skill and craft windows differ only in names; MoP's extra row regions
--- ($parentCount, $parentNumSkillUps) are read only where they exist.
 
 local WINDOWS = {
     tradeskill = {
@@ -95,9 +83,9 @@ local WINDOWS = {
 local WINDOW_OF_ADDON = { Blizzard_TradeSkillUI = "tradeskill", Blizzard_CraftUI = "craft" }
 
 -- ── Room on a row ───────────────────────────────────────────────────────────
--- The figure sits at the row's right edge, left of MoP's skill-up counter or the craft
--- window's training-point column, and shows only where the gap after the row's text
--- holds it. An unmeasurable row assumes the widest text edge, so it errs toward no figure.
+--
+-- Used where the client gives no measure. `TEXT_LEFT` with `MISTS_INDENT` is the widest text edge,
+-- so an unmeasured row leaves the figure out rather than cover its text.
 
 local ROW = {
     WIDTH = 293, TEXT_LEFT = 21, MISTS_INDENT = 20, CELL_INSET = 4, GAP = 8,
@@ -114,9 +102,7 @@ local function words(region)
     return text
 end
 
--- A region's WHOLE string width, through the kit's one measure where it is loaded
--- (UI.TextWidth reads the unbounded width first, which is the same number on these
--- legacy clients and the uncut one on a modern engine), else the region's own read.
+-- `UI.TextWidth` reads the uncut width, which a modern engine's `GetStringWidth` does not.
 local function stringWidth(region)
     local kit = type(BBB.UI) == "table" and BBB.UI.TextWidth or nil
     if callable(kit) then
@@ -128,8 +114,7 @@ local function stringWidth(region)
     return measure(region, "GetStringWidth") or 0
 end
 
--- How far a region's text reaches to the right of where it starts: its glyphs, cut
--- to the region's own width where Blizzard set one. 0 for an empty or hidden region.
+-- 0 for an empty or hidden region.
 local function reach(region)
     if words(region) == nil or not shown(region) then return 0 end
     local width = stringWidth(region)
@@ -144,14 +129,14 @@ local function rowText(button, name)
     return global(name .. "Text")
 end
 
--- Where the row's text starts, measured from the row's left edge.
 local function textLeft(button, text, mists)
     local rowLeft, left = measure(button, "GetLeft"), measure(text, "GetLeft")
     if rowLeft ~= nil and left ~= nil then return left - rowLeft end
     return ROW.TEXT_LEFT + (mists and ROW.MISTS_INDENT or 0)
 end
 
--- The cell's anchor and the x its right edge reaches, from the row's left edge.
+-- Left of MoP's skill-up counter or the craft window's training-point cost, where either shows. The
+-- last value is the x of the cell's right edge, from the row's left edge.
 local function cellEdge(button, name, width)
     local skillup = global(name .. "NumSkillUps")
     if type(skillup) == "table" and shown(skillup) then
@@ -172,8 +157,7 @@ local function cellEdge(button, name, width)
     return button, "RIGHT", -ROW.CELL_INSET, width - ROW.CELL_INSET
 end
 
--- A row with a figure hands it to its own hover, which says it where the row had no room
--- or the block is switched off (`CraftOverlayRowEnter`): hooked once, post-hook only.
+-- The row's hover says a figure that had no room on the row.
 local hovered = setmetatable({}, { __mode = "k" })
 
 local function hoverRow(frame, model, drawn)
@@ -192,7 +176,6 @@ local function hoverRow(frame, model, drawn)
     end)
 end
 
--- Paint one row's cell: place it, then show `model` only where it fits.
 local function paintRow(entry, model)
     local button, name = entry.button, entry.name
     local cell = BBB:CraftOverlayRowCell(button, CELL_OPTS)
@@ -212,24 +195,22 @@ local function paintRow(entry, model)
     if extra > 0 then right = right + ROW.COUNT_GAP + extra end
     extra = reach(global(name .. "SubText"))
     if extra > 0 then right = right + ROW.SUBTEXT_GAP + extra end
-    -- The core sizes the cell's own frame to the figure it shows.
     hoverRow(button, model, cell:SetFigure(model, edge - right - ROW.GAP))
 end
 
 -- ── The detail block ────────────────────────────────────────────────────────
--- Hangs under the shown reagent buttons, two to a row (Blizzard's XML hangs reagent 7
--- under reagent 6, so 7 and 8 make a fourth row); with none, under the label, the
--- description or the icon.
+--
+-- The reagent buttons stand two to a row, but Blizzard hangs the seventh under the sixth, so 7 and
+-- 8 make a fourth row.
 
 local BLOCK_WIDTH = 280
 local BLOCK_GAP = 8
 local REAGENT_HEIGHT, REAGENT_SPACING = 41, 2
--- The verdict names its age on its own row where both fit: the pane is short, and the
--- line under the verdict is the one its fold cuts first.
+-- The pane is short and its fold cuts the line under the verdict first, so the age goes on the
+-- verdict's own row where both fit.
 local BLOCK_OPTS = { width = BLOCK_WIDTH, ageInHeadline = true }
 
--- Place the block, and answer where it went as a short key (what it hangs from and
--- how far down), so a repaint can tell a moved block from one that stayed put.
+-- Returns a key of where the block went, so a repaint can tell whether it moved.
 local function placeBlock(spec, block, child)
     local last = 0
     local max = tonumber(global(spec.reagentMax)) or 8
@@ -260,7 +241,7 @@ local function placeBlock(spec, block, child)
     return "child"
 end
 
--- scroll child -> the block layout the pane's scroll range was last recomputed for.
+-- Scroll child to the block layout its scroll range was last computed for.
 local laidOut = setmetatable({}, { __mode = "k" })
 
 local function paintDetail(spec, paint, record, result)
@@ -271,9 +252,7 @@ local function paintDetail(spec, paint, record, result)
     local detail = paint:Detail(record, result)
     local where = detail ~= nil and placeBlock(spec, block, child) or "hidden"
     local layout = where .. "|" .. tostring(block:SetDetail(detail))
-    -- The pane's range, recomputed only for a block that grew, shrank, moved, came or
-    -- went. Blizzard's own selection code recomputes it for the reagents on Vanilla,
-    -- TBC and the craft window, before this post-hook lays the block; MoP's never does.
+    -- Blizzard computes the range before this post-hook places the block, and on MoP never does.
     if laidOut[child] ~= layout then
         laidOut[child] = layout
         call(global(spec.scroll), "UpdateScrollChildRect")
@@ -291,8 +270,7 @@ local function paintWindow(key)
     local paint = BBB:CraftOverlayPaint()
     local total = tonumber(ask(spec.count)) or 0
 
-    -- Every row's money first, then the selected recipe's: one memo, one verdict. A part
-    -- the player switched off is not worked out.
+    -- Work out every figure before drawing any, so all of them come from one set of prices.
     local rows = {}
     local displayed = tonumber(global(spec.displayed)) or 8
     for i = 1, displayed do
@@ -327,8 +305,6 @@ for key in pairs(WINDOWS) do
 end
 
 -- ── Installing ──────────────────────────────────────────────────────────────
--- Each window function is post-hooked once per session. The list update is the one every
--- Blizzard path ends on, so the window counts as hooked once that hook is in.
 
 local hooked = {}
 
@@ -343,7 +319,6 @@ end
 
 local adapter = { id = "classic", addons = { "Blizzard_TradeSkillUI", "Blizzard_CraftUI" } }
 
--- Both windows painted now; a window not on screen paints nothing (paintWindow).
 function adapter.repaint()
     for key in pairs(WINDOWS) do repaints[key]() end
 end
@@ -355,7 +330,7 @@ function adapter.install(_, addonName)
     local handler = repaints[key]
     local update = hookOnce(spec.hooks[1], handler)
     hookOnce(spec.hooks[2], handler)
-    -- A window another addon loaded and opened before this one started.
+    -- Another addon may have opened the window before this one loaded.
     if update then handler() end
     return update
 end

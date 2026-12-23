@@ -1,9 +1,9 @@
--- LedgerHoldings.lua — the Ledger's Holdings view on Retail and WoW Forever: each item this
+-- LedgerHoldings.lua — the Ledger's Bought view on Retail and WoW Forever: each item this
 -- character bought at the auction house and still carries or banks, what the units on record
 -- cost on average (Ledger.lua's BBB:LedgerCostBasis), what one brings now and the gain
 -- between the two. `_Mainline.toc` alone lists this file.
 --
--- It moves nothing, saves nothing and decides nothing: the Ledger's view draws what it answers,
+-- It moves nothing, saves nothing and decides nothing: UI/ViewHoldings.lua draws what it answers,
 -- and the tooltip's "You paid" reads the cost. It reads prices through StackSaleFigures and HeldCopyValue
 -- and asks none with the price lane switched off. The held counts are the
 -- Dashboard's (BBB:DashboardHeldCounts): the carried bags and the last bank reading.
@@ -16,7 +16,6 @@ local H = {}
 
 function H.callable(value) return type(value) == "function" end
 
--- One of this addon's own reads, pcall'd: absent, raising or not callable answer nil.
 function H.read(name, ...)
     local fn = BBB[name]
     if not H.callable(fn) then return nil end
@@ -25,9 +24,9 @@ function H.read(name, ...)
     return a, b, c, d, e
 end
 
--- What one unit brings at auction after the cut, with its source and age, or nil and why: the
--- min buyout's net where there is one, else the market value's. A WoW Forever item that comes
--- in versions is priced by none of them, since neither its rows nor its counts name one.
+-- What one unit brings at auction after the cut: the min buyout's net, else the market value's; or
+-- nil and why. An item that comes in versions gets no figure, since neither its records nor its
+-- counts name a version.
 function H.figure(itemId, memo)
     local held = memo.figures[itemId]
     if held ~= nil then return held or nil, memo.why[itemId] end
@@ -52,8 +51,8 @@ function H.figure(itemId, memo)
     return figure, why
 end
 
--- Cost records name no individual copies. Use the held mix for the costed share,
--- rounding the share only once even when the displayed mean needs rounding too.
+-- Cost records do not say which copies were bought, so the costed units take the held copies' mixed
+-- value. The total is kept beside the rounded mean so the share is rounded only once.
 function H.heldFigure(id, held, copies, memo)
     if not copies then return H.figure(id, memo) end
     local left, total, basis, at, age = held, 0, nil, nil, nil
@@ -83,9 +82,9 @@ function H.heldFigure(id, held, copies, memo)
     return { copper = math.floor(total / held + 0.5), total = total, basis = basis, at = at, age = age }
 end
 
--- How `held` units stand against `item`'s record (LedgerCostBasis), `away` more of them in the last
--- readings of the auctions and the mailbox: how many the record gives a cost; how many on record no
--- reading accounts for, nil for none; and whether those are too many for the average to be said.
+-- How `held` units stand against `item`'s record, with `away` more in the last readings of the
+-- auctions and the mailbox. Answers how many units have a cost, how many on record no reading
+-- accounts for (nil for none), and whether those are too many to state an average.
 function H.standing(item, held, away)
     local costed, gap = held < item.units and held or item.units, item.units - held
     local explained = away + (item.boughtSince or 0)
@@ -93,7 +92,7 @@ function H.standing(item, held, away)
     return costed, gap - explained, (gap - explained) * 3 > item.units
 end
 
---- Whether the client says this character carries or banks any of `itemId`; true where it will not say.
+--- Whether this character carries or banks any of `itemId`; true where the client will not say.
 function BBB:LedgerHolds(itemId)
     local items = rawget(_G, "C_Item")
     local read = type(items) == "table" and items.GetItemCount or nil
@@ -104,7 +103,7 @@ function BBB:LedgerHolds(itemId)
 end
 
 --- What this character paid on average for one of `itemId`, in copper, where the record covers every
---- unit it carries and banks and the Holdings view would say it; else nil. The record is walked for an
+--- unit it carries and banks and the Bought view would say it; else nil. The record is walked for an
 --- item it holds alone, and once in a few seconds for every item together, since a tooltip asks it
 --- five times a second.
 function BBB:LedgerPaidEach(itemId)
@@ -125,22 +124,12 @@ function BBB:LedgerPaidEach(itemId)
     return math.floor(item.cost / item.units + 0.5)
 end
 
---- The Holdings view: `{ rows = { row }, invested, worth, counted, leftOut, leftOutGain,
---- realised, sales, unmatched, uncosted, oldest, bankRead, pricesOff }`, or nil where the Ledger
---- cannot be read. A row is `{ itemId, itemName, held, costed, uncosted, average, invested,
---- now = { copper, age, basis }, gain, units, unrecorded, withheld, realised, why }` in integer
---- copper: `costed` the held units the records give a cost (the lesser of held and on record),
---- `average` and `invested` nil where none has, `now` nil where nothing prices the item.
---- `unrecorded` counts the units on record that neither the bags and bank hold nor the last
---- readings of the player's auctions and mailbox, nor a purchase since that mailbox reading (any
---- purchase, where no mailbox was ever read): they left by a way no record names, so the average
---- is over the `units` on record, and past a third of those the row is `withheld` and shows no
---- `gain` rather than a wrong one. `invested`
---- and `worth` (`now` over the costed units) total the same rows, the `counted` ones with a
---- gain; `leftOut` counts the rows with a cost they leave out, `leftOutGain` true where one of
---- those has a price. `realised` is every row's, positions closed included, and `oldest` the
---- age of the oldest price behind `worth`. Rows by what they cost, most first: no price orders
---- them.
+--- The Bought view, or nil where the Ledger cannot be read; money is integer copper. `average` and
+--- `invested` cover the held units with a price paid on record (`costed`); `uncosted` are the rest,
+--- but for those looted or made. `unrecorded` counts units on record that no reading accounts for;
+--- past a third of the record the row is `withheld` and shows no `gain`, which would be wrong. The
+--- totals `invested` and `worth` cover only the `counted` rows, those with a gain. `realised` is
+--- what goods bought at auction earned over `sales`, goods no longer held included.
 function BBB:LedgerHoldings(list)
     if BBB.LEDGER_HOLDINGS_ENABLED == false then return nil end
     H.pending = {}
@@ -151,9 +140,8 @@ function BBB:LedgerHoldings(list)
     local pricesOff = BBB.IN_GAME_PRICE_DELIVERY_ENABLED == false
         or not H.callable(BBB.StackSaleFigures)
     local model = { rows = {}, invested = 0, worth = 0, counted = 0, leftOut = 0,
-        leftOutGain = false, realised = basis.realised or 0, sales = basis.sales or 0,
-        unmatched = basis.unmatched or 0, uncosted = 0, bankRead = bankRead == true,
-        pricesOff = pricesOff }
+        leftOutGain = false, realised = basis.resold or 0, sales = basis.resales or 0,
+        uncosted = 0, bankRead = bankRead == true, pricesOff = pricesOff }
     local memo, oldest = { figures = {}, why = {} }, nil
     if not pricesOff and bound and next(bound) then
         memo.knows = H.read("DisenchantKnownState") == "known"
@@ -163,7 +151,8 @@ function BBB:LedgerHoldings(list)
         if item.auction and held > 0 then
             local costed, unrecorded, withheld = H.standing(item, held, tonumber(away[id]) or 0)
             local row = { itemId = id, itemName = item.itemName, held = held, costed = costed,
-                uncosted = held - costed, realised = item.realised, units = item.units }
+                uncosted = math.max(0, held - costed - item.made - item.looted), realised = item.resold,
+                units = item.units }
             if costed > 0 then
                 row.average = math.floor(item.cost / item.units + 0.5)
                 row.invested = item.cost
@@ -210,7 +199,7 @@ function H.repaint()
     H.read("RefreshLedgerView")
 end
 
--- Some rows have a current quote but no cost, so the totals alone cannot decide this.
+-- A row can have a price but no cost, so the totals alone cannot decide this.
 function H.follow(list, rows)
     local ui = BBB.UI
     if type(ui) ~= "table" then return end
@@ -223,7 +212,7 @@ function H.follow(list, rows)
     if H.callable(ui.StandDownPriceRetraction) then ui.StandDownPriceRetraction(list) end
 end
 
--- A private frame: a Holdings view on screen is drawn again when the bags or the bank move
+-- A private frame: a Bought view on screen is drawn again when the bags or the bank move
 -- (BBB:NotifyLedgerHoldings, which does nothing while another view shows).
 H.EVENTS = { "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED", "PLAYERBANKSLOTS_CHANGED",
     "GET_ITEM_INFO_RECEIVED" }

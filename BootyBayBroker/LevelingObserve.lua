@@ -1,8 +1,8 @@
 -- LevelingObserve.lua — what the game's own windows have shown this character about its
 -- professions, for the leveling route (WoW Forever only): its skill in each profession the
 -- book carries, what a trainer asks and charges for each recipe it lists (a class trainer
--- for Poisons alone), where each trainer stands and which recipes and ranks it lists, a
--- tally of crafts
+-- for Poisons alone), where each trainer stands and which recipes and ranks it lists (WhoSells.lua
+-- keeps them for the player's other characters too), a tally of crafts
 -- against the skill-up law the route assumes, and a check of the book's colours against
 -- the open profession window.
 -- It only reads, save what follows the Leveling page's Craft press: the batch it started is
@@ -19,23 +19,20 @@ local _, BBB = ...
 local SV_GLOBAL = "BootyBayBrokerCharDB"
 local STORE_VERSION = 1
 
--- The structural ceilings under the published caps: AppData.lua can lower a cap, never
--- raise it past what the budget model bills.
+-- File locals: `AppData.lua` can lower a published cap but never pass these, which the
+-- SavedVariables budget counts on.
 local LINES_CEILING = 16
 local TRAINER_CEILING = 400
 local HELD_CEILING = 900
--- The items the player may price by the other figure: a file local, which AppData.lua
--- cannot raise.
+-- How many items the player may price by the other figure.
 local LEVELING_BASIS_MAX_ITEMS = 60
--- The recipe items whose Merchant's Favor cost is kept, likewise a file local.
+-- How many recipe items' Merchant's Favor cost is kept.
 local LEVELING_FAVOR_MAX = 400
--- The recipes whose crafts the Craft press put on the queue are kept: every line the store
--- holds at a step's own recipe and the 17 side crafts the widest shipped step can carry
--- (test_leveling_queued_marks_property). And the widest client build a refused stop is kept for.
+-- Enough for every profession's current step with the 17 side crafts a step can carry at most.
 local LEVELING_QUEUED_MAX = 288
 local LEVELING_BUILD_MAX = 999999999
 
--- The widest fields a stored entry may carry, which the budget model bills.
+-- The widest value each stored field may hold; the SavedVariables budget counts on these.
 local LINE_MAX = 99999
 local SPELL_MAX = 9999999
 local ITEM_MAX = 9999999
@@ -52,14 +49,16 @@ local MAX_SLOTS = 12
 local MAX_RECIPE_IDS = 5000
 local NOT_BOOK_MAX = 512
 
--- Enum.TradeskillRelativeDifficulty, and Enum.TrainerType's General and Tradeskills.
+-- `Enum.TradeskillRelativeDifficulty`, and the General and Tradeskills members of
+-- `Enum.TrainerType`.
 local ORANGE, YELLOW, GREEN, GREY = 0, 1, 2, 3
 local GENERAL_TRAINER, TRADESKILLS_TRAINER = 0, 2
 
--- Poisons, the one book line a class trainer teaches.
+-- Poisons, the only profession here that a class trainer teaches.
 local POISONS_LINE = 40
 
--- The widest trainer entry the budget bills: a seven-digit spell, skill 999, a nine-digit fee.
+-- Characters in the widest trainer entry: a seven-digit spell, a three-digit skill and a nine-digit
+-- fee.
 local ENTRY_WIDEST = 21
 
 local SUBTABLES = { "trainer", "visit", "tally", "held", "target", "places" }
@@ -68,8 +67,7 @@ local SUBTABLES = { "trainer", "visit", "tally", "held", "target", "places" }
 
 local function callable(value) return type(value) == "function" end
 
--- A value the client handed over, or nil where it marks it secret: a secret is still
--- illegal to compare, so it is refused before any test.
+-- Nil where the client marks the value secret, because even comparing a secret raises an error.
 local function readable(value)
     local isSecret = rawget(_G, "issecretvalue")
     if callable(isSecret) then
@@ -114,12 +112,10 @@ local function global(name)
     return nil
 end
 
--- Every return of a call, with its count: GetProfessions leaves holes where a slot is
--- empty, which `#` and ipairs cannot see past.
+-- `GetProfessions` returns nil for an empty slot, where `#` and `ipairs` would stop.
 local function pack(...) return { n = select("#", ...), ... } end
 
--- One persisted whole number, `%.0f` never `%d`: PUC 5.1's `%d` wraps past 2^31 on
--- Windows WoW.
+-- Never `%d`, which wraps past 2^31 on Windows clients.
 local function cell(value)
     if value == 0 then return "0" end
     return ("%.0f"):format(value)
@@ -136,7 +132,7 @@ local function maxLines() return cap(BBB.LEVELING_MAX_LINES, LINES_CEILING) end
 local function maxTrainer() return cap(BBB.LEVELING_TRAINER_MAX, TRAINER_CEILING) end
 local function maxHeldBytes() return cap(BBB.LEVELING_HELD_MAX_BYTES, HELD_CEILING) end
 
--- The first return of a client read, or nil where it is absent or raised.
+-- The call's first result, or nil where it is missing or fails.
 local function ask(fn, ...)
     if not callable(fn) then return nil end
     local ok, value = pcall(fn, ...)
@@ -148,7 +144,7 @@ local function serverNow()
     return whole(ask(BBB.ServerNow, BBB), 1, EPOCH_MAX)
 end
 
--- ── The book (LevelingBook.lua, resolved at call time) ──────────────────────
+-- ── The recipe table (LevelingBook.lua) ─────────────────────────────────────
 
 local function bookLine(lineId)
     local read = BBB.LevelingBookLine
@@ -171,11 +167,9 @@ local function bookLines()
     return out
 end
 
--- Spells a book recipe is not, remembered for the session: the cast watch hears every
--- cast the player starts, most of them not crafts.
+-- Spells known not to be recipes, because the cast events bring every spell the player casts.
 local notBook, notBookCount = {}, 0
 
--- The recipe a spell is in the book, with its line id and line, or nil.
 local function bookRecipe(spellId)
     local read = BBB.LevelingBookLineOfSpell
     if spellId == nil or not callable(read) then return nil end
@@ -193,7 +187,6 @@ local function bookRecipe(spellId)
     return recipe, lineId, line
 end
 
--- A spell's localized name: C_Spell.GetSpellName, else the older GetSpellInfo.
 local function spellName(spellId)
     local modern = api("C_Spell", "GetSpellName")
     if modern then
@@ -245,9 +238,8 @@ local function charDb(create)
     return db
 end
 
---- This character's leveling store, or nil: absent and `create` false, or a shape this
---- file did not write (left as it is, never replaced). `create` true makes it, and its
---- six sub-tables where they are absent, for a write that has something to write.
+--- Nil for a shape this file did not write, which is never replaced. `create` also makes the
+--- missing sub-tables.
 function BBB.LevelingStore(create)
     create = create == true
     local db = charDb(create)
@@ -278,13 +270,10 @@ local function lineKey(key)
     return whole(key, 1, LINE_MAX)
 end
 
--- One trainer list: `spell:skill:fee` entries, newest first. Read whole or not at all.
--- The last visit's entries come first; the first entry only an earlier visit listed
--- carries a leading zero on its spell, which a reader without this rule parses as the
--- same number. Each entry says whether the last visit listed it (all of them where none
--- is marked), and `top` is the highest skill among those. A leading zero on an entry's
--- skill marks it gated (a trainer listed it for a requirement the character lacks).
--- Parses are kept per stored string, the cache started again past a handful.
+-- One trainer list, `spell:skill:fee` entries, read whole or not at all. The last visit's entries
+-- come first. A leading zero on a spell marks the first entry that only an earlier visit listed;
+-- one on a skill marks a gated entry, which asks for something the character lacks. `top` is the
+-- highest skill the last visit listed.
 local trainerParsed, trainerParsedCount = {}, 0
 
 local function parseTrainer(value)
@@ -317,8 +306,7 @@ local function parseTrainer(value)
     return parsed
 end
 
--- A visit `<at>:<skill>`, with `:f` after it where the window listed every service (a
--- visit written before the flag existed reads as not full).
+-- `<at>:<skill>`, and `:f` where the window listed every service.
 local function parseVisit(value)
     if type(value) ~= "string" then return nil end
     local at, skill, full = value:match("^(%d+):(%d*)(.*)$")
@@ -332,7 +320,7 @@ local function parseVisit(value)
     return { at = at, skill = skill, full = full }
 end
 
--- A tally key `<lineId>:<boost rank>`, the rank `u` where the game did not say it.
+-- `<lineId>:<Working Overtime rank>`, with `u` where the game did not say the rank.
 local function parseTallyKey(key)
     if type(key) ~= "string" then return nil end
     local line, rank = key:match("^(%d+):([%du])$")
@@ -373,15 +361,14 @@ local function packTally(t)
         cell(t.misses), cell(t.surprises) }, ":")
 end
 
--- A line's age, for the caps: its last trainer visit, 0 where none was kept.
+-- When this profession's trainer was last visited; 0 for never.
 local function lineAge(store, lineId)
     local visit = parseVisit((part(store, "visit") or {})[lineId])
     return visit and visit.at or 0
 end
 
--- Past the line cap the line whose trainer was visited longest ago goes (a line never
--- visited first, then the lowest id). Only entries this file wrote are counted or
--- dropped; `keep` is the line just written.
+-- Past the cap the profession whose trainer was visited longest ago goes, never `keep`. Entries
+-- this file did not write are left alone.
 local function evictLines(store, map, valid, keep)
     local limit = maxLines()
     while true do
@@ -403,8 +390,8 @@ local function evictLines(store, map, valid, keep)
     end
 end
 
--- Past the cap a bucket for a boost rank the character no longer has goes first, then
--- the one holding the fewest crafts: those are the oldest and say the least.
+-- Past the cap a count for a Working Overtime rank the character no longer has goes first, then the
+-- one with the fewest crafts.
 local function evictTally(map, keep, currentRank)
     local limit = maxLines()
     while true do
@@ -432,8 +419,8 @@ end
 
 local listeners = {}
 
---- `fn(reason, lineId)` after a trainer read ("trainer"), a tally change ("tally") or a
---- colour check ("colour"). A raise costs that listener, never the read.
+--- `fn(reason, lineId)`, where `reason` is "trainer", "tally", "colour", "merchant", "options" or
+--- "stopped".
 function BBB:RegisterLevelingListener(fn)
     if not callable(fn) then return false end
     for _, known in ipairs(listeners) do
@@ -466,11 +453,9 @@ local function modifierOf(value)
     return whole(value, -SKILL_MAX, SKILL_MAX) or 0
 end
 
---- This character's skill in a book profession, readable with no profession window
---- open: `rank, maxRank, modifier`, or nil. The modifier is never added to the rank, and
---- the rank trained is held to the book line's cap.
---- The game's own list is matched by the profession's localized name (its skill line id
---- where it gives one the book knows); then C_SkillInfo on the child line, then the parent.
+--- `rank, maxRank, modifier`, readable with no profession window open, or nil. The modifier is
+--- never added to the rank. The game's list is matched by the profession's localized name or its
+--- skill line id; `C_SkillInfo` answers where that finds nothing.
 function BBB:LevelingSkill(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local line = bookLine(id)
@@ -509,13 +494,12 @@ function BBB:LevelingSkill(lineId)
     return nil
 end
 
---- The profession's localized name (the book's name spell), or nil.
 function BBB:LevelingLineName(lineId)
     return lineName(whole(tonumber(lineId), 1, LINE_MAX))
 end
 
---- The Working Overtime rank the game reports (0 to 5), or nil where any step of the
---- read does not answer. The route does not apply it; each trial is kept under it.
+--- 0 to 5, or nil where the game does not say. The route ignores it; it is only recorded with each
+--- craft.
 function BBB:LevelingBoostRank()
     local configOf = api("C_Traits", "GetConfigIDByTreeID")
     local nodeOf = api("C_Traits", "GetNodeInfo")
@@ -525,7 +509,7 @@ function BBB:LevelingBoostRank()
     if configId == nil then return nil end
     local okNode, node = pcall(nodeOf, configId, BOOST_NODE)
     if not okNode or type(node) ~= "table" then return nil end
-    -- The client answers an empty record for a node the config does not hold.
+    -- The client returns an empty record for a node the player's tree does not have.
     local nodeId = readable(node.ID)
     if nodeId ~= nil and nodeId ~= BOOST_NODE then return nil end
     return whole(node.activeRank, 0, BOOST_MAX)
@@ -539,8 +523,7 @@ local function enumValue(kinds, name, default)
     return default
 end
 
--- "tradeskills" for a profession trainer; "general" for a class trainer, whose Poisons
--- services alone are read; nil for any other.
+-- "general" is a class trainer, read for Poisons alone. Nil for any other trainer.
 local function trainerKind()
     local typeOf = api("C_Trainer", "GetTrainerType")
     if typeOf then
@@ -564,8 +547,8 @@ local function trainerKind()
     return nil
 end
 
--- Each recipe's localized name in a book line, a name two recipes share marked false, and
--- whether every name was read. Kept for the session once every name was read.
+-- Recipe names to spells, false where two recipes share a name, and whether every name was read.
+-- Kept only once all were.
 local nameIndexes = {}
 
 local function recipeNames(lineId)
@@ -592,8 +575,8 @@ local function trainerRankNow()
     return whole(ask(global("GetTrainerTradeskillRankValues")), 0, SKILL_MAX)
 end
 
--- Whether the player's filter shows the available and the unavailable services: true or
--- false where the client says (a read of the window's own checkboxes), nil where it cannot.
+-- Whether the player's filter shows both available and unavailable services. An answer that cannot
+-- be read counts as false; nil only where the client has no such call.
 local function filterShowsAll()
     local filterOf = global("GetTrainerServiceTypeFilter")
     if filterOf == nil then return nil end
@@ -605,8 +588,8 @@ local function filterShowsAll()
     return true
 end
 
--- The spell a service teaches, by its tooltip; nil where the tooltip describes the item a recipe
--- makes, whose id may be another recipe's spell.
+-- Nil where the tooltip shows an item instead of a spell: an item's id can equal another recipe's
+-- spell id.
 local function serviceSpell(tipOf, index)
     local ok, data = pcall(tipOf, index)
     data = ok and readable(data) or nil
@@ -617,13 +600,10 @@ local function serviceSpell(tipOf, index)
     return whole(data.id, 1, SPELL_MAX)
 end
 
--- The services the open trainer lists, each `{ index, kind, name, skillName, skill, fee, spell,
--- line }` (`name` nil until the client has loaded it); whether the window lists every service;
--- whether a row's name had not loaded; and how the window stood, `{ count, [index] = its row's
--- name and kind }` (`OPEN.marks`). The window lists every service only where the player's filter
--- shows the available and the unavailable ones (where the client cannot say, a row of the
--- unavailable kind is the witness) and every row was read and told apart: a row read only in
--- part, or whose name two recipes share, may be a recipe the list then lacks.
+-- Returns the rows, whether the window lists every service, whether a name had not loaded, and each
+-- row's name and kind (`OPEN.marks`). "Every service" needs all of these: at least one unavailable
+-- row in the list, no filter known to hide something, and every row read and told apart. Otherwise
+-- a missing recipe proves nothing.
 local function trainerServices()
     local count = whole(ask(global("GetNumTrainerServices")), 0, 100000)
     local marks = { count = count }
@@ -656,17 +636,16 @@ local function trainerServices()
             local skill = nil
             if okReq then
                 skill = whole(rank, 0, SKILL_MAX)
-                -- No requirement at all is learnable from the first point.
+                -- No requirement at all means it can be learned from the first point.
                 if skill == nil and rank == nil and hasReq == nil and skillName == nil then
                     skill = 0
                 end
             end
             local okCost, fee, isProfession = pcall(costOf, index)
             fee = okCost and whole(fee, 0, FEE_MAX) or nil
-            -- Unavailable for a requirement the window names beside its skill rank (a
-            -- specialisation the character lacks): gated. Listed learnable, or unavailable
-            -- with requirements named and every one read as met: not gated. Anything else,
-            -- a secret answer among it, says neither.
+            -- True for a requirement besides skill that the character lacks, such as a
+            -- specialisation. False where the service can be learned, or where every requirement it
+            -- names is met. Nil where the client does not say.
             local gated = nil
             if kind == "available" then
                 gated = false
@@ -686,7 +665,7 @@ local function trainerServices()
             end
             if name == nil then unnamed = true end
             if skill == nil or fee == nil or (name == nil and spell == nil) then unread = true end
-            -- A rank's row is told by its own spell, named or not.
+            -- A rank's service is known by its spell, so its name may be missing.
             if skill ~= nil and fee ~= nil and (name ~= nil or tip ~= nil) then
                 rows[#rows + 1] = { index = index, kind = kind, name = name,
                     skillName = okReq and text(skillName) or nil,
@@ -695,9 +674,9 @@ local function trainerServices()
             end
         end
     end
-    -- A service the tooltip did not name is matched by name inside its profession: the
-    -- one its skill requirement names, else the one line every named service is in. A
-    -- name no recipe of a fully named line carries is no recipe (the rank's training).
+    -- A service without a spell is matched by name within its profession: the one its skill
+    -- requirement names, else the only one the window teaches. A name that no recipe has is a
+    -- rank's training.
     local only, many = nil, false
     for _, row in ipairs(rows) do
         if row.line ~= nil then
@@ -725,12 +704,9 @@ local function trainerServices()
     return rows, full, unnamed, marks
 end
 
--- Merge one visit's read of a line into its stored list: what this visit listed first, in
--- the window's order, then what an earlier visit listed and this one did not (the
--- player's filter may hide it), the first of those marked. A gate stays marked until a
--- read says the entry is not gated. Past the cap the oldest entries go. An entry already
--- at the widest the budget bills goes unmarked, so a marked one is never wider: the reader
--- then counts its group as the last visit's.
+-- This visit's entries first, then what only earlier visits listed, which the player's filter may
+-- be hiding. A gate stays marked until a read says there is none. An entry already at the widest
+-- width gets no mark, so that no entry outgrows the budget.
 local function mergedTrainer(previous, entries)
     local out, seen = {}, {}
     local limit = maxTrainer()
@@ -756,16 +732,12 @@ local function mergedTrainer(previous, entries)
 end
 
 -- ── A trainer's fee another character saw ───────────────────────────────────
--- `global.trainerFees`, by the character's side and book line: each recipe a profession
--- trainer listed to any of this account's characters, `spell:skill:fee:at`, the highest fee
--- seen (a standing's discount only lowers one) and when it was read, newest first. Read only
--- where this character's own trainer lists hold nothing of the spell, so a fee this character
--- sees itself replaces it here, and named as another character's wherever its fee shows. A
--- gated row is this character's alone and never kept. Kept on this computer; re-creatable;
--- under the per-character lists' own caps, the oldest reading and the line read longest ago
--- going first.
+--
+-- `global.trainerFees`, by faction and profession: `spell:skill:fee:at`, newest first. The highest
+-- fee seen is kept, because reputation only lowers one. It is used only where this character's own
+-- lists do not have the spell, and is shown as another character's. Gated rows are never kept.
 local FEES = { VERSION = 1, SIDES = { Alliance = true, Horde = true }, ENTRY_BYTES = 33, parses = 0,
-    parsed = {}, parsedCount = 0 }
+    TAKER_BYTES = 64, parsed = {}, parsedCount = 0 }
 
 function FEES.side()
     local read = global("UnitFactionGroup")
@@ -775,7 +747,7 @@ function FEES.side()
     return side ~= nil and FEES.SIDES[side] and side or nil
 end
 
--- The store, created only by a write; nil where it holds a shape this build did not write.
+-- Nil for a shape this build did not write.
 function FEES.store(create)
     local g = BBB.db and BBB.db.global
     if type(g) ~= "table" then return nil end
@@ -789,8 +761,7 @@ function FEES.store(create)
     return store
 end
 
--- One stored line read whole, `{ list, bySpell }`, or nil; kept per stored string, the cache
--- started again past a handful, and shared: read it, never change it.
+-- Parsed once per string and shared: read it, never change it.
 function FEES.parse(value)
     if type(value) ~= "string" or value == "" or #value > TRAINER_CEILING * FEES.ENTRY_BYTES then
         return nil
@@ -819,7 +790,6 @@ function FEES.read(value)
     return { list = list, bySpell = bySpell }
 end
 
--- The newest reading a line holds, for the line cap: 0 where none reads.
 function FEES.age(value)
     local newest = 0
     for _, e in ipairs((FEES.parse(value) or {}).list or {}) do
@@ -828,7 +798,7 @@ function FEES.age(value)
     return newest
 end
 
--- Merge one read of a line, `rows` its services, into the side's `lines`. Answers whether written.
+-- Returns whether anything was written.
 function FEES.merge(lines, lineId, rows, now)
     local stored = lines[lineId]
     local held = stored ~= nil and FEES.parse(stored) or nil
@@ -857,7 +827,7 @@ function FEES.merge(lines, lineId, rows, now)
     end
     if #out == 0 then return false end
     lines[lineId] = table.concat(out, ",")
-    -- Past the line cap the line read longest ago goes; never the one just written.
+    -- Past the cap the profession read longest ago goes, never the one just written.
     while true do
         local count, victim, victimAge = 0, nil, nil
         for key, value in pairs(lines) do
@@ -876,7 +846,6 @@ function FEES.merge(lines, lineId, rows, now)
     return true
 end
 
--- One trainer read, its rows by line, kept for this side.
 function FEES.record(byLine, order, now)
     local side = FEES.side()
     if side == nil then return end
@@ -888,8 +857,8 @@ function FEES.record(byLine, order, now)
     for _, lineId in ipairs(order) do FEES.merge(lines, lineId, byLine[lineId], now) end
 end
 
---- What another character of this side saw a trainer ask for a recipe this character's own
---- trainer lists hold nothing of, gated or not: `skill, fee, at`, or nil.
+--- `skill, fee, at` from another character of this faction, or nil. Also nil where this character's
+--- own trainers listed the recipe, gated or not.
 function BBB:LevelingTrainerFeeSeenElsewhere(spellId)
     local spell = whole(tonumber(spellId), 1, SPELL_MAX)
     if spell == nil then return nil end
@@ -911,27 +880,44 @@ if type(BBB._seams) == "table" then
     BBB._seams.TrainerFeesParses = function() return FEES.parses end
 end
 
+-- Who takes the side's sealed Waylaid Crates stands beside its lines as `taker`: the person's name as
+-- the client gave it when one of the player's characters handed one in.
+
+--- Keep `name` as that person's (CraftFavor.lua, which saw the crate go).
+function BBB:CrateTakerSeen(name)
+    name = text(BBB.PlainValue(name))
+    local side = FEES.side()
+    if name == nil or #name > FEES.TAKER_BYTES or name:find("[|%c]") or side == nil then return end
+    local store = FEES.store(true)
+    if store == nil then return end
+    if store[side] == nil then store[side] = {} end
+    if type(store[side]) == "table" then store[side].taker = name end
+end
+
+--- Who takes this side's sealed crates, or nil while none of the player's characters handed one in.
+function BBB:CrateTaker()
+    local side = FEES.side()
+    local store = side ~= nil and FEES.store(false) or nil
+    local held = store ~= nil and type(store[side]) == "table" and text(store[side].taker) or nil
+    return held ~= nil and #held <= FEES.TAKER_BYTES and held or nil
+end
+
 -- ── Where each trainer stands ───────────────────────────────────────────────
--- Per trainer, by its npc id: `at:map:x:y:line:listed:gated:ranks:name`, read at its own
--- window. `map` is the player's map there and `x`, `y` the player's place on it in
--- ten-thousandths (the player stands at the trainer), `line` the book line it teaches,
--- `listed` the recipes of that line it listed, `gated` those it listed as gated, `ranks`
--- the skill each rank's training it listed asks for, and `name` the npc's own. Nothing is
--- kept where who reads secret or not at all, nor where the player's place does for a trainer
--- with no place kept already. Past the cap the trainer read longest ago goes.
+--
+-- By npc id: `at:map:x:y:line:listed:gated:ranks:name`. The place is the player's own, in
+-- ten-thousandths of the map. `listed` and `gated` are recipes, `ranks` the skill each rank's
+-- training asks for.
 
 local LEVELING_PLACES_MAX = 32
 
 local PLACE = { NAME_BYTES = 64, ID_MAX = 2147483647, CELLS = 10000, RANKS = 8,
-    -- The ranks are this many points apart: a rank's training asks for a skill above the
-    -- ceiling before the one it passes, and at most that ceiling.
+    -- Skill points from one rank to the next. A rank's training asks for more than the ceiling
+    -- before the one it passes, and at most that ceiling.
     RANK_STEP = 75, parsed = {}, parsedCount = 0 }
--- The widest record the reader accepts: every listed id at seven digits and a comma, the
--- fields and ranks at their widest, and the name.
+-- The widest record: every recipe id at seven digits and a comma, every other field and the name.
 PLACE.BYTES = TRAINER_CEILING * 8 + PLACE.RANKS * 4 + 64 + PLACE.NAME_BYTES
 
--- A list of whole numbers joined by commas, each written as `cell` writes it and none
--- twice: the numbers in order and as a set, or nil.
+-- A comma-joined list as an array and as a set; nil for a repeated or badly written number.
 function PLACE.list(value, low, high, limit)
     local out, set = {}, {}
     if value == "" then return out, set end
@@ -967,7 +953,7 @@ function PLACE.parse(value)
     return parsed
 end
 
--- Each kept trainer this file wrote, as `fn(id, parsed)`.
+-- Skips records this file did not write.
 function PLACE.each(store, fn)
     local places = part(store, "places")
     if places == nil then return end
@@ -978,40 +964,37 @@ function PLACE.each(store, fn)
     end
 end
 
--- The open window's npc: the id in a creature GUID's sixth field, and its name.
-function PLACE.who()
-    local guid = BBB.PlainValue(ask(global("UnitGUID"), "npc"))
-    if type(guid) ~= "string" then return nil end
-    local kind, id = guid:match("^(%a+)%-[^-]*%-[^-]*%-[^-]*%-[^-]*%-(%d+)%-[^-]*$")
-    id = kind == "Creature" and whole(tonumber(id), 1, PLACE.ID_MAX) or nil
-    local name = text(BBB.PlainValue(ask(global("UnitName"), "npc")))
-    if id == nil or name == nil or #name > PLACE.NAME_BYTES then return nil end
-    return id, name
+-- The trainers of a line any of the player's characters met (WhoSells.lua), whoever was met last first.
+function PLACE.met(lineId)
+    local list = ask(BBB.TrainersMet, BBB, lineId)
+    return type(list) == "table" and list or {}
 end
 
-local function placeCell(value)
-    value = finite(BBB.PlainValue(value))
-    if value == nil or value < 0 or value > 1 then return nil end
-    return math.floor(value * PLACE.CELLS + 0.5)
+-- Once a session, the trainers this character met, for the player's others: one kept as another met him
+-- since may lack what he showed this one.
+function PLACE.share()
+    if PLACE.shared or not callable(BBB.TrainerKept) or BBB.db == nil
+        or ask(BBB.GetUploadFaction, BBB) == nil then
+        return
+    end
+    PLACE.shared = true
+    for id, value in pairs(part(BBB.LevelingStore(false), "places") or {}) do
+        local at = type(value) == "string" and tonumber(value:match("^(%d+):")) or nil
+        local parsed = at ~= nil and not BBB:TrainerKept(id, at) and PLACE.parse(value) or nil
+        if parsed ~= nil then
+            local listed = {}
+            for spell in pairs(parsed.listed) do listed[#listed + 1] = spell end
+            table.sort(listed)
+            BBB:TrainerMet(id, { at = parsed.at, map = parsed.map, x = PLACE.cells(parsed.x),
+                y = PLACE.cells(parsed.y), line = parsed.line, listed = listed, ranks = parsed.ranks,
+                name = parsed.name })
+        end
+    end
 end
 
--- The player's map and place on it in ten-thousandths, or nil: a place of 0, 0 is the
--- client's answer where it has none.
-function PLACE.where()
-    local map = whole(BBB.PlainValue(ask(api("C_Map", "GetBestMapForUnit"), "player")), 1,
-        PLACE.ID_MAX)
-    local position = map ~= nil and api("C_Map", "GetPlayerMapPosition") or nil
-    if position == nil then return nil end
-    local vector = BBB.PlainValue(ask(position, map, "player"))
-    if type(vector) ~= "table" then return nil end
-    local ok, x, y = pcall(function() return vector:GetXY() end)
-    x, y = ok and placeCell(x) or nil, ok and placeCell(y) or nil
-    if x == nil or y == nil or (x == 0 and y == 0) then return nil end
-    return map, x, y
-end
+function PLACE.cells(fraction) return math.floor(fraction * PLACE.CELLS + 0.5) end
 
--- Past the cap the trainer read longest ago goes (then the lowest id); `keep` the one just
--- written. Only entries this file wrote are counted or dropped.
+-- Past the cap the trainer read longest ago goes, never `keep`.
 function PLACE.evict(store, keep)
     local places = part(store, "places")
     while places ~= nil do
@@ -1028,23 +1011,23 @@ function PLACE.evict(store, keep)
     end
 end
 
--- Keep where the open trainer stands and what it listed of `lineId` (`rows` its recipes,
--- `services` every row the window read, `full` whether it listed every service). A read
--- that may not show every service adds to what this trainer listed before and takes nothing
--- away; a row that says nothing of its gate keeps the one it had; a read with no place for
--- the player keeps the place it had. Answers whether it was kept.
+-- Store where the open trainer stands and what it lists. A visit that may not have shown every
+-- service (`full` false) only adds to the earlier record. A row that does not say whether it is
+-- gated, or a missing position, keeps what was known.
 function PLACE.record(store, now, lineId, rows, services, full)
     local places = part(store, "places")
     if places == nil or lineId == nil then return false end
-    local id, name = PLACE.who()
+    local npc = BBB.WindowNpc
+    if not callable(npc) then return false end
+    local id, name = npc()
     if id == nil then return false end
     local stored = places[id]
     local was = stored ~= nil and PLACE.parse(stored) or nil
     if stored ~= nil and was == nil then return false end
     if was ~= nil and was.line ~= lineId then was = nil end
-    local map, x, y = PLACE.where()
-    if map == nil and was ~= nil then
-        map, x, y = was.map, placeCell(was.x), placeCell(was.y)
+    local map, x, y = BBB.StandingAt()
+    if x == nil and was ~= nil then
+        map, x, y = was.map, PLACE.cells(was.x), PLACE.cells(was.y)
     end
     if map == nil or x == nil or y == nil then return false end
     local listed, gated, seen, limit = {}, {}, {}, maxTrainer()
@@ -1067,8 +1050,8 @@ function PLACE.record(store, now, lineId, rows, services, full)
         table.sort(kept)
         for _, spell in ipairs(kept) do put(spell, was.gated[spell] == true) end
     end
-    -- A rank's training is the service the book names as this line's rank, else the row no
-    -- recipe names that carries the profession's own name.
+    -- A rank's training is known by its spell, else as the row that is no recipe and contains the
+    -- profession's name.
     local ranks, named, rankSeen = {}, lineName(lineId), {}
     for _, row in ipairs(services) do
         local isRank = PLACE.rankLine(row) == lineId
@@ -1087,11 +1070,12 @@ function PLACE.record(store, now, lineId, rows, services, full)
     places[id] = table.concat({ cell(now), cell(map), cell(x), cell(y), cell(lineId),
         table.concat(listed, ","), table.concat(gated, ","), table.concat(ranks, ","), name }, ":")
     PLACE.evict(store, id)
+    ask(BBB.TrainerMet, BBB, id, { at = now, map = map, x = x, y = y, line = lineId, listed = listed,
+        ranks = ranks, name = name })
     return true
 end
 
--- The line whose rank a trainer service trains, by its tooltip's spell as the book names
--- ranks (BBB:LevelingBookRankOf); nil for any other service.
+-- The profession whose rank this service trains, or nil.
 function PLACE.rankLine(row)
     local rankOf = BBB.LevelingBookRankOf
     if type(row) ~= "table" or row.tip == nil or not callable(rankOf) then return nil end
@@ -1099,10 +1083,11 @@ function PLACE.rankLine(row)
     return ok and whole(line, 1, LINE_MAX) or nil
 end
 
---- The trainers this character read that listed `spellId` (a recipe the book carries)
---- and, with `rankAt`, the training of the rank that passes that skill in `lineId`:
---- each `{ npcID, name, uiMapID, x, y, at }` (x and y fractions of the map), the newest
---- read first. A listing kept as gated never counts. nil with nothing to ask for.
+--- The trainers this character or another of the player's on its side read that listed `spellId` (a
+--- recipe the book carries) and, with `rankAt`, the training of the rank that passes that skill in
+--- `lineId`: each `{ npcID, name, uiMapID, x, y, at }` (x and y fractions of the map), the newest
+--- read first. A listing kept as gated never counts, nor does another character's reading of a
+--- recipe that trainer showed this one as gated. nil with nothing to ask for.
 function BBB:LevelingTrainersFor(lineId, spellId, rankAt)
     local line = whole(tonumber(lineId), 1, LINE_MAX)
     local spell = spellId ~= nil and whole(tonumber(spellId), 1, SPELL_MAX) or nil
@@ -1111,17 +1096,29 @@ function BBB:LevelingTrainersFor(lineId, spellId, rankAt)
         or (rankAt ~= nil and rank == nil) then
         return nil
     end
-    local out = {}
+    local out, own, taken = {}, {}, {}
+    local function trains(who)
+        if rank == nil then return true end
+        for _, asks in ipairs(who.line == line and who.ranks or {}) do
+            if asks > rank - PLACE.RANK_STEP and asks <= rank then return true end
+        end
+        return false
+    end
+    local function take(id, who, map)
+        taken[id] = true
+        out[#out + 1] = { npcID = id, name = who.name, uiMapID = map, x = who.x, y = who.y, at = who.at }
+    end
     PLACE.each(BBB.LevelingStore(false), function(id, parsed)
-        local trains = rank == nil
-        for _, asks in ipairs(rank ~= nil and parsed.line == line and parsed.ranks or {}) do
-            if asks > rank - PLACE.RANK_STEP and asks <= rank then trains = true end
-        end
-        if trains and (spell == nil or parsed.listed[spell]) then
-            out[#out + 1] = { npcID = id, name = parsed.name, uiMapID = parsed.map, x = parsed.x,
-                y = parsed.y, at = parsed.at }
-        end
+        own[id] = parsed
+        if trains(parsed) and (spell == nil or parsed.listed[spell]) then take(id, parsed, parsed.map) end
     end)
+    for _, met in ipairs(PLACE.met(line)) do
+        local mine = own[met.npcID]
+        if not taken[met.npcID] and trains(met) and (spell == nil or (met.listed[spell]
+            and not (mine ~= nil and mine.gated[spell]))) then
+            take(met.npcID, met, met.uiMapID)
+        end
+    end
     table.sort(out, function(a, b)
         if a.at ~= b.at then return a.at > b.at end
         return a.npcID < b.npcID
@@ -1129,29 +1126,36 @@ function BBB:LevelingTrainersFor(lineId, spellId, rankAt)
     return out
 end
 
---- Whether the trainer `npcId` listed `spellId` at its last read, and not as gated.
+--- Whether the trainer `npcId` listed `spellId` at its last read, and not as gated: to this character,
+--- else to another of the player's on its side.
 function BBB:LevelingTrainerListed(npcId, spellId)
     local id, spell = whole(tonumber(npcId), 1, PLACE.ID_MAX), whole(tonumber(spellId), 1, SPELL_MAX)
-    local places = id ~= nil and spell ~= nil and part(BBB.LevelingStore(false), "places") or nil
+    if id == nil or spell == nil then return false end
+    local places = part(BBB.LevelingStore(false), "places")
     local parsed = places ~= nil and PLACE.parse(places[id]) or nil
-    return parsed ~= nil and parsed.listed[spell] == true
+    if parsed ~= nil and (parsed.listed[spell] or parsed.gated[spell]) then
+        return parsed.listed[spell] == true
+    end
+    local _, lineId = bookRecipe(spell)
+    for _, met in ipairs(lineId ~= nil and PLACE.met(lineId) or {}) do
+        if met.npcID == id then return met.listed[spell] == true end
+    end
+    return false
 end
 
--- Whether the last trainer read left a row whose name had not loaded: the name event
--- then reads the window again.
+-- A row's name had not loaded, so the name event must read the window again.
 local trainerUnnamed = false
 
--- The rank services' reads (below, with the trainer's rank facts): ranks 1 to 4.
+-- Filled below, under "The rank a trainer trains".
 local RANK = { MAX = 4 }
 
 -- ── The trainer open now ────────────────────────────────────────────────────
--- What the open trainer's window lists of the book, as last read, for the signs on its rows
--- (CraftOverlayTrainer.lua) and the press that learns from it (TrainerPress.lua): in memory,
--- gone as the window closes.
+--
+-- In memory only, for the marks on its rows (CraftOverlayTrainer.lua) and the press that learns
+-- (TrainerPress.lua).
 local OPEN = { rows = nil, at = {}, marks = {}, line = nil, told = false }
 
--- The rank a service trains, as `line, rank`, by its tooltip's spell as the book names ranks, never by
--- its name, which a specialisation shares; nil for any other service.
+-- By the service's spell and never its name, which a specialisation can share.
 function OPEN.rankOf(row)
     local rankOf = BBB.LevelingBookRankOf
     if row.tip == nil or not callable(rankOf) then return nil end
@@ -1161,8 +1165,7 @@ function OPEN.rankOf(row)
     return lineId, rank
 end
 
--- Keep one read of the window (`trainerServices`' rows and `marks`): each recipe's and rank's
--- service, and the line most of them are of; a class trainer's for Poisons alone.
+-- Keeps the recipe and rank services; `OPEN.line` is the profession most of them belong to.
 function OPEN.take(services, marks, kind)
     local rows, at, most = {}, {}, {}
     for _, row in ipairs(services) do
@@ -1191,7 +1194,7 @@ local function readTrainer(self)
     end
     local kind = trainerKind()
     if kind == nil then return 0 end
-    -- The rank services first; a line they moved is announced once, with its recipes' read.
+    -- A profession whose ranks changed is announced once, together with its recipes.
     local ranked = {}
     if kind == "tradeskills" then
         local ok, lines = pcall(RANK.read)
@@ -1217,7 +1220,7 @@ local function readTrainer(self)
         end
     end
     if #order == 0 then
-        -- A window of rank services alone still says where this trainer trains them.
+        -- A window with only rank services still shows where this trainer stands.
         local lineId = nil
         for _, row in ipairs(kind == "tradeskills" and services or {}) do
             lineId = lineId or PLACE.rankLine(row)
@@ -1258,24 +1261,20 @@ local function readTrainer(self)
     return written
 end
 
--- The window opened or its list moved: read, and told once at least for the profession it teaches,
--- one that lists nothing but ranks or nothing any more included.
+-- Announces at least once, even when the window lists only ranks or nothing any more.
 function OPEN.moved()
     local was = OPEN.line
     readTrainer(BBB)
     if not OPEN.told and (OPEN.line or was) ~= nil then announce("trainer", OPEN.line or was) end
 end
 
---- The book line the trainer whose window is open teaches (Poisons at a class trainer), or nil
---- while no such window is open or it lists nothing of the book.
+--- The profession the open trainer teaches, or nil.
 function BBB:LevelingTrainerLine() return OPEN.line end
 
---- What that window lists of the book, in its order: each `{ index, kind, name, line, spell, rank,
---- tip, skill, fee, profession }`, `kind` the client's word ("available", "unavailable" or
---- "used"), `spell` the recipe a lesson teaches or `rank` (1 to 4) the rank it trains, `tip` the
---- service's own spell, `skill` what it asks, `fee` its cost in copper and `profession` true
---- unless the client says it is no new profession. The last read, or with `fresh` one made now;
---- nil while no trainer's window is open. Shared: read it, never change it.
+--- The open window's recipe and rank services, or nil with no trainer open. `kind` is the client's
+--- word ("available", "unavailable" or "used"), `tip` the service's own spell, and `profession` is
+--- false only where the client says it is no new profession. `fresh` reads the window again.
+--- Shared: read it, never change it.
 function BBB:LevelingTrainerServices(fresh)
     if OPEN.rows == nil then return nil end
     if fresh then
@@ -1287,9 +1286,8 @@ function BBB:LevelingTrainerServices(fresh)
     return OPEN.rows
 end
 
---- The service at `index` of the open trainer's list, as LevelingTrainerServices answers it, the
---- list read again where the window no longer stands as last read; nil for a row that is no
---- recipe's and no rank's of the book.
+--- The service at one row, reading the list again where the window has changed; nil for a row that
+--- is no recipe or rank.
 function BBB:LevelingTrainerService(index)
     index = whole(index, 1, MAX_SERVICES)
     if OPEN.rows == nil or index == nil then return nil end
@@ -1303,10 +1301,8 @@ function BBB:LevelingTrainerService(index)
     return OPEN.at[index]
 end
 
---- What this character saw a trainer ask for a recipe: `skill, fee, at, fresh` (the skill
---- the trainer teaches it at, its fee in copper, when that line's trainer was last read,
---- and whether that last read listed it: where not, an earlier visit saw it, before `at`),
---- or nil, as for one a trainer listed as gated and no read since listed as not gated.
+--- `skill, fee, at, fresh`, or nil, also for a gated recipe. `at` is the last visit to that
+--- profession's trainer; where `fresh` is false, only an earlier visit listed the recipe.
 function BBB:LevelingTrainerFact(spellId)
     local spell = whole(tonumber(spellId), 1, SPELL_MAX)
     local store = BBB.LevelingStore(false)
@@ -1321,7 +1317,6 @@ function BBB:LevelingTrainerFact(spellId)
     for _, lineId in ipairs(lines) do
         local parsed = parseTrainer(trainer[lineId])
         local entry = parsed and parsed.bySpell[spell] or nil
-        -- A service kept as gated is no listing this character can learn from.
         if entry ~= nil and entry.gated then return nil end
         if entry ~= nil then
             local visit = parseVisit((part(store, "visit") or {})[lineId])
@@ -1331,10 +1326,9 @@ function BBB:LevelingTrainerFact(spellId)
     return nil
 end
 
---- When this character last read a trainer for the line, its skill then, whether that
---- window listed every service, and the highest skill it listed a recipe at:
---- `at, skillThen, full, top` (skillThen nil where it was unreadable, top nil where the
---- line's list is), or nil.
+--- `at, skillThen, full, top`, or nil. `full` says whether the window listed every service, `top`
+--- is the highest skill it listed a recipe at. A recipe missing from the list proves nothing
+--- without `full`, or above `top`.
 function BBB:LevelingTrainerVisit(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local store = id and BBB.LevelingStore(false) or nil
@@ -1346,13 +1340,10 @@ function BBB:LevelingTrainerVisit(lineId)
 end
 
 -- ── The rank a trainer trains ───────────────────────────────────────────────
--- Per book line, one string of `rank:fee:level:at` entries, one a rank (1 Apprentice to 4
--- Artisan): what a profession trainer listed for a rank spell the book names, matched by the
--- service's own spell, its fee in copper, the character level it asks (0 where it asks none
--- or would not say) and when it was read. A cache like the trainer lists: four entries at
--- most a line, and past the line cap the line read longest ago goes.
+--
+-- Per profession, `rank:fee:level:at` entries, rank 1 (Apprentice) to 4 (Artisan). `level` is the
+-- character level asked; 0 means none, or not said.
 
--- One stored line's entries by rank, or nil where any part does not read.
 function RANK.parse(value)
     if type(value) ~= "string" or value == "" or #value > RANK.MAX * 32 then return nil end
     local out = {}
@@ -1379,7 +1370,7 @@ function RANK.text(entries)
     return table.concat(parts, ",")
 end
 
--- The age of a line's newest rank reading, for the cap: 0 where none reads.
+-- The newest reading, for the cap.
 function RANK.age(value)
     local newest = 0
     for _, e in pairs(RANK.parse(value) or {}) do
@@ -1388,7 +1379,7 @@ function RANK.age(value)
     return newest
 end
 
--- Read the open trainer's rank services into the store. Answers the lines whose ranks moved.
+-- Returns the professions whose ranks changed.
 function RANK.read()
     local count = whole(ask(global("GetNumTrainerServices")), 0, 100000)
     local tipOf = api("C_TooltipInfo", "GetTrainerService")
@@ -1438,7 +1429,7 @@ function RANK.read()
             end
         end
     end
-    -- Past the line cap the line whose ranks were read longest ago goes, the lowest id first.
+    -- Past the cap the profession read longest ago goes.
     local limit = maxLines()
     while true do
         local held, victim, victimAge = 0, nil, nil
@@ -1458,9 +1449,8 @@ function RANK.read()
     return moved
 end
 
---- What a trainer asked this character for a profession's rank (1 Apprentice to 4 Artisan):
---- `fee, level, at` (the fee in copper, the character level it asks, nil where it asked
---- none or would not say, and when it was read), or nil where no trainer has shown it.
+--- `fee, level, at` for rank 1 (Apprentice) to 4 (Artisan), or nil. `level` is nil where the
+--- trainer asked for none or the client did not say.
 function BBB:LevelingRankFact(lineId, rank)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     rank = whole(tonumber(rank), 1, RANK.MAX)
@@ -1471,12 +1461,26 @@ function BBB:LevelingRankFact(lineId, rank)
     return e.fee, e.level > 0 and e.level or nil, e.at
 end
 
+--- The skill the rank past `ceiling` asks for, as the trainers this character met listed it, the highest
+--- where two differ; nil where none did.
+function BBB:LevelingRankSkill(lineId, ceiling)
+    local line, top = whole(tonumber(lineId), 1, LINE_MAX), whole(tonumber(ceiling), 1, SKILL_MAX)
+    local found = nil
+    if line == nil or top == nil then return nil end
+    PLACE.each(BBB.LevelingStore(false), function(_, parsed)
+        for _, asks in ipairs(parsed.line == line and parsed.ranks or {}) do
+            if asks > top - PLACE.RANK_STEP and asks <= top and asks > (found or 0) then found = asks end
+        end
+    end)
+    return found
+end
+
 -- ── What a merchant asks in Merchant's Favor for a recipe item ──────────────
 -- Per recipe item the book names, what a merchant's own window last showed it selling for
 -- in Merchant's Favor alone: `count:sold:at` (the tokens, 1 where the window offered it to
 -- this character and 0 where it would not, and when it was read). A row that also costs
--- gold or anything else is not recorded. A cache: past FAVOR.MAX items the oldest reading
--- goes.
+-- gold or anything else is not recorded, and one sold out drops what was kept of it, as a gold
+-- price does. A cache: past FAVOR.MAX items the oldest reading goes.
 
 local FAVOR = { CURRENCY = 3402, MAX = LEVELING_FAVOR_MAX, ROWS = 300, COUNT_MAX = 999999 }
 
@@ -1488,7 +1492,6 @@ function FAVOR.parse(value)
     return { count = n, sold = sold == "1", at = at }
 end
 
--- The item a merchant row sells, or nil.
 function FAVOR.itemAt(index)
     local id = whole(ask(global("GetMerchantItemID"), index), 1, ITEM_MAX)
     if id ~= nil then return id end
@@ -1496,7 +1499,6 @@ function FAVOR.itemAt(index)
     return link and whole(tonumber(link:match("item:(%d+)")), 1, ITEM_MAX) or nil
 end
 
--- The client's own name for Merchant's Favor, or nil.
 function FAVOR.name()
     local read = api("C_CurrencyInfo", "GetCurrencyInfo")
     local ok, info = false, nil
@@ -1505,23 +1507,25 @@ function FAVOR.name()
     return type(info) == "table" and text(info.name) or nil
 end
 
--- What a merchant row costs in Merchant's Favor alone, and whether the window offers it to
--- this character: `count, sold`, or nil for any other row. A price the client does not answer
--- plainly is no free row, and an offer it does not answer plainly is none.
+-- What a merchant row costs in Merchant's Favor alone, whether the window offers it to this
+-- character and how many he holds (BBB.HeldByMerchant): `count, sold, held`, or nil for any other
+-- row. A price the client does not answer plainly is no free row, and an offer it does not answer
+-- plainly is none.
 function FAVOR.costAt(index, costsOf, costOf)
-    local price, extended, sold
+    local price, extended, sold, left
     local info = api("C_MerchantFrame", "GetItemInfo")
     if info then
         local ok, row = pcall(info, index)
         row = ok and readable(row) or nil
         if type(row) ~= "table" then return nil end
         price, extended, sold = finite(row.price), readable(row.hasExtendedCost), readable(row.isPurchasable)
+        left = row.numAvailable
     else
         local read = global("GetMerchantItemInfo")
         if read == nil then return nil end
-        local ok, _, _, gold, _, _, purchasable, _, cost = pcall(read, index)
+        local ok, _, _, gold, _, available, purchasable, _, cost = pcall(read, index)
         if not ok then return nil end
-        price, extended, sold = finite(gold), readable(cost), readable(purchasable)
+        price, extended, sold, left = finite(gold), readable(cost), readable(purchasable), available
     end
     if extended ~= true or price ~= 0 then return nil end
     local okCount, kinds = pcall(costsOf, index)
@@ -1534,11 +1538,10 @@ function FAVOR.costAt(index, costsOf, costOf)
     local favor = currency == FAVOR.CURRENCY
         or (currency == nil and name ~= nil and name == FAVOR.name())
     if value == nil or not favor then return nil end
-    return value, sold == true
+    return value, sold == true, ask(BBB.HeldByMerchant, left)
 end
 
--- Read the open merchant's Merchant's Favor recipe items into the store. Answers how many
--- it wrote.
+-- Returns how many items were read.
 function FAVOR.read()
     local costsOf = global("GetMerchantItemCostInfo")
     local costOf = global("GetMerchantItemCostItem")
@@ -1549,28 +1552,30 @@ function FAVOR.read()
     end
     local now = serverNow()
     if now == nil then return 0 end
-    local found, order = {}, {}
+    local found, order, rows = {}, {}, {}
     for index = 1, math.min(count, FAVOR.ROWS) do
         local item = FAVOR.itemAt(index)
         local okBook, lineId = false, nil
         if item ~= nil and found[item] == nil then okBook, lineId = pcall(teaches, BBB, item) end
         if okBook and lineId ~= nil then
-            local n, sold = FAVOR.costAt(index, costsOf, costOf)
+            local n, sold, held = FAVOR.costAt(index, costsOf, costOf)
             if n ~= nil then
-                found[item] = cell(n) .. ":" .. (sold and "1" or "0") .. ":" .. cell(now)
+                found[item] = held ~= 0 and cell(n) .. ":" .. (sold and "1" or "0") .. ":" .. cell(now)
                 order[#order + 1] = item
+                rows[#rows + 1] = { item, favor = n, held = held, refused = not sold }
             end
         end
     end
     if #order == 0 then return 0 end
+    ask(BBB.SellerMet, BBB, rows)
     local store = BBB.LevelingStore(true)
     if store == nil or (store.favor ~= nil and type(store.favor) ~= "table") then return 0 end
     store.favor = store.favor or {}
     local map, moved = store.favor, 0
     for _, item in ipairs(order) do
-        local was, fresh = FAVOR.parse(map[item]), FAVOR.parse(found[item])
-        if was == nil or was.count ~= fresh.count or was.sold ~= fresh.sold then moved = moved + 1 end
-        map[item] = found[item]
+        local was, fresh = FAVOR.parse(map[item]) or {}, FAVOR.parse(found[item]) or {}
+        if was.count ~= fresh.count or was.sold ~= fresh.sold then moved = moved + 1 end
+        map[item] = found[item] or nil
     end
     local held = 0
     for key, value in pairs(map) do
@@ -1594,18 +1599,24 @@ end
 
 --- What a merchant last asked this character in Merchant's Favor for a recipe item:
 --- `count, sold, at` (the tokens, whether the window offered it to this character, and
---- when it was read), or nil where no merchant has shown it for Favor alone.
+--- when it was read); where none showed it to this one, what one who had it asked another of the
+--- player's characters, `sold` nil, since what he offers one is no word on another; else nil.
 function BBB:LevelingFavorFact(itemId)
     local id = whole(tonumber(itemId), 1, ITEM_MAX)
-    local map = id and part(BBB.LevelingStore(false), "favor") or nil
+    if id == nil then return nil end
+    local map = part(BBB.LevelingStore(false), "favor")
     local e = map and FAVOR.parse(map[id]) or nil
-    if e == nil then return nil end
-    return e.count, e.sold, e.at
+    if e ~= nil then return e.count, e.sold, e.at end
+    for _, seller in ipairs(ask(BBB.SellersMet, BBB, id) or {}) do
+        local _, favor, _, gone = BBB.SellerOffer(seller, id)
+        if favor ~= nil and not gone then return favor, nil, seller.at end
+    end
+    return nil
 end
 
--- ── The held route (written by the model, bounded here) ─────────────────────
+-- ── The held route ──────────────────────────────────────────────────────────
 
---- The route the model holds for a line, as it wrote it, or nil.
+--- The text Leveling.lua wrote, unread here.
 function BBB:LevelingHeld(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local held = id and part(BBB.LevelingStore(false), "held") or nil
@@ -1614,8 +1625,7 @@ function BBB:LevelingHeld(lineId)
     return value
 end
 
---- Hold `value` (a string of at most LEVELING_HELD_MAX_BYTES) for the line, or clear it
---- with nil. Answers whether it was written.
+--- Nil clears it. Returns whether it was written.
 function BBB:LevelingSetHeld(lineId, value)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     if id == nil then return false end
@@ -1636,16 +1646,16 @@ function BBB:LevelingSetHeld(lineId, value)
 end
 
 -- ── What the held route was worked out on ───────────────────────────────────
--- Beside each held route, the recipes of it no trainer had shown this character or another of its
--- side when a solve last met it: their skill was a guess and their fee left out. Spell ids joined by
--- commas, empty for none, behind a `!` while the page still owes the player the word that a trainer's
--- fees changed the route. No entry where nothing says: no solve has met the route held, or a version
--- without this store held it. A cache, as the route is.
+--
+-- Per profession, the recipes on the held route that no trainer had shown when it was last solved:
+-- their skill was a guess and their fee left out. A leading `!` means the page still has to say
+-- that a trainer's fees changed the route. No entry means not known, which is not the same as
+-- empty.
 local LEVELING_GUESSES_MAX = 100
 
 local GUESS = {}
 
--- One entry's spells as a set, and whether that word is owed; or nil.
+-- The spells as a set, and whether that message is still owed.
 function GUESS.parse(value)
     if type(value) ~= "string" or #value > LEVELING_GUESSES_MAX * 8 then return nil end
     local owed, list = value:match("^(!?)(.*)$")
@@ -1654,9 +1664,8 @@ function GUESS.parse(value)
     return set, owed == "!"
 end
 
---- The recipes of the line's held route no trainer's word was known for when a solve last met it,
---- `{ [spellId] = true }` (empty for none), and whether the page still owes the word that a trainer's
---- fees changed that route; nil where nothing says what it was worked out on.
+--- The guessed recipes as a set (empty for none), and whether the page still owes that message; nil
+--- where nothing is known.
 function BBB:LevelingGuesses(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local map = id and part(BBB.LevelingStore(false), "guesses") or nil
@@ -1664,8 +1673,7 @@ function BBB:LevelingGuesses(lineId)
     return GUESS.parse(map[id])
 end
 
---- Keep them for the line, `spells` a list of spell ids and `owed` true while that word is; nil, or
---- more than LEVELING_GUESSES_MAX, clears it. Answers whether they were written.
+--- Nil, or a list past the cap, clears the entry and returns false.
 function BBB:LevelingSetGuesses(lineId, spells, owed)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local keep = type(spells) == "table" and #spells <= LEVELING_GUESSES_MAX
@@ -1689,19 +1697,18 @@ function BBB:LevelingSetGuesses(lineId, spells, owed)
     return true
 end
 
--- ── The target (the player's own word) ──────────────────────────────────────
--- The skill the player chose to level a line to. Never evicted: one entry per book line,
--- and a write past the line cap is refused.
+-- ── The target ──────────────────────────────────────────────────────────────
+--
+-- The skill the player chose to stop at. It is the player's choice, so it is never dropped: past
+-- the cap a new one is refused.
 
---- The skill the player set as the line's route end, or nil where none is set.
 function BBB:LevelingTarget(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local map = id and part(BBB.LevelingStore(false), "target") or nil
     return whole(map and map[id] or nil, 1, SKILL_MAX)
 end
 
---- Set the line's route end to `value`, or clear it with nil. Answers whether it was
---- written.
+--- Nil clears it. Returns whether it was written.
 function BBB:LevelingSetTarget(lineId, value)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     if id == nil or bookLine(id) == nil then return false end
@@ -1726,17 +1733,15 @@ function BBB:LevelingSetTarget(lineId, value)
     return true
 end
 
--- ── The price basis (the player's own word) ─────────────────────────────────
--- What the route prices its items by: market value for every item unless the player chose
--- min buyout, and each item's own word where the player chose one. An item whose word is
--- the one every item takes is priced as the rest, and keeps its word for when that one
--- changes. The default stores nothing; at the cap a word equal to the rule gives way, and an
--- item past the cap is otherwise refused.
+-- ── The price basis ─────────────────────────────────────────────────────────
+--
+-- Market value for every item unless the player chose min buyout, and single items may differ. An
+-- item set to the same as the rest keeps its own setting for when the rest changes.
 
 local BASIS_WORDS = { market = true, buyout = true }
 
--- The stored basis: the word for every item, each item's own word, and whether this file
--- may write it (a shape it did not write is read as the default and never written over).
+-- The setting for all items, the single items' own, and whether this file may write it. A shape it
+-- does not know reads as the default and is never written over.
 local function basisOf(store)
     local value = store ~= nil and store.basis or nil
     if value == nil then return "market", {}, true end
@@ -1752,15 +1757,15 @@ local function basisOf(store)
     return value.all or "market", items, true
 end
 
--- Drop the stored basis's empty parts, and the basis itself once nothing is left.
+-- The default stores nothing.
 local function tidyBasis(store)
     local value = store.basis
     if value.items ~= nil and next(value.items) == nil then value.items = nil end
     if value.all == nil and value.items == nil then store.basis = nil end
 end
 
---- The route's pricing: "market" or "buyout" for every item, how many items the player
---- priced by the other figure, and every item's own word (`{ [itemId] = basis }`, a copy).
+--- The setting for all items, how many items differ from it, and a copy of the single items' own
+--- settings.
 function BBB:LevelingBasis()
     local all, items = basisOf(BBB.LevelingStore(false))
     local out, count = {}, 0
@@ -1771,9 +1776,8 @@ function BBB:LevelingBasis()
     return all, count, out
 end
 
---- Price every item by `all` ("market" or "buyout"), dropping every item's own word, or
---- only the words of the items in `only` (`{ [itemId] = true }`). Answers whether it was
---- written. Market value with no item of its own stores nothing.
+--- Set all items to `all` and drop single items' settings: every one, or only those in the set
+--- `only`. Returns whether it was written.
 function BBB:LevelingSetBasis(all, only)
     if type(all) ~= "string" or not BASIS_WORDS[all] then return false end
     if only ~= nil and type(only) ~= "table" then return false end
@@ -1795,17 +1799,14 @@ function BBB:LevelingSetBasis(all, only)
     return true
 end
 
---- What one item is priced by: its own word, else the word for every item.
 function BBB:LevelingItemBasis(itemId)
     local all, items = basisOf(BBB.LevelingStore(false))
     local id = whole(tonumber(itemId), 1, ITEM_MAX)
     return id ~= nil and items[id] or all
 end
 
---- Price one item by `basis`; the word every item takes drops the item's own. Answers
---- true, false for an item or a word it cannot store, or `nil, "cap", sentence` for a new
---- item past LEVELING_BASIS_MAX_ITEMS where every stored word differs from the rule, writing
---- nothing.
+--- Choosing what all items use drops the item's own setting. Returns true, false, or `nil, "cap",
+--- sentence` when too many items differ.
 function BBB:LevelingSetItemBasis(itemId, basis)
     local id = whole(tonumber(itemId), 1, ITEM_MAX)
     if id == nil or type(basis) ~= "string" or not BASIS_WORDS[basis] then return false end
@@ -1820,7 +1821,7 @@ function BBB:LevelingSetItemBasis(itemId, basis)
         return true
     end
     if items[id] == basis then return true end
-    -- At the cap, a word equal to the rule (the lowest item's) prices nothing and gives way.
+    -- At the cap, an item set to the same as the rest changes no price, so it makes room.
     local idle = nil
     if items[id] == nil then
         local count = 0
@@ -1845,14 +1846,12 @@ function BBB:LevelingSetItemBasis(itemId, basis)
     return true
 end
 
--- ── The route's options (the player's own word) ─────────────────────────────
--- Per book line, one string of `key=value` parts in key order, `;` between them: the
--- recipes left out (`out`, spell ids in the order they were left out, `.` between them),
--- the items bought ready-made (`buy`, item ids likewise) and every option another file
--- registers. Only what differs from its default is written, so the default stores nothing.
--- Bounded in bytes, never evicted, and a new line past the line cap is refused. A value
--- this file cannot read, or a key no file registered, reads as its default and goes at
--- the next write.
+-- ── The route's options ─────────────────────────────────────────────────────
+--
+-- Per profession, `key=value` parts joined by `;`: recipes left out (`out`), items bought
+-- ready-made (`buy`) and the options other files register. Only values that differ from the default
+-- are stored. These are the player's choices, so a write past the limit is refused; an unknown key
+-- reads as its default and goes at the next write.
 
 local ROUTE_OPTIONS_BYTES = 640
 
@@ -1863,11 +1862,10 @@ local OPTIONS = {
     },
     KINDS = { flag = true, count = true, word = true },
     parsed = {}, parsedCount = 0,
-    -- What no stored string holds: shared, never written.
+    -- Shared and never written.
     NONE = {},
 }
 
--- One stored value as `spec` reads it, or nil where it does not read.
 function OPTIONS.read(spec, raw)
     if spec.kind == "ids" then
         local list, set = {}, {}
@@ -1887,7 +1885,6 @@ function OPTIONS.read(spec, raw)
     return nil
 end
 
--- Whether `value` is one `spec` may hold.
 function OPTIONS.valid(spec, value)
     if spec.kind == "flag" then return type(value) == "boolean" end
     if spec.kind == "count" then return whole(value, spec.min, spec.max) ~= nil end
@@ -1912,7 +1909,7 @@ function OPTIONS.encode(spec, value)
     return value
 end
 
--- Every registered key's value a stored string holds (shared: read it only).
+-- Shared: read it, never change it.
 function OPTIONS.parse(stored)
     if type(stored) ~= "string" or stored == "" or #stored > ROUTE_OPTIONS_BYTES then
         return OPTIONS.NONE
@@ -1924,7 +1921,7 @@ function OPTIONS.parse(stored)
     for piece in stored:gmatch("[^;]+") do
         local key, raw = piece:match("^([a-z][%w]*)=(.+)$")
         local spec = key and OPTIONS.specs[key] or nil
-        -- The first part a key has decides: this file never writes one twice.
+        -- This file never writes a key twice, so the first one counts.
         if spec ~= nil and not seen[key] then
             seen[key] = true
             out[key] = OPTIONS.read(spec, raw)
@@ -1935,8 +1932,7 @@ function OPTIONS.parse(stored)
     return out
 end
 
--- The options map, and whether this file may write it (a shape it did not write is read as
--- the default and never written over).
+-- The second result is false for a shape this file does not know, which is never written over.
 function OPTIONS.mapOf(store)
     local map = store ~= nil and store.options or nil
     if map == nil then return nil, true end
@@ -1944,7 +1940,7 @@ function OPTIONS.mapOf(store)
     return map, true
 end
 
--- The values stored for a line, and its id: { [key] = value }, the defaults left out.
+-- The stored values by key, without defaults, and the profession's id.
 function OPTIONS.valuesOf(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local map = id and OPTIONS.mapOf(BBB.LevelingStore(false)) or nil
@@ -1962,8 +1958,8 @@ function OPTIONS.text(values)
     return table.concat(keys, ";")
 end
 
--- Store `value` as the line's `key` (already validated) and tell the listeners. Answers
--- true, false for a line or a store it cannot write, or `nil, "full"` past the bytes.
+-- `value` must be valid already. Returns true, false where it cannot be stored, or `nil, "full"`
+-- past the byte limit.
 function OPTIONS.write(lineId, key, value)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     if id == nil or bookLine(id) == nil then return false end
@@ -1999,7 +1995,7 @@ function OPTIONS.write(lineId, key, value)
     return true
 end
 
--- A set's ids, in the order they were added (a copy).
+-- A copy, in the order they were added.
 function OPTIONS.ids(lineId, key)
     local value = OPTIONS.valuesOf(lineId)[key]
     local out = {}
@@ -2007,7 +2003,7 @@ function OPTIONS.ids(lineId, key)
     return out
 end
 
--- Add `id` to the line's set `key`, or take it out; nil with `on` false empties the set.
+-- A nil `id` with `on` false empties the set.
 function OPTIONS.setId(lineId, key, id, on)
     local spec = OPTIONS.specs[key]
     local current = OPTIONS.valuesOf(lineId)[key] or { list = {}, set = {} }
@@ -2016,7 +2012,7 @@ function OPTIONS.setId(lineId, key, id, on)
     id = whole(id, 1, spec.high)
     if id == nil or type(on) ~= "boolean" then return false end
     if (current.set[id] == true) == on then return true end
-    -- A left-out recipe the book no longer has goes at this write: it holds no place under the cap.
+    -- Drop left-out recipes the game no longer has, so they take no place under the cap.
     local book = key == "out" and bookLine(whole(tonumber(lineId), 1, LINE_MAX)) or nil
     local bySpell = book ~= nil and type(book.bySpell) == "table" and book.bySpell or nil
     for _, held in ipairs(current.list) do
@@ -2037,10 +2033,9 @@ function OPTIONS.setId(lineId, key, id, on)
     return OPTIONS.write(lineId, key, { list = list, set = set })
 end
 
---- Register a route option `key` (a lower-case word) for every profession: `spec.kind`
---- "flag" (true or false), "count" (a whole number from `spec.min` to `spec.max`) or
---- "word" (one of `spec.words`, `{ [word] = true }`), `spec.default` one it may hold, and
---- `spec.solves` true where it changes which route is solved. Answers whether it took.
+--- `spec.kind` is "flag", "count" (from `spec.min` to `spec.max`) or "word" (one of the set
+--- `spec.words`). Set `spec.solves` when the option changes which route is best, or the old route
+--- stays. Returns whether it was accepted.
 function BBB:LevelingRegisterRouteOption(key, spec)
     if type(key) ~= "string" or #key > 12 or not key:match("^[a-z][%w]*$")
         or type(spec) ~= "table" or not OPTIONS.KINDS[spec.kind] then
@@ -2066,8 +2061,8 @@ function BBB:LevelingRegisterRouteOption(key, spec)
     return true
 end
 
---- One route option of a line: its stored value, else its default; nil for a key no file
---- registered (the two sets have their own calls).
+--- The default where nothing is stored; nil for an unknown key and for the two sets, which have
+--- their own calls.
 function BBB:LevelingRouteOption(lineId, key)
     local spec = type(key) == "string" and OPTIONS.specs[key] or nil
     if spec == nil or spec.kind == "ids" then return nil end
@@ -2076,37 +2071,34 @@ function BBB:LevelingRouteOption(lineId, key)
     return value
 end
 
---- Set one route option of a line; its default stores nothing. Answers true, false for a
---- key, a value or a line it cannot store, or `nil, "full"`; the leveling listeners hear
---- "options" after a change.
+--- Returns true, false where it cannot be stored, or `nil, "full"`. Listeners hear "options" after
+--- a change.
 function BBB:LevelingSetRouteOption(lineId, key, value)
     local spec = type(key) == "string" and OPTIONS.specs[key] or nil
     if spec == nil or spec.kind == "ids" or not OPTIONS.valid(spec, value) then return false end
     return OPTIONS.write(lineId, key, value)
 end
 
---- The recipes the player left out of a line's route: spell ids, in the order left out.
+--- Spell ids, in the order the player left them out.
 function BBB:LevelingStruck(lineId) return OPTIONS.ids(lineId, "out") end
 
---- Leave a recipe out of a line's route (`struck` true) or put it back; a nil spell with
---- `struck` false puts every one back. Answers true, false, or `nil, "cap", sentence` past
---- the cap.
+--- A nil spell with `struck` false puts every recipe back. Returns true, false, or `nil, "cap",
+--- sentence`.
 function BBB:LevelingSetStruck(lineId, spellId, struck)
     return OPTIONS.setId(lineId, "out", spellId, struck)
 end
 
---- The items a line's route buys ready-made and never makes: item ids, in the order chosen.
+--- Item ids the route buys and never makes, in the order chosen.
 function BBB:LevelingBuyReady(lineId) return OPTIONS.ids(lineId, "buy") end
 
---- Buy an item ready-made on a line's route (`buy` true), or let the route make it again;
---- a nil item with `buy` false lets it make every one. Answers as LevelingSetStruck does.
+--- A nil item with `buy` false lets the route make all of them again. Returns what
+--- `BBB:LevelingSetStruck` does.
 function BBB:LevelingSetBuyReady(lineId, itemId, buy)
     return OPTIONS.setId(lineId, "buy", itemId, buy)
 end
 
---- Every option of a line that changes which route is solved, as one short string in key
---- order ("" where all are at their defaults): a set as its count and a checksum of its
---- sorted ids, any other value as itself.
+--- A short text that changes whenever an option that decides the route does; "" for all defaults. A
+--- set is written as its count and a checksum.
 function BBB:LevelingRouteOptionsMark(lineId)
     local values = OPTIONS.valuesOf(lineId)
     if next(values) == nil then return "" end
@@ -2136,23 +2128,17 @@ end
 
 -- ── The tally ───────────────────────────────────────────────────────────────
 --
--- One trial per craft of a book recipe, at the skill read when its cast starts or, where
--- the craft before it in the same profession still waits for its outcome then, at that
--- craft's skill plus its outcome. A craft that succeeded waits for its outcome, read at
--- every event this file hears: a point is the line's rank one higher within
--- OUTCOME_SECONDS of the craft; a miss is the rank unmoved once the outcome is surely in (a
--- later craft succeeded, or OUTCOME_SECONDS passed). An unmoved read before then may be
--- stale and settles nothing. A trial that cannot be settled cleanly is dropped, never
--- guessed: a rank one higher only past OUTCOME_SECONDS (a vein mined since), a skill that
--- fell or rose by more than one, a read that did not answer. No point is won at the rank
--- cap, so a cast there is no trial.
+-- Counts whether each craft gave a point, to test the assumed chance. A craft counts at the skill
+-- its cast began at; if the craft before is still unsettled, at that craft's skill plus its
+-- outcome. An unchanged rank may be stale, so it is a miss only once a later craft succeeded or
+-- `OUTCOME_SECONDS` passed. Anything unclear is dropped, never guessed.
 
 local cast = nil      -- the craft in flight: { line, spell, recipe, skill, maxRank, boost, guid, after }
 local pending = nil   -- the craft that succeeded and waits for its outcome, with doneAt
 local landed = nil    -- what hears a craft's own point (the rank ceiling's line, below)
 
--- The game reports a craft's point within a frame or two of its success, and every book
--- recipe casts for seconds, so a later craft's success comes after it.
+-- The game reports a point within a frame or two of the craft, and every recipe casts for seconds,
+-- so a later craft's success always comes after it.
 local OUTCOME_SECONDS = 5
 
 local function frameNow()
@@ -2199,9 +2185,8 @@ local function record(trial, gain, p)
     return true
 end
 
--- Read the waiting craft's outcome. `certain`: a later craft succeeded, so its point, had
--- there been one, has landed. The craft in flight after it in the same profession takes
--- its skill from it, or goes with it where it is dropped.
+-- `certain`: a later craft has succeeded, so any point from this one has arrived. A craft waiting
+-- on this one takes its skill from the outcome, or is dropped with it.
 local function settle(self, certain)
     local trial = pending
     if trial == nil then return end
@@ -2211,7 +2196,7 @@ local function settle(self, certain)
     local late = trial.doneAt ~= nil and now ~= nil and now - trial.doneAt > OUTCOME_SECONDS
     if gain == 0 and not late and not certain then return end
     pending = nil
-    -- A point read long after the craft may be a vein's.
+    -- A point this late may come from gathering.
     if gain ~= 0 and (gain ~= 1 or late) then gain = nil end
     local p = gain ~= nil and chanceAt(trial.skill, trial.recipe) or nil
     if p ~= nil then record(trial, gain, p) end
@@ -2232,8 +2217,8 @@ local function sameCast(spell, guid)
     return guid == nil or cast.guid == nil or cast.guid == guid
 end
 
--- A cast of a book recipe began. `fromBegin`: TRADE_SKILL_CRAFT_BEGIN, which names no
--- cast, so it opens a trial only where no cast is in flight.
+-- `fromBegin`: `TRADE_SKILL_CRAFT_BEGIN` names no cast, so it counts only while no other is
+-- running.
 local function onCastStart(self, spellId, guid, fromBegin)
     local spell = whole(spellId, 1, SPELL_MAX)
     if spell == nil then return end
@@ -2241,12 +2226,12 @@ local function onCastStart(self, spellId, guid, fromBegin)
     if recipe == nil then return end
     guid = text(guid)
     if fromBegin and cast ~= nil then return end
-    -- The same cast told twice (its BEGIN and its START).
+    -- Both start events can report the same cast.
     if sameCast(spell, guid) then
         if cast.guid == nil then cast.guid = guid end
         return
     end
-    -- A cast that never succeeded is no trial.
+    -- The cast before this one never succeeded.
     cast = nil
     local rank, maxRank = self:LevelingSkill(lineId)
     if rank == nil or maxRank == nil or rank >= maxRank then return end
@@ -2264,7 +2249,7 @@ local function onCastSucceeded(self, spellId, guid)
     if trial == nil or trial.after ~= nil then return end
     trial.doneAt = frameNow()
     pending = trial
-    -- A point reported before its craft's success.
+    -- The point can arrive before its craft's success event.
     settle(self, false)
 end
 
@@ -2273,9 +2258,8 @@ local function onCastStopped(spellId, guid)
     if spell ~= nil and sameCast(spell, text(guid)) then cast = nil end
 end
 
---- The tally of crafts in a line at a boost rank (the character's current one when
---- `rank` is nil): `{ crafts, points, expected, variance, misses, surprises, rank }`,
---- `expected` the summed predicted chance and `variance` the summed p(1-p); or nil.
+--- At the character's current Working Overtime rank when `rank` is nil. `expected` is the sum of
+--- the predicted chances, `variance` the sum of p(1-p).
 function BBB:LevelingTally(lineId, rank)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local tally = id and part(BBB.LevelingStore(false), "tally") or nil
@@ -2297,8 +2281,8 @@ end
 local colours = {}     -- [lineId] = this session's last check, with every mismatch still standing
 local coloursAt = {}   -- [lineId] = the window state it was made at
 
--- The first skill a recipe is green at: the floor of its yellow and grey's midpoint. The one
--- band the colour check and the route's green rule both read.
+-- The first green skill, halfway from yellow to grey. The colour check and the route must share
+-- this rule.
 local function greenAt(yellow, grey)
     return math.floor((yellow + grey) / 2)
 end
@@ -2310,7 +2294,6 @@ local function bandAgrees(skill, yellow, grey, difficulty)
     return difficulty == YELLOW
 end
 
---- The first skill a recipe of yellow `yellow` and grey `grey` is green at.
 function BBB:LevelingGreenAt(yellow, grey)
     return greenAt(yellow, grey)
 end
@@ -2390,10 +2373,10 @@ local function checkColours(self)
             end
         end
     end
-    -- Nothing comparable yet: the same window may give its colours later.
+    -- The same window may give its colours later.
     if result.checked == 0 and result.greyChecked == 0 then return end
     coloursAt[lineId] = state
-    -- A mismatch stands for the session until a later check of that recipe agrees.
+    -- A mismatch stands for the session, until a later check of that recipe agrees.
     local mismatched = {}
     for spell in pairs(colours[lineId] and colours[lineId].mismatched or {}) do
         mismatched[spell] = true
@@ -2404,11 +2387,8 @@ local function checkColours(self)
     announce("colour", lineId)
 end
 
---- This session's last check of the book's colours against the open window for the
---- line: `{ checked, agree, mismatched = { [spellId] = true }, greyAgree, greyChecked, at }`,
---- the counts that check's own and `mismatched` every recipe of the session whose latest
---- check disagreed; or nil where no window of this character's own was read with a colour
---- to compare.
+--- The last check of this session, or nil. The counts are that check's alone; `mismatched` holds
+--- every recipe whose latest check disagreed.
 function BBB:LevelingColourCheck(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local result = id and colours[id] or nil
@@ -2420,14 +2400,12 @@ function BBB:LevelingColourCheck(lineId)
 end
 
 -- ── The stop at the step's end ──────────────────────────────────────────────
--- This file's one act, and it only ever stops spending: the batch the Leveling page's
--- Craft press started is stopped through CraftAdapter.lua's `BBB:CraftStopBatch`, which
--- stops that batch and no other, once the skill reaches the point it was started to (the
--- step's last point, the rank ceiling or the route's end). One batch at a time, in memory.
+--
+-- It only ever stops the batch the Leveling page's Craft press started, once the skill reaches that
+-- batch's target. One batch at a time, in memory.
 local STOP = { watch = nil, said = nil, n = 0 }
 
---- Watch batch `serial` (casting `spellId`) in book line `lineId` until the skill there
---- reaches `at`; `why` is "step", "rank" or "end". Answers whether it is watched.
+--- `at` is the skill to stop at; `why` is "step", "rank" or "end".
 function BBB:LevelingWatchBatch(lineId, at, why, serial, spellId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local skill = whole(at, 1, SKILL_MAX)
@@ -2438,19 +2416,18 @@ function BBB:LevelingWatchBatch(lineId, at, why, serial, spellId)
     return true
 end
 
--- The player's cast of anything but the watched recipe: the batch is no longer the one the press
--- started, so nothing is watched.
+-- The player cast something else, so the running batch may no longer be the one the press started.
 function STOP.other(spellId)
     local w = STOP.watch
     if w ~= nil and (w.spell == nil or whole(spellId, 1, SPELL_MAX) ~= w.spell) then STOP.watch = nil end
 end
 
---- The last batch stopped this session, `{ line, at, why, n }` (`n` counts the stops), or nil.
+--- `n` counts the stops of this session.
 function BBB:LevelingBatchStopped()
     return STOP.said
 end
 
--- The client build a refused stop is kept for: a new build may take the stop, and is asked again.
+-- A refused stop is remembered for one client build, because a new build may allow it.
 function STOP.build()
     local info = global("GetBuildInfo")
     if info == nil then return 0 end
@@ -2458,8 +2435,7 @@ function STOP.build()
     return ok and whole(tonumber(readable(build)), 1, LEVELING_BUILD_MAX) or 0
 end
 
---- Keep, for this character, that the game refused the stop on the running client build, so a
---- reload asks for none either. Answers whether it was kept.
+--- Remembered across a reload. Returns whether it was stored.
 function BBB:LevelingNoteStopRefused()
     local store = BBB.LevelingStore(true)
     if store == nil then return false end
@@ -2467,8 +2443,7 @@ function BBB:LevelingNoteStopRefused()
     return true
 end
 
---- Whether the game refused the stop for this character on the running client build, and the
---- build that refusal was kept for (nil for none).
+--- Whether the game refused the stop on this client build, and the build that was stored.
 function BBB:LevelingStopRefused()
     local store = BBB.LevelingStore(false)
     local kept = store ~= nil and whole(store.stopRefused, 0, LEVELING_BUILD_MAX) or nil
@@ -2497,12 +2472,10 @@ local function checkStop(self)
 end
 
 -- ── What the Craft press put on the craft queue ─────────────────────────────
--- Per recipe key, what the Leveling route's Craft press added to the craft queue for one batch
--- (`queued`, newest last): `key|line:to:added:after`, the book line, the skill the step's
--- points end at, the press's crafts still on the row and the count the row should stand at,
--- both lowered by each craft of the recipe the queue counts down. Once the batch has its
--- outcome, the skill there reaches `to` or the line's next press comes, the press's crafts still
--- on the row go off the queue; a row the player changed since is left as it stands.
+--
+-- `key|line:to:added:after`: `to` is the skill the step ends at, `added` the press's crafts still
+-- on the row, `after` the count the row should show. What is left goes off the queue once the step
+-- is done. A row whose count is not `after` was changed by the player and is left alone.
 local QUEUED = {}
 
 function QUEUED.parse(value)
@@ -2526,8 +2499,7 @@ function QUEUED.list(create)
     return type(store.queued) == "table" and store.queued or nil
 end
 
--- A craft of `spellId` the queue counts down: the row stands one lower, the press's own
--- crafts first. Plan-lane crafts are the task's, as the queue reads them.
+-- The press's own crafts are counted down first. The website's task crafts do not come here.
 function QUEUED.counted(spellId)
     local list = QUEUED.list(false)
     local spell = list ~= nil and #list > 0 and whole(spellId, 1, SPELL_MAX) or nil
@@ -2542,9 +2514,8 @@ function QUEUED.counted(spellId)
     end
 end
 
---- The Craft press put `added` crafts of recipe key `key` on the craft queue for book line
---- `lineId`'s step, whose points end at skill `to`, the row then standing at `after`. Kept so
---- that what it leaves goes off the queue once the step is done. Answers whether it was kept.
+--- Remember that the Craft press added `added` crafts, which left the row at `after`. Returns
+--- whether it was kept.
 function BBB:LevelingMarkQueued(lineId, key, to, added, after)
     local m = { key = key, line = whole(tonumber(lineId), 1, LINE_MAX), to = whole(tonumber(to), 1, SKILL_MAX),
         added = whole(tonumber(added), 1, CRAFTS_MAX), after = whole(tonumber(after), 1, CRAFTS_MAX) }
@@ -2557,7 +2528,8 @@ function BBB:LevelingMarkQueued(lineId, key, to, added, after)
     for i = #list, 1, -1 do
         local held = QUEUED.parse(list[i])
         if held == nil or held.key == key then
-            -- The press's earlier crafts stay its own where the row stood as it left it.
+            -- Earlier crafts still count as the press's own if the player has not changed the row
+            -- since.
             if held ~= nil and held.after == m.after - m.added then
                 m.added = math.min(m.after, m.added + held.added)
             end
@@ -2569,7 +2541,7 @@ function BBB:LevelingMarkQueued(lineId, key, to, added, after)
     return true
 end
 
---- What the Craft press has on the queue for recipe key `key`: `line, to, added, after`, or nil.
+--- `line, to, added, after`, or nil.
 function BBB:LevelingQueued(key)
     for _, value in ipairs(QUEUED.list(false) or {}) do
         local m = QUEUED.parse(value)
@@ -2578,10 +2550,9 @@ function BBB:LevelingQueued(key)
     return nil
 end
 
---- Take off the craft queue what the Craft press put there and is left over: each step's
---- crafts once the skill in its line reaches the step's end, and, for book line `lineId`, those
---- of every key the set `keep` does not name. Nothing while a batch is under way. Answers how
---- many crafts went.
+--- Take the Craft press's leftover crafts off the queue: those of finished steps and, for `lineId`,
+--- those whose key is not in the set `keep`. Does nothing while a batch runs. Returns how many
+--- crafts went.
 function BBB:LevelingTakeQueued(lineId, keep)
     local list = QUEUED.list(false)
     if list == nil or #list == 0 or ask(self.CraftObserve, self) == "pending" then return 0 end
@@ -2605,28 +2576,24 @@ function BBB:LevelingTakeQueued(lineId, keep)
 end
 
 -- ── The step that ran out ───────────────────────────────────────────────────
--- One chat line where a craft of a held route's current step, or of what that step makes
--- first, leaves the carried bags without what one more craft of the step takes while the
--- step still owes points. It is read at the bags' first settle after the craft's success,
--- and where that craft could have given the step's last point only once the point had time
--- to land, so a step's natural end says nothing; a judgment that would come more than
--- LATE_SECONDS after the craft is dropped. Said once a step for the session, by its key, in
--- memory, and told again only once the step changes. Never while the Leveling page or the step
--- banner shows that step, which say it already. It reads no price, writes nothing and moves
--- nothing.
+--
+-- One chat line when a craft leaves the bags without enough for one more of the current step, while
+-- the step still owes points. It waits for the bags to update, and for a last point still on its
+-- way, so a finished step says nothing. Said once a step, and never while the page or the banner
+-- shows it.
 local RUN = { armed = {}, said = {}, frame = nil, heard = false, LINE_CHARS = 100, NAME_CHARS = 8,
     SLOTS_MAX = 400, QTY_MAX = 1000, LATE_SECONDS = 30 }
 
--- What a book recipe makes, and how many a craft.
+-- The item, and how many one craft makes.
 function RUN.output(recipe)
     local o = type(recipe) == "table" and recipe.output or nil
     if type(o) ~= "table" then return nil end
     return whole(o.item or o[1], 1, ITEM_MAX), whole(o.qty or o[2], 1, RUN.QTY_MAX)
 end
 
--- What the step makes first, by the item made: a painted step's own side crafts (none where
--- it lists none), else the recipes of its profession this character knows that make one of
--- its materials, outside the recipes the player left out and the items bought ready-made.
+-- The recipes that make this step's materials, by the item made. A step the page has painted lists
+-- its own; otherwise use the recipes of this profession the character knows, without those the
+-- player left out or buys ready-made.
 function RUN.makers(self, lineId, book, r, step, painted)
     local out = {}
     if painted then
@@ -2660,8 +2627,8 @@ function RUN.makers(self, lineId, book, r, step, painted)
     return out
 end
 
--- The current step of the route held for a line, as the step banner reads it: never a solve,
--- a walk or a price. Nil for no route held, a gap or a step the book does not carry.
+-- The current step as the banner reads it, which starts no solve and reads no price. Nil without a
+-- route, or for a stretch with nothing to craft.
 function RUN.step(self, lineId)
     if self:LevelingHeld(lineId) == nil then return nil end
     local route = ask(self.LevelingBannerRoute, self, lineId)
@@ -2683,7 +2650,7 @@ function RUN.makes(run, spell)
     return false
 end
 
--- What the carried bags hold of each item, or nil where a slot cannot be read plainly.
+-- Nil if any slot cannot be read.
 function RUN.carried()
     local C = BBB.Containers
     if type(C) ~= "table" or not callable(C.readApi) or not callable(C.slotCountOf)
@@ -2708,9 +2675,8 @@ function RUN.carried()
     return out
 end
 
--- The material one more craft of the step lacks most, where it lacks any (a material the step
--- makes first counts what the bags could make of it, one level down, and then its own material
--- is the one lacking); false where the bags hold enough; nil where they cannot be read.
+-- The material one more craft lacks most, false where the bags hold enough, nil where they cannot
+-- be read. A material the step can make counts as what the bags could make of it, one level down.
 function RUN.short(self, run)
     local carried = RUN.carried()
     if carried == nil then return nil end
@@ -2757,7 +2723,6 @@ function RUN.short(self, run)
     return pick or false
 end
 
--- A name the client gave, as plain text a chat line may carry, or nil.
 function RUN.name(value)
     value = text(value)
     if value ~= nil and callable(BBB.SafeEcho) then value = BBB.SafeEcho(value, 240) end
@@ -2778,7 +2743,7 @@ function RUN.chars(s)
     return count
 end
 
--- `s` held to `n` characters, the last of them an ellipsis.
+-- Cut to `n` characters, the last an ellipsis.
 function RUN.cut(s, n)
     if RUN.chars(s) <= n then return s end
     local out = {}
@@ -2789,8 +2754,8 @@ function RUN.cut(s, n)
     return table.concat(out) .. "…"
 end
 
--- The line, the recipe's name and then the material's cut where a long pair of names would
--- take it past the chat budget; nil where a name cannot be read.
+-- Cuts the recipe's name first, then the material's, to keep the chat line short; nil where a name
+-- cannot be read.
 function RUN.text(itemId, recipe)
     local item, name = RUN.itemName(itemId), RUN.name(spellName(recipe))
     if item == nil or name == nil or not callable(BBB.FormatLabel) then return nil end
@@ -2812,7 +2777,6 @@ function RUN.text(itemId, recipe)
     return line
 end
 
--- Whether the Leveling page or the step banner shows this step on screen now.
 function RUN.shown(self, lineId, key)
     if ask(self.LevelingPageShows, self, lineId) == true then return true end
     local ui = BBB.UI
@@ -2822,7 +2786,7 @@ function RUN.shown(self, lineId, key)
     return ok and line == lineId and shownKey == key
 end
 
--- The step read again at the settle: answers whether a line was said.
+-- The bags have settled, so read the step again. Returns whether a line was said.
 function RUN.judge(self, lineId, key)
     local run = RUN.step(self, lineId)
     if run == nil or run.key ~= key then return false end
@@ -2846,8 +2810,7 @@ function RUN.listen(on)
     if callable(method) and pcall(method, frame, "BAG_UPDATE_DELAYED") then RUN.heard = on end
 end
 
--- The player's craft of a book recipe succeeded: each held route whose current step it is,
--- or makes something for, waits for the bags.
+-- Each held route whose current step uses this craft waits for the bags.
 function RUN.onCast(self, spellId)
     local spell = whole(spellId, 1, SPELL_MAX)
     local held = spell and bookRecipe(spell) and part(BBB.LevelingStore(false), "held") or nil
@@ -2861,7 +2824,7 @@ function RUN.onCast(self, spellId)
     for _, lineId in ipairs(lines) do
         local run = RUN.step(self, lineId)
         if run ~= nil and (spell == run.recipe or RUN.makes(run, spell)) then
-            -- A step that changed since the line was said is told afresh.
+            -- A step that comes up again later may be said again.
             if RUN.said[lineId] ~= nil and RUN.said[lineId] ~= run.key then RUN.said[lineId] = nil end
             run.at = frameNow()
             RUN.armed[lineId] = run
@@ -2870,13 +2833,13 @@ function RUN.onCast(self, spellId)
     RUN.listen(next(RUN.armed) ~= nil)
 end
 
--- Every event this file hears while a step waits; `settled` the bags' own. One line a turn.
+-- `settled` means the bags have updated. At most one line each time.
 function RUN.check(self, settled)
     local now, told = frameNow(), false
     for lineId, run in pairs(RUN.armed) do
         if settled then run.bags = true end
         local skill, maxRank = self:LevelingSkill(lineId)
-        -- A craft that could have given the step's last point waits for that point to land.
+        -- This craft may have given the step's last point, so wait for it to arrive.
         local landing = skill ~= nil and skill < run.to and skill + 1 >= run.to
             and (now == nil or run.at == nil or now - run.at <= OUTCOME_SECONDS)
         if now ~= nil and run.at ~= nil and now - run.at > RUN.LATE_SECONDS then
@@ -2892,16 +2855,14 @@ function RUN.check(self, settled)
 end
 
 -- ── The rank ceiling ────────────────────────────────────────────────────────
--- One chat line as a craft's own point lands on the rank's ceiling, where one more craft of that
--- recipe would still have given points: there it gives none, and the game does not say so. The same
--- as Mining, Herbalism, Skinning or Fishing reaches it, whose points no recipe gives. Once a ceiling
--- for the session, with or without a route; never while the Leveling page shows that profession or the
--- step banner's own step owes that rank, which say it already, and never at the profession's own cap.
+--
+-- One chat line when a point reaches the rank's ceiling, because crafts there give no more points
+-- and the game does not say so. The same for the gathering professions. Said once for each ceiling
+-- in a session, and not where the page or the banner already says it.
 local CEILING = { said = {}, ranks = {}, GATHERERS = { 182, 186, 356, 393 } }
 
---- How the rank past skill `ceiling` is had where no trainer teaches it: "book", the item that
---- teaches it and its name (nil until the game has named it), or "quest"; nil where a trainer does,
---- one that showed this character that rank included.
+--- "book" with its item and name (nil until loaded), or "quest". Nil where a trainer teaches the
+--- rank, and also once a trainer has shown it to this character.
 function BBB:LevelingRankSource(lineId, ceiling)
     ceiling = whole(ceiling, 1, SKILL_MAX)
     local rank = ceiling ~= nil and math.floor(ceiling / PLACE.RANK_STEP) + 1 or nil
@@ -2910,13 +2871,12 @@ function BBB:LevelingRankSource(lineId, ceiling)
     end
     local kind, item = self:LevelingBookRankSource(lineId, rank)
     local name = item ~= nil and RUN.itemName(item) or nil
-    -- Asking for the name loads it, and the page is painted again when it comes.
+    -- Asking loads the name, and the page paints again when it arrives.
     if item ~= nil and name == nil then ask(self.CraftReagentName, self, { itemId = item }) end
     return kind, item, name
 end
 
---- What to do for the rank past `ceiling` where no trainer teaches it, as a clause: `read "Expert
---- Cookbook" to pass 150.`; nil where a trainer does.
+--- A clause such as `read "Expert Cookbook" to pass 150.`; nil where a trainer teaches the rank.
 function BBB:LevelingRankWords(lineId, ceiling)
     local kind, _, name = self:LevelingRankSource(lineId, ceiling)
     if kind == "quest" then
@@ -2948,9 +2908,8 @@ function CEILING.text(self, lineId, ceiling)
     return line(RUN.cut(book, math.max(RUN.NAME_CHARS, RUN.chars(book) - over)))
 end
 
--- Whether the page shows the profession, or the banner does and says the rank past `ceiling` is next: its
--- current step owes it, or the route ended there and waits on nothing else. A route's own end is the rank
--- trained, and there a banner that knows no trainer's word for the next one goes and says nothing.
+-- The page shows this profession, or the banner says that the next rank is needed. A banner on a
+-- route that simply ends at this rank says nothing of the next one, so it does not count.
 function CEILING.shown(self, lineId, ceiling)
     if ask(self.LevelingPageShows, self, lineId) == true then return true end
     local banner = type(BBB.UI) == "table" and BBB.UI.LevelingBannerShows or nil
@@ -2965,7 +2924,7 @@ end
 function CEILING.reached(self, lineId, ceiling)
     local line = bookLine(lineId)
     if line == nil or ceiling >= line.cap or CEILING.said[lineId] == ceiling then return end
-    -- No rank past it in the book, as for a rogue's Poisons: nothing to train.
+    -- The book has no further rank, as for a rogue's Poisons.
     if (ask(self.LevelingBookRanks, self, lineId) or {})[math.floor(ceiling / PLACE.RANK_STEP) + 1] == nil then
         return
     end
@@ -2976,7 +2935,7 @@ function CEILING.reached(self, lineId, ceiling)
     CEILING.said[lineId] = ceiling
 end
 
--- A craft's own point, landed: `trial` as the tally watched it.
+-- Only where one more craft of this recipe could give a point if the rank were higher.
 function CEILING.crafted(self, trial)
     if trial.skill + 1 ~= trial.maxRank or (chanceAt(trial.maxRank, trial.recipe) or 0) <= 0 then return end
     CEILING.reached(self, trial.line, trial.maxRank)
@@ -2984,7 +2943,7 @@ end
 
 landed = CEILING.crafted
 
--- The gatherers' ranks as they stand; with `moved`, one point risen onto the ceiling since is told.
+-- With `moved`, tell of a rank that has just risen by one onto its ceiling.
 function CEILING.gathered(self, moved)
     for _, lineId in ipairs(CEILING.GATHERERS) do
         local rank, maxRank = self:LevelingSkill(lineId)
@@ -3000,8 +2959,7 @@ end
 
 local function isPlayer(unit) return readable(unit) == "player" end
 
--- Every edge first reads the waiting craft's outcome (`settle`), which is all a skill change
--- asks.
+-- `settle` runs before every handler, so a skill change is already read.
 local HANDLERS = {
     TRAINER_SHOW = function() OPEN.moved() end,
     TRAINER_UPDATE = function() OPEN.moved() end,
@@ -3044,7 +3002,7 @@ local HANDLERS = {
         if not planLane then QUEUED.counted(spellId) end
         pcall(RUN.onCast, BBB, spellId)
     end,
-    -- Any failure or interruption ends the watch: a stop is made only in a batch that ran on.
+    -- After any failure or interruption the running batch may not be the one watched.
     UNIT_SPELLCAST_FAILED = function(unit, guid, spellId)
         if not isPlayer(unit) then return end
         STOP.watch = nil
@@ -3057,7 +3015,7 @@ local HANDLERS = {
     end,
     MERCHANT_SHOW = function() FAVOR.read() end,
     MERCHANT_UPDATE = function() FAVOR.read() end,
-    -- Heard only while a step waits for the bags (`RUN.listen`); the wait is read below.
+    -- Registered only while a step waits for the bags; `RUN.check` does the work after every event.
     BAG_UPDATE_DELAYED = function() end,
 }
 
@@ -3067,8 +3025,8 @@ local PLAIN_EVENTS = { "SKILL_LINES_CHANGED", "TRADE_SKILL_SHOW", "TRADE_SKILL_L
 local TRAINER_EVENTS = { "TRAINER_SHOW", "TRAINER_UPDATE", "TRAINER_SERVICE_INFO_NAME_UPDATE",
     "TRAINER_CLOSED" }
 
--- An event the client's own table confirms; without that table, never: the cast start
--- already opens a trial, so this edge is only a second witness.
+-- Only where the client confirms the event exists. The cast start already covers a craft, so
+-- nothing is lost without it.
 local function confirmedEvent(name)
     local valid = api("C_EventUtils", "IsEventValid")
     if valid == nil then return false end
@@ -3076,7 +3034,7 @@ local function confirmedEvent(name)
     return ok and answer == true
 end
 
--- The trainer edges only where the client publishes the reads they drive.
+-- Only where the client has the calls these events need.
 local function trainerReadable()
     return global("GetNumTrainerServices") ~= nil and global("GetTrainerServiceInfo") ~= nil
         and global("GetTrainerServiceSkillReq") ~= nil and global("GetTrainerServiceCost") ~= nil
@@ -3092,8 +3050,9 @@ do
             local handler = HANDLERS[event]
             if handler == nil then return end
             local fine = pcall(settle, BBB, false)
-            -- Where they stood before the first point of the session.
+            -- Where the gathering skills stand before the session's first point.
             if next(CEILING.ranks) == nil then pcall(CEILING.gathered, BBB) end
+            if not PLACE.shared then pcall(PLACE.share) end
             if fine then fine = pcall(handler, ...) end
             if not fine then cast, pending = nil, nil end
             if next(RUN.armed) ~= nil then pcall(RUN.check, BBB, event == "BAG_UPDATE_DELAYED") end
@@ -3110,8 +3069,7 @@ do
         if trainerReadable() then
             for _, event in ipairs(TRAINER_EVENTS) do pcall(frame.RegisterEvent, frame, event) end
         end
-        -- The merchant's reads are asked when its window opens: a client without them
-        -- reads nothing there.
+        -- Safe on a client without these calls: the handler then reads nothing.
         pcall(frame.RegisterEvent, frame, "MERCHANT_SHOW")
         pcall(frame.RegisterEvent, frame, "MERCHANT_UPDATE")
         if confirmedEvent("TRADE_SKILL_CRAFT_BEGIN") then

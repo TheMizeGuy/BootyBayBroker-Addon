@@ -6,22 +6,28 @@
 -- posts, cancels or relists; a frame paces a message and nothing else; no row it reads is
 -- banked, exported, uploaded, shared, drawn, or kept past the pass that judged it.
 -- AHWatch.lua runs the session, its clock, holds and stops; this file is the mode it runs.
+-- Its page reader also serves a phrase on Watch's own list ("of the bear"), at the end of the file: the
+-- cheapest page the house answers for the words, and its first lead at or under the phrase's max price.
 local _, BBB = ...
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
 
--- Deals' compiled kill switch, beside Watch's own and the buy family's.
 BBB.AHW_DEALS_ENABLED = BBB.AHW_DEALS_ENABLED ~= false
--- A pass over one category: its pages, its counted item-data asks, the leads it keeps and
--- searches, and the searches again of a lead whose answer read no row.
+-- A pass over one category: its pages, the leads it keeps and searches, and the searches again of a
+-- lead whose answer read no row.
 BBB.AHW_DEALS_PAGES = BBB.AHW_DEALS_PAGES or 10
-BBB.AHW_DEALS_ASKS = BBB.AHW_DEALS_ASKS or 4
 BBB.AHW_DEALS_LEADS = BBB.AHW_DEALS_LEADS or 32
 BBB.AHW_DEALS_CONFIRMS = BBB.AHW_DEALS_CONFIRMS or 6
 BBB.AHW_DEALS_RETRIES = BBB.AHW_DEALS_RETRIES or 2
--- A key whose browse row has not changed since its search is searched again after this.
+-- Seconds before a key whose browse row has not changed is searched again.
 BBB.AHW_DEALS_RECHECK = BBB.AHW_DEALS_RECHECK or 600
--- The minimum profit in copper: its default and its ceiling.
+-- The gear on a page the client has not loaded is asked for as the page is judged: so many a turn, and
+-- so many with no answer yet.
+BBB.AHW_DEALS_ASKS = BBB.AHW_DEALS_ASKS or 40
+BBB.AHW_DEALS_ASKS_OUT = BBB.AHW_DEALS_ASKS_OUT or 200
+-- An ask with no answer after these seconds makes room for another.
+BBB.AHW_DEALS_ASK_WAIT = BBB.AHW_DEALS_ASK_WAIT or 10
+-- Copper.
 BBB.AHW_DEALS_MIN_PROFIT_DEFAULT = BBB.AHW_DEALS_MIN_PROFIT_DEFAULT or 1000
 BBB.AHW_DEALS_MIN_PROFIT_MAX = BBB.AHW_DEALS_MIN_PROFIT_MAX or 10000000
 
@@ -32,14 +38,13 @@ local BROWSE_ADDED = "AUCTION_HOUSE_BROWSE_RESULTS_ADDED"
 local BROWSE_FAILURE = "AUCTION_HOUSE_BROWSE_FAILURE"
 local BROWSE_EVENTS = { BROWSE_UPDATED, BROWSE_ADDED, BROWSE_FAILURE }
 
--- The two categories, by the client's own item class (its documented value where Enum
--- does not name it).
+-- `class` is the documented value, for a client whose `Enum` does not name it.
 local CATEGORIES = {
     { id = "weapons", enum = "Weapon", class = 2 },
     { id = "armor", enum = "Armor", class = 4 },
 }
 
--- The house's default filter set: every quality on, nothing else.
+-- The house's own default: every quality on.
 local QUALITIES = {
     { "PoorQuality", 6 }, { "CommonQuality", 7 }, { "UncommonQuality", 8 },
     { "RareQuality", 9 }, { "EpicQuality", 10 }, { "LegendaryQuality", 11 },
@@ -48,7 +53,7 @@ local QUALITIES = {
 
 local MODE = {}
 
--- Everything this file keeps, one table: nothing of it is saved.
+-- Nothing here is saved.
 local D = {
     shared = nil,        -- AHWatch.lua's engine, handed over at a Start
     frame = nil,         -- the browse events' frame, listening only while Deals runs
@@ -60,10 +65,10 @@ local D = {
 }
 
 -- The visit's memory: auctions judged short (by auction id), each key's browse row at
--- its last search, the items whose data was asked and every deal opened (by its key). It ends
--- only with the visit, never with a deal's line.
+-- its last search, the items whose data was asked and when, for those with no answer yet, and every
+-- deal opened (by its key). It ends only with the visit, never with a deal's line.
 local function newVisit()
-    return { listings = {}, keys = {}, asked = {}, opened = {} }
+    return { listings = {}, keys = {}, asked = {}, waiting = {}, opened = {}, phrases = {} }
 end
 D.visit = newVisit()
 
@@ -85,7 +90,7 @@ local function number(value, fallback)
     return tonumber(value) or fallback
 end
 
--- A whole number in [low, high] read through BBB.PlainValue: a secret is no value.
+-- Read through `BBB.PlainValue`, because the client may answer a secret.
 local function whole(value, low, high)
     value = BBB.PlainValue(value)
     if type(value) ~= "number" or value ~= math.floor(value) then return nil end
@@ -93,7 +98,7 @@ local function whole(value, low, high)
     return value
 end
 
--- A key cell the client may leave out: absent reads as `default`.
+-- The client may leave a cell out of an item key.
 local function cell(value, default, high)
     if type(value) == "nil" then return default end
     return whole(value, 0, high)
@@ -104,12 +109,11 @@ local function house()
     return type(ns) == "table" and ns or nil
 end
 
--- The house's generation from the one discriminator alone, never from the edition.
+-- Asked of the house itself, never judged from the edition.
 local function modernHouse(self)
     return ask(self, "AHGeneration") == "modern"
 end
 
--- An item read from C_Item, else the bare global of that name.
 local function itemApi(name)
     local item = _G.C_Item
     local fn = type(item) == "table" and item[name] or nil
@@ -124,7 +128,7 @@ local function enumClass(name, fallback)
     return type(value) == "number" and value or fallback
 end
 
--- Whether the client holds an item's data: reading it then asks the server nothing.
+-- Reading data the client does not hold asks the server.
 local function cachedItem(itemId)
     local read = itemApi("IsItemDataCachedByID")
     if read == nil then return false end
@@ -132,7 +136,7 @@ local function cachedItem(itemId)
     return ok and BBB.PlainValue(cached) == true
 end
 
--- An item's class with no server read.
+-- Asks the server nothing.
 local function instantClass(itemId)
     local read = itemApi("GetItemInfoInstant")
     if read == nil then return nil end
@@ -161,8 +165,7 @@ local REFUSAL = {
     end,
 }
 
--- Deals' cells (`profile.watch.deals`), or nil and whether a value this build cannot read
--- stands where they would be.
+-- The second answer is true where something this build cannot read stands in their place.
 local function dealsCells(self)
     local db = self.db
     local okProfile, profile = pcall(function() return db and db.profile end)
@@ -175,8 +178,8 @@ local function dealsCells(self)
     return deals, false
 end
 
--- The cells for a write, made where nothing stands: nil where a value this build cannot
--- read does, which a write would decide for the player.
+-- nil where something this build cannot read stands in their place: writing over it would decide
+-- for the player.
 local function writableCells(self)
     local cells, broken = dealsCells(self)
     if cells ~= nil or broken then return cells end
@@ -215,8 +218,8 @@ end
 
 -- ── The categories ──────────────────────────────────────────────────────────
 
--- The client's own level-1 nodes for the two categories, in the client's order: a node
--- every one of whose filters names the category's class. Nil where the client has no tree.
+-- The client's own top-level nodes, in its order. A node counts when every one of its filters names
+-- the category's class. nil where the client has no tree.
 local function treeCategories()
     local shell = BBB.UI
     local build = type(shell) == "table" and shell.MarketCategoryTree or nil
@@ -245,7 +248,7 @@ local function treeCategories()
     return out
 end
 
--- The categories offered, each with whether the player ticked it (both, until they untick).
+-- Both are on until the player unticks one.
 local function categories(self)
     local stored = storedField(dealsCells(self), "cats")
     local out = {}
@@ -269,7 +272,7 @@ local function ticked(self)
     return out
 end
 
--- The dock stands as the pane inside the house's own window.
+-- Whether the dock stands inside the auction house's own window.
 local function paneMounted()
     local shell = BBB.UI
     if type(shell) ~= "table" or type(shell.AHPane) ~= "table" or not callable(shell.AHDock) then
@@ -283,13 +286,13 @@ end
 
 -- ── The vendor figure ───────────────────────────────────────────────────────
 
--- Whether no merchant buys the item, whatever the item data lists for it (VendorHistory.lua).
+-- The item data lists a price for some items that no merchant buys.
 local function refused(itemId)
     return ask(BBB, "MerchantRefuses", itemId) == true
 end
 
--- The sell price the item data states for one (0 where no merchant buys it), read only for
--- an item the client holds: the read would ask the server for any other.
+-- 0 where no merchant buys it; nil where the client does not hold the item, because reading it
+-- would ask the server.
 local function dataPrice(itemId, link)
     if refused(itemId) then return 0 end
     if not cachedItem(itemId) then return nil end
@@ -307,17 +310,16 @@ local function dataPrice(itemId, link)
     return sellOf(itemId)
 end
 
--- The figure, whether a sale of this character's stands behind it, and when that was.
+-- Answers the figure, whether a sale by this character proves it, and when that sale was.
 local function figureOf(data, paid)
     if data == nil then return nil end
     if paid ~= nil then return math.min(paid.unit, data), true, paid.at end
     return data, false, nil
 end
 
--- What a merchant last paid this character for one of each item and version, from the
--- recorded sales a merchant's buyback list priced, newest first: built in one walk at a
--- Start, and again when the history moves. Read unnamed: a name asks the server for an
--- item's data outside Watch's clock.
+-- What a merchant last paid this character for each item and version, built at a Start and again
+-- when the history changes. Read with `names = false`: a name would ask the server for item data
+-- outside Watch's pace.
 local function paidIndex(self, s)
     local d = s ~= nil and s.deals or nil
     local generation = ask(self, "VendorHistoryGeneration")
@@ -334,7 +336,7 @@ local function paidIndex(self, s)
         end
     end
     if d ~= nil then
-        -- A sale recorded since moves figures: every key is worth a search again.
+        -- A new sale moves the figures, so every key is worth another search.
         if d.paid ~= nil then D.visit.keys = {} end
         d.paid, d.paidGeneration = index, generation
     end
@@ -350,7 +352,8 @@ local function closeLine(key)
     bump()
 end
 
--- Lines whose hit is gone and whose purchase settled leave.
+-- Lines whose hit is gone and whose purchase settled leave. A phrase's find stands as one of them, with
+-- the phrase in its `deal` where a deal has what a vendor pays.
 local function pruneLines(self)
     for key, line in pairs(D.lines) do
         if line.state ~= "unconfirmed" and key ~= D.current then
@@ -375,7 +378,7 @@ local function openLine(self, lead, figure, proven, paidAt, least)
         watch = true, id = D.seq, itemId = lead.itemId, suffix = lead.suffix, qty = 1,
         bought = 0, remaining = 1, capSetAt = at, rev = 1,
         deal = { figure = figure, proven = proven == true, paidAt = paidAt, bonus = lead.bonus,
-            minProfit = least, foundAt = at, lead = lead } }
+            minProfit = least, foundAt = at, lead = lead, phrase = lead.phrase } }
     D.lines[key] = line
     D.current = key
     D.visit.opened[key] = true
@@ -415,7 +418,7 @@ local function browseQuery(cat)
         filters = filters, itemClassFilters = classes }
 end
 
--- A browse row's key as text, or nil where its item id is not a plain number.
+-- nil where the item id is not a plain number.
 local function keyText(row)
     local key = type(row) == "table" and row.itemKey or nil
     if type(key) ~= "table" then return nil end
@@ -426,7 +429,7 @@ local function keyText(row)
         .. tostring(cell(key.battlePetSpeciesID, 0, 2 ^ 31))
 end
 
--- One browse row as plain numbers, or nil where any cell is not one.
+-- nil where any cell is not a plain number.
 local function plainRow(row)
     if type(row) ~= "table" then return nil end
     local key = row.itemKey
@@ -444,9 +447,8 @@ local function plainRow(row)
     return copy
 end
 
--- The page a claimed answer holds: the first from the client's list, every later one from
--- its own event's rows, with how many rows it added and, for the first, the list's first
--- key. The coordinator is handed none, so none is cut at its row cap.
+-- The first page comes from the client's list, a later one from its event's own rows. The request
+-- itself is answered with no rows, because the coordinator would cut them at its cap.
 local function readPage(record)
     local ns = house()
     local source
@@ -483,19 +485,18 @@ end
 local function beginPass(d)
     d.catIndex = d.catIndex % #d.cats + 1
     d.pass = { cat = d.cats[d.catIndex], pages = 0, paging = true, full = false, rows = nil,
-        next = 1, leads = {}, searched = 0, asks = 0, askQueue = {}, askSet = {}, unsent = 0,
-        line = { counted = true, deals = true, neverSent = 0 } }
+        next = 1, leads = {}, searched = 0, unread = {}, askAt = 1, unsent = 0,
+        line = { deals = true, neverSent = 0 } }
     return d.pass
 end
 
 local function endPass(d, pass)
     d.stats.read = d.stats.read + 1
     if pass.full then d.stats.whole = d.stats.whole + 1 end
-    if d.firstPassLeft > 0 then d.firstPassLeft = d.firstPassLeft - 1 end
     d.pass = nil
 end
 
--- Largest apparent profit first, one a merchant's sale stands behind first at equal profit.
+-- Largest profit first; at equal profit, one that a real sale proves.
 local function leadBefore(a, b)
     if a.profit ~= b.profit then return a.profit > b.profit end
     if a.proven ~= b.proven then return a.proven end
@@ -523,14 +524,33 @@ local function addLead(pass, lead)
     while #pass.leads > most do pass.leads[#pass.leads] = nil end
 end
 
-local function queueAsk(pass, itemId)
-    if D.visit.asked[itemId] or pass.askSet[itemId] then return end
-    pass.askSet[itemId] = true
-    pass.askQueue[#pass.askQueue + 1] = itemId
+-- Asks for the data of the pass's unread rows, once an item a visit, so many a turn and out at once.
+local function askUnread(d, pass, now)
+    local request = itemApi("RequestLoadItemDataByID")
+    if request == nil or pass.askAt > #pass.unread then return end
+    local visit, out, sent = D.visit, 0, 0
+    for itemId, at in pairs(visit.waiting) do
+        if cachedItem(itemId) or now - at >= number(BBB.AHW_DEALS_ASK_WAIT, 10) then
+            visit.waiting[itemId] = nil
+        else
+            out = out + 1
+        end
+    end
+    local most, room = number(BBB.AHW_DEALS_ASKS, 40), number(BBB.AHW_DEALS_ASKS_OUT, 200)
+    while pass.askAt <= #pass.unread and sent < most and out < room do
+        local itemId = pass.unread[pass.askAt].itemId
+        pass.askAt = pass.askAt + 1
+        if not visit.asked[itemId] then
+            visit.asked[itemId], visit.waiting[itemId] = true, now
+            sent, out = sent + 1, out + 1
+            pcall(request, itemId)
+            d.stats.asks = d.stats.asks + 1
+        end
+    end
 end
 
--- One browse row: a lead, an item to ask for, or passed over. `ctx` holds what one frame's
--- judging reads once: the minimum, and what merchants last paid.
+-- One browse row: a lead, one whose item is still to be loaded, or passed over. `ctx` holds what one
+-- frame's judging reads once: the minimum, and what merchants last paid.
 local function judge(self, s, pass, row, ctx, now)
     local d = s.deals
     if row.pet ~= 0 or instantClass(row.itemId) ~= pass.cat.class or refused(row.itemId) then return end
@@ -542,8 +562,13 @@ local function judge(self, s, pass, row, ctx, now)
         return
     end
     if not cachedItem(row.itemId) then
-        d.stats.notCached = d.stats.notCached + 1
-        return queueAsk(pass, row.itemId)
+        -- Judged once more when the category's pages are read; what is still not here then is passed over.
+        if pass.second then
+            d.stats.notCached = d.stats.notCached + 1
+        else
+            pass.unread[#pass.unread + 1] = row
+        end
+        return
     end
     local data = dataPrice(row.itemId, nil)
     local figure, proven = figureOf(data, ctx.paid[tostring(row.itemId) .. ":" .. tostring(bonus)])
@@ -560,7 +585,7 @@ local function judge(self, s, pass, row, ctx, now)
         proven = proven == true, retries = 0 })
 end
 
--- Milliseconds on the finest clock the client has, or nil.
+-- nil where the client has no fine clock.
 local function millis()
     local profile = rawget(_G, "debugprofilestop")
     if callable(profile) then
@@ -582,7 +607,7 @@ local function issueBrowse(self, s, pass, more, now)
     local record = shared.open(s, now, { browse = true, more = more, pass = pass,
         line = pass.line })
     local token = record.token
-    local query = (not more) and browseQuery(pass.cat) or nil
+    local query = (not more) and (pass.query or browseQuery(pass.cat)) or nil
     if not more then pass.dirty = false end
     shared.stamp(now)
     shared.issuing(true)
@@ -590,7 +615,7 @@ local function issueBrowse(self, s, pass, more, now)
         band = "W", family = "buy", browse = true,
         timeout = number(BBB.AHW_ANSWER_TIMEOUT, 3),
         issue = function(request)
-            -- The record holds its id before the client call, which can answer inside it.
+            -- Set before the client call, which can answer inside it.
             if type(request) == "table" then record.requestId = request.id end
             record.called = true
             if more then ns.RequestMoreBrowseResults() else ns.SendBrowseQuery(query) end
@@ -605,7 +630,7 @@ local function issueBrowse(self, s, pass, more, now)
     if shared.session() ~= s then return end
     if not okCall or id == nil then
         if s.pending == record then s.pending = nil end
-        -- A call the client refused counts toward the refusal stop and the Start's bound.
+        -- A call the client refused counts toward the refusal stop and the limit of one Start.
         if record.called and not record.issued then
             s.searches = s.searches + 1
             s.refusalStamps[#s.refusalStamps + 1] = now
@@ -618,44 +643,22 @@ local function issueBrowse(self, s, pass, more, now)
     if s.pending == record then record.requestId = id end
 end
 
--- An item's data, asked for: counted as a message, since the client asks the server.
-local function issueAsk(self, s, pass, itemId, now)
-    local request = itemApi("RequestLoadItemDataByID")
-    pass.asks = pass.asks + 1
-    D.visit.asked[itemId] = true
-    D.shared.stamp(now)
-    pcall(request, itemId)
-    D.shared.bookSent(s, now)
-    s.deals.stats.asks = s.deals.stats.asks + 1
-end
-
-local function nextAsk(pass)
-    if pass.asks >= number(BBB.AHW_DEALS_ASKS, 4) or itemApi("RequestLoadItemDataByID") == nil then
-        return nil
-    end
-    while #pass.askQueue > 0 do
-        local id = table.remove(pass.askQueue, 1)
-        if not D.visit.asked[id] and not cachedItem(id) then return id end
-    end
-    return nil
-end
-
 local function nextLead(pass)
     if #pass.leads == 0 or pass.searched >= number(BBB.AHW_DEALS_CONFIRMS, 6) then return nil end
     pass.searched = pass.searched + 1
     return table.remove(pass.leads, 1)
 end
 
--- A lead confirmed by Watch's own item search, the variant's exact key.
+-- Watch's own item search, for the exact version.
 local function confirm(self, s, lead, now)
     s.deals.stats.searched = s.deals.stats.searched + 1
     return D.shared.sendLine(self, s, { key = "deal:" .. lead.key, itemId = lead.itemId,
         suffix = lead.suffix, rev = 0, qty = 1, wanted = 1, committed = 0, status = "watching",
-        neverSent = 0, counted = true, deals = true, lead = lead }, now)
+        neverSent = 0, deals = true, lead = lead }, now)
 end
 
--- A lead whose search read no row goes back to the head of its pass, at most twice a
--- pass; it is never recorded as searched.
+-- A search that read no row does not count as one: the lead goes back to the front of its pass, up
+-- to `AHW_DEALS_RETRIES` times.
 local function retry(s, lead)
     local pass = s.deals.pass
     if pass == nil or lead.retries >= number(BBB.AHW_DEALS_RETRIES, 2) then return end
@@ -663,9 +666,9 @@ local function retry(s, lead)
     table.insert(pass.leads, 1, lead)
 end
 
--- Whether the client's browse list is still the one the pass's last page left: no other
--- sender's auction call since that page was answered and, where a browse event not ours
--- was heard since, as long and under the same first key.
+-- Whether the client's browse list is still the one this pass's last page left: nobody else has
+-- called the auction house since, and after a browse event that was not ours the list has the same
+-- length and first key.
 local function listIntact(pass)
     local list = pass.list
     local foreign = D.shared.lastForeignAt()
@@ -686,7 +689,7 @@ local function answerPage(s, record, ok, now)
     local pass = s.deals.pass
     if pass == nil or record.pass ~= pass then return end
     if record.failed then
-        -- The house refused the page: a refusal and a sign, and the paging ends.
+        -- The house refused the page: noted as a sign that it is busy, and paging ends.
         D.shared.sign(s, "busy", record, now)
         pass.paging = false
         return
@@ -714,7 +717,8 @@ local function answerLead(self, s, record, ok, result, now)
     paidIndex(self, s)
     if not ok or type(result) ~= "table" then return retry(s, lead) end
     if (tonumber(result.rowsRead) or 0) == 0 then
-        -- The listing just bought may have been its last: an empty answer then is believed.
+        -- The player just bought this lead's listing, which may have been the last one, so an empty
+        -- answer is believed.
         if lead.sold then return end
         return retry(s, lead)
     end
@@ -749,7 +753,7 @@ local function answerLead(self, s, record, ok, result, now)
         d.stats.refused = d.stats.refused + 1
         return
     end
-    local quiet = d.firstPassLeft > 0 or record.via == "response" or memory == "alerted"
+    local quiet = record.via == "response" or memory == "alerted"
     if not shared.takeHit(self, s, { line = line, listingKey = listingKey, unit = unit,
         open = true, deal = true, floorKey = lead.key }, result, quiet, now) then
         closeLine(line.key)
@@ -762,10 +766,9 @@ end
 
 -- ── The browse events ───────────────────────────────────────────────────────
 
--- A browse event is ours only on a clean cycle: one message sent since our call, no
--- other sender's auction call since, and our browse the one in flight. An event of the
--- kind the call did not ask for (a first page's for a further page) is not its answer.
--- Answers whether it was ours.
+-- A browse event is ours only while our browse is in flight, with one message sent since our call
+-- and no auction call by anyone else since. A first page's event does not answer a request for a
+-- further page. Answers whether it was ours.
 local function ourBrowseEvent(self, s, event, payload)
     local record = s.pending
     if record == nil or not record.browse or record.requestId == nil then return false end
@@ -783,13 +786,13 @@ local function ourBrowseEvent(self, s, event, payload)
     return true
 end
 
--- Any other browse event may have moved the client's list: the pass reads it before
--- asking for a further page (`listIntact`).
+-- Any other browse event may have changed the client's list, so the pass checks it before it asks
+-- for a further page (`listIntact`).
 local function onBrowseEvent(self, event, payload)
     local shared = D.shared
     local s = shared ~= nil and shared.session() or nil
-    if s == nil or s.deals == nil then return end
-    if not ourBrowseEvent(self, s, event, payload) and s.deals.pass ~= nil then
+    if s == nil or (s.deals == nil and s.phrases == nil) then return end
+    if not ourBrowseEvent(self, s, event, payload) and s.deals ~= nil and s.deals.pass ~= nil then
         s.deals.pass.dirty = true
     end
 end
@@ -826,7 +829,7 @@ end
 
 function MODE.start(self, s, plan, shared)
     D.shared = shared
-    s.deals = { cats = plan.cats, catIndex = 0, firstPassLeft = #plan.cats, pass = nil,
+    s.deals = { cats = plan.cats, catIndex = 0, pass = nil,
         requeue = nil, stats = { pages = 0, whole = 0, read = 0, searched = 0, found = 0,
             notCached = 0, asks = 0, refused = 0 } }
     ask(self, "ReadMerchantRefusals")
@@ -845,11 +848,11 @@ function MODE.stopWord()
     return nil
 end
 
--- Judge the page in hand, a frame budget at a time: true while rows are left to judge,
--- and nothing is sent until they are.
+-- Judges the page in hand within one frame's budget. Nothing is sent while this answers true.
 function MODE.work(self, s, now)
     local pass = s.deals.pass
     local rows = pass ~= nil and pass.rows or nil
+    if pass ~= nil and not pass.second then askUnread(s.deals, pass, now) end
     if rows == nil then return false end
     local limit = math.max(1, math.floor(number(BBB.AHC_ROWS_PER_TURN, 500)))
     local budget = number(BBB.AHC_WORK_BUDGET_MS, 2)
@@ -868,8 +871,8 @@ function MODE.work(self, s, now)
 end
 
 -- The next message, in order: a lead a purchase put back, the next page while the category
--- pages, an item-data ask, the best lead's search; else the pass ends and the next ticked
--- category's begins.
+-- pages, the best lead's search, once the rows whose items were not loaded are judged; else the pass
+-- ends and the next ticked category's begins.
 function MODE.next(self, s, now)
     local d = s.deals
     for _ = 1, #d.cats + 1 do
@@ -879,13 +882,15 @@ function MODE.next(self, s, now)
         d.requeue = nil
         if lead ~= nil then return confirm(self, s, lead, now) end
         if pass.paging and pass.line.out == nil then
-            -- A list another sender replaced is never paged: the category starts again.
+            -- Never page a list that another sender replaced: the category starts again.
             if pass.list ~= nil and not listIntact(pass) then pass.list = nil end
             return issueBrowse(self, s, pass, pass.list ~= nil, now)
         end
         pass.paging = false
-        local id = nextAsk(pass)
-        if id ~= nil then return issueAsk(self, s, pass, id, now) end
+        if #pass.unread > 0 then
+            pass.rows, pass.next, pass.unread, pass.second = pass.unread, 1, {}, true
+            return
+        end
         lead = nextLead(pass)
         if lead ~= nil then return confirm(self, s, lead, now) end
         endPass(d, pass)
@@ -897,13 +902,17 @@ function MODE.answer(self, s, record, ok, result, _, now)
     return answerLead(self, s, record, ok, result, now)
 end
 
+-- A deal nobody answered: its item is worth a search again at once.
+function MODE.unanswered(hit)
+    if hit.floorKey ~= nil then D.visit.keys[hit.floorKey] = nil end
+end
+
 function MODE.hitEnded(_, _, hit)
     local line = D.lines[hit.line.key]
     if line ~= nil and line.state ~= "unconfirmed" then closeLine(line.key) end
 end
 
--- A purchase over a deal settled: true where `uid` is a deal this visit opened, its line
--- standing or not.
+-- True where `uid` is a deal this visit opened, even if its line has gone.
 function MODE.settled(_, uid, kind, count)
     local line = D.lines[uid]
     if line == nil then return D.visit.opened[uid] == true end
@@ -919,6 +928,8 @@ function MODE.settled(_, uid, kind, count)
             local s = shared ~= nil and shared.session() or nil
             if shared ~= nil then shared.forgetFloor(lead.key) end
             if s ~= nil and s.deals ~= nil then s.deals.requeue = lead end
+            -- A phrase goes on past what was bought of it, the same item's next listing first.
+            if s ~= nil and s.phrases ~= nil and lead.line ~= nil then s.phraseLead = lead end
         end
         bump()
     end
@@ -942,8 +953,9 @@ function MODE.state(s)
     local d, out = s.deals, {}
     for key, value in pairs(d.stats) do out[key] = value end
     out.categories = #d.cats
-    out.firstPassLeft = d.firstPassLeft
     local pass = d.pass
+    -- The category being read by its pages, and the page it reads now.
+    if pass ~= nil and pass.paging then out.category, out.page = pass.cat.name, pass.pages + 1 end
     out.rowsLeft = pass ~= nil and pass.rows ~= nil and (#pass.rows - pass.next + 1) or 0
     return out
 end
@@ -968,14 +980,157 @@ function MODE.readout(_, s, state)
     return out
 end
 
+-- ── A phrase on Watch's own list ────────────────────────────────────────────
+--
+-- One message a turn asks the house for the phrase's cheapest page; the first row on it at or under the
+-- phrase's max price whose name holds the phrase is a lead, confirmed by Watch's own item search in the
+-- next slot, since a row's price can be a bid. A lead searched already is passed while its row stands as
+-- it was, and so is one TRIES searches answered nothing for. What stacks is no find: it is bought by the
+-- unit, and a phrase asks for no number of anything. The phrase is never bought out: it goes on until the
+-- player removes it.
+
+local PHRASES = { TRIES = 3 }
+
+function PHRASES.start(self, _, shared)
+    D.shared = shared
+    listen(self, true)
+end
+
+function PHRASES.stop(self) return MODE.stop(self) end
+
+function PHRASES.hitEnded(self, s, hit) return MODE.hitEnded(self, s, hit) end
+
+function PHRASES.unanswered(hit)
+    local lead = hit.line.deal.lead
+    D.visit.phrases[lead.line.key .. "|" .. lead.key] = nil
+end
+
+local function phraseQuery(text)
+    local query = browseQuery({ filters = {} })
+    query.searchString, query.itemClassFilters = text, nil
+    return query
+end
+
+-- Whether a row's item bears the phrase, by its full name: one the client does not hold the name of is
+-- taken at the house's word.
+local function bears(self, row, phrase)
+    local fold = callable(BBB.FoldCase) and BBB.FoldCase or string.lower
+    local suffix = row.suffix > 0 and row.suffix or nil
+    local own = suffix ~= nil and ask(self, "ItemSuffixName", suffix) or nil
+    if type(own) == "string" and fold(own):find(phrase, 1, true) then return true end
+    local name = suffix ~= nil and ask(self, "ItemVersionName", row.itemId, suffix)
+        or ask(self, "AHSearchItemName", row.itemId)
+    if type(name) ~= "string" or name == "" then return true end
+    return fold(name):find(phrase, 1, true) ~= nil
+end
+
+local function phraseSeen(line, key) return line.key .. "|" .. key end
+
+--- Whether an item stacks, as the client says it: nil where it does not say.
+function BBB:WatchItemStacks(itemId)
+    local ns = rawget(_G, "C_Item")
+    local read = type(ns) == "table" and ns.GetItemMaxStackSizeByID or nil
+    if not callable(read) then return nil end
+    local ok, most = pcall(read, itemId)
+    most = ok and whole(most, 1, 2 ^ 31) or nil
+    if most == nil then return nil end
+    return most > 1
+end
+
+-- The suffix a page's row is searched by, 0 for gear of one version and nil for anything but gear, and
+-- its bonus; nil and nil for a row no phrase finds.
+local function phraseTarget(self, row)
+    if row.pet ~= 0 or row.minPrice <= 0 then return nil, nil end
+    if row.suffix ~= 0 then
+        local bonus = whole(ask(self, "ItemSuffixBonus", row.itemId, row.suffix), 1, 2 ^ 31)
+        return bonus and row.suffix or nil, bonus
+    end
+    local kind = ask(self, "ItemVersionKind", row.itemId)
+    if kind == "plain" then return 0, 0 end
+    if kind ~= "item" or self:WatchItemStacks(row.itemId) then return nil, nil end
+    return nil, 0
+end
+
+function PHRASES.read(self, s, line, now)
+    issueBrowse(self, s, { line = line, unsent = 0, query = phraseQuery(line.phrase) }, false, now)
+end
+
+-- The next message where a page led to one: its search, sent ahead of the next line's turn.
+function PHRASES.confirm(self, s, now)
+    local lead = s.phraseLead
+    s.phraseLead = nil
+    if lead == nil or lead.line.out ~= nil then return false end
+    D.shared.sendLine(self, s, { key = "phrase:" .. lead.key, itemId = lead.itemId, suffix = lead.suffix,
+        capCopper = lead.line.capCopper, rev = 0, qty = 1, wanted = 1, committed = 0, status = "watching",
+        neverSent = 0, deals = true, lead = lead }, now)
+    return true
+end
+
+local function answerPhrasePage(self, s, record, ok, now)
+    local line = record.line
+    if record.failed then return D.shared.sign(s, "busy", record, now) end
+    if not ok or record.unreadable then return end
+    local fold = callable(BBB.FoldCase) and BBB.FoldCase or string.lower
+    local phrase, cap = fold(line.phrase), tonumber(line.capCopper) or 0
+    for _, row in ipairs(record.rows or {}) do
+        -- The page is cheapest first.
+        if row.minPrice > cap then break end
+        local key = tostring(row.itemId) .. ":" .. tostring(row.suffix)
+        local seen = D.visit.phrases[phraseSeen(line, key)]
+        local suffix, bonus = phraseTarget(self, row)
+        if bonus ~= nil and bears(self, row, phrase)
+            and not (seen ~= nil and seen.minPrice == row.minPrice and seen.quantity == row.quantity
+                and seen.cap == cap and (seen.tries or PHRASES.TRIES) >= PHRASES.TRIES
+                and now - seen.at < number(BBB.AHW_DEALS_RECHECK, 600)) then
+            s.phraseLead = { key = key, itemId = row.itemId, suffix = suffix, bonus = bonus,
+                minPrice = row.minPrice, quantity = row.quantity, phrase = line.phrase, line = line }
+            return
+        end
+    end
+end
+
+local function answerPhraseLead(self, s, record, ok, result, now)
+    local shared, lead = D.shared, record.line.lead
+    local line = lead.line
+    local key, answered = phraseSeen(line, lead.key), ok and type(result) == "table"
+    local was = D.visit.phrases[key]
+    D.visit.phrases[key] = { minPrice = lead.minPrice, quantity = lead.quantity, at = now,
+        cap = tonumber(line.capCopper) or 0, tries = not answered and (was and was.tries or 0) + 1 or nil }
+    if not answered then return end
+    local rows = ask(self, "AHSearchBuyRows", result.rows)
+    local winner = type(rows) == "table" and rows[1] or nil
+    if type(winner) ~= "table" or winner.commodity == true then return end
+    local unit = whole(winner.perAuctionCopper, 1, 2 ^ 53)
+    if unit == nil or winner.auctionId == nil or unit > (tonumber(line.capCopper) or 0) then return end
+    local listingKey = line.key .. "|a" .. tostring(winner.auctionId)
+    local memory = shared.visitMemory(listingKey)
+    if memory == "dismissed" or memory == "ignored" then return end
+    local found = openLine(self, lead)
+    local okTest, prepared = pcall(self.AHBuyRevalidate, self, {
+        lane = "local", taskUid = found.key, row = winner, taskRevision = 1, readOnly = true,
+    })
+    local quiet = record.via == "response" or memory == "alerted"
+    if not okTest or type(prepared) ~= "table"
+        or not shared.takeHit(self, s, { line = found, listingKey = listingKey, unit = unit, deal = true },
+            result, quiet, now) then
+        closeLine(found.key)
+        -- A listing the pane could not take now is looked for again.
+        if okTest and type(prepared) == "table" then D.visit.phrases[key] = nil end
+    end
+end
+
+function PHRASES.answer(self, s, record, ok, result, _, now)
+    if record.browse then return answerPhrasePage(self, s, record, ok, now) end
+    return answerPhraseLead(self, s, record, ok, result, now)
+end
+
 BBB._watchModes = BBB._watchModes or {}
-BBB._watchModes.deals = MODE
+BBB._watchModes.deals, BBB._watchModes.phrases = MODE, PHRASES
 
 -- ── Public ──────────────────────────────────────────────────────────────────
 
---- Whether Watch offers Deals here and now: WoW Forever's modern house, the dock as the
---- pane inside the house's own window, every client call it makes, and one of its two
---- categories in the client's tree.
+--- Needs WoW Forever's modern house, the dock inside the house's own window, every client call
+--- listed here and at least one of the two categories.
 function BBB:WatchDealsOffered()
     if BBB.AHW_ENABLED == false or BBB.AHW_DEALS_ENABLED == false then return false end
     if ask(self, "GetGameVersion") ~= "forever" or not modernHouse(self) then
@@ -997,8 +1152,7 @@ function BBB:WatchDealsOffered()
     return cats ~= nil and #cats > 0
 end
 
---- The mode a Start runs: "deals" where the player chose it and Deals is offered, else
---- "list" (the stored choice is kept for the pane).
+--- A stored "deals" is kept while Deals is not offered.
 function BBB:WatchMode()
     if not self:WatchDealsOffered() then return "list" end
     local db = self.db
@@ -1007,8 +1161,8 @@ function BBB:WatchMode()
     return "list"
 end
 
---- Choose the mode: true, or nil, the refusal word (`invalid`, `fixed` while Watch runs,
---- `unreadable`) and its sentence. A Watch item left selected is let go.
+--- Answers true, or nil with a refusal word and its sentence. The mode is fixed while Watch runs. A
+--- selected Watch item is let go.
 function BBB:SetWatchMode(mode)
     if mode ~= "list" and mode ~= "deals" then return nil, "invalid", REFUSAL.invalid() end
     if running(self) then return nil, "fixed", REFUSAL.fixed() end
@@ -1025,14 +1179,13 @@ function BBB:SetWatchMode(mode)
     return true
 end
 
---- The categories Deals offers, in the client's order, as `{ id, name, on }`.
 function BBB:WatchDealsCategories()
     local out = {}
     for i, cat in ipairs(categories(self)) do out[i] = { id = cat.id, name = cat.name, on = cat.on } end
     return out
 end
 
---- Tick or untick a category (`weapons`, `armor`): true, or nil, the word and its sentence.
+--- Answers true, or nil with a refusal word and its sentence.
 function BBB:SetWatchDealsCategory(id, on)
     local known = false
     for _, cat in ipairs(CATEGORIES) do
@@ -1059,8 +1212,7 @@ function BBB:SetWatchDealsCategory(id, on)
     return true
 end
 
---- The minimum profit a deal needs, in copper: the player's where readable and valid, the
---- shipped default otherwise. Answers `copper, isDefault`.
+--- In copper. The second answer says whether it is the shipped default.
 function BBB:WatchDealsMinProfit()
     local value = storedField(dealsCells(self), "minProfit")
     if profitValid(value) then return value, false end
@@ -1071,8 +1223,8 @@ function BBB:WatchDealsMinProfitDefault()
     return number(BBB.AHW_DEALS_MIN_PROFIT_DEFAULT, 1000)
 end
 
---- Set the minimum profit (a whole number of copper from 1 to the ceiling): true, or nil,
---- the word (`invalid`, `unreadable`) and its sentence. Refused rather than clamped.
+--- Refused, not clamped, outside 1 to the ceiling. Answers true, or nil with a refusal word and its
+--- sentence.
 function BBB:SetWatchDealsMinProfit(copper)
     if not profitValid(copper) then return nil, "invalid", REFUSAL.invalid() end
     local cells = writableCells(self)
@@ -1083,8 +1235,7 @@ function BBB:SetWatchDealsMinProfit(copper)
     return true
 end
 
---- Put the minimum profit back to the shipped default: true, or false where the store
---- cannot be read.
+--- Answers false where the stored settings cannot be read.
 function BBB:ResetWatchDealsMinProfit()
     local cells, broken = dealsCells(self)
     if broken then return false end
@@ -1093,11 +1244,10 @@ function BBB:ResetWatchDealsMinProfit()
     return true
 end
 
---- What a vendor pays for one of `itemId` (its version `bonus`, 0 for none), with `link`
---- the listing's own where known: the lower of what a merchant last paid this character for
---- that exact item and the item data's figure, proven; the item data's alone, unproven; 0
---- where no merchant buys it, the carried bags read now; or nil while the client does not
---- hold the item's data. Answers `copper, proven, paidAt`.
+--- What a vendor pays for one, in copper: the lower of the item data's price and what a merchant
+--- last paid this character for that exact version (`bonus`, 0 for none). 0 where no merchant buys
+--- it, nil while the client does not hold the item's data. Answers `copper, proven, paidAt`;
+--- `proven` means such a sale stands behind it.
 function BBB:WatchDealVendorUnit(itemId, link, bonus)
     local id = whole(itemId, 1, 2 ^ 31)
     if id == nil then return nil end
@@ -1115,8 +1265,8 @@ end
 
 --- A deal line, by key (the one the Watch tab shows for nil): a fresh copy in the shape
 --- of a list line, with `deal` (`figure`, `proven`, `paidAt`, `bonus`, `minProfit`,
---- `foundAt`), or nil. Session memory: it lives while its hit stands or its purchase is
---- unsettled.
+--- `foundAt`; for what a phrase of Watch's list found, `phrase` and no figure), or nil.
+--- Session memory: it lives while its hit stands or its purchase is unsettled.
 function BBB:WatchDealLine(key)
     if key == nil then key = D.current end
     return copyLine(key ~= nil and D.lines[key] or nil)
@@ -1127,7 +1277,7 @@ function BBB:WatchDealGeneration()
     return D.generation
 end
 
---- A purchase over the deal line `uid` the player made in the house's own window.
+--- Bought by the player in the house's own window.
 function BBB:WatchDealBought(uid, count)
     return MODE.settled(self, uid, "confirmed", count)
 end

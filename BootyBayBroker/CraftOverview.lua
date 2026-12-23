@@ -1,14 +1,6 @@
--- CraftOverview.lua — the Recipes tab's overview on Retail and WoW Forever: how many of the
--- recipes its Known list holds pay at current prices, their median margin and the five that
--- make the most each and can be sold now, dated by the oldest price behind them; and each row's
--- margin, its profit per craft as a share of its cost per craft. `_Mainline.toc` alone lists
--- this file.
---
--- It reads no price of its own: every figure is a Recipes row's, priced through CraftQueue.lua's
--- quote (`BBB:CraftRowMath` under the profession window's basis, make-or-buy and the vendor's
--- price included), so the band and the list never disagree. It moves nothing, saves nothing and
--- decides nothing: UI/CraftOverviewBand.lua draws what it answers, the list's Margin column draws
--- `BBB:CraftMarginText`, and nothing else reads either.
+-- The Recipes tab's overview on Retail and WoW Forever: how many known recipes pay, their median
+-- margin and the best five. It reads no price of its own, only the rows' figures, so the band and
+-- the list cannot disagree.
 
 local _, BBB = ...
 
@@ -16,7 +8,6 @@ if BBB.CRAFT_OVERVIEW_ENABLED == nil then BBB.CRAFT_OVERVIEW_ENABLED = true end
 
 local O = {}
 
--- How many recipes the band names.
 O.BEST = 5
 BBB.CRAFT_OVERVIEW_BEST = O.BEST
 
@@ -27,29 +18,28 @@ function O.number(value)
         and value ~= -math.huge
 end
 
--- A Known row's profit and cost per craft as its list cells show them, or nil where the row
--- shows no profit: a To learn row, a paint with no figures, or a product nothing values.
+-- Nil where the row shows no profit: a To learn row, a paint with no figures, or a product nothing
+-- values.
 function O.figures(row)
     if type(row) ~= "table" or row.figures ~= true or row.learnRow then return nil end
     if not O.number(row.profit) then return nil end
     return row.profit, O.number(row.cost) and row.cost or nil
 end
 
---- A row's margin: its profit per craft as a percent of its cost per craft, or nil where it
---- shows no profit or costs nothing.
+--- Profit per craft as a percent of cost per craft, or nil where the row shows no profit or costs
+--- nothing.
 function BBB:CraftMargin(row)
     local profit, cost = O.figures(row)
     if profit == nil or cost == nil or cost <= 0 then return nil end
     return profit / cost * 100
 end
 
--- A percent to the nearest whole, half away from zero.
+-- Rounds half away from zero.
 function O.whole(percent)
     if percent >= 0 then return math.floor(percent + 0.5) end
     return -math.floor(-percent + 0.5)
 end
 
---- A margin in the client's grouping ("34%", "-12%", "1,250%"), or nil for none.
 function BBB:CraftMarginText(percent)
     if not O.number(percent) then return nil end
     local n = O.whole(percent)
@@ -61,22 +51,20 @@ function BBB:CraftMarginText(percent)
     return BBB.FormatLabel("CRAFT_MARGIN_PERCENT", "%s%%", (n < 0 and "-" or "") .. digits)
 end
 
---- The Recipes list's Margin cell for a row, or nil where it has none.
 function BBB:CraftOverviewMarginCell(row)
     if BBB.CRAFT_OVERVIEW_ENABLED ~= true then return nil end
     return self:CraftMarginText(self:CraftMargin(row))
 end
 
---- A Known row's hover, where the list's Margin column is away: its margin, once, under the
---- column's own head.
+--- Writes a Known row's margin on its hover where the list has no room for the Margin column.
 function BBB:CraftOverviewHover(row, columnShown, write)
     if columnShown or type(write) ~= "table" or not O.callable(write.Pair) then return end
     local text = self:CraftOverviewMarginCell(row)
     if text ~= nil then write:Pair(BBB.LocaleLabel("CRAFT_COL_MARGIN", "Margin"), text) end
 end
 
--- One figure behind a row, held in `acc` where it is the oldest yet: a made material by the
--- price it was made from, as the row's own age cell dates it (Crafting.lua's `oldestFigure`).
+-- Keeps `figure` in `acc` if it is the oldest yet. A made material is dated by the price it was
+-- made from, as the row's own age cell dates it.
 function O.consider(acc, figure)
     if type(figure) == "table" and figure.basis == "made" then figure = figure.from end
     if type(figure) ~= "table" then return end
@@ -89,18 +77,18 @@ function O.consider(acc, figure)
     if O.callable(older) and older(figure, at, acc.figure, acc.at) then acc.figure, acc.at = figure, at end
 end
 
--- Every price behind a row's figures: each material's, and the product's save where a vendor
--- pays most for it, which no price dates.
+-- Every price behind a row's figures: each material's, and the one its product is counted at
+-- (BBB.CraftSaleFigure).
 function O.dates(acc, row)
     local sums = type(row.math) == "table" and row.math or nil
     if sums == nil then return end
     for _, part in ipairs(type(sums.parts) == "table" and sums.parts or {}) do
         if type(part) == "table" then O.consider(acc, part.figure) end
     end
-    if sums.sale ~= "vendor" then O.consider(acc, sums.valueFigure) end
+    O.consider(acc, BBB.CraftSaleFigure(sums))
 end
 
--- The middle of `values` (sorted here): the mean of the two middle ones for an even count.
+-- Sorts `values` in place.
 function O.median(values)
     local n = #values
     if n == 0 then return nil end
@@ -109,7 +97,6 @@ function O.median(values)
     return (values[n / 2] + values[n / 2 + 1]) / 2
 end
 
--- Most profit per craft first; a tie by the greater margin, one with none after; then the key.
 function O.before(a, b)
     if a.profit ~= b.profit then return a.profit > b.profit end
     if a.margin ~= b.margin then
@@ -120,8 +107,7 @@ function O.before(a, b)
     return tostring(a.key) < tostring(b.key)
 end
 
--- Every recipe this character knows, as the Known list holds them before its chooser and
--- filters, priced by the profession window's basis on a memo of their own.
+-- Every recipe this character knows, before the Known list's chooser and filters.
 function O.knownRows(self)
     if not O.callable(self.CraftBomRows) or not O.callable(self.CraftQuoteMemo) then return nil end
     local basis = O.callable(self.CraftOverlayBasis) and self:CraftOverlayBasis() or nil
@@ -135,8 +121,8 @@ end
 --- nil): `{ priced, paying, median, best = { { key, row, profit, margin } }, stamp, oldest,
 --- ageText }`, or nil where no row shows a profit. `priced` counts the rows with a profit,
 --- `paying` those whose profit is over nothing, `median` their margins' middle (nil where none
---- has one), `best` the paying rows making the most each that may lead (`BBB:CraftMayLead`: never
---- a product nobody lists nor a craft cooling; at most BBB.CRAFT_OVERVIEW_BEST), `stamp` and
+--- has one), `best` the paying rows making the most each that may lead (`BBB:CraftMayLead`: never a
+--- product nobody lists, or one or two do, nor a craft cooling; at most BBB.CRAFT_OVERVIEW_BEST), `stamp` and
 --- `oldest` the oldest price behind every priced row and `ageText` its words.
 function BBB:CraftOverviewModel(rows)
     if BBB.CRAFT_OVERVIEW_ENABLED ~= true then return nil end
@@ -171,7 +157,34 @@ function BBB:CraftOverviewModel(rows)
     return model
 end
 
---- The band's head: how many pay of those priced, and their median margin where one stands.
+--- The recipe the band names first over every profession, whatever chip, search or tick the list
+--- stands under, less the ones the player hid and those under their profit floor: `{ key, row,
+--- profit, margin, oldest }`, `oldest` the oldest figure behind that profit, or nil where none pays.
+--- `turn`, where given, runs after every recipe priced, outside any pcall: a caller that spreads the
+--- pricing over frames yields in it.
+function BBB:CraftOverviewFirst(turn)
+    if BBB.CRAFT_OVERVIEW_ENABLED ~= true or not O.callable(self.CraftBomRows)
+        or not O.callable(self.CraftQuoteMemo) then
+        return nil
+    end
+    local memo = self:CraftQuoteMemo(O.callable(self.CraftOverlayBasis) and self:CraftOverlayBasis() or nil,
+        nil, true)
+    memo.turn = turn
+    local rows, kept, hidden = self:CraftBomRows(nil, memo), {}, {}
+    memo.turn = nil
+    for _, key in ipairs(self:CraftBomHidden()) do hidden[key] = true end
+    local floor = self:CraftBomFloor() or 0
+    for _, row in ipairs(rows) do
+        if not hidden[row.key] and (O.figures(row) or -1) >= floor then kept[#kept + 1] = row end
+    end
+    local model = self:CraftOverviewModel(kept)
+    local best = model and model.best[1] or nil
+    if best == nil then return nil end
+    local alone = self:CraftOverviewModel({ best.row })
+    return { key = best.key, row = best.row, profit = best.profit, margin = best.margin,
+        oldest = alone and alone.oldest or nil }
+end
+
 function BBB:CraftOverviewHeadText(model)
     if type(model) ~= "table" then return nil end
     local median = self:CraftMarginText(model.median)
@@ -182,8 +195,8 @@ function BBB:CraftOverviewHeadText(model)
     return BBB.FormatLabel("CRAFT_OVERVIEW_HEAD_BARE", "%d of %d pay", model.paying, model.priced)
 end
 
---- The band's stamp: the oldest price behind its figures, or nil where none is dated; a merchant
---- by name alone where nothing but his list prices stand behind them.
+--- Nil where no figure is dated. A merchant's shipped list price has no age, so his name stands
+--- alone.
 function BBB:CraftOverviewStampText(model)
     if type(model) ~= "table" or model.ageText == nil then return nil end
     if O.callable(BBB.CraftFigureShipped) and BBB.CraftFigureShipped(model.oldest) then return model.ageText end

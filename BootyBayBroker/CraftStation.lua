@@ -1,23 +1,16 @@
--- CraftStation.lua — Retail and WoW Forever: what a recipe takes beside its materials: the camp
--- station it is made at, its tools, its time and its cooldown. WoW Forever's shipped book
--- (LevelingBook.lua) names them; the bags and what the character wears say which are held; and while
--- a profession is open the game's own answer, the one its Create button is greyed by, overrules
--- both, so a station standing beside the character is nothing to buy. Retail ships no book: only the
--- game's answer is read there. It crafts nothing, buys nothing and reads no price but a lacking
--- item's.
--- `_Mainline.toc` alone lists it.
+-- What a recipe takes beside its materials: a station, tools, casting time, a cooldown. Retail and
+-- WoW Forever only. WoW Forever's shipped book names them. The game's own answer, which greys its
+-- Create button, overrules the book and the bags, so a station standing nearby is nothing to buy.
+-- Retail has only the game's answer.
 
 local _, BBB = ...
 
--- `WORN_SLOTS`: the character's equipment slots. `book`: what the book says a recipe needs, kept,
--- since the book never changes. `NONE`: nothing lacking, never written to. `looks`: what each place on
--- screen waits for (BBB:CraftLook).
+-- `book` caches what the book says a recipe needs. `NONE` is shared and never written to. `looks`:
+-- what each place on screen waits for (`BBB:CraftLook`).
 local N = { WORN_SLOTS = 19, book = {}, NONE = {}, looks = {} }
 
 local function callable(value) return type(value) == "function" end
 
--- The game's requirement kinds: a station or anvil to stand by, a tool to hold, a place to be in; nil
--- where it does not say which.
 function N.kindOf(code)
     local kinds = rawget(_G, "Enum")
     kinds = type(kinds) == "table" and kinds.RecipeRequirementType or nil
@@ -27,10 +20,8 @@ function N.kindOf(code)
     return code == kinds.Area and "place" or nil
 end
 
---- What the game says the recipe `key` ("s:<spell>") needs on this character or near it,
---- `{ { name, met, kind } }` with `kind` "station", "tool", "place" or nil for one it does not say; nil
---- where no profession is open, the client has no such call, or any of the answer is missing or cannot
---- be read.
+--- What the game says the recipe needs here and now, or nil where no profession is open or any part
+--- of the answer cannot be read.
 function BBB:CraftRequirements(key)
     local spell = type(key) == "string" and tonumber(key:match("^s:(%d+)$")) or nil
     local api = rawget(_G, "C_TradeSkillUI")
@@ -54,8 +45,7 @@ function BBB:CraftRequirements(key)
     return out
 end
 
---- The game's own line for what the recipe `key` needs and this character lacks here and now
---- ("Requires: Anvil"), or nil where every need is met or the game gives no answer.
+--- The game's own words for what is lacking ("Requires: Anvil"), or nil.
 function BBB:CraftNeedText(key)
     local names, unmet = {}, false
     for _, need in ipairs(self:CraftRequirements(key) or N.NONE) do
@@ -77,9 +67,8 @@ function BBB:CraftNeedText(key)
     return BBB.FormatLabel("CRAFT_LEVEL_NEEDS_TOOL", "Needs: %s", joined)
 end
 
--- What the book says the recipe `key` needs, the station first: each entry the item bought for it,
--- every item that serves (a better rod for a plain one), whether it is the station and whether the
--- item binds when picked up. A station the book names no item for is left out.
+-- The station first. `itemId` is the item to buy, `items` all that serve (a better rod for a plain
+-- one), `bop` that it binds when picked up. A station with no item in the book is left out.
 function N.needsOf(self, key)
     local held = N.book[key]
     if held ~= nil then return held end
@@ -101,7 +90,6 @@ function N.needsOf(self, key)
     return N.book[key]
 end
 
--- The items this character wears, by id, read once for a bag reading.
 function N.wornOf(carried)
     if carried.worn ~= nil then return carried.worn end
     local worn = {}
@@ -129,9 +117,8 @@ function N.holds(carried, items)
     return false
 end
 
--- Whether the game's answer `said` leaves no need of `kind` unmet, one it names of no kind counted: true
--- too where it names none, since its own Create then asks for none. nil for no answer or an empty one,
--- which says nothing.
+-- Whether nothing of `kind` is missing. An unmet need of unknown kind counts as missing. Nil for an
+-- empty answer, which says nothing.
 function N.met(said, kind)
     if said == nil or #said == 0 then return nil end
     for _, need in ipairs(said) do
@@ -140,8 +127,7 @@ function N.met(said, kind)
     return true
 end
 
--- The open window's profession in the shipped book, by the client's own ids for it, or false; read once
--- a reading of the bags.
+-- The open window's profession as the shipped book numbers it, or false.
 function N.openBook(self, carried)
     if carried.openBook ~= nil then return carried.openBook end
     carried.openBook = false
@@ -159,10 +145,9 @@ function N.openBook(self, carried)
     return carried.openBook
 end
 
--- What the game says of `need`, one of the recipe `key`'s `needs`: true where it is here or not asked
--- for, false where it is missing, nil where it gives no answer or the recipe is not the open
--- profession's. A need alone of its kind gets one answer in every recipe that names it, so it is asked
--- once a bag reading (hundreds of recipes name one hammer).
+-- Whether the game says `need` is here; nil where it does not say. When a recipe has only one need
+-- of the kind, the answer holds for every recipe that names it, so it is asked once per bag
+-- reading: hundreds of recipes name one hammer.
 function N.here(self, key, needs, need, carried)
     local kind, alone = need.station and "station" or "tool", true
     for _, other in ipairs(needs) do
@@ -179,11 +164,9 @@ function N.here(self, key, needs, need, carried)
     return here
 end
 
---- The station and the tools the recipe `key` needs that this character neither carries nor wears
---- and the game does not say are there: `{ { itemId, items, station, bop } }`, the station first
---- (read them only). Empty where nothing is lacking or the book names nothing. `carried` is a
---- BBB:CraftCarried reading. The second answer is whether the game answered for each of them: one it
---- did not may stand near all the same.
+--- The station and tools the recipe needs that are not carried, worn or nearby, station first. Read
+--- only. The second answer is false where the game did not say for one of them, so it may be nearby
+--- after all.
 function BBB:CraftLacks(key, carried)
     local out, answered = N.NONE, true
     if type(key) ~= "string" or type(carried) ~= "table" or type(carried.byId) ~= "table" then
@@ -202,25 +185,27 @@ function BBB:CraftLacks(key, carried)
 end
 
 --- Whether the account holds what serves `need`, one of CraftLacks' answers, past what this character
---- carries and wears: in its banks or mail or on another character. Read once a reading of the bags.
+--- carries and wears: in its banks or mail or on another character. The second answer is the item another
+--- character has where this one has none that serves. Read once a reading of the bags.
 function BBB:CraftNeedStored(need, carried)
     carried.stored = carried.stored or {}
     local held = carried.stored[need.itemId]
     if held == nil then
-        local wanted, units = {}, 0
+        local wanted = {}
+        held = { near = false }
         for _, item in ipairs(need.items) do wanted[item] = true end
-        for _, place in pairs(callable(self.CraftStoredCounts) and self:CraftStoredCounts(wanted) or {}) do
-            units = units + place.bank + place.alts
+        for item, place in pairs(callable(self.CraftStoredCounts) and self:CraftStoredCounts(wanted) or {}) do
+            held.near = held.near or place.bank > 0
+            if place.alts > 0 and (held.other == nil or item < held.other) then held.other = item end
         end
-        held = units > 0
         carried.stored[need.itemId] = held
     end
-    return held
+    return held.near or held.other ~= nil, not held.near and held.other or nil
 end
 
---- What the recipe `key` still takes once, however often it is made: the price by `memo` of the station
---- and the tools it lacks and nobody of the account holds, but for those in `got` ({ [itemId] = true },
---- bought already for another craft). nil where one of them cannot be bought or has no price.
+--- What the recipe costs once, however often it is made: the station and tools nobody of the
+--- account holds, less those in `got` (bought already). Nil where one cannot be bought or has no
+--- price.
 function BBB:CraftOwes(key, carried, memo, got)
     local owed = 0
     for _, need in ipairs((self:CraftLacks(key, carried))) do
@@ -233,8 +218,7 @@ function BBB:CraftOwes(key, carried, memo, got)
     return owed
 end
 
---- The camp station among `lacks` (CraftLacks' answer) and its figure by `memo`, nil for one with no
---- price; nothing where no station is lacking.
+--- The camp station among `lacks` and its price; the price is nil where nothing gives one.
 function BBB:CraftStationLacked(lacks, memo)
     local need = type(lacks) == "table" and lacks[1] or nil
     if need == nil or not need.station then return nil end
@@ -242,9 +226,9 @@ function BBB:CraftStationLacked(lacks, memo)
 end
 
 -- ── Looking again ───────────────────────────────────────────────────────────
--- No event says that the character walked up to an anvil or a station, or away from one. While a press
--- or a row on screen waits for one alone, the game is asked again each second, and the place painted
--- once its answer has changed. One timer for every place, and none while nothing on screen waits.
+--
+-- No event says that the character walked up to an anvil or away from it. So while something on
+-- screen waits for one, the game is asked once a second.
 function N.look()
     N.due = nil
     local moved, waits = {}, false
@@ -266,17 +250,16 @@ function N.lookSoon()
     if N.due == nil then N.due = BBB.ClientAfter(1, N.look) and true or nil end
 end
 
---- What `place`, a table of the caller's own with `visible()` and `repaint()`, waits for by its last
---- paint: `wants`, `{ { key, said } }`, each a recipe and what BBB:CraftNeedText said of it. It is painted
---- again within a second of any of those answers changing; nil or an empty list waits for nothing.
+--- Repaints `place` within a second of any answer in `wants` ({ { key, said } }, `said` from
+--- `BBB:CraftNeedText`) changing. `place` has `visible()` and `repaint()`. Nil or an empty list
+--- stops it.
 function BBB:CraftLook(place, wants)
     N.looks[place] = type(wants) == "table" and #wants > 0 and wants or nil
     if N.looks[place] ~= nil then N.lookSoon() end
 end
 
---- How long one craft of the recipe `key` casts, in seconds, by the shipped book, with `sums`
---- (CraftRowMath's) the making of the parts its cost counts as made included; nil where the book does
---- not time it.
+--- One craft's casting in seconds, with that of the made parts in `sums`. Nil where the book gives
+--- no time.
 function BBB:CraftSeconds(key, sums)
     local recipe = callable(self.CraftBookRecipe) and self:CraftBookRecipe(key) or nil
     local cast = recipe ~= nil and tonumber(recipe.cast) or nil
@@ -290,8 +273,7 @@ function BBB:CraftSeconds(key, sums)
     return cast
 end
 
---- The seconds the cooldown of the recipe `key` still runs for this character, or nil: none runs, or
---- none is known. Not asked for a recipe the shipped book gives none.
+--- Seconds until the recipe's cooldown ends, or nil where none runs or none is known.
 function BBB:CraftCooling(key)
     if not callable(self.CooldownEnd) or not callable(self.ServerNow) then return nil end
     local recipe = callable(self.CraftBookRecipe) and self:CraftBookRecipe(key) or nil
@@ -301,8 +283,8 @@ function BBB:CraftCooling(key)
     return readyAt - now
 end
 
---- A batch one of our craft presses started has ended, `seconds` after the click: past a minute the
---- game's taskbar icon flashes, on WoW Forever, since the player may be looking elsewhere.
+--- After a batch longer than a minute WoW Forever's taskbar icon flashes, since the player may be
+--- looking elsewhere.
 function BBB:CraftBatchEnded(seconds)
     if (tonumber(seconds) or 0) <= 60 or not callable(self.GetGameVersion)
         or self:GetGameVersion() ~= "forever" then

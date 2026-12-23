@@ -1,33 +1,21 @@
--- Sightings.lua — what each loot window showed on WoW Forever, one sighting per source
--- (a corpse, a node strike, an opened container, a fishing catch), for the
--- `loot_sightings` lane. A sighting is taken whether or not the player took anything,
--- and names no character, realm or faction: a source by its game id, a place by the
--- map and world coordinates the client reports, the casts by spell id.
---
--- Reads only. Every handler runs inside a client event on a private frame registered
--- while the lane is armed (BBB:SightingsArmed); nothing is timed, nothing is looted or
--- closed, no tooltip or cast target is read. A value the client marks secret is
--- dropped, never probed: it costs the datum or the sighting, never an error.
---
--- The store is `BootyBayBrokerCharDB.sightings`: rows `{ ordinal, at, "<cells>" }`, a
--- head of 25 decimal cells then one triple per kept item, its own identity, ordinals,
--- acknowledgement, cap and eviction. BBB:RecordSighting is its one writer. The cell
--- codes are on-disk codes, declared here and in the helper's reader, never derived.
+-- What each loot window showed on WoW Forever, one stored row per source (a corpse, a node strike,
+-- an opened container, a catch), whether or not the player took anything. A row names no character,
+-- realm or faction. Nothing here loots, closes a window or runs on a timer, and a value the client
+-- marks secret is dropped, never probed.
 
 local _, BBB = ...
 
 if BBB.SIGHTINGS_ENABLED == nil then BBB.SIGHTINGS_ENABLED = true end
 
--- The shipped cap; the structural ceiling below bounds any override.
 BBB.SIGHTINGS_QUEUE_MAX = BBB.SIGHTINGS_QUEUE_MAX or 4000
 
 local MAX_SIGHTING_ROWS = 5000
 
 local S = {
     KEY = "sightings",
-    -- The store's shape stamp: a store a newer build wrote is refused, never written over.
+    -- A store stamped by a newer build is refused, never written over.
     SHAPE = 1,
-    -- The capture rules' revision, cell 1 of every row.
+    -- Cell 1 of every row: the revision of the capture rules.
     REV = 1,
     HEAD_CELLS = 25,
     MAX_ITEMS = 32,
@@ -35,19 +23,18 @@ local S = {
     MAX_PAIRS = 64,
     MAX_EVICTIONS = 32,
     MAX_BAG_SLOTS = 4096,
-    -- A cast this close before a window is that window's (by GetTime).
+    -- A cast this close before a window opens is that window's.
     CLAIM_SECONDS = 1.5,
-    -- A gathering family's cast is stored beside every window this close after it.
+    -- A gathering cast is stored beside every window this close after it.
     FAMILY_SPELL_SECONDS = 10,
     MEMORY_GENERATION = 1024,
-    -- Build 1.60.1.71037 hands every spawn of one creature or node the same GUID, so a
-    -- remembered window is that source's only this long after it opened and this close to
-    -- where it opened: two windows of one corpse or node both open within its reach.
+    -- The client can hand every spawn of one creature or node the same GUID, so a remembered window
+    -- is the same source only this close to where it opened and, once it was emptied, only this
+    -- soon after.
     REPEAT_SECONDS = 120,
     REPEAT_YARDS = 15,
     MAX_SPELL_MEMO = 256,
-    -- The readers' bounds: ids, the build, the packed version and an entry's count are
-    -- held to them here, so nothing is written that another side refuses whole.
+    -- The bounds the helper's reader enforces: it refuses a row whole over one value past them.
     U32 = 4294967295,
     I32_MIN = -2147483648,
     I32_MAX = 2147483647,
@@ -56,13 +43,13 @@ local S = {
     MAX_VARIANT = 99999,
     MAX_OMITTED = 65535,
     MAX_GROUP = 40,
-    -- Enum.LootSlotType.
+    -- `Enum.LootSlotType`.
     SLOT_ITEM = 1, SLOT_MONEY = 2, SLOT_CURRENCY = 3,
     UNITS = { "target", "mouseover" },
     EVENTS = { "LOOT_READY", "LOOT_OPENED", "LOOT_SLOT_CLEARED", "LOOT_CLOSED",
         "UNIT_SPELLCAST_SUCCEEDED" },
 
-    -- ON-DISK CODES.
+    -- Codes stored on disk and repeated in the helper's reader: never renumber one.
     KIND = { creature = 1, object = 2, item = 3, fishing = 4 },
     METHOD = {
         unknown = 0, kill = 1, skinning = 2, mining = 3, herbalism = 4, fishing = 5,
@@ -73,8 +60,8 @@ local S = {
         freeforall = 1, roundrobin = 2, master = 3, group = 4, needbeforegreed = 5,
         personal = 6,
     },
-    -- The older GetLootMethod's word for personal loot, kept out of LOOT_METHOD so the
-    -- decoder's word for code 6 stays `personal`.
+    -- The older `GetLootMethod`'s word for personal loot. In `LOOT_METHOD` it could become the word
+    -- the decoder gives for code 6.
     LOOT_METHOD_ALIAS = { personalloot = "personal" },
     RANK = {
         normal = 1, elite = 2, rare = 3, rareelite = 4, worldboss = 5, trivial = 6,
@@ -86,15 +73,14 @@ local S = {
     },
     MAX_FLAGS = 2047,
 
-    -- The gathering and opening families, by base spell id; a cast is of a family when
-    -- its id is a base id or its name is the base spell's name.
+    -- Base spell ids. A cast belongs to a family by its id or by sharing the base spell's name.
     FAMILIES = {
         { 2575, "mining" }, { 2366, "herbalism" }, { 8613, "skinning" },
         { 921, "pickpocket" }, { 3365, "opening" }, { 22810, "opening" },
         { 13262, "disenchant" }, { 51005, "milling" }, { 31252, "prospecting" },
         { 49383, "engineering" },
     },
-    -- A source kind's method under the family its window claimed, else `default`.
+    -- The method for a source kind under the gathering family its window claimed, else `default`.
     METHOD_BY_KIND = {
         creature = { skinning = "skinning", mining = "mining", herbalism = "herbalism",
             engineering = "engineering", pickpocket = "pickpocket", default = "kill" },
@@ -105,7 +91,7 @@ local S = {
         fishing = { default = "fishing" },
     },
 
-    -- Session state: never saved.
+    -- Session state, never saved.
     seq = 0,
     session = nil,
     window = nil,
@@ -125,7 +111,6 @@ for word, code in pairs(S.KIND) do S.KIND_BY_CODE[code] = word end
 for word, code in pairs(S.METHOD) do S.METHOD_BY_CODE[code] = word end
 for word, code in pairs(S.LOOT_METHOD) do S.LOOT_METHOD_BY_CODE[code] = word end
 for word, code in pairs(S.RANK) do S.RANK_BY_CODE[code] = word end
--- The methods a kind may carry, for the decoder.
 S.METHODS_OF_KIND = {}
 for kind, row in pairs(S.METHOD_BY_KIND) do
     local allowed = {}
@@ -144,7 +129,6 @@ function S.isSecret(value)
     return not ok or flagged == true
 end
 
--- A client value this file may compare and keep, or nil.
 function S.plain(value)
     if S.isSecret(value) then return nil end
     return value
@@ -152,7 +136,7 @@ end
 
 function S.pack(...) return { n = select("#", ...), ... } end
 
--- A client call, pcall'd, its returns packed (`n` the count), or nil.
+-- A client call under `pcall`: its returns packed with their count `n`, or nil if it raised.
 function S.call(fn, ...)
     if not S.callable(fn) then return nil end
     local results = S.pack(pcall(fn, ...))
@@ -170,7 +154,7 @@ end
 
 function S.index(container, key) return container[key] end
 
--- `<namespace>.<name>` when it is a function: indexing a namespace can raise.
+-- Indexing a client namespace can raise, so the lookup is guarded.
 function S.member(namespace, name)
     local ns = rawget(_G, namespace)
     if type(ns) ~= "table" then return nil end
@@ -179,7 +163,6 @@ function S.member(namespace, name)
     return fn
 end
 
--- A plain whole number in [lo, hi], or nil.
 function S.int(value, lo, hi)
     value = S.plain(value)
     if type(value) ~= "number" or value ~= value then return nil end
@@ -196,7 +179,7 @@ function S.finite(value)
     return value
 end
 
--- The server clock alone: the window's `at` is part of a sighting's identity.
+-- No fallback to the local clock: the window's `at` is part of a sighting's identity.
 function S.serverNow()
     return S.int(S.first(rawget(_G, "GetServerTime")), 1, 2 ^ 53 - 1)
 end
@@ -205,7 +188,6 @@ function S.frameNow()
     return S.finite(S.first(rawget(_G, "GetTime")))
 end
 
--- An addon accessor through `self`, pcall'd: nil where it is absent or raises.
 function S.guarded(self, name, ...)
     local fn = self[name]
     if not S.callable(fn) then return nil end
@@ -220,9 +202,7 @@ end
 
 -- ── Arming ──────────────────────────────────────────────────────────────────
 
---- Whether the capture listens: the switch on, a collection generation, the
---- `loot_sightings` grant and a helper that drains the store. All from APP_INFO, so the
---- accepted-policy hook is the only moment the answer can change.
+--- All of this comes from `APP_INFO`, so the answer can change only when a new one is accepted.
 function BBB:SightingsArmed()
     return BBB.SIGHTINGS_ENABLED ~= false
         and S.guarded(self, "CollectionGeneration") ~= nil
@@ -235,9 +215,8 @@ function S.armed()
     return ok and armed == true
 end
 
--- The market, once per finalised window: WoW Forever and a region the wire names, so a
--- Hardcore, CN or unread client refuses. A `forever` market is re-checked against the
--- live ruleset, as every write keyed by region is.
+-- Read once per finished window. Only WoW Forever with a known region passes, and the ruleset is
+-- confirmed again because a Hardcore row must never enter the normal market.
 function S.marketOk(self)
     local memo = S.finalising
     if memo and memo.market ~= nil then return memo.market end
@@ -282,8 +261,7 @@ function S.rememberFamily(id, family)
     S.familyMemoCount = S.familyMemoCount + 1
 end
 
--- The family a spell id belongs to, or nil. A name the client cannot read yet is asked
--- again next time rather than remembered as no family.
+-- A name the client cannot read yet is asked for again next time, not remembered as no family.
 function S.familyOf(id)
     local held = S.familyMemo[id]
     if held ~= nil then return held or nil end
@@ -309,8 +287,7 @@ function S.familyOf(id)
     return nil
 end
 
--- The player's cast, classified once: a family cast is kept apart from every other, so
--- no other cast can take its place before the window it opens.
+-- A gathering cast is kept apart, so another cast cannot replace it before its window opens.
 function S.onCast(unit, spellId)
     if S.plain(unit) ~= "player" then return end
     local id = S.int(spellId, 1, S.I32_MAX)
@@ -324,8 +301,6 @@ function S.onCast(unit, spellId)
     end
 end
 
--- The window's cast facts at its creation: the family it claims, and the casts whose
--- ids its sightings may carry.
 function S.claim(w)
     local now = w.t
     if now == nil then return end
@@ -349,8 +324,7 @@ end
 
 -- ── Sources ─────────────────────────────────────────────────────────────────
 
--- A creature or object GUID's type and sixth field; an item GUID's type. Nothing else
--- of a GUID is kept, and a player's never.
+-- Only the type and id are kept from a GUID; a player's GUID gives nil.
 function S.parseGuid(guid)
     if type(guid) ~= "string" then return nil end
     local kind, id = guid:match("^(%a+)%-[^-]*%-[^-]*%-[^-]*%-[^-]*%-(%d+)%-[^-]*$")
@@ -360,8 +334,8 @@ function S.parseGuid(guid)
     return nil
 end
 
--- The id of the one carried item id the client holds locked (an input mid-salvage, a
--- container being opened), or nil where none or several are.
+-- The one carried item id the client holds locked (an input mid-salvage, a container being opened),
+-- or nil where several are.
 function S.lockedStackId()
     local containers = BBB.Containers
     if type(containers) ~= "table" or not S.callable(containers.readApi) then return nil end
@@ -390,8 +364,7 @@ function S.itemSourceId(guid)
     return 0
 end
 
--- The level and rank of a creature the player targets or mouses over, by GUID; 0 each
--- where neither unit is it.
+-- Known only while the creature is the target or under the mouse; 0 and 0 otherwise.
 function S.creatureDetail(guid)
     for _, unit in ipairs(S.UNITS) do
         local seen = S.plain(S.first(rawget(_G, "UnitGUID"), unit))
@@ -409,8 +382,8 @@ function S.nextSeq()
     return S.seq
 end
 
--- One play session's number: the RNG's own next value mixed into the seed, so a repeated
--- clock never replays a sequence.
+-- The random generator's own next value goes into the seed, so a repeated clock does not replay a
+-- sequence.
 function S.mintSession()
     local seed = (tonumber(S.guarded(BBB, "ServerNow")) or 0) + (S.frameNow() or 0) * 1000
         + math.random(0, 1048575)
@@ -422,8 +395,7 @@ function S.mintSession()
     return id
 end
 
--- The window's source for `guid`, made and numbered on first sight; nil for a GUID
--- that names no source.
+-- Nil for a GUID that names no source.
 function S.sourceFor(w, guid)
     if w.fishing then
         local fishing = w.sources[1]
@@ -449,7 +421,6 @@ end
 
 -- ── Place and group ─────────────────────────────────────────────────────────
 
--- A map position's two coordinates, each in 0..1 on the map, or nil.
 function S.vectorXY(vector)
     if type(vector) ~= "table" then return nil end
     local x, y
@@ -482,8 +453,7 @@ function S.coord(v)
     return cell
 end
 
--- Where the player stands, read once at the window's creation. Each of the four
--- readings carries its own presence; nothing absent is written as 0,0.
+-- Each reading has its own presence flag, so an absent one is never taken for 0,0.
 function S.readPlace()
     local place = { flags = 0 }
     local F = S.FLAG
@@ -528,7 +498,7 @@ function S.readPlace()
     return place
 end
 
--- The loot method's code from Enum.LootMethod's number (0..5) or the older string.
+-- From `Enum.LootMethod`'s number (0 to 5) or the older API's string.
 function S.lootMethodCode(value)
     value = S.plain(value)
     if type(value) == "number" then
@@ -555,8 +525,7 @@ end
 
 -- ── The loot window ─────────────────────────────────────────────────────────
 
--- A slot's item: its id and variant from the link, its count and quest marks. Kept
--- unread where the link or the count is, and asked again at the next event.
+-- Leaves the slot unread when its link or count is missing; the next loot event asks again.
 function S.readItem(rec, slot)
     local link = S.plain(S.first(rawget(_G, "GetLootSlotLink"), slot))
     local info = S.call(rawget(_G, "GetLootSlotInfo"), slot)
@@ -569,9 +538,8 @@ function S.readItem(rec, slot)
     rec.quest = S.plain(info[7]) == true or (S.int(info[8], 1, S.I32_MAX) ~= nil)
 end
 
--- A link's item id, its variant (0 none) and whether a variant it carries is unreadable;
--- nil where it names no item. An item the shipped suffix table does not list has none to
--- read, whatever its link carries.
+-- Item id, variant (0 for none), and whether the link carries a variant we cannot read. An item
+-- missing from the shipped suffix table has none to read, whatever its link says.
 function S.linkItem(link)
     local containers = BBB.Containers
     if type(containers) ~= "table" or not S.callable(containers.ParseItemLink) then return nil end
@@ -591,10 +559,8 @@ function S.linkItem(link)
     return id, variant or 0, unread
 end
 
--- A slot at the first event that shows it: its type and source pairs, kept; its item
--- read now and retried later. A pair whose first value is neither a GUID string nor a
--- secret names nobody: it is kept apart, with its quantity, so a slot of such pairs alone
--- reads as one with no pairs.
+-- A pair whose source is neither a GUID string nor a secret names nobody. It is kept apart with its
+-- quantity, so a slot of only such pairs counts as one with no pairs.
 function S.captureSlot(slot, slotType)
     local rec = { type = slotType, pairs = {}, nameless = {} }
     local read = S.call(rawget(_G, "GetLootSourceInfo"), slot)
@@ -628,8 +594,7 @@ function S.lootCount()
     return n
 end
 
--- Whether a captured slot now shows another window's loot: a different source GUID, or
--- another item or variant in its link, where both are read.
+-- Whether a captured slot now shows another window's loot, which means a `LOOT_CLOSED` was missed.
 function S.otherWindow(w, n)
     for slot, held in pairs(w.slots) do
         local kind = slot <= n and S.slotType(slot) or nil
@@ -655,8 +620,6 @@ function S.otherWindow(w, n)
     return false
 end
 
--- A new window from the slots its first capturing event read: the creation facts are
--- taken now.
 function S.open(holes)
     if S.session == nil then S.session = S.mintSession() end
     local w = { slots = {}, sources = {}, byGuid = {}, captured = 0, holes = holes }
@@ -676,8 +639,8 @@ function S.attach(w, slot, rec)
     w.captured = w.captured + 1
     for _, pair in ipairs(rec.pairs) do
         if pair.secret then
-            -- A secret source is a lost sighting and spends a number; in a fishing window
-            -- the catch is numbered already and the secret costs only its object id.
+            -- A secret source is a lost sighting and still spends a number. A catch is numbered
+            -- already and loses only its object id.
             if not w.secret then
                 w.secret = true
                 if not w.fishing then S.nextSeq() end
@@ -688,7 +651,7 @@ function S.attach(w, slot, rec)
     end
 end
 
--- Place and group, once, at the first event the window holds a source that is not an item.
+-- Item sources store no place or group, so neither is read for a window of items alone.
 function S.settleFacts(w)
     local wanted = w.fishing
     for _, source in ipairs(w.sources) do
@@ -699,8 +662,8 @@ function S.settleFacts(w)
     w.group = S.readGroup()
 end
 
--- LOOT_READY and LOOT_OPENED: capture every slot not yet captured; a window is made by
--- the first event that captures a non-empty slot.
+-- Both loot events come here: each call captures only the slots not captured yet, and the first
+-- call that finds one makes the window.
 function S.onLoot(ready)
     local n = S.lootCount()
     local w = S.window
@@ -750,8 +713,8 @@ function S.tenths(age)
     return tenths
 end
 
--- The cast a sighting stores: the family cast within ten seconds, else, for an object
--- alone, the other cast within the claim. A creature or item source never stores another.
+-- An unrelated cast is stored for an object only, never for a creature or an item. An age of 255
+-- means no cast.
 function S.spellFor(w, kind)
     local cast = w.familySpell
     if cast == nil and kind == "object" then cast = w.otherSpell end
@@ -764,9 +727,8 @@ function S.methodFor(w, kind)
     return (w.claim and row[w.claim]) or row.default
 end
 
--- The sources a slot names, with each one's share: the slot count for a lone source or
--- a fishing window, each pair's own quantity where several add up. A nameless pair counts
--- toward the sum and the number of pairs, and is nobody's share.
+-- Each source's share of a slot. When several pairs do not add up to the slot's count, the second
+-- value says so. A nameless pair counts toward the sum but is nobody's share.
 function S.shares(w, rec)
     if w.fishing then
         local copper = 0
@@ -794,8 +756,8 @@ function S.shares(w, rec)
     return out, rec.type == S.SLOT_ITEM and not adds
 end
 
--- The sources a slot may have held a share for unseen: coin unknown on a coin slot, the
--- items incomplete on an item slot, and a lone source's untaken slot left behind.
+-- These sources may have held a share nobody could read, so their coin or items are marked
+-- incomplete.
 function S.markUnshared(w, rec, acc, sources)
     for _, source in ipairs(sources) do
         local a = acc[source]
@@ -846,7 +808,7 @@ function S.settleSlot(w, rec, acc, memo)
                     a.omittedBound = a.omittedBound + 1
                 end
             elseif share.qty and share.qty >= 1 then
-                -- A count past the readers' bound is left out and said, never clamped.
+                -- A count past the readers' bound is left out and flagged, never clamped.
                 if share.qty > S.MAX_COUNT then
                     a.incomplete = true
                 elseif #a.items >= S.MAX_ITEMS then
@@ -868,9 +830,8 @@ function S.settleSlot(w, rec, acc, memo)
     end
 end
 
--- The repeat memory: per source GUID and method, whether its last window closed with
--- something left, and when and where that window opened. Two generations, so a full one
--- never forgets everything at once.
+-- Per source GUID and method: whether its last window closed with something left, and when and
+-- where it opened. Two generations, so a full memory never forgets everything at once.
 function S.recall(key)
     local held = S.memNow[key]
     if held == nil then held = S.memPrev[key] end
@@ -887,9 +848,8 @@ function S.remember(key, leftover, w)
     S.memNow[key] = { left = leftover, at = w.at, place = w.place }
 end
 
--- Whether window `w` can show the remembered window's source again. An item source is its
--- own stack; any other is another spawn past REPEAT_SECONDS, in another instance or past
--- REPEAT_YARDS. A reading either window lacks tells nothing.
+-- The time limit counts only for a window that closed empty: one with something left can be opened
+-- again later. A reading that either window lacks proves nothing, so the answer stays true.
 function S.sameSpawn(held, w, kind)
     if kind == "item" then return true end
     if not held.left and type(held.at) == "number" and type(w.at) == "number"
@@ -932,8 +892,7 @@ function S.details(w, source, a)
     return d, key
 end
 
--- LOOT_CLOSED, or a missed close: one sighting per source the window held. A window
--- that yields no source still spends a number, so a gap in `seq` is a lost sighting.
+-- A window that yields no source still spends a number, so a gap in `seq` is a lost sighting.
 function S.finalise(w)
     if S.window == w then S.window = nil end
     if #w.sources == 0 then
@@ -966,7 +925,7 @@ function S.validRef(value)
     return type(value) == "string" and #value == 16 and value:find("^[0-9a-f]+$") ~= nil
 end
 
--- Ledger.lua mintStoreRef's recipe: the clock and two random draws, `%04x` per 16 bits.
+-- The same recipe as `mintStoreRef` in Ledger.lua: the clock and two random draws.
 function S.mintRef(self)
     local seconds = math.floor(tonumber(S.guarded(self, "ServerNow")) or 0)
     local function draw()
@@ -989,8 +948,8 @@ function S.bump(store, field)
     store[field] = store[field] + 1
 end
 
--- The current generation's store, made on first use. A generation change drops the
--- rows; `nextOrdinal` and `rows` corrupt fail closed, the rest heals.
+-- A new generation drops the rows. A corrupt `nextOrdinal` or `rows` refuses the store; the
+-- counters heal to 0.
 function S.store(self)
     local generation = S.guarded(self, "CollectionGeneration")
     if not generation then return nil end
@@ -1021,7 +980,7 @@ function S.store(self)
     return store
 end
 
--- The store as it is, for a read: nil where there is none.
+-- For reads: never creates or repairs a store.
 function S.peek()
     if not S.callable(BBB.CharacterDb) then return nil end
     local db = BBB.CharacterDb()
@@ -1030,9 +989,8 @@ function S.peek()
     return store
 end
 
--- The helper's acknowledgement, Ledger.lua applyStamp's rule: only this store's own,
--- monotonic, and a stamp at or past the next ordinal (a restored file that would spend
--- sent ordinals again) gives the store a new identity instead.
+-- The same rule as `applyStamp` in Ledger.lua. A stamp at or past the next ordinal means a restored
+-- file that would reuse ordinals already sent, so the store takes a new identity.
 function S.applyStamp(self, store, stamp)
     if type(stamp) ~= "table" then return end
     if not S.validSafeInteger(stamp.captureOrdinal) or stamp.generation ~= store.generation then
@@ -1060,8 +1018,8 @@ function S.spent(store, row, floor)
     return ordinal <= (tonumber(store.uploadedThru) or 0) or at <= floor
 end
 
--- Identity, the acknowledgement and the prune, on every touch. The prune scans only when
--- the oldest row is spent, where an acknowledgement or a floor lands first.
+-- Rows are scanned only when the oldest is spent, because an acknowledgement or a floor always
+-- reaches that one first.
 function S.maintain(self, store)
     if not S.validRef(store.storeRef) then store.storeRef = S.mintRef(self) end
     S.applyStamp(self, store, S.guarded(self, "SightingStoreUploadedThrough", store.storeRef))
@@ -1082,8 +1040,8 @@ function S.cap()
     return math.floor(cap)
 end
 
--- Admit one row, evicting the oldest past the cap and counting each loss; refused and
--- counted past the per-admission budget.
+-- Evicts the oldest rows past the cap and counts each loss. Past the eviction budget the new row is
+-- refused instead.
 function S.admit(store, row)
     local cap = S.cap()
     local budget = S.MAX_EVICTIONS
@@ -1102,8 +1060,8 @@ end
 
 -- ── The row ─────────────────────────────────────────────────────────────────
 
--- A cell: `%d` inside 32 bits, `%.0f` past them (PUC 5.1's `%d` casts through a long,
--- 32 bits on Windows), zero by hand (`%.0f` can write "-0").
+-- `%d` is 32 bits on Windows under Lua 5.1, so larger values use `%.0f`, which can write "-0": zero
+-- is written by hand.
 function S.token(value)
     if value == 0 then return "0" end
     if value >= S.I32_MIN and value <= S.I32_MAX then return ("%d"):format(value) end
@@ -1121,8 +1079,8 @@ function S.whole(value, lo, hi)
         and value <= hi
 end
 
--- The version this build carries, packed `major*1000000 + minor*1000 + patch`; 0 where it
--- is unread or packs past the readers' bound, and then no row is written.
+-- Packed as `major*1000000 + minor*1000 + patch`. 0 means unread or too large, and then no row is
+-- written.
 function S.addonVersion()
     local version = BBB.PACKAGE_VERSION
     if type(version) ~= "string" then return 0 end
@@ -1143,7 +1101,8 @@ function S.clientBuild()
     return n
 end
 
--- The 25 head cells and the item triples, or nil where any detail is out of contract.
+-- Nil when any detail is out of range. The cell order is the stored format; `S.decode` and the
+-- helper read it by position.
 function S.cells(d)
     local F, W = S.FLAG, S.whole
     local addon = S.addonVersion()
@@ -1226,8 +1185,8 @@ function S.cells(d)
     return cells
 end
 
--- A packed string's cells as numbers, or nil for any width or cell no reader parses:
--- cells 15 and 16 signed, every other unsigned.
+-- Nil for any width or cell the helper would not parse. Only cells 15 and 16 (`posY`, `posX`) are
+-- signed.
 function S.split(packed)
     if type(packed) ~= "string" then return nil end
     local cells, n = {}, 0
@@ -1242,8 +1201,7 @@ function S.split(packed)
     return cells, n
 end
 
--- One stored row decoded, or nil where any cell is out of contract: dropped, never
--- repaired, as the helper's reader does.
+-- A row with any cell out of range is dropped, never repaired, as the helper does.
 function S.decode(row)
     if type(row) ~= "table" then return nil end
     local ordinal, at = row[1], row[2]
@@ -1316,19 +1274,16 @@ function S.refuse(reason)
     return false, reason
 end
 
--- The rows this Lua session wrote, so a positive Hardcore reading can take them back.
+-- Remembers where this session's rows start, so they can be taken back if the realm turns out to be
+-- Hardcore.
 function S.noteWritten(store, ordinal)
     if S.written == nil or S.written.generation ~= store.generation then
         S.written = { generation = store.generation, from = ordinal }
     end
 end
 
---- The sightings chokepoint. `details`: at, session, seq, kind, sourceId, method, spell,
---- castAge, place? (flags, map, mapX, mapY, instanceId, posY, posX), itemsIncomplete,
---- coinUnread, remainder, again, holes, groupSize, lootMethod (code), level, rank (code),
---- coin, omittedQuest, omittedBound, items ({ itemId, count, variant } each). Answers
---- true, or false and one of `not_armed`, `invalid_details`, `no_server_clock`,
---- `no_market`, `store_unreadable`, `overflow`.
+--- The only writer of the store. `details` is what `S.details` builds, with `lootMethod` and `rank`
+--- as codes. Returns true, or false and the reason.
 function BBB:RecordSighting(details)
     if not self:SightingsArmed() then return S.refuse("not_armed") end
     if type(details) ~= "table" then return S.refuse("invalid_details") end
@@ -1359,8 +1314,7 @@ function S.register(event)
     end
 end
 
--- The events are registered only while the lane is armed; a disarm forgets the window
--- in flight and the casts, and keeps the session's numbering.
+-- Disarming forgets the open window and the casts but keeps the session's numbering.
 function S.sync()
     local frame = S.frame
     if frame == nil then return end
@@ -1398,8 +1352,7 @@ function S.start()
     S.sync()
 end
 
---- An accepted APP_INFO (Bridge.lua appInfoAccepted): re-ask the listening predicate, and
---- apply a new generation, acknowledgement or floor to the store at once.
+--- Called when a new `APP_INFO` is accepted.
 function BBB:SightingsPolicyChanged()
     S.sync()
     local held = S.peek()
@@ -1408,8 +1361,8 @@ function BBB:SightingsPolicyChanged()
     if store then S.maintain(self, store) end
 end
 
---- Core.lua ResetRulesetIdentity: once the client positively reports Hardcore, the rows
---- this session wrote under the normal market and the window in flight are taken back.
+--- Called once the client reports Hardcore: the rows this session wrote under the normal market are
+--- taken back.
 function BBB:RetractRulesetSightings()
     if S.guarded(self, "ForeverRulesetHardcore") ~= true then return end
     S.window = nil
@@ -1429,7 +1382,6 @@ end
 
 S.start()
 
--- The current generation's rows, decoded, oldest first (BBB._introspect.SightingRows).
 BBB._seams.SightingRows = function()
     local out = {}
     local store = S.peek()
@@ -1445,7 +1397,6 @@ BBB._seams.SightingRows = function()
     return out
 end
 
--- The capture's and the store's state (BBB._introspect.SightingState).
 BBB._seams.SightingState = function()
     local store = S.peek()
     local registered = {}

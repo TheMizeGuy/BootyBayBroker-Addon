@@ -1,7 +1,6 @@
--- ScanSeal.lua — ends the scan files' load-time hand-off (ScanStore.lua `shared`). Listed
--- after every file that takes from it, on every manifest and game type that loads
--- ScanStore.lua, because which of them loads last differs by manifest and game type: no
--- addon holding BBB finds the export writers or the export-stored registry afterwards.
+-- ScanSeal.lua: ends the hand-off between the scan files, so no other addon can reach the export
+-- writers through BBB. List it after every file that reads `BBB._scanShared`, on every manifest
+-- that loads ScanStore.lua.
 
 local _, BBB = ...
 

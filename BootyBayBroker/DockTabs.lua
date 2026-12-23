@@ -1,13 +1,6 @@
--- DockTabs.lua — the order of the auction dock's tabs and the tab each visit to the house
--- opens on (Retail and WoW Forever: `_Mainline.toc` alone lists this file). UI/AHDock.lua,
--- which every manifest loads, asks `BBB.DockTabs` at call time and keeps its own lists and
--- opening tab where it is absent.
---
--- The profile's `dockTabs` holds `{ order = { id, .. }, open = "last" | id, last = id }`,
--- written whole and nil once nothing is set. `order` is a total order over every dock id, so
--- a tab one client lacks keeps its place; `open` is the player's choice and `last` the tab
--- the player last picked, kept only while that choice is "last". Every read takes the cells
--- one at a time and drops what it does not know or what says nothing.
+-- The order of the auction dock's tabs and the tab each visit opens on, stored in the profile's
+-- `dockTabs`. `order` lists every dock id, so a tab one client lacks keeps its place; `last` is
+-- kept only while `open` is "last".
 
 local _, BBB = ...
 
@@ -15,9 +8,10 @@ local label = BBB.LocaleLabel
 
 local DT = {
     LAST = "last",
-    DEFAULT = { "shopping", "watch", "auctioning", "cancel", "scan" },
+    DEFAULT = { "shopping", "deals", "upgrades", "watch", "auctioning", "cancel", "scan" },
     DEFAULT_OPEN = "auctioning",
-    IDS = { scan = true, shopping = true, watch = true, auctioning = true, cancel = true },
+    IDS = { scan = true, shopping = true, deals = true, upgrades = true, watch = true,
+        auctioning = true, cancel = true },
 }
 BBB.DockTabs = DT
 
@@ -42,7 +36,7 @@ local function stored()
     return nil
 end
 
--- The stored table and its two choice cells, each read alone.
+-- The default and anything unknown read as nil.
 local function cells()
     local t = stored()
     if t == nil then return nil, nil, nil end
@@ -52,8 +46,8 @@ local function cells()
     return t, open, last
 end
 
--- The stored ids that are dock ids, once each and in stored order, with every missing one
--- right after the id DEFAULT puts before it (first where none does).
+-- Every dock id once: the stored ones in their order, each missing one right after the id before it
+-- in `DEFAULT`.
 local function total(list)
     local out, at = {}, {}
     if type(list) == "table" then
@@ -85,7 +79,6 @@ local function same(a, b)
     return true
 end
 
--- The order cell to write back: nil where it is the default.
 local function orderCell(t)
     local whole = total(t and t.order)
     if same(whole, DT.DEFAULT) then return nil end
@@ -102,7 +95,7 @@ local function save(order, open, last)
     return (pcall(function() db.profile.dockTabs = value end))
 end
 
--- A bar's tabs as a set and a list, once each; never Status.
+-- Status always stands first in the row, so it has no place in the order.
 local function members(base)
     local set, list = {}, {}
     if type(base) ~= "table" then return set, list end
@@ -127,7 +120,6 @@ local function ordered(order, base)
     return out
 end
 
--- The bar's tabs in the player's order: a fresh list.
 function DT.Order(base)
     local t = stored()
     return ordered(t and t.order, base)
@@ -137,9 +129,8 @@ function DT.DefaultOrder(base) return ordered(nil, base) end
 
 function DT.OrderAtDefault(base) return same(DT.Order(base), DT.DefaultOrder(base)) end
 
--- `list` is a permutation of `Order(base)`: the slots this bar's tabs hold in the total
--- order take it in sequence, and every other id keeps its slot. True, or false and nothing
--- written.
+-- `list` must be a permutation of `Order(base)`. Tabs this bar lacks keep their slots in the stored
+-- order.
 function DT.SetOrder(list, base)
     local current = DT.Order(base)
     if type(list) ~= "table" then return false end
@@ -152,7 +143,7 @@ function DT.SetOrder(list, base)
         local id = list[i]
         if id == nil or not want[id] then return false end
         want[id] = nil
-        -- A tab no client stores stays where Order puts it, after the rest.
+        -- An id outside `DT.IDS` is never stored, so it must stay where `Order` puts it.
         if not known(id) and current[i] ~= id then return false end
     end
     local t, open, last = cells()
@@ -177,8 +168,6 @@ function DT.ResetOrder()
     return save(nil, open, last)
 end
 
--- The tab a visit opens on: the fixed choice where it is on the bar, the tab last picked
--- for "last", else Auctioning, else the bar's first.
 function DT.Opening(base)
     local set = members(base)
     local _, open, last = cells()
@@ -191,7 +180,6 @@ function DT.Opening(base)
     return DT.Order(base)[1]
 end
 
--- "last", or the fixed tab in force on this bar.
 function DT.OpenChoice(base)
     local _, open = cells()
     if open == DT.LAST then return DT.LAST end
@@ -211,7 +199,6 @@ function DT.ResetOpen()
     return save(orderCell(t), nil, nil)
 end
 
--- A tab the player picked, kept only while the choice is "last" and only when it changes.
 function DT.Picked(id)
     local t, open, last = cells()
     if open ~= DT.LAST or not known(id) or last == id then return false end
@@ -220,8 +207,6 @@ end
 
 -- ── The two settings (the Settings page's Sections tab) ─────────────────────
 
--- The auction dock's tabs as its row has or will have them (UI/AHDock.lua), nil where there
--- is no auction dock.
 local function tabIds()
     local fn = type(BBB.UI) == "table" and BBB.UI.DockTabIds or nil
     if type(fn) ~= "function" then return nil end
@@ -266,8 +251,8 @@ if type(BBB.RegisterPreference) == "function" then
         read = function() return DT.OpenChoice(tabIds()) end,
         write = function(_, id) return DT.SetOpen(id, tabIds()) end,
         reset = function() return DT.ResetOpen() end,
-        -- "Where you left it" chosen keeps the tab the dock stands on, or between visits the
-        -- one the last visit ended on, as the last pick.
+        -- Choosing "Where you left it" records the tab the dock is on, or between visits the one
+        -- the last visit ended on, so the next visit has one to open.
         apply = function()
             local byId = type(BBB.UI) == "table" and BBB.UI.DockById or nil
             if type(byId) ~= "function" then return end

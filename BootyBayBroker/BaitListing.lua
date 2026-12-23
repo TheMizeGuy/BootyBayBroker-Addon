@@ -1,10 +1,5 @@
--- BaitListing.lua — a bait listing: a few cheap units far under the first price that has
--- real quantity behind it. The game's Sell tab fills in the cheapest price and a post
--- undercuts it, so whoever follows the bait sells far under the market to the one who
--- listed it. Here is the one rule that tells a bait from a price that really fell, and
--- its reading of a search answer; the Sell tab (AHSellBait.lua), Post next (AHPost.lua)
--- and the undercut verdict (AHCancel.lua) all price by it. Retail and WoW Forever.
--- docs/addon-design.md decision 65.
+-- BaitListing.lua: tells a bait listing, a few cheap units put up far under the real price so that
+-- sellers undercut them, from a price that really fell. Retail and WoW Forever.
 
 local _, BBB = ...
 
@@ -13,7 +8,6 @@ local PERCENT_PREFERENCE = "sell.bait.percent"
 
 local function callable(value) return type(value) == "function" end
 
--- A whole number above zero, else nil.
 local function whole(value)
     value = tonumber(value)
     if not value or value ~= value or value < 1 or value >= 2 ^ 53
@@ -23,31 +17,12 @@ local function whole(value)
     return value
 end
 
---- THE RULE, a pure function of a ladder's head. `levels` is the listings other sellers
---- hold, cheapest first, as `{ unit = copper per unit, units = how many }`; `percent` the
---- step, `grain` the house's price grain. The bait is a run of the cheapest levels with a
---- price above it that stands at least `percent` (and BBB.BAIT_MIN_STEP_GRAINS of the
---- grain) over the run, where the levels within BBB.BAIT_WALL_BAND_PERCENT over that price
---- hold at least BBB.BAIT_WALL_RATIO times the run's units. The shortest such run is
---- measured from its CHEAPEST price, so a stray unit between a bait and the price above
---- cannot hide it; a longer one must step that far from its own top, so the levels of the
---- price above are never taken for more bait while a thin layer under a deeper price is
---- passed with the first. The ratio keeps a layer worth following from being passed.
----
---- `levels.own`, where given, is the player's own listings in the same shape. They only
---- ever add depth: their units count toward what stands above a run, and a price of the
---- player's own just under the next other seller's (that one within the band over it) is
---- tried as the price above before it, so a seller whose own stock is most of the
---- market's depth is not sent after a bait under it. They are never bait, and never turn
---- off a verdict the other sellers' levels reach alone. With no other seller above the run
---- there is no price to pass to, and the answer is nil: BBB.BaitSoleVerdict judges that ladder.
----
---- Answers nil, or the run: `levels` and `units` in it, `farUnits`, those of them listed
---- at least `percent` under `wallCopper`, its `lowCopper` and `topCopper`, `wallCopper`,
---- the first price above it ANOTHER seller holds, the `wallUnits` that stand above it,
---- `percent`, how far under that price its cheapest unit is, and `wallUnread` where the
---- level at that price is marked `unread` (its owner may be the player's own account: a
---- caller that undercuts it must not act on it alone).
+--- The bait at the head of a price ladder: a run of the cheapest levels at least `percent` under
+--- the next price (a share of that higher price), where that price's band holds BBB.BAIT_WALL_RATIO
+--- times the run's units. The first run is measured from its cheapest price, so a stray unit cannot
+--- hide it; a longer one from its own top. `levels.own`, the player's listings, only add depth.
+--- `wallCopper` is always another seller's price. `wallUnread`: the player's own account may hold
+--- it, so do not undercut on it alone.
 function BBB.BaitVerdict(levels, percent, grain)
     percent, grain = whole(percent), whole(grain) or 1
     if type(levels) ~= "table" or not percent or percent >= 100 then return nil end
@@ -63,7 +38,6 @@ function BBB.BaitVerdict(levels, percent, grain)
         local at = #prices
         if not unit or not units or (at > 0 and unit < prices[at]) then return nil end
         if at > 0 and unit == prices[at] then
-            -- One price is one level, however a caller split it.
             held[at], unread[at] = held[at] + units, unread[at] or level.unread == true
         else
             prices[at + 1], held[at + 1], unread[at + 1] = unit, units, level.unread == true
@@ -90,13 +64,13 @@ function BBB.BaitVerdict(levels, percent, grain)
         if run * (ratio + 1) > total then break end
         local price, wallPrice = prices[index], prices[index + 1]
         local base = best and price or prices[1]
-        -- The prices above the run, cheapest first: the player's own that stand under the
-        -- next other seller's, then that one.
+        -- The prices above the run, cheapest first: the player's own under the next other seller's,
+        -- then that one.
         for candidate = 1, #own + 1 do
             local mine = candidate <= #own
             local above = mine and own[candidate][1] or wallPrice
-            -- The player's own price stands for the market only where another seller's
-            -- stands within the band over it: that one is the price named.
+            -- The player's own price stands for the market only where another seller's is within
+            -- the band over it.
             if not mine or (above > price and above < wallPrice
                 and wallPrice * 100 <= above * (100 + band)) then
                 local step = above - base
@@ -134,21 +108,10 @@ function BBB.BaitVerdict(levels, percent, grain)
     return best
 end
 
---- THE SECOND RULE, asked only where the first answers nil: past a run of cheap units nobody
---- but the player is selling near their price. `levels` and `levels.own` as
---- BBB.BaitVerdict's. The run is every level other sellers hold under one of the player's
---- own prices, tried cheapest first; it is a bait where that price stands at least
---- `percent` (and the least step) over the run's cheapest unit, the run holds no more than
---- BBB.BAIT_SOLE_MAX_RUN_UNITS, the player's own units within the band over it hold the
---- ratio times the run's, and no other seller stands within that band at or over it: that
---- ladder is the first rule's.
----
---- Answers nil, or the run as BBB.BaitVerdict's (`levels`, `units`, `lowCopper`,
---- `topCopper`, `farUnits` and `percent`, measured against the player's price) with
---- `ownCopper`, that price, `ownUnits`, the player's units that stand there, and
---- `nextCopper`, the first price another seller holds past the run (nil where nobody
---- does), `nextUnread` where that level is marked `unread`. Never a `wallCopper`: no
---- other seller's price stands there to pass to.
+--- Asked where BBB.BaitVerdict finds nothing: cheap units under a price that only the player holds.
+--- One seller's own stock proves no market, so the run may hold at most
+--- BBB.BAIT_SOLE_MAX_RUN_UNITS. Answers `ownCopper` and never a `wallCopper`, since no other
+--- seller's price stands there to pass to; `nextCopper` is the first one past the run.
 function BBB.BaitSoleVerdict(levels, percent, grain)
     percent, grain = whole(percent), whole(grain) or 1
     if type(levels) ~= "table" or type(levels.own) ~= "table" or not percent or percent >= 100 then
@@ -188,8 +151,8 @@ function BBB.BaitSoleVerdict(levels, percent, grain)
                 last = last + 1
                 run = run + held[last]
             end
-            -- Another seller at the player's price or within the band over it is the
-            -- first rule's to judge, with the player's units as depth.
+            -- Another seller at the player's price or within the band over it is BBB.BaitVerdict's
+            -- to judge.
             local near = last < count and prices[last + 1] * 100 <= price * (100 + band)
             local step = last > 0 and price - prices[1] or 0
             if last > 0 and run <= most and not near and step >= minStep
@@ -220,14 +183,12 @@ function BBB.BaitSoleVerdict(levels, percent, grain)
     return nil
 end
 
---- Whether this client has the rule: Retail and WoW Forever, where the file loads.
 function BBB:BaitOffered()
     local ok, version = pcall(self.GetGameVersion, self)
     return ok and (version == "retail" or version == "forever")
 end
 
---- The step in force, a percent, or nil where the rule is off: another client, the
---- player's switch, or a setting that cannot be read.
+--- The least step in force, a percent, or nil where the rule is off.
 function BBB:BaitPercent()
     if not self:BaitOffered() or not callable(self.Preference) then return nil end
     local ok, on = pcall(self.Preference, self, PREFERENCE)
@@ -238,40 +199,29 @@ function BBB:BaitPercent()
     return percent
 end
 
--- The house's price grain, one copper where nothing says otherwise.
 local function grainOf(self)
     if not callable(self.AHPostPriceGrain) then return 1 end
     local ok, grain = pcall(self.AHPostPriceGrain, self)
     return ok and whole(grain) or 1
 end
 
---- The rule over levels a caller read itself (the Sell tab's own list), at the step and
---- the grain in force. Nil where the rule is off.
 function BBB:BaitOfLevels(levels)
     local percent = self:BaitPercent()
     if not percent then return nil end
     return BBB.BaitVerdict(levels, percent, grainOf(self))
 end
 
---- The second rule over levels a caller read itself, at the step and the grain in force.
 function BBB:BaitSoleOfLevels(levels)
     local percent = self:BaitPercent()
     if not percent then return nil end
     return BBB.BaitSoleVerdict(levels, percent, grainOf(self))
 end
 
---- One search answer's price levels (AHSearch.lua's result: rows own-excluded, bid-only
---- excluded, cheapest first), for the rule to judge now or later, with the player's own
---- listings as `own` (the answer's `ownLevels`). Only an answer that holds the cheapest
---- listings has any: the whole listing or a pinned and confirmed sort. A row whose owner
---- went unread (a tier that holds an alt's units) still stands at its price for every
---- buyer, so its units count and its level is marked `unread`: left out, the price above
---- a bait would vanish and the bait would be followed. A row the search set aside (one it
---- could not read, a piece of gear whose version it could not tell) is not in the answer
---- and is not counted: a listing behind one is at worst passed, and a post then waits,
---- where refusing to judge would follow every bait in such an answer. Each level also keeps
---- who sells at it (`sellers`, by name, and `sellerCount`; BBB.SellersAt). Nil where the
---- client has no rule or the answer cannot be judged.
+--- One search answer's price levels, or nil unless it surely holds the cheapest listings in order.
+--- A row whose owner went unread still counts and marks its level `unread`: left out, the price
+--- above a bait would vanish and the bait would be followed. Rows the search could not read are not
+--- counted; at worst a post then waits, while refusing to judge would follow every bait in such an
+--- answer.
 function BBB:BaitLevelsOfSearchResult(result)
     if not self:BaitOffered() or type(result) ~= "table" or type(result.rows) ~= "table" then
         return nil
@@ -280,7 +230,7 @@ function BBB:BaitLevelsOfSearchResult(result)
         and not (result.sortPinned == true and result.sortConfirmed == true) then
         return nil
     end
-    -- A capped answer's rows stop at its cap, so the depth past a run may be missing.
+    -- A capped answer may lack the depth past a run.
     if result.capped == true then return nil end
     local levels = {}
     for _, row in ipairs(result.rows) do
@@ -289,7 +239,6 @@ function BBB:BaitLevelsOfSearchResult(result)
         if count and buyout then
             local unit = math.floor(buyout / count)
             local last = levels[#levels]
-            -- Rows out of order are no ladder: judged short, a run and its wall could be any.
             if last and unit < last.unit then return nil end
             if unit < 1 then break end
             if last and last.unit == unit then
@@ -312,11 +261,8 @@ function BBB:BaitLevelsOfSearchResult(result)
     return levels
 end
 
---- How many different other sellers a reading's levels (BBB:BaitLevelsOfSearchResult's) hold
---- from the price `from` up, to `to` where given. Counted by name across the levels, so one
---- seller's two listings are one seller; a level the game counts more sellers at than it names
---- counts those, and two levels are never summed, since the unnamed ones may be the same
---- people. A level whose owner went unread names nobody.
+--- How many different other sellers hold levels from the price `from` up to `to`. Two levels'
+--- unnamed sellers are never summed, since they may be the same people.
 function BBB.SellersFrom(levels, from, to)
     from, to = whole(from), whole(to)
     if type(levels) ~= "table" or from == nil then return 0 end
@@ -334,9 +280,8 @@ function BBB.SellersFrom(levels, from, to)
     return math.max(named, most)
 end
 
---- How many of them stand at `copper`: at that price, or over it by no more than
---- BBB.BAIT_WALL_BAND_PERCENT or one step of the house's `grain`, since sellers who undercut each
---- other by the least the house takes stand together.
+--- How many of them stand at `copper`, or within the band or one price grain over it, since sellers
+--- who undercut each other by the least step stand together.
 function BBB.SellersAt(levels, copper, grain)
     copper = whole(copper)
     if copper == nil then return 0 end
@@ -345,14 +290,12 @@ function BBB.SellersAt(levels, copper, grain)
         math.max(math.floor(copper * (100 + band) / 100), copper + (whole(grain) or 0)))
 end
 
---- The rule over one search answer, at the step in force.
 function BBB:BaitOfSearchResult(result)
     local levels = self:BaitLevelsOfSearchResult(result)
     if not levels then return nil end
     return self:BaitOfLevels(levels)
 end
 
---- The second rule over one search answer, at the step in force.
 function BBB:BaitSoleOfSearchResult(result)
     local levels = self:BaitLevelsOfSearchResult(result)
     if not levels then return nil end

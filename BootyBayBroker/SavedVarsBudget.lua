@@ -28,7 +28,8 @@
 --   6. the re-creatable caches, same saves-a-slot rule: `global.pageScan` (the Scan tab's
 --      page-by-page readings, oldest market first), `global.peerPrices` (oldest received
 --      first), the dashboard's roll-ups and item snapshots, `global.auctioningTerms`
---      (oldest market first), `global.merchantGoods` (what merchants asked, the side read
+--      (oldest market first), `global.peopleMet` (who sells and who teaches, whoever was met
+--      longest ago first), `global.merchantGoods` (what merchants asked, the side read
 --      longest ago first), `global.trainerFees` (the fees other characters saw, the line
 --      read longest ago first), `global.gearRecords` (what each character wore, the record
 --      written longest ago first), then `global.recipesKnown` (each character's copy of its
@@ -36,12 +37,15 @@
 --   7. a STANDALONE install's sweep summaries (`global.localScanPrices`), oldest first,
 --      same rule, last because nothing of them was ever uploaded.
 -- Then it STOPS. Characters, locations, the Black Market, workflow receipts, the post
--- lane's bookkeeping (`global.ahActions`), when each character's long cooldowns end
+-- lane's bookkeeping (`global.ahActions`), what the lists' items last cost
+-- (`global.listAlerts`), when each character's long cooldowns end
 -- (`global.craftCooldowns`), the replaced settings file's said mark
 -- (`global.appDataReplacedSaid`), the update last told of (`global.news`), how long each
--- house's last scan took (`global.scanner.houses`), what the bags said
+-- house's last scan took (`global.scanner.houses`), what the last own scan's goods stood at
+-- (`global.scanLevels`), what the bags said
 -- no merchant buys (`global.merchantRefused`), the client build that refused the Disenchant press
--- (`global.disenchantRefused`), whom the player's goods are mailed to (`global.mailTo`), the
+-- (`global.disenchantRefused`), whom the player's goods are mailed to (`global.mailTo`), what
+-- the player let go of on the auction house's Deals and Upgrades tabs (`global.houseMarks`), the
 -- realm registry, the verify and record tables, profiles, every consented upload table and
 -- everything the PLAYER wrote are never dropped. A file still past the line is recorded as a
 -- BREACH and said at the next login. The per-character file (its ledger, its loot sightings,
@@ -63,18 +67,17 @@ local _, BBB = ...
 local SavedVarsBudget = {}
 BBB.SavedVarsBudget = SavedVarsBudget
 
--- The ceiling and the line, file-locals so AppData.lua cannot move them.
--- test_savedvars_safety_net.lua reads both from these declarations.
+-- Locals, so that AppData.lua cannot move them. The line is 85 % of the ceiling; the rest covers
+-- what this count cannot see.
 local CONSTANT_CEILING = 262143
 local SAFE_LITERALS = 222821
--- The desktop parser's depth bound (luaval.rs MAX_DEPTH). A deeper table RAISES rather
--- than being skipped: an undercount is the one error the net may not make.
+-- As deep as the desktop app's reader goes (`MAX_DEPTH` in luaval.rs). A deeper table raises
+-- instead of being skipped, because a count that is too low is the one unsafe error.
 local MAX_WALK_DEPTH = 64
--- How many drops the record names; the total is kept beside them.
+-- The record names this many drops and keeps the total beside them.
 local MAX_RECORDED_DROPS = 8
--- How much of a fault's text the record keeps: enough to name it in a bug report.
 local MAX_FAULT_BYTES = 240
--- After every collector's flush on the fan-out (they register at 0).
+-- The other modules flush at priority 0, so this counts the file as it will be written.
 local SAVED_VARS_LOGOUT_PRIORITY = 90
 
 local ACCOUNT_GLOBAL = "BootyBayBrokerDB"
@@ -86,27 +89,23 @@ local next, rawget, type = next, rawget, type
 
 -- ── The count ───────────────────────────────────────────────────────────────
 
--- The tally's slots for `true` and `false`, distinct tables so a positional boolean
--- never finds a slot on the value fast path.
+-- Stand for `true` and `false`, so that a boolean in a list never matches a slot in the lookup by
+-- value.
 local TRUE_SLOT, FALSE_SLOT = {}, {}
 
--- The positional run 1..n with no hole, read cell by cell: `#t` may answer a border
--- past a hole, and a cell past a hole is written with its key. Stopping at the first
--- hole can only over-bill, the safe direction.
+-- Not `#t`, which may answer past a hole, and a cell after a hole is saved with its key. Stopping
+-- at the first hole can only count too much, the safe side.
 local function runLength(t)
     local n = 0
     while rawget(t, n + 1) ~= nil do n = n + 1 end
     return n
 end
 
--- Add one occurrence of every literal under `root` to `refs` (literal -> occurrences);
--- answers how many literals were new. Iterative over an explicit stack, cycle-safe via
--- `visited`. Non-finite numbers are skipped (`x - x == 0` is false for them): none is a
--- literal WoW writes back. ONE `next` pass per table, shaped for a 600,000-cell flat
--- export (test_savedvars_safety_net.lua times it): `c` counts the in-order positional
--- prefix, runLength is asked at most once per table, and a value is looked up before
--- its type is asked. `reached` (table -> references from the tables walked) is what
--- tells a table saved at two paths, which WoW writes at both and `visited` walks once.
+-- Counts each literal under `root` into `refs` and answers how many were new. A table and a place
+-- in a list cost nothing, and a boolean counts only under a key. Infinite and NaN numbers are not
+-- literals. `reached` counts the references to each table, since the game writes a shared table out
+-- at every path. One `next` pass and few type checks per value, because an export can hold 600,000
+-- cells.
 local function tally(root, refs, reached)
     local fresh = 0
     local visited = { [root] = true }
@@ -170,8 +169,7 @@ local function tally(root, refs, reached)
     return fresh
 end
 
--- The whole file's tally and distinct count, the global's own name included (free only
--- if the file already carries that string), and how often each table is referenced.
+-- The global's own name is a literal of the file too.
 local function tallyFile(root, globalName)
     local refs, reached = {}, {}
     local distinct = tally(root, refs, reached)
@@ -182,8 +180,7 @@ local function tallyFile(root, globalName)
     return refs, distinct, reached
 end
 
---- How many constant-table slots `root` costs as the SavedVariables global `globalName`
---- — the compiler's own count, by construction.
+--- How many different literals `root` costs, saved as the global `globalName`.
 function SavedVarsBudget.Estimate(root, globalName)
     if type(root) ~= "table" then return 0 end
     local _, distinct = tallyFile(root, globalName)
@@ -192,15 +189,14 @@ end
 
 -- ── The ladder ──────────────────────────────────────────────────────────────
 
--- How many entries a map holds.
 local function size(t)
     local n = 0
     if type(t) == "table" then for _ in next, t do n = n + 1 end end
     return n
 end
 
--- An export envelope's row count, for the record. Scanner.lua's accessor is private and
--- this file ships on flavors that do not load it.
+-- For the record. Scanner.lua's own reader is private, and this file also ships where that one does
+-- not load.
 local function exportRows(envelope, packed)
     if packed then
         local count = rawget(envelope, "rowCount")
@@ -213,8 +209,7 @@ local function exportRows(envelope, packed)
     return nil
 end
 
--- The stamp an export is ordered by: Collectors.lua's normalizeStamp rule (unreadable or
--- non-finite is 0, the oldest).
+-- An unreadable stamp is 0, so it sorts oldest.
 local function sweepStamp(envelope)
     if type(BBB.NormalizeStamp) == "function" then
         return BBB.NormalizeStamp(envelope, "scannedAt")
@@ -234,13 +229,12 @@ local function bySizeThenKey(a, b)
     return tostring(a.key) < tostring(b.key)
 end
 
--- Mailbox readings tie-break on their character: every reading sits under the same key.
+-- Every reading sits under the key "mail", so the character breaks a tie.
 local function byStampThenOwner(a, b)
     if a.stamp ~= b.stamp then return a.stamp < b.stamp end
     return tostring(a.owner) < tostring(b.owner)
 end
 
--- A mailbox reading's stamp, on the shared rule (an unreadable one is the oldest).
 local function readingStamp(reading)
     if type(BBB.NormalizeStamp) == "function" then
         return BBB.NormalizeStamp(reading, "at")
@@ -250,7 +244,7 @@ local function readingStamp(reading)
     return at
 end
 
--- The newest reading in a packed string whose entries each end in their time.
+-- The newest time in a packed string whose entries each end in one.
 local function newestIn(value)
     local newest = 0
     for at in (value .. ","):gmatch(":(%d+),") do
@@ -260,9 +254,10 @@ local function newestIn(value)
     return newest
 end
 
--- Every entry the ladder may drop, in order. When the client cannot name its locale,
--- every name list waits for rung 4. Rung 1 drops the LARGEST list first (no record of
--- the last-used locale); rungs 2 and 3 the OLDEST sweep.
+-- What may be dropped, in order, cheapest to make again first: other locales' item names (the
+-- largest list first), flat scan exports, packed ones, this locale's names, mailbox readings,
+-- caches, and scan summaries kept on this computer, each oldest first. With no readable locale
+-- every name list waits for the fourth place.
 local function ladder(root, locale)
     local rungs = {}
     local global = rawget(root, "global")
@@ -307,7 +302,6 @@ local function ladder(root, locale)
     table.sort(flat, byStampThenKey)
     table.sort(packed, byStampThenKey)
 
-    -- Rung 5: the mailbox readings, each a sub-table of its character's record.
     local mail = {}
     local characters = rawget(global, "characters")
     if type(characters) == "table" then
@@ -323,9 +317,8 @@ local function ladder(root, locale)
     end
     table.sort(mail, byStampThenOwner)
 
-    -- Rung 6: the walk's readings oldest market first, then peer prices oldest received
-    -- first; the dashboard's two maps by character key (a packed string has no readable
-    -- stamp); remembered post terms by `at`.
+    -- The caches, in this order; the dashboard's packed strings carry no readable time, so they go
+    -- by key.
     local caches = {}
     local walked = {}
     local pages = rawget(global, "pageScan")
@@ -382,7 +375,24 @@ local function ladder(root, locale)
     end
     table.sort(terms, byStampThenKey)
     for _, entry in ipairs(terms) do caches[#caches + 1] = entry end
-    -- Then what merchants asked the player's characters, the side read longest ago first.
+    -- Then who sells and who teaches, whoever was met longest ago first.
+    local people = {}
+    local met = rawget(global, "peopleMet")
+    if type(met) == "table" then
+        for _, side in next, met do
+            if type(side) == "table" then
+                for key, value in next, side do
+                    local at = type(value) == "string" and tonumber(value:match("^(%d+):")) or nil
+                    if at ~= nil then
+                        people[#people + 1] = { parent = side, key = key, kind = "cache",
+                            store = "peopleMet", stamp = at }
+                    end
+                end
+            end
+        end
+    end
+    table.sort(people, byStampThenKey)
+    for _, entry in ipairs(people) do caches[#caches + 1] = entry end
     local goods = {}
     local asked = rawget(global, "merchantGoods")
     if type(asked) == "table" then
@@ -395,7 +405,6 @@ local function ladder(root, locale)
     end
     table.sort(goods, byStampThenKey)
     for _, entry in ipairs(goods) do caches[#caches + 1] = entry end
-    -- Then a trainer's fees other characters saw, the line read longest ago first.
     local fees = {}
     local sides = rawget(global, "trainerFees")
     if type(sides) == "table" then
@@ -412,9 +421,8 @@ local function ladder(root, locale)
     end
     table.sort(fees, byStampThenKey)
     for _, entry in ipairs(fees) do caches[#caches + 1] = entry end
-    -- Last of the caches: what each character wore, then its copy of its known recipes, the
-    -- one written longest ago first, since another character's comes back only at its own
-    -- next login.
+    -- Last of the caches: what each character wore and its known recipes come back only at that
+    -- character's next login.
     for _, store in ipairs({ "gearRecords", "recipesKnown" }) do
         local copies = {}
         local held = rawget(global, store)
@@ -430,8 +438,7 @@ local function ladder(root, locale)
         for _, entry in ipairs(copies) do caches[#caches + 1] = entry end
     end
 
-    -- Rung 7: a standalone install's sweep summaries by `scannedAt`, oldest first
-    -- (shape "summary": only the banked count).
+    -- The summaries come last of all, because nothing in them was ever uploaded.
     local summaries = {}
     local held = rawget(global, "localScanPrices")
     if type(held) == "table" then
@@ -451,9 +458,8 @@ local function ladder(root, locale)
     return rungs
 end
 
--- An entry's own tally, its key included (the key goes with it). With `fileReached`,
--- nil where a table under the entry is also referenced from outside it: dropping the entry
--- frees none of that table's literals, so it is measured as saving nothing.
+-- The literals of one entry, its key included. Nil where a table in it is also used elsewhere in
+-- the file: dropping the entry would then free none of that table's literals.
 local function entryTally(entry, fileReached)
     local own = {}
     local value = rawget(entry.parent, entry.key)
@@ -466,7 +472,7 @@ local function entryTally(entry, fileReached)
             end
         end
     elseif type(value) == "string" or (type(value) == "number" and value - value == 0) then
-        -- An entry that IS one literal (a packed menu cache) costs that literal.
+        -- A packed cache entry is one string, so it costs that one literal.
         own[value] = (own[value] or 0) + 1
     end
     local key = entry.key
@@ -476,8 +482,7 @@ local function entryTally(entry, fileReached)
     return own
 end
 
--- Slots saved by dropping an entry with tally `own`: literals whose every occurrence
--- lies inside it. Measures only.
+-- How many literals occur nowhere else in the file. Only measures.
 local function slotsSaved(own, refs)
     local saved = 0
     for literal, occurrences in next, own do
@@ -487,8 +492,7 @@ local function slotsSaved(own, refs)
     return saved
 end
 
--- Remove an entry's occurrences from `refs`, so the next rung measures the file as it
--- will be.
+-- Takes the entry out of `refs`, so that the next one is measured against the file as it will be.
 local function commitTally(own, refs)
     for literal, occurrences in next, own do
         local held = refs[literal]
@@ -502,9 +506,8 @@ local function commitTally(own, refs)
     end
 end
 
--- How many slots dropping `entry` saves, committed. An entry sharing a table with the rest
--- of the file is measured as saving nothing and leaves the tally as it was, the count
--- erring high.
+-- Takes the entry out of the count and answers how many literals that saves. One that shares a
+-- table counts as saving none, so the count can only come out too high.
 local function commitDrop(entry, refs, reached)
     local own = entryTally(entry, reached)
     if not own then return 0 end
@@ -522,22 +525,22 @@ local function serverNow(self)
     return nil
 end
 
--- The client's locale, or nil when it will not say.
 local function clientLocale()
     if type(BBB.ClientCall) ~= "function" then return nil end
     local locale = BBB.ClientCall(_G.GetLocale)
     return type(locale) == "string" and locale ~= "" and locale or nil
 end
 
--- The reading and, past `safe`, every drop needed to get back under it. Removes nothing.
+-- The count and, past `safe`, every drop needed to get back under it. Removes nothing, so a fault
+-- while planning costs no data.
 local function plan(root, safe)
     local refs, distinct, reached = tallyFile(root, ACCOUNT_GLOBAL)
     local result = { before = distinct, literals = distinct, drops = {} }
     if distinct <= safe then return result end
     for _, entry in ipairs(ladder(root, clientLocale())) do
         if entry.kind == "mail" or entry.kind == "cache" or entry.shape == "summary" then
-            -- Taken only where it saves a slot, measured BEFORE committing, so a kept
-            -- entry leaves the tally exact.
+            -- Dropped only where that saves something, measured first so that an entry that stays
+            -- leaves the count exact.
             local own = entryTally(entry, reached)
             local saved = own and slotsSaved(own, refs) or 0
             if saved > 0 then
@@ -555,8 +558,8 @@ local function plan(root, safe)
     return result
 end
 
--- `text` cut to `limit` bytes, backed off any UTF-8 continuation byte: the record is
--- written into the account file, and the helper's parser refuses a split codepoint.
+-- Cut at a whole UTF-8 character: the desktop app's reader refuses a split one, and this goes into
+-- the saved file.
 local function clipUtf8(text, limit)
     if #text <= limit then return text end
     local cut = limit
@@ -568,17 +571,14 @@ local function clipUtf8(text, limit)
     return text:sub(1, cut)
 end
 
--- The account `global` the record is written into, or nil when AceDB's logout pass
--- unlinked an all-empty section (then no record: re-creating it would undo that sweep).
+-- Nil where AceDB removed an empty section at logout; making it again would undo that.
 local function savedGlobal(root)
     local global = rawget(root, "global")
     return type(global) == "table" and global or nil
 end
 
--- A dropped scan the last visit stored (under its key, scanned at or after it began): the
--- record stops naming that market, as ScanStore.lua's own drops do, so /bbb status and the
--- Dashboard never date it as a scan the desktop app took away (ScanStore.lua LastScanSavedAt).
--- A removal, so the reading stays exact or high.
+-- A dropped scan that the last visit stored takes its market off that visit's record too. Otherwise
+-- /bbb status and the Dashboard would date it as a scan the desktop app had taken.
 local function forgetDroppedVisitKey(global, entry)
     local scanner = global and rawget(global, "scanner")
     local visit = type(scanner) == "table" and rawget(scanner, "lastVisit") or nil
@@ -588,8 +588,8 @@ local function forgetDroppedVisitKey(global, entry)
     visit.key = nil
 end
 
---- Count the file, drop off the ladder while past `safe` (default SAFE_LITERALS; a
---- parameter for fixtures), write the record. Answers the record, or nil with no file.
+--- Counts the file, drops what is needed to get under `safe`, and writes the record. Answers the
+--- record, or nil without a saved file.
 function SavedVarsBudget.Enforce(self, safe)
     local root = rawget(_G, ACCOUNT_GLOBAL)
     if type(root) ~= "table" then return nil end
@@ -601,8 +601,8 @@ function SavedVarsBudget.Enforce(self, safe)
         ceiling = CONSTANT_CEILING,
     }
     if not ok then
-        -- Nothing was dropped (the plan is complete before any drop). The fault text is
-        -- capped, and an error whose __tostring raises is recorded as unreadable.
+        -- The plan failed, so nothing was dropped. An error value may itself raise when it is
+        -- turned into text.
         local spelled, text = pcall(tostring, result)
         if not spelled or type(text) ~= "string" or text == "" then text = "unreadable fault" end
         record.fault = clipUtf8(text, MAX_FAULT_BYTES)
@@ -611,7 +611,7 @@ function SavedVarsBudget.Enforce(self, safe)
         if #result.drops > 0 then
             record.before = result.before
             record.evictedTotal = #result.drops
-            -- Totals by kind over EVERY drop, beside the eight the record names.
+            -- Totals over every drop, beside the few the record names.
             record.evictedScans, record.evictedNameLists = 0, 0
             record.evicted = {}
             for index, entry in ipairs(result.drops) do
@@ -629,9 +629,8 @@ function SavedVarsBudget.Enforce(self, safe)
                 if index <= MAX_RECORDED_DROPS then
                     record.evicted[index] = {
                         kind = entry.kind,
-                        -- A mailbox reading or menu cache is named by stamp and store,
-                        -- not key: its key is a character or market the record need
-                        -- not keep.
+                        -- Named by time and store alone: its key is a character or a market, which
+                        -- the record need not keep.
                         key = (entry.kind ~= "mail" and entry.kind ~= "cache") and entry.key
                             or nil,
                         store = entry.store,
@@ -654,15 +653,12 @@ end
 
 -- ── Wiring ──────────────────────────────────────────────────────────────────
 
---- The PLAYER_LOGOUT listener.
 function BBB:OnSavedVarsBudgetLogout()
     SavedVarsBudget.Enforce(self)
 end
 
--- Under a closed market lane, a dropped export's market and size are market residue
--- (ApplyCollectionPolicy clears the exports for the same reason): the record keeps its
--- reading and the drop's KIND only. A dropped summary of the player's own scan is not: a
--- revocation keeps that store.
+-- After a withdrawal of market consent, a dropped export's market and size may not stay in the
+-- record either. A scan kept on this computer is not covered by the withdrawal.
 local function scrubMarketResidue(self)
     if type(self.appInfo) ~= "table" or self.appInfo.marketCollectionEnabled ~= false then
         return
@@ -678,16 +674,15 @@ local function scrubMarketResidue(self)
     end
 end
 
---- Join the logout fan-out, after every flush. Idempotent, run from OnInitialize and
---- OnEnable (a :Disable() drops registrations and OnInitialize never reruns).
+--- Runs from both OnInitialize and OnEnable: disabling the addon drops its registrations, and
+--- OnInitialize never runs again.
 function BBB:InitSavedVarsBudget()
     scrubMarketResidue(self)
     if type(self.AddEventListener) ~= "function" then return end
     self:AddEventListener("PLAYER_LOGOUT", "OnSavedVarsBudgetLogout", SAVED_VARS_LOGOUT_PRIORITY)
 end
 
---- The last logout's record as a fresh copy, or nil: a holder of the live table could
---- rewrite the only trace a drop leaves.
+--- A copy, because the record is the only trace a drop leaves and a caller could change it.
 function BBB:SavedVarsBudgetRecord()
     local global = self.db and self.db.global
     if type(global) ~= "table" then return nil end
@@ -713,9 +708,8 @@ function BBB:SavedVarsBudgetRecord()
     return copy
 end
 
---- THIS character's own file (`BootyBayBrokerCharDB`, its own chunk and ceiling),
---- counted when the status line asks: the logout record is account-wide and would show
---- whichever character logged out last. Answers the count and the line, or nil.
+--- This character's own file has its own limit and is never trimmed. Counted when asked, since the
+--- saved record covers the account file alone. Answers the count and the line, or nil.
 function BBB:SavedVarsCharacterReading()
     local root = rawget(_G, CHARACTER_GLOBAL)
     if type(root) ~= "table" then return nil end
@@ -724,7 +718,7 @@ function BBB:SavedVarsCharacterReading()
     return literals, SAFE_LITERALS
 end
 
---- Stamp the record as reported to the player, so the login print is made once.
+--- Marks the record as told, so that the login message comes once.
 function BBB:MarkSavedVarsBudgetReported()
     local global = self.db and self.db.global
     local record = type(global) == "table" and rawget(global, RECORD_KEY) or nil

@@ -1,17 +1,12 @@
--- FarmYields.lua — WoW Forever only: the decoder of the yields document (schema 1), the
--- shipped copy BBB._farmYieldsShipped (FarmYieldsData_Camelot.lua) or, where it is the one in
--- use, the copy the desktop app delivers (FarmDocuments.lua), less the off list's farms. What a farm's unit
--- yields and how many units an active hour gets through: no price, name, time or count.
--- Strict: a document breaking a whole-document rule is refused whole; a line breaking a
--- line rule is dropped and counted. Nothing is read at load or at login: the first call
--- opens the document (its header, its counts, every id and every node line), and a map's
--- farm lines are decoded the first time that map is asked for. It reads no client answer.
+-- WoW Forever only: the strict decoder of the farm yields document, which says what a farm's unit
+-- (a kill or a node) yields and how many an active hour gets through. Nothing is decoded at load:
+-- the first use opens the document, and each map's farms wait for that map.
 local _, BBB = ...
 
 local tonumber, type, ipairs = tonumber, type, ipairs
 local find, sub, byte = string.find, string.sub, string.byte
 
--- The bounds of schema 1 (Appendix B of the farm finder plan), each in one place.
+-- The website writes the document to these same limits.
 local Y = {
     MAGIC = "farmyields 1",
     HEADER = { "edition", "generated", "to", "capture", "floor", "nodes", "rows", "addons" },
@@ -26,7 +21,7 @@ local Y = {
     FARM_FIELDS = 16, NODE_FIELDS = 6, ADDON_FIELDS = 5,
 }
 
--- A whole number in [lo, hi] spelled as one (no sign, no leading zero but "0"), else nil.
+-- A whole number in [lo, hi] with no sign and no leading zero, else nil.
 function Y.int(text, lo, hi)
     if type(text) ~= "string" or not find(text, "^%d+$") then return nil end
     if #text > 1 and sub(text, 1, 1) == "0" then return nil end
@@ -36,15 +31,15 @@ function Y.int(text, lo, hi)
     return n
 end
 
--- At most two significant figures: what is left once trailing zeros go is under 100.
+-- At most two significant figures.
 function Y.twoFigures(n)
     if n == 0 then return true end
     while n % 10 == 0 do n = n / 10 end
     return n < 100
 end
 
--- `text` cut at every `sep`, empty pieces kept; with `most`, into that many pieces at most,
--- the last holding the rest, so a field count past it is still told and the rest never cut.
+-- Empty pieces are kept. With `most`, the last piece holds the rest uncut, so a line with too many
+-- fields is noticed without splitting all of it.
 function Y.split(text, sep, most)
     local out, from, n = {}, 1, 0
     while true do
@@ -59,11 +54,11 @@ function Y.split(text, sep, most)
     end
 end
 
--- A byte the document may not hold: anything but LF and printable ASCII, and `]`, `"`, `\`.
+-- Anything but LF and printable ASCII, and also `]`, `"` and `\`.
 Y.FORBIDDEN = "[^\n !#-[^-~]"
 
--- An item list field: at most `cap` `item:units:vendor` entries, units on `scale`, the
--- vendor figure empty (unknown) or copper (0: no vendor buys it). nil, reason on a refusal.
+-- `item:units:vendor` entries. `units` is written as a whole number of 1/`scale`; `vendor` is
+-- copper, empty where unknown and 0 where no vendor buys the item.
 function Y.items(field, cap, scale)
     local out = {}
     if field == "" then return out end
@@ -86,7 +81,6 @@ function Y.items(field, cap, scale)
     return out
 end
 
--- One node line's fields into its record, or nil, reason.
 function Y.node(fields)
     if #fields ~= Y.NODE_FIELDS then return nil, "fields" end
     local prof = Y.PROF[fields[2]]
@@ -100,7 +94,7 @@ function Y.node(fields)
     return { prof = prof, object = object, reqSkill = skill, steady = steady, jackpot = jackpot }
 end
 
--- A mix field: at most MIX_CAP `id:pct` entries summing to 100 or less, or nil, reason.
+-- `id:pct` entries that sum to 100 or less.
 function Y.mix(field)
     local out = {}
     if field == "" then return out end
@@ -119,8 +113,8 @@ function Y.mix(field)
     return out
 end
 
--- The objects a gathering farm line's mix names, read before the line is decoded, for the
--- whole-document test that each has a node line. nil where the field does not read.
+-- Read before the farm line is decoded, because a mix that names an object with no node line
+-- refuses the whole document. nil where the field does not read.
 function Y.mixObjects(fields)
     if fields[1] ~= "m" and fields[1] ~= "h" then return {} end
     local mix = Y.mix(fields[14] or "")
@@ -130,15 +124,13 @@ function Y.mixObjects(fields)
     return out
 end
 
--- One farm line's fields into its record (B.2's sixteen), or nil, reason. `nodes` is the
--- document's node table, for a gathering mix's kinds.
 function Y.farm(fields, nodes)
     if #fields ~= Y.FARM_FIELDS then return nil, "fields" end
     local kind = fields[1]
     if Y.RESERVED[kind] or not Y.KINDS[kind] then return nil, "kind" end
     local gathering = kind ~= "k"
     if gathering then
-        -- A gathering farm's kill fields are empty: any character there, a 0 included, refuses it.
+        -- A gathering farm leaves its kill fields empty; even a 0 there refuses the line.
         for i = 9, 13 do
             if fields[i] ~= "" then return nil, "kind" end
         end
@@ -170,10 +162,10 @@ function Y.farm(fields, nodes)
     local mix, whyMix = Y.mix(fields[14])
     if mix == nil then return nil, whyMix end
     if not gathering then
-        -- A band names its top: no floor over it, and none with no top.
+        -- A level floor needs a top at or above it; 0 means not stated.
         if key == 0 or (lvlMin > 0 and (lvlMax == 0 or lvlMin > lvlMax)) then return nil, "range" end
     else
-        -- A gathering farm names no creature, and its mix names its own profession's nodes.
+        -- A gathering farm names no creature, and its mix names only its own profession's nodes.
         if key ~= 0 or lvlMin ~= 0 then return nil, "kind" end
         for _, entry in ipairs(mix) do
             local node = nodes[entry.id]
@@ -187,9 +179,8 @@ function Y.farm(fields, nodes)
         x = x, y = y, flags = flags }
 end
 
--- The document's lines, LF-cut; one final LF is the last line's end. nil, reason where the
--- document holds a byte it may not, a line is empty or ends in a space, or the cut reaches
--- line MAX_LINES + 1 (the rest is never cut).
+-- Stops at line MAX_LINES + 1, so an oversized document is never cut whole. One final LF is
+-- allowed.
 function Y.lines(text)
     if find(text, Y.FORBIDDEN) then return nil, "character" end
     local out, from, last = {}, 1, #text
@@ -206,10 +197,8 @@ function Y.lines(text)
     end
 end
 
---- Open `text` as a yields document: every whole-document rule is tested and the node
---- lines are decoded; the farm lines wait for their map. Answers the document, or nil and
---- the refusal's word: "size", "lines", "character", "magic", "header", "edition",
---- "count", "duplicate", "mix", "end".
+--- Tests every rule that refuses the whole document and decodes the node lines; the farm lines wait
+--- for their map. Answers the document, or nil and one word for the refusal.
 function Y.open(text)
     if type(text) ~= "string" then return nil, "magic" end
     if #text > Y.MAX_BYTES then return nil, "size" end
@@ -254,8 +243,8 @@ function Y.open(text)
     if sub(ending or "", 1, 4) ~= "end " then return nil, "end" end
     if total ~= nodes + rows + addons then return nil, "count" end
     doc.to = header.to
-    -- Node lines: decoded now, since a gathering farm's mix must name one. A refused node
-    -- line still names its object: the farms whose mix names it are dropped, not the document.
+    -- A refused node line still counts its object as present, so only the farms whose mix names it
+    -- are dropped, not the document.
     local present = {}
     for i = first, first + nodes - 1 do
         local line = lines[i]
@@ -279,12 +268,11 @@ function Y.open(text)
             Y.drop(doc, whyNode)
         end
     end
-    -- Farm lines: their ids and mixes now, each map's lines kept for that map's first use.
     local ids = {}
     for i = first + nodes, first + nodes + rows - 1 do
         local line = lines[i]
         local fields = Y.split(line, ";", Y.FARM_FIELDS + 1)
-        -- Only a line whose id reads is one id: two alike lines that name none are each dropped.
+        -- Only a line whose id reads can be a duplicate; two broken lines are each dropped instead.
         if find(fields[1] or "", "^%l$") and Y.int(fields[2] or "", 1, Y.MAP_MAX)
             and Y.int(fields[3] or "", 0, Y.ID_MAX) then
             local id = fields[1] .. ":" .. fields[2] .. ":" .. fields[3]
@@ -310,7 +298,7 @@ function Y.open(text)
             held[#held + 1] = fields
         end
     end
-    -- Add-on lines (version 1 writes none): the length and field count only.
+    -- Version 1 writes no add-on lines, so only their length and field count are tested.
     for i = first + nodes + rows, last - 1 do
         local line = lines[i]
         if #line > Y.MAX_LINE or #Y.split(line, ";", Y.ADDON_FIELDS + 1) ~= Y.ADDON_FIELDS
@@ -323,15 +311,13 @@ function Y.open(text)
     return doc
 end
 
--- A dropped line, counted by its reason.
 function Y.drop(doc, why)
     doc.dropped = doc.dropped + 1
     why = why or "fields"
     doc.reasons[why] = (doc.reasons[why] or 0) + 1
 end
 
---- The farms of `map` in the document's order, decoded on the map's first use; a line
---- refused then is dropped and counted.
+--- Decodes on the map's first use, so a line refused here joins `doc.dropped` only then.
 function Y.farmsOf(doc, map)
     local done = doc.decoded[map]
     if done ~= nil then return done end
@@ -339,7 +325,7 @@ function Y.farmsOf(doc, map)
     for _, fields in ipairs(doc.byMap[map] or {}) do
         local farm, why = Y.farm(fields, doc.nodes)
         if farm ~= nil then
-            -- A farm the off list in use names is left out (FarmDocuments.lua).
+            -- `doc.off` holds the farm ids that the off list takes out.
             if not (doc.off and doc.off[farm.id]) then
                 out[#out + 1] = farm
                 doc.farms[farm.id] = farm
@@ -353,8 +339,6 @@ function Y.farmsOf(doc, map)
     return out
 end
 
---- Every farm of the document, map by map in ascending order, each map decoded on its
---- first use.
 function Y.allFarms(doc)
     local out = {}
     for _, map in ipairs(doc.maps) do
@@ -363,9 +347,9 @@ function Y.allFarms(doc)
     return out
 end
 
---- The document in use, opened on the first call and kept: the shipped copy, or the delivered
---- one where FarmDocuments.lua puts it in its place, the off list's farms left out; the
---- document, or nil and the refusal's word ("absent" where no copy shipped).
+--- Opened on the first call and kept. FarmDocuments.lua may put the desktop app's copy in place of
+--- the shipped one, and sets the off list on either. The refusal's word is "absent" where no copy
+--- shipped.
 function Y.shipped()
     if Y.held == nil then
         local text = rawget(BBB, "_farmYieldsShipped")
@@ -390,8 +374,7 @@ function Y.shipped()
     return Y.held.doc, Y.held.why
 end
 
---- The farm lines a document's header states (its rows= line), read off its fixed header
---- lines alone and spelled strictly; nil where the header does not read.
+--- The `rows=` count, read off the header lines alone so that asking decodes nothing.
 function Y.headerRows(text)
     if type(text) ~= "string" then return nil end
     local from = 1
@@ -415,7 +398,6 @@ function Y.headerRows(text)
     return nil
 end
 
---- Whether a farm of the document in use stands: decoded map by map until one does.
 function Y.anyFarm(doc)
     if type(doc) ~= "table" then return false end
     for _, map in ipairs(doc.maps) do
@@ -424,9 +406,8 @@ function Y.anyFarm(doc)
     return false
 end
 
---- Whether a copy of the document lists a farm: once opened, whether the one in use holds one;
---- before, read off the headers alone (the shipped copy's, or the delivered one's where it may
---- be used), never where the off list takes the yields out.
+--- Whether there is any farm to list. Until the document is opened this reads headers only, and it
+--- is false while the off list takes all yields out.
 function Y.listed()
     if Y.held ~= nil then return Y.anyFarm(Y.held.doc) end
     local docs = rawget(BBB, "FarmDocuments")

@@ -1,98 +1,66 @@
--- WorkflowPlan.lua — the WORKFLOW_PLAN family: the website-authored task plan's ingest
--- (admission, sequence floor, identity), its read surface behind its own choke
--- (currentWorkflowPlan), the action eligibility choke and its deep validator, scope
--- matching, and the four rules around a guided action.
--- Invariants: the plan state and the action side table are file-locals no other shipped
--- file names; every read re-checks expiresAt at read time through currentWorkflowPlan;
--- nothing here reads a price.
+-- The website's task list (the "plan"): how a delivered one is admitted and read, and whether one
+-- of its tasks may run. It is not a price feature: never gate it on prices.
 
 local ADDON_NAME, BBB = ...
 
--- The one table Bridge.lua shares with this file, taken off BBB at load so no other addon
--- finds it: Bridge's three validators in, the ingest and withdrawal its live receive
--- calls out (below ResolveWorkflowPlans).
+-- The table `Bridge.lua` shares with this file, taken off `BBB` at load so no other addon finds it.
 local planBridge = BBB._planBridge
 BBB._planBridge = nil
 local appInfoStore = planBridge.appInfoStore
 local validExpiry = planBridge.validExpiry
 local validSafeInteger = planBridge.validSafeInteger
--- The longest a plan's own stamps may span, generation to expiry: the price window's
--- ceiling, which covers the longest life the website gives a plan and an hour more.
+-- How long a plan may last from generation to expiry: the week the website gives, plus an hour.
 local MAX_PLAN_LEAD_SECONDS = planBridge.MAX_STAMP_LEAD_SECONDS
--- And how far ahead of the clock a plan's generation instant may sit and still be read
--- or order plans: the website's clock is not the realm's.
+-- How far ahead of the realm's clock a plan's generation may lie: the website's clock differs.
 local MAX_PLAN_STAMP_LEAD_SECONDS = planBridge.MAX_DELIVERY_LEAD_SECONDS
 
--- ── WORKFLOW_PLAN — the website-authored task plan ───────────────────────────
--- The helper renders one account-scoped `BBB:LoadData("WORKFLOW_PLAN", "plan", …)`
--- line; this section validates it fail-closed at every step, keeps it behind its own
--- monotonic sequence floor and renders it behind its own read-time expiry choke
--- (currentWorkflowPlan). Sibling machinery to the price family, not shared: a plan is
--- account-scoped, sequence- and expiry-shaped, delivered on every flavor, and never
--- consults HasPricePool, IN_GAME_PRICE_DELIVERY_ENABLED or currentBucket. A plan is
--- bounded, versioned, expiring DATA, decoded in the same sandbox as every chunk; no
--- accessor hands back anything executable.
+-- ── Admitting a plan ────────────────────────────────────────────────────────
 
--- The schema versions this build can display, as a map so a chunk naming 4 fails the
--- lookup; a chunk outside it is refused whole (`schema_unsupported`). Schema 3 adds
--- the `logistics` block, the per-task v3 fields, the `limits` echoes and the `action`
--- block.
+-- Schema 3 adds the `action` blocks, the `logistics` block and more limits.
 local SUPPORTED_WORKFLOW_PLAN_SCHEMA_VERSIONS = { [1] = true, [2] = true, [3] = true }
 
--- The twelve task kinds this build can display, by name. An unknown kind skips that
--- row and is counted, never a crash or partial execution; `/bbb tasks` reports it.
+-- A task of any other kind is skipped and counted, so a newer website costs one row, not the list.
 local SUPPORTED_WORKFLOW_TASK_KINDS = {
     acknowledge = true, manual_note = true, restock_note = true,
     buy = true, post = true, cancel_scan = true, craft = true, gather = true,
     mail = true, vendor = true, move = true, destroy = true,
 }
 
--- The nine kinds an `action` block is REQUIRED for; the other three forbid one. A row
--- on the wrong side is a compile bug or a hand edit, and is skipped.
+-- The kinds that must carry an `action` block; the other three must not.
 local WORKFLOW_ACTION_KINDS = {
     buy = true, post = true, cancel_scan = true, craft = true, gather = true,
     mail = true, vendor = true, move = true, destroy = true,
 }
 
--- Structural ceiling on tasks, over and above the plan's OWN declared
--- `maxTasksPerPlan` (also enforced): a hand-edited limits block must not
--- authorize an unbounded loop. Mirrors the helper renderer's MAX_WORKFLOW_TASKS.
+-- Applied beside the plan's own `maxTasksPerPlan`, which a hand-edited file could raise. The
+-- desktop app's renderer holds the same limit.
 local MAX_WORKFLOW_TASKS = 2000
 
--- Per-field byte bounds, mirroring the helper renderer's admission rules (savedvars.rs)
--- with UTF-8 slack where the renderer counts UTF-16 units (title/body/scopeValue
--- 120/500/128 units; at most three bytes per unit). `deviceRef` and identifiers are
--- ASCII and mirror exactly. A field past its bound skips that row.
+-- Byte limits matching the desktop app's `workflow_plan.rs`. It counts text in UTF-16 units, so the
+-- text limits here allow three or four bytes for each.
 local MAX_WORKFLOW_DEVICE_REF_BYTES = 64
 local WORKFLOW_TASK_UID_LENGTH = 26
 local MAX_WORKFLOW_IDENT_BYTES = 32
 local MAX_WORKFLOW_TITLE_BYTES = 480
 local MAX_WORKFLOW_BODY_BYTES = 2000
 local MAX_WORKFLOW_SCOPE_VALUE_BYTES = 384
--- The two identity strings stay in the wire's UTF-16 units (byte slack would admit what
--- the helper refused): a bare character name (64) and a RegionCharacterKey (128).
+-- In UTF-16 units, as on the wire: a character's name, and a `<REGION>:<Name>-<Realm>-<Faction>`
+-- key.
 local MAX_WORKFLOW_CHARACTER_UNITS = 64
 local MAX_WORKFLOW_REGION_CHARACTER_KEY_UNITS = 128
 
--- THE CHUNK LENGTH GUARD. The plan decodes eagerly at load, so the raw chunk is checked
--- against `#chunk` BEFORE the sandboxed compile: over it, the chunk is refused whole as
--- `plan_rejected(truncated)` with nothing compiled. Mirrors the renderer's
--- MAX_WORKFLOW_PLAN_CHUNK_BYTES_V3 (savedvars.rs: 2 MiB plus a 256-byte envelope), in
--- bytes like `#`.
+-- Checked before the chunk is compiled, so an oversized one costs nothing at login. Equals the
+-- renderer's `MAX_WORKFLOW_PLAN_CHUNK_BYTES_V3` (2 MiB plus 256 bytes).
 local MAX_WORKFLOW_PLAN_CHUNK_CHARS = 2097408
 
--- Structural ceilings on the v3 `action` surface, beside the plan's own echoed
--- `limits` (both apply, the lower wins), so a hand-edited chunk cannot authorize an
--- unbounded number of action blocks or nested elements.
+-- Applied beside the plan's own `maxActionTasks`; the lower wins.
 local MAX_WORKFLOW_ACTION_TASKS = 200
--- The plan-wide sum of nested ACTION-array elements (the logistics block has its own
--- ceilings). Several times the server's bill at defaults; over it the plan is refused
--- WHOLE, never trimmed.
+-- Array elements over all `action` blocks together. A plan above this is refused whole, never
+-- trimmed.
 local MAX_WORKFLOW_ACTION_ENTRIES = 8000
 
--- Per-kind array ceilings, which double as the closed set of array names a kind may
--- carry: an array the renderer never writes is refused rather than walked. `srcs` (the
--- legend) is validated ahead of the walk and is absent here so it counts once.
+-- The arrays each kind may carry, with their caps; any other array is refused. `srcs` is checked
+-- apart.
 local WORKFLOW_ACTION_ARRAYS = {
     buy         = { bonusIds = 8 },
     post        = { bonusIds = 8 },
@@ -105,83 +73,53 @@ local WORKFLOW_ACTION_ARRAYS = {
     destroy     = { expectedOutputs = 6, bonusIds = 8 },
 }
 
--- The per-task source legend (spec §5.4): at most six entries, index 0 reserved
--- for `literal`. Every money leaf's `source` is an index INTO it, so the legend
--- is what makes attribution checkable at all.
+-- `srcs`, a task's legend, says where each amount came from and when. An amount's `source` is an
+-- index into it, counted from 0.
 local MAX_WORKFLOW_LEGEND_ENTRIES = 6
 local MAX_WORKFLOW_LEGEND_NAME_BYTES = 128
--- The highest legend index a money leaf may name, structurally. The RESOLVING
--- bound is the task's own legend length, which is stricter whenever the compiler
--- emitted fewer than six entries.
 local MAX_WORKFLOW_MONEY_SOURCE = MAX_WORKFLOW_LEGEND_ENTRIES - 1
 
--- A closed server vocabulary rendered as data, bounded and charset-checked rather than
--- enumerated (the renderer's `workflow_vocab_ok`): it grows without this file, and
--- refusing a future member would strand the lane instead of a row.
+-- For words the addon only shows. They are bounded but not listed here, so the website can add one
+-- without breaking older addons.
 local MAX_WORKFLOW_VOCAB_BYTES = 128
 
--- How deep the accept-time walk descends in one `action` block: the deepest legal
--- shape is four (`action -> items[] -> item -> min`), so six is slack and a hard stop.
+-- The deepest valid block has four levels.
 local MAX_WORKFLOW_ACTION_DEPTH = 6
 
--- How deep the LOGISTICS copy descends: seven, one below the action walk's bound and
--- separate from it. The deepest legal shape is a move's own refusal, `logistics ->
--- sections -> section -> moves -> move -> blocked -> missing` (missing is a list), and
--- raising the shared action bound instead would loosen the accept-time walk.
+-- The deepest valid path is `logistics.sections[].moves[].blocked.missing`. Kept apart from the
+-- action depth, which must not grow with it.
 local MAX_WORKFLOW_LOGISTICS_DEPTH = 7
 
--- The `logistics` block's own ceilings, mirroring the renderer (savedvars.rs
--- MAX_WORKFLOW_LOGISTICS_SECTIONS / _COVERAGE_ENTRIES / _MOVES). The optional
--- `blocked[]` beside `moves[]` gets its own budget of the same size, so a section whose
--- moves fill the ceiling can still say what it could not compose.
+-- The same as the renderer's. A section's optional `blocked` list has a budget of its own, also
+-- `MAX_WORKFLOW_MOVES`.
 local MAX_WORKFLOW_LOGISTICS_SECTIONS = 64
 local MAX_WORKFLOW_COVERAGE_ENTRIES = 32
 local MAX_WORKFLOW_MOVES = 2000
 
--- The v3 `limits` echoes: account-set ceilings the addon bounds a chunk against rather
--- than a hardcoded twin. `maxCompiledEntries` is echoed though compiled entries are
--- never rendered, so a surface can say why a figure is not one it holds.
+-- Limits that a schema 3 plan must state and an older one must not.
 local WORKFLOW_V3_LIMIT_ECHOES = {
     "maxActionTasks", "maxCancelScanItems", "maxCancelScanTasks",
     "maxCompiledEntries", "maxLocationItemsPerBlock", "maxMoves",
     "maxTargetedSearchesPerVisit", "maxTaskMoneyCopper",
 }
 
--- Plan state, FILE-LOCAL like priceIndex: a public field would hand the plan to any
--- addon without passing the read-time choke. No other shipped file may name these
--- (test_workflow_plan's token scan).
---   pendingWorkflowPlans — chunks decoded before AceDB opens SavedVariables, resolved
---                          by ResolveWorkflowPlans after the APP_INFO queue.
---   acceptedWorkflowPlan — the last chunk that passed every step; its `expiresAt` is
---                          enforced at READ time, like a price bucket's.
---   workflowPlanFault    — why the last chunk since that acceptance was refused, as
---                          { reason, sequence? } from the closed plan_rejected
---                          vocabulary (`expired` is a read-time status, never a
---                          refusal). A refusal never clobbers the accepted plan.
+-- File-local, because any addon can read `BBB` and would skip the expiry check.
+-- `pendingWorkflowPlans` waits for SavedVariables to open; `workflowPlanFault` is the last refusal
+-- since the last acceptance, `{ reason, sequence?, deviceRef? }`.
 local pendingWorkflowPlans = nil
 local acceptedWorkflowPlan = nil
 local workflowPlanFault = nil
 
--- The admitted `action` blocks by taskUid, a SIDE TABLE rather than a field on the
--- records WorkflowTasks() hands out: the action block is the only part of the wire
--- that carries money, so the eligibility choke (WorkflowActionTask) is the only route
--- to one by construction. Rebuilt on every acceptance, so a vanished task leaves no
--- numbers reachable under its uid.
+-- The `action` blocks by `taskUid`. Kept off the task records because they hold the plan's money:
+-- the way to one is `WorkflowActionTask`.
 local workflowActionBlocks = {}
 
--- The eligibility choke's deep-validation verdicts per taskUid, rebuilt with the side
--- table on every acceptance so a verdict never outlives its plan. The block handed out
--- is copied fresh per call.
+-- Results of the full validation by `taskUid`, valid only for the resident plan.
 local workflowActionVerdicts = {}
 
--- The decoded chunk the resident plan was accepted from, kept for the unchanged-plan
--- check (workflowPlanUnchanged) and nothing else. The action blocks and the logistics
--- block are its own tables already, so it holds little beyond them.
+-- The decoded chunk of the resident plan, to compare the next delivery with.
 local acceptedWorkflowPayload = nil
 
--- The one place the resident plan changes: an acceptance installs a plan and its action
--- blocks, a withdrawal installs none. The verdicts are rebuilt, never merged: a verdict
--- belongs to the plan it was reached on.
 local function installWorkflowPlan(plan, actionBlocks, payload)
     acceptedWorkflowPlan = plan
     acceptedWorkflowPayload = payload
@@ -189,44 +127,31 @@ local function installWorkflowPlan(plan, actionBlocks, payload)
     workflowActionVerdicts = {}
 end
 
--- The one acceptance seam: a single callback (WorkflowReceipts.lua installs it)
--- invoked at the one point a chunk is accepted and handed nothing; the collector reads
--- WorkflowPlanState. One slot, last registration wins. File-local, so the setter is
--- the only path.
 local workflowPlanAcceptObserver = nil
 
--- Register (or, with a non-function, clear) the acceptance observer. It fires on every
--- acceptance, the equal-sequence re-render included, and on every delivery of the plan
--- in force (workflowPlanUnchanged); never on a refusal.
+-- Called on every acceptance and every repeated delivery of the plan in force, never on a refusal.
+-- There is one slot: the last registration wins.
 function BBB:SetWorkflowPlanAcceptObserver(fn)
     workflowPlanAcceptObserver = type(fn) == "function" and fn or nil
 end
 
--- ── The plan's semantic identity (the equal-sequence valve) ──────────────────
--- The floor accepts an equal sequence only for the SAME plan (a helper re-rendering an
--- unchanged plan) and refuses different content as `sequence_regression`. Persisting
--- the plan verbatim would spend the SavedVariables budget, so a compact identity is
--- stored: a canonical, type-tagged, sorted-key serialization folded through two
--- polynomial hashes plus its length. That guards accidents, not a crafted collision,
--- which needs no defence: the chunk's writer already runs addon Lua. The rule prefix
--- changes whenever serialization does, so identities from two rules never compare
--- equal (fail closed); "v2" reaches into `action` blocks and the `logistics` section.
+-- ── The plan's identity ─────────────────────────────────────────────────────
+--
+-- An equal sequence is accepted only with the same content. The whole plan would be too big for
+-- SavedVariables, so a hash is saved beside the floor. Change this prefix whenever the
+-- serialization changes.
 local WORKFLOW_IDENTITY_RULE = "v2"
 
--- One number, deterministically. Never tostring (%.14g corrupts 48-bit generations) and
--- never `%d` for the current rule (PUC 5.1 casts through a C long, 32 bits on Windows,
--- so values from 2^31 up collided): integral values use `%.0f`, zero is spelled by
--- hand, and NaN, infinities and fractions get fixed spellings. `legacy` reproduces the
--- older `%d` spelling for the one re-key the floor step performs.
+-- Never `tostring`, which rounds past 14 digits, nor `%d`, which wraps past 2^31 where a C long has
+-- 32 bits (Windows). `legacy` gives the old `%d` spelling, to recognise floors saved with it.
 local function canonicalNumber(v, legacy)
     if v ~= v then return "nan" end
     if v == math.huge then return "inf" end
     if v == -math.huge then return "-inf" end
     if v == math.floor(v) and v > -2 ^ 53 and v < 2 ^ 53 then
         if legacy then
-            -- The older spelling cast through the client's 32-bit integer: past its range
-            -- the client's x86 cast answers the indefinite value, spelled here so the
-            -- identity is the same on every host that computes it.
+            -- What the 32-bit client printed past its range, spelled out so that every host
+            -- computes the same.
             if v >= 2 ^ 31 or v < -2 ^ 31 then return "-2147483648" end
             return ("%d"):format(v)
         end
@@ -236,10 +161,7 @@ local function canonicalNumber(v, legacy)
     return ("%.17g"):format(v)
 end
 
--- Serialize `value` into `parts`, deterministically: keys sorted (numbers then
--- strings), strings length-prefixed so no delimiter can be injected, scalars
--- type-tagged. Past depth 8 a fixed token stands in; non-string/number keys fold to one
--- token.
+-- Strings carry their length, so no content can imitate a delimiter.
 local function canonicalInto(parts, value, depth, legacy)
     local kind = type(value)
     if kind == "table" then
@@ -282,12 +204,9 @@ local function canonicalInto(parts, value, depth, legacy)
     end
 end
 
--- The identity string persisted beside the floor, plus the bytes it serialized. Both
--- hash states stay under 2^31, so every intermediate is exact in a double. THE VALUE
--- MUST NEVER MOVE for a given payload and rule: every login re-renders the resident
--- plan at the floor's sequence and compares, so a changed answer would drop the plan
--- (test_workflow_plan pins a literal). Bytes are read eight at a time, which changes
--- the cost and not the answer.
+-- Returns the identity and the bytes it hashed. The answer for a given payload and rule must never
+-- change: every login compares it with the saved one, and a difference drops the plan. Both hashes
+-- stay below 2^31, so a double holds every step exactly.
 local function workflowPlanIdentity(payload, legacy)
     local parts = {}
     canonicalInto(parts, payload, 0, legacy)
@@ -317,8 +236,7 @@ local function workflowPlanIdentity(payload, legacy)
     return ("%s:%d:%d:%d"):format(WORKFLOW_IDENTITY_RULE, length, h1, h2), length
 end
 
--- Whether two decoded chunks hold the same values, key for key, building nothing.
--- Past depth 16 the answer is "different", which costs only the full acceptance.
+-- Past depth 16 the answer is "different", which only costs a full acceptance.
 local function sameWorkflowValue(a, b, depth)
     if a == b then return true end
     if type(a) ~= "table" or type(b) ~= "table" or depth > 16 then return false end
@@ -334,12 +252,8 @@ local function sameWorkflowValue(a, b, depth)
     return count == 0
 end
 
--- THE UNCHANGED PLAN. The desktop app renders the same list into AppData.lua and every
--- live slot until it changes, and re-accepting it would hash and validate the whole of
--- it again (and re-run the plan queue and the Tasks repaint). A chunk equal to the one
--- the resident plan was accepted from, under the same floor and generation, changes
--- nothing, so it is neither accepted nor refused. A standing fault takes the full path,
--- whose acceptance clears it.
+-- The desktop app writes the same plan again until it changes, and accepting it anew would hash and
+-- validate all of it. After a refusal the full path runs, because accepting clears the fault.
 local function workflowPlanUnchanged(g, payload, sequence, deviceRef, generation)
     local plan = acceptedWorkflowPlan
     if sequence == nil or plan == nil or acceptedWorkflowPayload == nil
@@ -357,30 +271,24 @@ local function workflowPlanUnchanged(g, payload, sequence, deviceRef, generation
     return sameWorkflowValue(payload, acceptedWorkflowPayload, 0)
 end
 
--- ── Per-task validation (fail closed per ROW, never per plan) ────────────────
+-- ── One task row ────────────────────────────────────────────────────────────
 
--- A bare-identifier vocabulary value (`kind`, `scopeKind`): ASCII alphanumerics and
--- underscore, the helper's workflow_ident_ok rule.
+-- The renderer's `workflow_ident_ok` rule.
 local function workflowIdentOk(value)
     return type(value) == "string" and #value > 0 and #value <= MAX_WORKFLOW_IDENT_BYTES
         and value:find("^[%w_]+$") ~= nil
 end
 
--- A non-negative safe integer — the priority/displayOrder/limit shape.
--- validSafeInteger (top of file) is its strictly-positive sibling.
 local function workflowCount(v)
     return type(v) == "number" and v >= 0 and v < 2 ^ 53 and v == math.floor(v)
 end
 
--- A bounded, non-empty disk-borne string.
 local function workflowTextOk(value, maxBytes)
     return type(value) == "string" and #value > 0 and #value <= maxBytes
 end
 
--- The workflow wire measures character fields in UTF-16 code units, and WoW's Lua has
--- no portable UTF-8 decoder, so this validates the bytes while counting (one unit up
--- to U+FFFF, two above), rejecting NUL and malformed, overlong, surrogate and
--- out-of-range sequences as the helper's Rust `&str` admission does.
+-- Counts UTF-16 units, as the wire does, and refuses malformed UTF-8. The client's Lua has no
+-- decoder for it.
 local function workflowUtf8Continuation(value, index)
     local byte = value:byte(index)
     return byte ~= nil and byte >= 128 and byte <= 191
@@ -455,23 +363,14 @@ local function workflowUtf16TextOk(value, maxUnits)
     return true
 end
 
--- ── The accept-time `action` admission ──────────────────────────────────────
--- ACCEPT SHALLOW, VALIDATE DEEP ON REACH. At accept time only the envelope: the kind is
--- known and matches its task, arrays are dense and within their kind's ceiling, the
--- plan-wide entry budget holds, and every money leaf resolves to a legend entry. The
--- per-field work runs on first reach through the eligibility choke and is memoized.
--- The plan decodes eagerly at login (PUC 5.1 included), so accept-time work stays
--- O(tasks + entries), measured in interpreter-independent counts on `cost`:
---   nodes    — tables the walk enters;
---   fields   — value contracts checked (a check that can fail with a reason);
---   entries  — nested action-array elements, against MAX_WORKFLOW_ACTION_ENTRIES;
---   overflow — the entry budget was exceeded, which refuses the WHOLE plan.
+-- ── Admitting an `action` block ─────────────────────────────────────────────
+--
+-- Only the envelope is checked here, because the whole plan is decoded at login; the fields are
+-- checked when a task is first used. `cost` counts the work: tables entered (`nodes`), checks
+-- (`fields`) and array elements (`entries`). `overflow` refuses the whole plan.
 
--- One money leaf: `{copper, source}` attributed to a legend index, or `{reason}`.
--- `source` must resolve to an entry of THIS task's legend, or the task is blocked
--- whole: a figure with no source has no age and must never reach a frame. Sign is the
--- field's business (margins are negative); this bounds the magnitude to the exact
--- range.
+-- `{ copper, source }`, or `{ reason }` where there is no amount. An amount without a source has no
+-- age, so it blocks the task.
 local function admitWorkflowMoney(leaf, legendCount, cost)
     cost.nodes = cost.nodes + 1
     cost.fields = cost.fields + 1
@@ -492,16 +391,13 @@ local function admitWorkflowMoney(leaf, legendCount, cost)
     return keys == 1 and workflowTextOk(leaf.reason, MAX_WORKFLOW_VOCAB_BYTES)
 end
 
--- A money leaf rather than an ordinary object: the only shape in an `action` carrying
--- `copper` or `reason`.
+-- The `blocked` object of a `buy` also holds only a `reason`, and passes as the same shape.
 local function looksLikeWorkflowMoney(value)
     return value.copper ~= nil or value.reason ~= nil
 end
 
 local admitWorkflowActionTable
 
--- One nested array: dense, within its kind's mirror, and billed to the
--- plan-wide entry budget.
 local function admitWorkflowActionArray(node, cap, mirrors, legendCount, cost, depth)
     cost.nodes = cost.nodes + 1
     cost.fields = cost.fields + 1
@@ -513,7 +409,7 @@ local function admitWorkflowActionArray(node, cap, mirrors, legendCount, cost, d
     if declared > cap then return false end
     for index = 1, declared do
         local value = node[index]
-        -- A hole is structural damage: ipairs would drop every later element.
+        -- `ipairs` would silently stop at a hole.
         if value == nil then return false end
         cost.entries = cost.entries + 1
         if cost.entries > MAX_WORKFLOW_ACTION_ENTRIES then
@@ -531,16 +427,11 @@ local function admitWorkflowActionArray(node, cap, mirrors, legendCount, cost, d
     return true
 end
 
--- One object inside an `action` (`recipe`, `rule`, `variant`, `blocked`, an
--- array element). Keyed by name throughout: a table-valued key whose name is one
--- of the kind's mirrors is an array, a table carrying `copper`/`reason` is a
--- money leaf, and anything else is another object.
 function admitWorkflowActionTable(node, mirrors, legendCount, cost, depth)
     if depth > MAX_WORKFLOW_ACTION_DEPTH then return false end
     cost.nodes = cost.nodes + 1
     for key, value in pairs(node) do
-        -- An action object is keyed by NAME. A numeric key here is an array
-        -- where the wire has an object, which the renderer cannot write.
+        -- A numeric key is an array where the wire has an object.
         if not workflowIdentOk(key) then return false end
         if type(value) == "table" then
             local cap = mirrors[key]
@@ -558,9 +449,8 @@ function admitWorkflowActionTable(node, mirrors, legendCount, cost, depth)
     return true
 end
 
--- The per-task source legend, validated before the walk that resolves against it.
--- Answers the entry count, or nil. An entry with an empty name or unreadable `asOf` is
--- refused rather than dropped: a figure's contract is number, source and age together.
+-- Returns the number of entries, or nil. One entry without a name or a date refuses the whole
+-- legend, because its amounts could not be traced.
 local function workflowLegendCount(srcs, cost)
     if srcs == nil then return 0 end
     if type(srcs) ~= "table" then return nil end
@@ -582,24 +472,18 @@ local function workflowLegendCount(srcs, cost)
             return nil
         end
         if not workflowTextOk(entry.name, MAX_WORKFLOW_LEGEND_NAME_BYTES) then return nil end
-        -- Epoch seconds here (savedvars.rs converts the wire's ISO-8601), held to the
-        -- plan family's validExpiry.
+        -- Epoch seconds: the renderer converts the wire's ISO dates.
         if not validExpiry(entry.asOf) then return nil end
     end
     return declared
 end
 
--- Admit one task's `action` block, or nil for a block this build will not carry.
--- Returns the RAW block: the side table holds what the sandbox decoded, the
--- eligibility choke hands out a fresh copy, and nothing in between aliases it
--- into a record a caller can reach.
+-- Returns the raw block, which must not leave this file: `WorkflowActionTask` hands out copies.
 local function admitWorkflowAction(kind, raw, cost)
     if type(raw) ~= "table" then return nil end
     local mirrors = WORKFLOW_ACTION_ARRAYS[kind]
     if not mirrors then return nil end
     cost.nodes = cost.nodes + 1
-    -- The block's own kind must agree with its task's: two halves describing different
-    -- actions are refused, not guessed.
     cost.fields = cost.fields + 1
     if raw.kind ~= kind then return nil end
     local legendCount = workflowLegendCount(raw.srcs, cost)
@@ -625,10 +509,8 @@ local function admitWorkflowAction(kind, raw, cost)
 end
 
 -- ── The `logistics` block ───────────────────────────────────────────────────
--- ENVELOPE ONLY at accept, like the action blocks (2,000 moves and 64 sections are too
--- much to validate on the login path): dense arrays of tables, each within its own
--- ceiling and the plan's echoed one (lower wins); the optional `blocked[]` beside
--- `moves[]` has its own budget of the same size.
+--
+-- Only the envelope is checked here too; `Logistics.lua` validates the entries.
 local function admitWorkflowLogisticsArray(node, cap, cost)
     if type(node) ~= "table" then return nil end
     cost.nodes = cost.nodes + 1
@@ -681,10 +563,8 @@ local function admitWorkflowLogistics(raw, moveCap, cost)
     return true, declared, moves, blocked
 end
 
--- Validate one raw task row into a fresh record (a copy: the sandboxed payload is about
--- to be released), or nil for a row the renderer could not have written.
--- `schemaVersion` decides the v3 keys (`assignedCharacter`, `validUntil`, `progress`,
--- `action`): present only at 3, as the renderer's `workflow_task_in_contract` states.
+-- Returns a copy, or nil for a malformed row. The v3 keys are allowed at schema 3 only, as in the
+-- renderer's `workflow_task_in_contract`.
 local function workflowTaskRecord(raw, schemaVersion)
     if type(raw) ~= "table" then return nil end
     local uid = raw.taskUid
@@ -707,9 +587,7 @@ local function workflowTaskRecord(raw, schemaVersion)
             or #raw.scopeValue > MAX_WORKFLOW_SCOPE_VALUE_BYTES) then
         return nil
     end
-    -- The game version the task was compiled for, where named: a vocabulary token,
-    -- 1..32 bytes of letters, digits, `_` and `-`. Optional at every version; without
-    -- it the scope compares as before (MatchesWorkflowScope).
+    -- The game version the task was made for; see `MatchesWorkflowScope`.
     local scopeGameVersion = raw.scopeGameVersion
     if scopeGameVersion ~= nil
         and (type(scopeGameVersion) ~= "string" or #scopeGameVersion == 0
@@ -724,7 +602,6 @@ local function workflowTaskRecord(raw, schemaVersion)
     if raw.requestedQty ~= nil and not validSafeInteger(raw.requestedQty) then
         return nil
     end
-    -- Below 3 a row carrying a v3 key is refused, not read with extra luggage.
     local assignedCharacter, validUntil, progress
     if schemaVersion == 3 then
         assignedCharacter = raw.assignedCharacter
@@ -771,10 +648,8 @@ local function workflowTaskRecord(raw, schemaVersion)
     }
 end
 
--- Record why a chunk was refused, in the closed vocabulary, WITHOUT touching the
--- accepted plan. Returns false so refusal sites read as one line. `deviceRef` is the
--- refused chunk's own origin ref, kept only in contract shape (the receipts collector
--- freezes it into the plan_rejected row); anything else records as nil.
+-- Always returns false. `reason` is a `plan_rejected` code, and `deviceRef` is the refused chunk's
+-- own, for its receipt.
 local function recordWorkflowPlanFault(reason, sequence, deviceRef)
     if type(deviceRef) ~= "string" or #deviceRef == 0
         or #deviceRef > MAX_WORKFLOW_DEVICE_REF_BYTES then
@@ -793,12 +668,10 @@ local function queueWorkflowPlan(payload)
     pendingWorkflowPlans[#pendingWorkflowPlans + 1] = payload
 end
 
--- The choke's verdict as a word, defined with the read surface below.
 local workflowPlanStatus
 
--- When the plan the floor stands for was generated, or nil: nothing recorded (a floor an
--- older build saved), no clock to hold it to, or a stamp ahead of the clock, which
--- orders nothing and would refuse every renewed ref's plan after it.
+-- When the plan behind the saved floor was generated, or nil if unknown. A date ahead of the clock
+-- counts as unknown, or it would refuse every plan that comes under a new `deviceRef`.
 local function floorGeneratedAt(self, g)
     local at = g.workflowPlanFloorGeneratedAt
     if not validExpiry(at) then return nil end
@@ -809,11 +682,9 @@ local function floorGeneratedAt(self, g)
     return at
 end
 
--- Validate and index one decoded WORKFLOW_PLAN payload, in the spec's step order.
--- Eager, like APP_INFO: one account-scoped key, so lazy decoding buys nothing.
 local function applyWorkflowPlan(self, payload)
-    -- The floor lives in db.global, which AppData.lua is sourced before, so a load-time
-    -- chunk defers as APP_INFO does (resolved after the policy queue).
+    -- `AppData.lua` runs before SavedVariables open, so a plan read at load waits for
+    -- `ResolveWorkflowPlans`.
     local g = appInfoStore(self)
     if not g then
         queueWorkflowPlan(payload)
@@ -822,39 +693,30 @@ local function applyWorkflowPlan(self, payload)
 
     local sequence = payload.planSequence
 
-    -- Step 2: schema version, before anything else is believed.
     if not SUPPORTED_WORKFLOW_PLAN_SCHEMA_VERSIONS[payload.schemaVersion] then
         return recordWorkflowPlanFault("schema_unsupported", sequence, payload.deviceRef)
     end
 
-    -- Step 3: the account generation must EQUAL the recorded one. A client with
-    -- no resolved generation (no APP_INFO ever, or one that was refused) cannot
-    -- attribute the plan to the current account, and fails closed the same way.
+    -- Also refuses while no account generation is known, because the plan cannot be matched to an
+    -- account.
     local generation = payload.accountGeneration
     if not validSafeInteger(generation) or generation ~= self:CollectionGeneration() then
         return recordWorkflowPlanFault("account_mismatch", sequence, payload.deviceRef)
     end
 
-    -- The device ref is required — the floor is recorded against it (step 4) —
-    -- and bounded like every disk-borne string here.
     local deviceRef = payload.deviceRef
     if type(deviceRef) ~= "string" or #deviceRef == 0
         or #deviceRef > MAX_WORKFLOW_DEVICE_REF_BYTES then
         return recordWorkflowPlanFault("validation_failed", sequence, payload.deviceRef)
     end
 
-    -- A PRESENT sequence must be a positive safe integer (the same shape every
-    -- ordering token in this file is held to); nil takes the legacy arm below.
+    -- A plan without a sequence is an old one, handled below.
     if sequence ~= nil and not validSafeInteger(sequence) then
         return recordWorkflowPlanFault("validation_failed", nil, payload.deviceRef)
     end
 
-    -- The plan in force, delivered again: nothing to accept and nothing refused. The
-    -- seam still hears it, so a delivery record a refused capture left owed (no clock,
-    -- the lane off until this slot's policy) is retried as an acceptance would retry it.
-    -- The delivery is a read of the plan state too, and the list may have expired since
-    -- it was accepted: the receipts sweep records that (once; it is watermarked), as the
-    -- acceptance's own arrival would have had it.
+    -- The plan in force, delivered again. The observer runs so that a receipt it could not write
+    -- before is retried. The list may also have expired since, which the receipts record once.
     if workflowPlanUnchanged(g, payload, sequence, deviceRef, generation) then
         if workflowPlanAcceptObserver then
             pcall(workflowPlanAcceptObserver)
@@ -866,27 +728,24 @@ local function applyWorkflowPlan(self, payload)
         return false
     end
 
-    -- A corrupt floor fails closed: with ordering unprovable every chunk is a possible
-    -- regression.
+    -- With a damaged floor no order can be proven, so everything is refused.
     local floor = g.workflowPlanSequenceFloor
     local hasFloor = validSafeInteger(floor)
     if floor ~= nil and not hasFloor then
         return recordWorkflowPlanFault("sequence_regression", sequence, payload.deviceRef)
     end
 
-    -- The floor is generation-scoped: a generation rotation starts with no floor.
+    -- A new account generation starts with no floor.
     if hasFloor and g.workflowPlanFloorGeneration ~= generation then
         hasFloor = false
     end
 
-    -- Step 4: the deviceRef before the floor. Sequences are per device, and the ~30-day
-    -- token renewal mints a new ref whose sequence restarts at 1, so a changed ref
-    -- resets the floor (in the raise at the foot, only if the chunk validates).
+    -- Sequences count per `deviceRef`, and a new sign-in can bring a new one that starts again at
+    -- 1.
     local refChanged = hasFloor and g.workflowPlanFloorDeviceRef ~= deviceRef
 
-    -- No sequence orders two refs, so the server's own stamp does: under another ref, a
-    -- chunk generated before the plan the floor stands for is the older plan, and would
-    -- otherwise come back over the newer one.
+    -- Sequences of two refs do not compare, so the generation date decides. Otherwise an older plan
+    -- could replace a newer one.
     if refChanged then
         local floorAt = floorGeneratedAt(self, g)
         local at = payload.generatedAt
@@ -895,12 +754,9 @@ local function applyWorkflowPlan(self, payload)
         end
     end
 
-    -- Step 5: the floor. Equal accepts ONLY the identical identity; an unsequenced chunk
-    -- is valid only while no floor was EVER persisted (the raw value, so a rotation
-    -- does not reopen it). The identity is computed only where it is read.
-    -- THE ONE RE-KEY: a floor an older build stored in the wrapped `%d` spelling of
-    -- this same payload is accepted once and re-keyed (see canonicalNumber); on a client
-    -- whose `%d` does not wrap the two spellings agree.
+    -- An equal sequence needs the same identity. A plan without a sequence passes only if no floor
+    -- was ever saved; that reads the raw value, so a new generation does not reopen it. A floor
+    -- saved in the old `%d` spelling is accepted once and rewritten.
     local identity, identityBytes, rekeyIdentity = nil, 0, false
     if sequence == nil then
         if g.workflowPlanSequenceFloor ~= nil then
@@ -922,9 +778,7 @@ local function applyWorkflowPlan(self, payload)
         end
     end
 
-    -- Step 7: plan-level shape refuses the WHOLE chunk: an over-cap plan is one the
-    -- server would not compile, and shipping a prefix would be silent truncation.
-    -- `profileRevision` is optional; present-but-malformed refuses.
+    -- A plan over its cap is refused whole: a shortened list would pass for all of it.
     local limits = payload.limits
     if type(limits) ~= "table"
         or not workflowCount(limits.maxTasksPerPlan)
@@ -932,8 +786,7 @@ local function applyWorkflowPlan(self, payload)
         return recordWorkflowPlanFault("validation_failed", sequence, payload.deviceRef)
     end
 
-    -- The version-keyed envelope: `logistics` and the v3 `limits` echoes exist at
-    -- schema 3 only (the renderer's SchemaShape), and both directions refuse.
+    -- `logistics` and the v3 limits must be there at schema 3 and absent below it.
     local isV3 = payload.schemaVersion == 3
     if (payload.logistics ~= nil) ~= isV3 then
         return recordWorkflowPlanFault("validation_failed", sequence, payload.deviceRef)
@@ -949,8 +802,7 @@ local function applyWorkflowPlan(self, payload)
     if type(rawTasks) ~= "table" then
         return recordWorkflowPlanFault("validation_failed", sequence, payload.deviceRef)
     end
-    -- The array must be DENSE before `#` or ipairs touches it (a hole would drop every
-    -- later row uncounted): keys exactly 1..n.
+    -- The keys must be exactly 1..n: `#` and `ipairs` would silently drop the rows after a hole.
     local declared = 0
     for key in pairs(rawTasks) do
         if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
@@ -975,11 +827,8 @@ local function applyWorkflowPlan(self, payload)
         end
     end
 
-    -- Step 8: fail closed per ROW only. A malformed row (corruption) and an unknown kind
-    -- (version skew) are skipped and counted apart; the loop never breaks. Schema 3 adds
-    -- `blocked`: a task whose `action` block fails admission, which this build
-    -- understands and refuses to arm. Its action is never stored, so no figure reaches
-    -- a frame from a half-admitted block.
+    -- A bad row costs itself, never the plan. `malformed` is damage, `unsupported` a kind this
+    -- build does not know, `blocked` an action that was not admitted.
     local tasks, malformed, unsupported, blocked = {}, 0, 0, 0
     local actionBlocks, actionTasks = {}, 0
     local cost = { nodes = 0, fields = 0, entries = 0, overflow = false }
@@ -989,8 +838,7 @@ local function applyWorkflowPlan(self, payload)
     end
     for _, raw in ipairs(rawTasks) do
         cost.nodes = cost.nodes + 1
-        -- The row contract's field checks: twelve at every version, plus schema 3's
-        -- three.
+        -- The number of checks in `workflowTaskRecord`.
         cost.fields = cost.fields + (isV3 and 15 or 12)
         local record = workflowTaskRecord(raw, payload.schemaVersion)
         if not record then
@@ -998,10 +846,8 @@ local function applyWorkflowPlan(self, payload)
         elseif not SUPPORTED_WORKFLOW_TASK_KINDS[record.kind] then
             unsupported = unsupported + 1
         elseif isV3 and WORKFLOW_ACTION_KINDS[record.kind] then
-            -- The nine action kinds REQUIRE their block.
             local block = admitWorkflowAction(record.kind, raw.action, cost)
             if cost.overflow then
-                -- A plan-wide ceiling refuses the whole plan.
                 return recordWorkflowPlanFault("validation_failed", sequence, payload.deviceRef)
             end
             if not block then
@@ -1015,15 +861,13 @@ local function applyWorkflowPlan(self, payload)
                 tasks[#tasks + 1] = record
             end
         elseif raw.action ~= nil then
-            -- A note kind carrying an action block disagrees with itself.
+            -- A note must not carry an action.
             blocked = blocked + 1
         else
             tasks[#tasks + 1] = record
         end
     end
 
-    -- The logistics block after the tasks (their entries already billed), against the
-    -- plan's echoed `maxMoves` and this build's own ceiling, lower wins.
     local logistics, sectionCount, moveCount, blockedMoveCount = nil, 0, 0, 0
     if isV3 then
         local ok, sections, moves, blockedMoves = admitWorkflowLogistics(
@@ -1035,7 +879,7 @@ local function applyWorkflowPlan(self, payload)
         sectionCount, moveCount, blockedMoveCount = sections, moves, blockedMoves
     end
 
-    -- Display order: displayOrder, ties by wire position, sorted once here.
+    -- `table.sort` is not stable, so ties keep the wire's order through `position`.
     local position = {}
     for i, record in ipairs(tasks) do position[record] = i end
     table.sort(tasks, function(a, b)
@@ -1045,16 +889,15 @@ local function applyWorkflowPlan(self, payload)
         return position[a] < position[b]
     end)
 
-    -- The identity the floor is persisted beside, computed only now that the chunk
-    -- has validated and only when the floor actually moves (the raise below).
+    -- Computed only now, because the hash is worth its cost only for a valid plan that moves the
+    -- floor.
     local raisesFloor = sequence ~= nil and (not hasFloor or refChanged or sequence > floor)
     if raisesFloor and identity == nil then
         identity, identityBytes = workflowPlanIdentity(payload)
     end
 
-    -- Accepted. `expiresAt` and `generatedAt` are carried verbatim and checked at read
-    -- time: an already-expired chunk still accepts (the floor advances) and never
-    -- renders.
+    -- The dates are checked at every read, not here: an expired plan is accepted, moves the floor
+    -- and never shows.
     installWorkflowPlan({
         schemaVersion = payload.schemaVersion,
         accountGeneration = generation,
@@ -1071,40 +914,28 @@ local function applyWorkflowPlan(self, payload)
         unsupportedTasks = unsupported,
         blockedTasks = blocked,
         actionTasks = actionTasks,
-        -- The raw block for the logistics surfaces, validated on reach; no accessor here
-        -- hands it out.
+        -- Raw; `WorkflowLogistics` hands out copies.
         logistics = logistics,
         logisticsSections = sectionCount,
         logisticsMoves = moveCount,
         logisticsBlockedMoves = blockedMoveCount,
-        -- The accept-time cost, reported rather than enforced (the task, action and
-        -- entry caps bound it).
+        -- What accepting the plan cost, for diagnostics only.
         acceptNodesVisited = cost.nodes,
         acceptFieldsValidated = cost.fields,
         acceptActionEntries = cost.entries,
-        -- And the one accept-time cost those counters do not bill: the bytes the
-        -- identity serialized and hashed (0 when this acceptance needed none).
         acceptIdentityBytes = identityBytes,
         limits = {
             maxTasksPerPlan = limits.maxTasksPerPlan,
             receiptQueueMax = limits.receiptQueueMax,
-            -- The account's money ceiling (schema 3), which the eligibility choke bounds
-            -- every money leaf against beside its own. Config, never rendered or handed
-            -- out.
+            -- Lowers this file's own ceiling on every amount of money.
             maxTaskMoneyCopper = isV3 and limits.maxTaskMoneyCopper or nil,
-            -- The targeted-search budget and the cancel-scan item count the rules at the
-            -- foot of this file bound against; config values, never handed out.
             maxTargetedSearchesPerVisit =
                 isV3 and limits.maxTargetedSearchesPerVisit or nil,
             maxCancelScanItems = isV3 and limits.maxCancelScanItems or nil,
         },
     }, actionBlocks, payload)
-    -- The fault surface reads "refused since the last acceptance", so an
-    -- acceptance clears it.
     workflowPlanFault = nil
 
-    -- Raise (or reset, for a changed deviceRef or generation) the floor with everything
-    -- the next comparison needs. An unsequenced acceptance persists nothing.
     if raisesFloor then
         g.workflowPlanSequenceFloor = sequence
         g.workflowPlanSemanticTuple = identity
@@ -1113,26 +944,22 @@ local function applyWorkflowPlan(self, payload)
         g.workflowPlanFloorGeneratedAt = validExpiry(payload.generatedAt)
             and payload.generatedAt or nil
     elseif sequence ~= nil and validExpiry(payload.generatedAt) then
-        -- The plan the floor stands for, accepted again (its identity covers the
-        -- stamp): a floor an older build saved, or a damaged stamp, takes the plan's own.
+        -- The floor's own plan again: fill in a date that an older build did not save or that was
+        -- damaged.
         g.workflowPlanFloorGeneratedAt = payload.generatedAt
     end
-    -- The admitted re-key: only the identity changes.
     if rekeyIdentity then g.workflowPlanSemanticTuple = identity end
-    -- The floor's identity this plan stands under, so an unchanged delivery is proven
-    -- against the floor as it is now (workflowPlanUnchanged).
+    -- Lets `workflowPlanUnchanged` notice that the floor has moved since.
     acceptedWorkflowPlan.floorIdentity = g.workflowPlanSemanticTuple
-    -- The acceptance seam, after every acceptance effect, under its own pcall: an
-    -- observer fault must not cost the acceptance or the remaining queue, nor be
-    -- reported as a file fault.
+    -- An observer that raises must not stop the acceptance or the rest of the queue.
     if workflowPlanAcceptObserver then
         pcall(workflowPlanAcceptObserver)
     end
     return true
 end
 
--- Resolve plan chunks that arrived while SavedVariables were closed; called from
--- Core:OnInitialize after ResolveAppInfoPolicy.
+-- Called once SavedVariables are open, after `ResolveAppInfoPolicy`, which settles the account
+-- generation.
 function BBB:ResolveWorkflowPlans()
     if pendingWorkflowPlans == nil then return end
     local queue = pendingWorkflowPlans
@@ -1142,27 +969,24 @@ function BBB:ResolveWorkflowPlans()
     end
 end
 
--- What Bridge.lua's live receive reaches at call time: the length guard, the refusal
--- recorder, the ingest, the fault slot a refused live slot puts back, and the withdrawal.
+-- What `Bridge.lua` calls when a plan reaches a running game.
 planBridge.MAX_WORKFLOW_PLAN_CHUNK_CHARS = MAX_WORKFLOW_PLAN_CHUNK_CHARS
 planBridge.recordWorkflowPlanFault = recordWorkflowPlanFault
 planBridge.applyWorkflowPlan = applyWorkflowPlan
 planBridge.planFault = function() return workflowPlanFault end
 planBridge.restorePlanFault = function(fault) workflowPlanFault = fault end
 
--- A live slot with no task list: the state a login over the same file starts in. The
--- persisted floor stays, so an older chunk cannot come back. Answers whether a plan was
--- resident.
+-- The desktop app takes a plan away by delivering none. The saved floor stays, so an older plan
+-- cannot come back. Returns whether there was a plan.
 planBridge.withdrawWorkflowPlan = function()
     local withdrawn = acceptedWorkflowPlan ~= nil
     installWorkflowPlan(nil, {})
     return withdrawn
 end
 
--- ── WORKFLOW_PLAN read surface — the plan family's OWN choke point ───────────
+-- ── Reading the plan ────────────────────────────────────────────────────────
 
--- The accepted plan while the account generation in force is the one it was accepted
--- under; another account's plan, or one no generation can attribute, is no plan.
+-- nil also for a plan of another account, or when the account is not known.
 local function residentWorkflowPlan(self)
     local plan = acceptedWorkflowPlan
     if type(plan) ~= "table" then return nil end
@@ -1170,36 +994,17 @@ local function residentWorkflowPlan(self)
     return plan
 end
 
--- THE ONE read-eligibility and expiry gate for the plan family: every surface that
--- renders task content reaches the accepted plan through currentWorkflowPlan
--- (test_workflow_plan enumerates them). Not currentBucket, and not gated by
--- HasPricePool: plans render on plain Era and Hardcore too. FAIL CLOSED like
--- windowIsOpen, restated rather than inherited: the plan is this account's
--- (residentWorkflowPlan), the stamp passes validExpiry, the clock is checked for
--- positivity and NaN in the choke itself, then `now < expiresAt`. And the plan's own
--- stamps: a generation instant is required, the two may span no more than
--- MAX_PLAN_LEAD_SECONDS (the website gives a plan a week at most), and the generation
--- may sit no more than MAX_PLAN_STAMP_LEAD_SECONDS ahead of the clock. A span past the
--- horizon is refused for good, never clamped; a generation still ahead reads as
--- expired until the clock reaches it, and the span then bounds what is left. An
--- expired plan stays resident and unreadable: the state accessor still names it, so
--- `/bbb tasks` can explain the expiry and the receipts collector can record it.
+-- The only way to a task's content: every surface reads the plan through here. Never add a price
+-- condition, because plans also work where nothing prices items.
 local function currentWorkflowPlan(self)
     if workflowPlanStatus(self) ~= "active" then return nil end
     return residentWorkflowPlan(self)
 end
 
--- The choke's verdict as a word, for surfaces that explain rather than render:
---   "none"      — no plan is resident: none was accepted, a live slot withdrew it (a
---                 revocation arrives as absence), or it is another account's;
---   "active"    — the choke passes;
---   "expired"   — a stamp is invalid, absent or past the horizon, or a positive clock
---                 proves the window closed or the generation not yet reached (the span
---                 of the wire's plan_rejected(expired));
---   "clockless" — no usable clock, so the plan cannot be dated; distinct from expired
---                 so a clock hiccup never becomes a wire rejection.
--- The checks that need no clock come first, so a plan they refuse reads expired on a
--- clockless client too.
+-- Whether the plan can be read, and if not, why:
+-- - `none`: there is no plan, or it is another account's
+-- - `expired`: past its date, or its dates are invalid, too far apart or ahead of the clock
+-- - `clockless`: no clock yet; not `expired`, which would be recorded as a rejection
 function workflowPlanStatus(self)
     local plan = residentWorkflowPlan(self)
     if not plan then return "none" end
@@ -1213,36 +1018,20 @@ function workflowPlanStatus(self)
     return "active"
 end
 
--- The current plan's validated, display-ordered task records and the count of rows not
--- displayable (malformed + unsupported + blocked), or nil when the choke refuses. The
--- records are the bridge's own copies and never carry an `action` block.
+-- The tasks in display order and the number of rows that cannot be shown, or nil without a readable
+-- plan. The records hold no `action` block.
 function BBB:WorkflowTasks()
     local plan = currentWorkflowPlan(self)
     if not plan then return nil end
     return plan.tasks, plan.malformedTasks + plan.unsupportedTasks + plan.blockedTasks
 end
 
--- The bridge's plan state, for the receipts collector and `/bbb tasks`: a FRESH table
--- of metadata and verdicts, never task content.
---   status               — workflowPlanStatus's word
---   planSequence         — the resident plan's sequence (nil for legacy unsequenced, and
---                          with no resident plan), whatever its status, so an expiry row
---                          can be keyed by it
---   deviceRef / accountGeneration / expiresAt / generatedAt — the plan's stamps
---   taskCount, undisplayableTasks — displayable rows, and the rest
---   blockedTasks         — of the rest, tasks this build understood and refused to arm
---   actionTasks          — displayable rows carrying an admitted action block
---   schemaVersion        — the accepted chunk's version
---   logisticsSections / logisticsMoves / logisticsBlockedMoves — 0 below schema 3
---   acceptNodesVisited / acceptFieldsValidated / acceptActionEntries /
---   acceptIdentityBytes  — what accepting it cost
---   receiptQueueMax      — the plan's declared receipt queue ceiling
---   lastRejectedReason / lastRejectedSequence / lastRejectedDeviceRef — the most
---                          recent refusal since the last acceptance, in the closed
---                          plan_rejected vocabulary; never set by mere expiry.
+-- A fresh table about the plan, never its content. An expired plan keeps its sequence and dates
+-- here, so that a receipt can name it. The `lastRejected` fields hold the last refusal since an
+-- acceptance; expiry does not set them.
 function BBB:WorkflowPlanState()
     local state = { status = workflowPlanStatus(self) }
-    -- "none" covers another account's plan, whose stamps are never handed out.
+    -- `none` includes another account's plan, whose details must not be handed out.
     local plan = state.status ~= "none" and acceptedWorkflowPlan or nil
     if plan then
         state.planSequence = plan.planSequence
@@ -1274,9 +1063,7 @@ function BBB:WorkflowPlanState()
     return state
 end
 
--- The no-vendor rule's runtime half, for task bodies only (WorkflowTaskBodyText): a body
--- that names a price-data vendor is not shown. Titles are not filtered here; they render
--- as written, bounded by SafeEcho. Spelled as case-blind patterns.
+-- A task body that names a price-data vendor is not shown. Titles are not checked.
 local WORKFLOW_BODY_REFUSED_SHAPES = {
     "%f[%w][Tt][Ss][Mm]%d*%f[%W]",
     "[Tt][Rr][Aa][Dd][Ee]%s*[Ss][Kk][Ii][Ll][Ll]%s*[Mm][Aa][Ss][Tt][Ee][Rr]",
@@ -1284,10 +1071,8 @@ local WORKFLOW_BODY_REFUSED_SHAPES = {
     "[Gg][Aa][Mm][Ee]%s+[Dd][Aa][Tt][Aa]%s+[Aa][Pp][Ii]%f[%W]",
 }
 
--- A task's website-authored body as one line a surface may show, or nil: escapes
--- stripped and bounded (SafeEcho), every run of control characters one space, so a body
--- cannot draw a second chat line, and nothing at all for a body naming a price-data
--- vendor. Text only, never a link: the surfaces render it as written.
+-- The body as one line, or nil. Control characters become spaces, so the text cannot start a second
+-- chat line.
 function BBB:WorkflowTaskBodyText(task)
     local body = type(task) == "table" and task.body or nil
     if type(body) ~= "string" then return nil end
@@ -1300,11 +1085,8 @@ function BBB:WorkflowTaskBodyText(task)
     return body
 end
 
--- What `/bbb tasks` and `/bbb tasks ack` say with no plan resident, in the Tasks
--- section's own order: a client with no character lane (plain Classic Era) has no task
--- list to wait for, whoever writes the install; a standalone install (Bridge.lua
--- `IsStandalone`) waits on no delivery, so its sentence says where the player's own lists
--- are instead.
+-- Plain Classic Era gets no task lists, and a standalone install waits for no delivery, so each has
+-- a sentence of its own.
 function BBB:WorkflowPlanNoneText()
     local laneOk, lane = true, true
     if type(self.IsCharacterUploadSupported) == "function" then
@@ -1328,10 +1110,8 @@ function BBB:WorkflowPlanNoneText()
         .. " after the desktop app delivers one.")
 end
 
--- `/bbb tasks`, the read-only list. Every sentence names the next step, and the delivery
--- ones carry the /reload (AppData.lua is read only at load). Titles and bodies are
--- file-borne text, so they pass through SafeEcho at their admission bounds
--- (MAX_WORKFLOW_TITLE_BYTES): a smaller display cap would cut valid multibyte titles.
+-- Titles are echoed at their admission limit, because a smaller one would cut valid multibyte
+-- titles.
 function BBB:PrintWorkflowTasks()
     if not self.Print then return end
     local status = workflowPlanStatus(self)
@@ -1340,8 +1120,6 @@ function BBB:PrintWorkflowTasks()
         return
     end
     if status == "expired" then
-        -- The expired plan renders no content; WorkflowReceipts.lua records the
-        -- plan_rejected(expired) row from the same state.
         self:Print(BBB.LocaleLabel("CMD_TASKS_EXPIRED",
             "Your task list has expired. The desktop app"
             .. " fetches a fresh one; /reload picks it up."))
@@ -1356,8 +1134,8 @@ function BBB:PrintWorkflowTasks()
     if not plan then return end -- unreachable: "active" is the choke's own verdict
     local undisplayable = plan.malformedTasks + plan.unsupportedTasks + plan.blockedTasks
     if #plan.tasks == 0 then
-        -- An empty plan is a published removal, not "none". A list whose every row this
-        -- build cannot show is not empty: the lines below lead.
+        -- The website publishes an empty list to clear the old one. A list whose rows all cannot be
+        -- shown is not empty; the lines below speak for it.
         if undisplayable == 0 then
             self:Print(BBB.LocaleLabel("CMD_TASKS_EMPTY",
                 "Your task list is empty: nothing is published for this account right now."))
@@ -1372,9 +1150,7 @@ function BBB:PrintWorkflowTasks()
             if body ~= nil then self:Print("      " .. body) end
         end
     end
-    -- The rows not shown, split into the two facts they are (Constants.lua's
-    -- WorkflowUndisplayableText): an unreadable row needs a newer addon version, a
-    -- row whose action this build refused at accept time does not.
+    -- An unreadable row needs a newer addon, a refused action does not, so each gets its own line.
     local lines = self:WorkflowUndisplayableText({
         undisplayableTasks = undisplayable,
         blockedTasks = plan.blockedTasks,
@@ -1382,19 +1158,12 @@ function BBB:PrintWorkflowTasks()
     for _, line in ipairs(lines) do self:Print(line) end
 end
 
--- ── The action-eligibility choke ────────────────────────────────────────────
--- BBB:WorkflowActionTask(taskUid) is the ONLY route to an `action` block, and it answers
--- a FRESH per-call copy built only after every gate below has passed. The blocks live
--- in the file-local side table (workflowActionBlocks), never on the records
--- WorkflowTasks() hands out: BBB is readable by every addon through AceAddon, and the
--- action block is the only part of the wire that carries money. This file makes no
--- economic write and calls no protected API; the adapters in Actions.lua's registry
--- act, and each reaches its task through here.
+-- ── Whether a task may run ──────────────────────────────────────────────────
+--
+-- `WorkflowActionTask` is the only way to an `action` block and always returns a fresh copy,
+-- because every addon can read `BBB` and the block holds money.
 
--- The task_blocked reasons THIS choke can emit, a subset of the wire's closed set: the
--- rest (insufficient_funds, revalidation_diff, action_forbidden, the quote codes) are
--- facts only an adapter's live revalidation observes. An array, so a readout can walk
--- it.
+-- The `task_blocked` codes this check can give. The adapters find the others at the press.
 BBB.WORKFLOW_ACTION_BLOCK_REASONS = {
     "plan_stale", "schema_unsupported", "validation_failed", "adapter_disabled",
     "adapter_unsupported", "wrong_generation", "wrong_realm", "wrong_character",
@@ -1406,48 +1175,31 @@ for _, reason in ipairs(BBB.WORKFLOW_ACTION_BLOCK_REASONS) do
     WORKFLOW_BLOCK_REASON_SET[reason] = true
 end
 
--- Every refusal leaves through here, so a code outside the closed set never reaches a
--- surface (it would render as nothing). Unreachable today: every call site passes a
--- literal.
+-- A code outside the set would show as nothing on a surface.
 local function refuseAction(reason)
     if not WORKFLOW_BLOCK_REASON_SET[reason] then reason = "validation_failed" end
     return nil, reason
 end
 
--- Which client window a family's call needs open (gate 5), per FAMILY (the two vendor
--- families share a merchant frame). Feature-detected by shape at call time: any one
--- candidate shown answers open; none shown, or none existing, is `house_closed` (fail
--- closed). `move`, `destroy` and `gather` need no window (bags are always readable; a
--- bank leg's frame is the move adapter's to state).
+-- The client windows a family's call needs; one of them shown is enough. `move`, `destroy` and
+-- `gather` need none here, and the move adapter checks for the bank itself.
 local WORKFLOW_ACTION_FRAMES = {
     buy         = { "AuctionHouseFrame", "AuctionFrame" },
     post        = { "AuctionHouseFrame", "AuctionFrame" },
     cancel      = { "AuctionHouseFrame", "AuctionFrame" },
-    -- Three craft windows: Retail's ProfessionsFrame, Classic's TradeSkillFrame, and
-    -- Vanilla/TBC's CraftFrame.
+    -- In order: Retail, Classic, and a second window that only Vanilla and TBC have.
     craft       = { "ProfessionsFrame", "TradeSkillFrame", "CraftFrame" },
     mail        = { "MailFrame" },
     vendor_sell = { "MerchantFrame" },
     vendor_buy  = { "MerchantFrame" },
 }
 
--- The families whose call is an auction-house call and must agree with the runtime
--- generation verdict (gate 0b). Stated, not derived from a flavor table (none may
--- exist).
 local WORKFLOW_AH_FAMILIES = { buy = true, post = true, cancel = true }
 
--- How a family's commit is PERFORMED, which decides whether combat binds it (gate 0):
--- combat forbids writing secure attributes, not clicking a configured button.
---   ordinary_click    hardware-event-only calls any hardware OnClick satisfies.
---   secure_forward    a Blizzard button performs the call (the cancel shape).
---   secure_attribute  C_Container.UseContainerItem paths (the destroy cast, the
---                     container move): attributes are written before the click, which
---                     the client refuses in lockdown, so combat is `in_combat`. The
---                     vendor sale is a plain call from our own click, held here so a
---                     fight refuses it too, as the call's use branch is protected.
---   checklist         no commit at all.
--- test_workflow_actions holds this complete against BBB.ACTION_FAMILIES, so a new
--- family cannot default to "no combat gate".
+-- Decides whether combat refuses a family: only `secure_attribute` does. It marks the families that
+-- use the container calls, which the client may refuse in a fight; no attribute is written.
+-- `test_workflow_actions` wants a row for every family with a task kind, so none can miss the
+-- combat check.
 local WORKFLOW_ACTION_EXECUTION_MODELS = {
     buy         = "ordinary_click",
     post        = "ordinary_click",
@@ -1461,11 +1213,10 @@ local WORKFLOW_ACTION_EXECUTION_MODELS = {
     gather      = "checklist",
 }
 
--- ── The deep validator's vocabulary ──────────────────────────────────────────
--- The enums below SELECT BEHAVIOUR (a direction, method, endpoint or duration picks a
--- client call or label), so an unknown member refuses the task. Data-only vocabularies
--- (an absence reason, a faction, a profession name) stay bounded strings under
--- MAX_WORKFLOW_VOCAB_BYTES, so a server-side addition strands one row, not the lane.
+-- ── Checking the fields ─────────────────────────────────────────────────────
+--
+-- Only words that choose behaviour are listed here, and an unknown one refuses the task. Words the
+-- addon only shows are bounded text (`MAX_WORKFLOW_VOCAB_BYTES`).
 local function workflowEnum(...)
     local set = {}
     for _, name in ipairs({ ... }) do set[name] = true end
@@ -1490,19 +1241,15 @@ local WORKFLOW_MOVE_ENDPOINTS = workflowEnum("bags", "bank", "reagent_bank",
 local WORKFLOW_DESTROY_METHODS = workflowEnum("mill", "prospect", "disenchant")
 local WORKFLOW_DESTROY_CONFIRM = workflowEnum("low", "high")
 
--- Numeric ceilings mirroring the wire's (packages/protocol/src/index.ts); int4 bounds
--- every int4-backed field.
+-- The website stores these numbers as int4.
 local WORKFLOW_MAX_INT4 = 2147483647
--- The structural money ceiling; the plan's `limits.maxTaskMoneyCopper` may lower it
--- (both apply, the lower wins).
+-- 5 million gold. The plan's `limits.maxTaskMoneyCopper` may lower it.
 local WORKFLOW_MAX_TASK_MONEY_COPPER = 50000000000
--- The Pet Cage item every caged battle pet auctions as. A `battlePetSpeciesID`
--- beside any other key names a pet that key cannot be.
+-- The Pet Cage: every caged battle pet is auctioned as this item.
 local WORKFLOW_BATTLE_PET_CAGE_KEY = "i:82800"
 
--- A canonical item key: `i:<itemId>` or `i:<itemId>:<suffixId>` (a Classic random
--- suffix), no leading zeros, with segment lengths checked separately because Lua
--- patterns have no bounded repetition.
+-- `i:<itemId>` or, with a Classic random suffix, `i:<itemId>:<suffixId>`. Lua patterns cannot bound
+-- a repetition, so the lengths are checked apart.
 local function workflowItemKeyOk(value)
     if type(value) ~= "string" or #value > MAX_WORKFLOW_IDENT_BYTES then return false end
     local id = value:match("^i:([1-9]%d*)$")
@@ -1512,16 +1259,14 @@ local function workflowItemKeyOk(value)
     return false
 end
 
--- A Crockford base32 ULID: 26 characters, I/L/O/U excluded.
+-- Crockford base32, which leaves out I, L, O and U.
 local function workflowUlidOk(value)
     return type(value) == "string" and #value == WORKFLOW_TASK_UID_LENGTH
         and value:find("^[0-9A-HJKMNP-TV-Z]+$") ~= nil
 end
 
--- One money leaf at the depth the choke reaches: the SIGN (per field), the CEILING (the
--- plan's echo) and the legend RESOLUTION. A leaf whose source names no entry, or an
--- entry with no name or an unreadable stamp, blocks the TASK: a figure with no
--- provenance or age is never rendered.
+-- `signed` allows a negative amount, such as a margin. An amount whose source has no name or date
+-- fails the task.
 local function workflowMoneyOk(leaf, signed, legend, ceiling)
     if type(leaf) ~= "table" then return false end
     local keys = 0
@@ -1545,8 +1290,6 @@ end
 
 local validateWorkflowValue
 
--- One nested array: dense (ipairs would validate a prefix of a holed table while the
--- copy hands out all of it), within its cap, every element against its descriptor.
 local function validateWorkflowArray(node, spec, legend, ceiling, depth)
     if type(node) ~= "table" then return false end
     local declared = 0
@@ -1565,8 +1308,7 @@ local function validateWorkflowArray(node, spec, legend, ceiling, depth)
     return true
 end
 
--- One object, STRICT like the wire's schema: an unknown key was never written by the
--- renderer, so the task is refused rather than armed on the half that parsed.
+-- An unknown key fails the task: acting on the part we understand could do the wrong thing.
 local function validateWorkflowObject(node, spec, legend, ceiling, depth)
     if type(node) ~= "table" then return false end
     for key, value in pairs(node) do
@@ -1616,11 +1358,10 @@ function validateWorkflowValue(value, spec, legend, ceiling, depth)
     return false
 end
 
--- ── The per-kind field table (00-program.md 2.1, mirrored field for field) ────
--- Text bounds are bytes where the wire counts UTF-16 units, at four bytes per unit, so
--- valid multibyte text is never refused. `kind` and `srcs` are absent from every row:
--- the discriminator is checked at accept time, and the legend is validated once ahead
--- of the walk.
+-- ── The fields of each kind ─────────────────────────────────────────────────
+--
+-- The wire's schema, field for field. Text limits are bytes, four for each UTF-16 unit of the wire,
+-- so valid text is never refused. `kind` and `srcs` are checked elsewhere.
 local WORKFLOW_VARIANT_SPEC = {
     t = "object",
     fields = {
@@ -1669,9 +1410,8 @@ local WORKFLOW_ACTION_FIELDS = {
         excludeOwnListings = { t = "bool", req = true },
         postCapObservedCharacters = { t = "int", req = true, min = 0, max = WORKFLOW_MAX_INT4 },
         postCapTotalCharacters = { t = "int", req = true, min = 0, max = WORKFLOW_MAX_INT4 },
-        -- The character a per-character post was selected for. Optional (the
-        -- realm-faction sweep and a repost omit it); the post adapter refuses a
-        -- mismatch at confirm time, since the task's own scope stays realm-faction.
+        -- Set when the post was planned for one character. The task's scope is still the realm and
+        -- faction, so the post adapter checks this at the press.
         character = { t = "utf16Text", units = MAX_WORKFLOW_REGION_CHARACTER_KEY_UNITS },
     },
     cancel_scan = {
@@ -1695,7 +1435,7 @@ local WORKFLOW_ACTION_FIELDS = {
             reagentSignature = { t = "text", req = true, bytes = 512 },
             name = { t = "text", req = true, bytes = 256 },
             nameLocale = { t = "text", bytes = 32 },
-            profession = { t = "text", req = true, bytes = 128 },
+            profession = { t = "text", req = true, bytes = 192 },
         } },
         qty = { t = "int", req = true, min = 1, max = 1000 },
         reagents = { t = "array", req = true, cap = 12, of = { t = "object", fields = {
@@ -1729,8 +1469,7 @@ local WORKFLOW_ACTION_FIELDS = {
         note = { t = "text", req = true, bytes = 800 },
     },
     mail = {
-        -- 128 UTF-16 units at four bytes per unit. Moves with MailAdapter.lua's
-        -- MAX_RECIPIENT_BYTES.
+        -- Keep equal to `MAX_RECIPIENT_BYTES` in `MailAdapter.lua`.
         recipient = { t = "text", req = true, bytes = 512, nonBlank = true },
         recipientIsOwnCharacter = { t = "bool", req = true },
         items = { t = "array", req = true, cap = 12, of = { t = "object", fields = {
@@ -1789,39 +1528,34 @@ local WORKFLOW_ACTION_FIELDS = {
     },
 }
 
--- The cross-field rules the shapes cannot state, mirrored from the wire's superRefine
--- so a task the compiler would refuse is refused here too.
+-- Rules between fields, the same as the wire's.
 local WORKFLOW_ACTION_RULES = {
     buy = function(block)
-        -- Legacy `PlaceAuctionBid` takes a bid; the modern commodity path has no
-        -- bid stage, so a bid there names a transaction no client performs.
+        -- The modern commodity purchase has no bid.
         return not (block.mode == "bid" and block.commodity == true)
     end,
     post = function(block)
-        -- With none of the three there is no figure to resolve to at confirm
-        -- time, and the confirm-time clamp has no operand.
+        -- Without any of the three there is no price to post at.
         return block.unitBidCopper ~= nil or block.unitBuyoutCopper ~= nil
             or block.normalUnitCopper ~= nil
     end,
     craft = function(block)
-        -- An auction-house cut is a fraction OF the revenue figure, so two
-        -- different legend entries would render a margin composed of numbers
-        -- captured at two different instants.
+        -- The cut is a share of the revenue, so both must come from the same reading. Otherwise the
+        -- margin would mix two moments.
         local cut, revenue = block.ahCutCopper, block.unitRevenueCopper
         if type(cut) ~= "table" or type(revenue) ~= "table" then return false end
         if cut.copper == nil or revenue.copper == nil then return true end
         return cut.source == revenue.source
     end,
     mail = function(block)
-        -- SetSendMailCOD and SetSendMailMoney are exclusive in Blizzard's own send UI.
+        -- The client's own mail window allows a charge or attached money, not both.
         return block.codCopper == nil or block.attachMoneyCopper == nil
     end,
     vendor = function(block)
         local allowed = block.direction == "sell"
             and WORKFLOW_VENDOR_SELL_REASONS or WORKFLOW_VENDOR_BUY_REASONS
         if not allowed[block.reason] then return false end
-        -- Required on the buy arm so a vendor price change is a refusal the
-        -- player sees rather than an overspend they do not.
+        -- Without a maximum, a vendor's higher price would be paid unseen.
         return block.direction ~= "buy" or block.maxUnitCopper ~= nil
     end,
     move = function(block)
@@ -1830,15 +1564,13 @@ local WORKFLOW_ACTION_RULES = {
             return false
         end
         if block.from == block.to then return false end
-        -- `reservedQty` is the floor the source keeps, never a discount on the move:
-        -- above the move quantity is arithmetic the compiler cannot produce.
+        -- `reservedQty` is what must stay at the source, never a discount on the move.
         return block.reservedQty <= block.qty
     end,
 }
 
--- A caged battle pet auctions as the Pet Cage item, so `battlePetSpeciesID` beside any
--- other key names a pet that key cannot be. A variant with no `itemKey` claims nothing
--- (the wire's own reading).
+-- A caged pet is auctioned as the Pet Cage, so a pet species beside any other item contradicts
+-- itself.
 local function workflowVariantAgrees(block)
     local variant = block.variant
     if type(variant) ~= "table" or variant.battlePetSpeciesID == nil then return true end
@@ -1846,9 +1578,6 @@ local function workflowVariantAgrees(block)
     return block.itemKey == WORKFLOW_BATTLE_PET_CAGE_KEY
 end
 
--- Gate 6, whole: the block walked to a bounded depth, every field's type, range
--- and byte bound, every array within its mirror, every money leaf attributed --
--- and then the kind's own cross-field rules.
 local function validateWorkflowActionBlock(kind, block, ceiling)
     local fields = WORKFLOW_ACTION_FIELDS[kind]
     if type(fields) ~= "table" or type(block) ~= "table" then return false end
@@ -1873,15 +1602,9 @@ local function validateWorkflowActionBlock(kind, block, ceiling)
     return not rule or rule(block) == true
 end
 
--- Gate 6b: `durationCode` resolution, `post` only. The duration enum is a recorded
--- source conflict (PostAuction documents 2/8/24 h; StartAuction and
--- C_AuctionHouse.PostItem 12/24/48 h), so the client's own table is read first and the
--- RESOLVED HOURS are what a confirmation shows:
---   1. AUCTION_DURATION_ONE/_TWO/_THREE, the client's localized strings (the hours are
---      the leading number);
---   2. BBB.AUCTION_DURATIONS[generation], by the runtime generation verdict, which has a
---      `modern` row only (12/24/48 on every modern house).
--- Both failing is `client_refused`: the family is supported, one lookup is missing.
+-- The hours behind a post's `durationCode`. Auction houses differ (2/8/24 or 12/24/48), so the
+-- client's own labels, which start with the hours, are asked first. `BBB.AUCTION_DURATIONS` answers
+-- for the modern house only.
 local WORKFLOW_DURATION_BAND = { short = 1, medium = 2, long = 3 }
 local WORKFLOW_LEGACY_DURATION_GLOBALS = {
     "AUCTION_DURATION_ONE", "AUCTION_DURATION_TWO", "AUCTION_DURATION_THREE",
@@ -1912,9 +1635,8 @@ local function workflowDurationHours(self, code)
     return nil
 end
 
--- A bounded deep copy, the ONLY thing that leaves the side table: a caller may mutate
--- its snapshot freely. `maxDepth` is a parameter because an action block's deepest
--- path (capped at the walk's six) and the logistics block's (seven) differ.
+-- Callers may change what they get. The logistics block nests one level deeper than an action,
+-- hence `maxDepth`.
 local function copyWorkflowAction(node, depth, maxDepth)
     maxDepth = maxDepth or MAX_WORKFLOW_ACTION_DEPTH
     if depth > maxDepth then return nil end
@@ -1929,8 +1651,6 @@ local function copyWorkflowAction(node, depth, maxDepth)
     return out
 end
 
--- Is the family's window open (gate 5)? Any candidate frame shown answers yes;
--- an absent global, a frame that answers nothing, or a raise all read as CLOSED.
 local function workflowFrameOpen(family)
     local candidates = WORKFLOW_ACTION_FRAMES[family]
     if not candidates then return true end
@@ -1945,23 +1665,17 @@ local function workflowFrameOpen(family)
 end
 
 -- ── One realm, two spellings ────────────────────────────────────────────────
--- Every identity key runs through GetUploadRealmName, which strips spaces, hyphens and
--- periods ("ClassicBetaPvP2"), while the website composes task scopes and region-
--- character keys from the DISPLAY spelling ("Classic Beta PvP 2"; economyScopeSet.ts).
--- So the display reading is accepted as an ADDITIONAL reading beside the normalized
--- one, the shape gate 4 takes for the market/data key pair; published here so the
--- auction adapters share one resolver.
+--
+-- Our own keys drop spaces, hyphens and periods ("ClassicBetaPvP2"), while the website writes the
+-- realm as the client shows it ("Classic Beta PvP 2"). Both are accepted.
 
--- The realm as the client spells it, or nil (re-checked here: a scoped copy of the
--- addon table may lack GetDisplayRealmName's guarantees).
 local function displayRealmSpelling(self)
     local ok, realm = pcall(self.GetDisplayRealmName, self)
     if not ok or type(realm) ~= "string" or realm:match("^%s*$") then return nil end
     return realm
 end
 
--- `<DisplayRealm>-<Faction>`: the market key in the site's spelling, or nil when
--- this client cannot answer either half.
+-- `<Realm>-<Faction>` in the website's spelling, or nil.
 local function displayMarketKey(self)
     local realm = displayRealmSpelling(self)
     if not realm then return nil end
@@ -1970,17 +1684,15 @@ local function displayMarketKey(self)
     return realm .. "-" .. faction
 end
 
---- Does `scopeValue` name this character's market in the client's own spelling of the
---- realm? Published for AHPost's queue build, whose realm gate must accept exactly the
---- readings gate 4 accepts. A predicate, not a key accessor.
+--- Whether `scopeValue` is this character's market in the website's spelling. `AHPost.lua` must
+--- accept the same spellings as the check of a task does.
 function BBB:MatchesDisplayRealmScope(scopeValue)
     if type(scopeValue) ~= "string" or scopeValue == "" then return false end
     return displayMarketKey(self) == scopeValue
 end
 
--- `<REGION>:<Name>-<DisplayRealm>-<Faction>`, or nil: the NORMALIZED key (built by its
--- own accessor, which answers every identity question) with only its realm segment
--- re-spelled, so an unresolved identity still refuses and the two cannot drift.
+-- Our own key with only its realm respelled, so a character the client cannot identify is still
+-- refused.
 local function displayCharacterKey(self, normalized)
     local realmOk, realm = pcall(self.GetUploadRealmName, self)
     local factionOk, faction = pcall(self.GetUploadFaction, self)
@@ -1989,14 +1701,12 @@ local function displayCharacterKey(self, normalized)
     local display = displayRealmSpelling(self)
     if not display then return nil end
     local tail = "-" .. realm .. "-" .. faction
-    -- Anything but the normalized tail is a constructor this does not mirror: refuse
-    -- rather than re-spell the name.
+    -- An unexpected shape: refuse, or part of the name could be respelled.
     if #normalized <= #tail or normalized:sub(-#tail) ~= tail then return nil end
     return normalized:sub(1, #normalized - #tail) .. "-" .. display .. "-" .. faction
 end
 
---- Does `candidate` name THIS character, in either spelling of its realm? An identity
---- this client cannot resolve refuses, as an exact-match comparison would.
+--- Whether `candidate` is this character, in either spelling of the realm.
 function BBB:MatchesPlayerRegionCharacterKey(candidate)
     if type(candidate) ~= "string" or candidate == "" then return false end
     local ok, normalized = pcall(self.GetPlayerRegionCharacterKey, self)
@@ -2005,18 +1715,13 @@ function BBB:MatchesPlayerRegionCharacterKey(candidate)
     return candidate == displayCharacterKey(self, normalized)
 end
 
--- ── The four scope kinds a task can carry ───────────────────────────────────
--- The wire's WorkflowTaskScope is `account`, `game_version`, `realm_faction` and
--- `character` (`assignedCharacter` only on a character scope). One predicate answers
--- all four, so the choke, the adapters' revalidations and the render-time filters
--- agree.
+-- ── Whom a task is for ──────────────────────────────────────────────────────
 
--- `<Realm>-<Faction>` against this client's market in three readings: the market key,
--- the data key (the bare realm on Retail) and the display spelling.
+-- `value` may be the market key, the data key (the bare realm on Retail) or the website's spelling.
 local function realmFactionScopeMatches(self, value)
     if type(value) ~= "string" or value == "" then return false end
-    -- The known-realm keys where IdentityRepair.lua supplies them: with no realm known they
-    -- answer nil, where GetMarketKey and GetRealmKey would answer the placeholder's key.
+    -- While the realm is unknown, the `Known` keys answer nil. The others answer a placeholder's
+    -- key, which must not match.
     local marketOf = type(self.KnownMarketKey) == "function" and self.KnownMarketKey
         or self.GetMarketKey
     local realmOf = type(self.KnownRealmKey) == "function" and self.KnownRealmKey
@@ -2032,10 +1737,9 @@ end
 local CHARACTER_SCOPE_REGIONS = { US = true, EU = true, KR = true, TW = true }
 local CHARACTER_SCOPE_FACTIONS = { Alliance = true, Horde = true, Neutral = true }
 
--- A character scope `<REGION>:<Name>-<Realm>-<Faction>` split into region, name and the
--- `<Realm>-<Faction>` remainder, or nil. The backend's grammar: the first `:` ends the
--- region; a name carries no hyphen (a Forever first and last name join with a space),
--- so the first hyphen ends it; the faction is the last hyphen's tail.
+-- Splits `<REGION>:<Name>-<Realm>-<Faction>`. A name holds no hyphen but a realm may, so the name
+-- ends at the first and the faction follows the last. WoW Forever joins first and last name with a
+-- space.
 local function parseCharacterScope(value)
     if type(value) ~= "string" then return nil end
     local region, rest = value:match("^(%u%u):(.+)$")
@@ -2047,13 +1751,12 @@ local function parseCharacterScope(value)
     return region, name, realmFaction
 end
 
--- true, or false and the axis that refused: "realm" (another region or market, or a
--- value this build cannot parse) or "character" (this market, another name).
+-- true, or false and what differs: `realm` (also for a value we cannot read) or `character`.
 local function characterScopeMatches(self, value)
     local region, name, realmFaction = parseCharacterScope(value)
     if not region then return false, "realm" end
-    -- The addon's own UPLOAD region, base code: never the display fallback, so a
-    -- client that cannot resolve its region has no key to compare and refuses.
+    -- The upload region, never the display fallback: a client that cannot tell its region must
+    -- refuse.
     local regionOk, own = pcall(self.GetCharacterRegion, self)
     if not regionOk or own ~= region then return false, "realm" end
     if not realmFactionScopeMatches(self, realmFaction) then return false, "realm" end
@@ -2064,18 +1767,13 @@ local function characterScopeMatches(self, value)
     return true
 end
 
--- The game-version half of a compiled scope, in the wire's own vocabulary
--- (`WORKFLOW_SCOPE_GAME_VERSIONS`, position for position with `WORKFLOW_FLAVORS`),
--- which is NOT the addon's pool slug: MoP is `mop-classic` there, TBC `tbc-classic`
--- and Season of Discovery `sod-classic`.
+-- The website's words for game versions in a scope. They are not our price pool names.
 local WORKFLOW_SCOPE_GAME_VERSION_BY_FLAVOR = {
     mainline = "retail", mists = "mop-classic", tbc = "tbc-classic",
     sod = "sod-classic", classic_era = "classic_era", wrath = "wrath",
     cata = "cata", forever = "forever",
 }
 
--- This client's game-version scope value, or nil, read through Ledger.lua's
--- UploadFlavorAndRegion, the one translation into the wire's flavour vocabulary.
 local function ownScopeGameVersion(self)
     if type(self.UploadFlavorAndRegion) ~= "function" then return nil end
     local ok, flavor = pcall(self.UploadFlavorAndRegion, self)
@@ -2083,20 +1781,14 @@ local function ownScopeGameVersion(self)
     return WORKFLOW_SCOPE_GAME_VERSION_BY_FLAVOR[flavor]
 end
 
---- This client's value for a `game_version` task scope, or nil when the client
---- cannot be placed. Published so a refusal can show the value it compared against.
 function BBB:WorkflowScopeGameVersion()
     return ownScopeGameVersion(self)
 end
 
---- Does a task scoped (`scopeKind`, `scopeValue`) belong on THIS client? true, or false
---- and the axis that refused: "realm", "character", "game_version" or "scope" (an
---- unknown scope kind, which may belong to another realm). `assignedCharacter` is the
---- caller's second question.
---- `scopeGameVersion` (the version the plan compiled the task for) is checked first
---- whatever the kind: realm names repeat across game versions (Mankrik, Pagle) and the
---- helper writes one account plan into every install. A plan without it compares as
---- before.
+--- Whether a task belongs on this client: true, or false and `realm`, `character`, `game_version`
+--- or `scope` (an unknown kind). The game version is checked for every kind, because realm names
+--- repeat across versions and the desktop app writes one plan into every install. The caller checks
+--- `assignedCharacter`.
 function BBB:MatchesWorkflowScope(scopeKind, scopeValue, scopeGameVersion)
     if scopeGameVersion ~= nil then
         local own = ownScopeGameVersion(self)
@@ -2116,8 +1808,7 @@ function BBB:MatchesWorkflowScope(scopeKind, scopeValue, scopeGameVersion)
     return false, "scope"
 end
 
--- The adapter family a task kind routes to, from the registry's `kinds` map; `vendor`
--- routes to two, picked by the block's `direction` (anything else names neither).
+-- `vendor` is the one kind with two families; the block's `direction` picks one.
 local function workflowActionFamily(self, kind, block)
     if kind == "vendor" then
         local direction = type(block) == "table" and block.direction or nil
@@ -2131,9 +1822,7 @@ local function workflowActionFamily(self, kind, block)
     return families[1]
 end
 
--- A task's block and its record in the resident plan, or nil for either. The ONE
--- index of the side table: the choke below and the identity half it shares its
--- block with (`WorkflowTaskIdentity`) both read it through here.
+-- Returns the raw block, then the task's record; either may be nil.
 local function workflowTaskEntry(plan, taskUid)
     local block = workflowActionBlocks[taskUid]
     for _, candidate in ipairs(plan.tasks) do
@@ -2142,8 +1831,6 @@ local function workflowTaskEntry(plan, taskUid)
     return block, nil
 end
 
--- Gate 6, memoized per task while the plan is resident, so the action block and its
--- identity half share one verdict.
 local function workflowActionShapeOk(plan, record, block, taskUid)
     local verdict = workflowActionVerdicts[taskUid]
     if verdict == nil then
@@ -2156,30 +1843,11 @@ local function workflowActionShapeOk(plan, record, block, taskUid)
     return verdict == "ok"
 end
 
--- The validated `action` block for `taskUid`, as a fresh per-call copy, once every gate
--- passes, plus the adapter family; or nil and the `task_blocked` reason. Gate 1 runs
--- first (no task without a plan); combat and the generation latch still precede every
--- adapter, scope and shape question.
---   1  no readable plan (absent, another account's,       plan_stale
---      expired, clockless)
---      or the task past its own `validUntil`
---   0  a secure-attribute family in combat lockdown       in_combat
---   0b an auction family with no settled generation       wrong_generation
---   2  the family's kill switch is off                    adapter_disabled
---   3  the capability probe refuses the family here       adapter_unsupported
---   4  the task's scope is another market, region or      wrong_realm
---      game version, or a scope this build cannot read,
---      or an auction task at a neutral auction house
---      its character scope or assignedCharacter names     wrong_character
---      another character
---   5  the window the family's call needs is shut         house_closed
---   6  the block fails deep validation                    validation_failed
---   6b `durationCode` resolves against no client source   client_refused
--- Gate 4's neutral-house half answers a fourth value, `nil, "wrong_realm", nil,
--- "neutral_house"`, so a surface can say the house is neutral
--- (WorkflowNeutralHouseText) rather than that the task belongs elsewhere. Gate 3's
--- `adapter_unsupported` answers the capability probe's own word (BBB.ACTION_REASONS) as
--- its fourth value.
+-- Whether a task of the plan may run now: a fresh copy of its `action` block, nil and the family,
+-- or nil and a `task_blocked` code (`docs/addon/tasks.md` explains the codes). Combat and an
+-- unknown auction house are reported before anything about the task's scope or fields. A fourth
+-- value explains two refusals: `neutral_house`, and for `adapter_unsupported` the word of the
+-- capability check.
 function BBB:WorkflowActionTask(taskUid)
     if type(taskUid) ~= "string" then return refuseAction("validation_failed") end
 
@@ -2189,16 +1857,15 @@ function BBB:WorkflowActionTask(taskUid)
     local block, record = workflowTaskEntry(plan, taskUid)
 
     if block == nil then
-        -- A row in the plan with no block is a note kind (which forbids one); a uid
-        -- not in the plan was refused at accept or belongs to another plan.
+        -- A note is in the plan but has no action. Any other `taskUid` was refused or belongs to
+        -- another plan.
         if record then return refuseAction("schema_unsupported") end
         return refuseAction("validation_failed")
     end
-    -- Unreachable: record and block are appended together; refused, not asserted.
+    -- Cannot happen: a record and its block are stored together.
     if not record then return refuseAction("validation_failed") end
 
-    -- Gate 1, the task's own half: past its own `validUntil` a task is stale whatever
-    -- the plan's window; an unanswering clock is stale too.
+    -- A task can expire before its plan, and without a clock it counts as expired.
     if record.validUntil ~= nil then
         local now = self:ServerNow()
         if type(now) ~= "number" or now ~= now or now >= record.validUntil then
@@ -2209,18 +1876,15 @@ function BBB:WorkflowActionTask(taskUid)
     local family = workflowActionFamily(self, record.kind, block)
     if not family then return refuseAction("validation_failed") end
 
-    -- Gate 0, only for the families that write attributes: a container path cannot in
-    -- lockdown, while an ordinary hardware OnClick is unaffected. An unreadable
-    -- predicate is a fight ("closed"). Actions.lua loads after this file, so the kit is
-    -- read at call time.
+    -- Only the families that use the container calls. A client that cannot tell counts as in
+    -- combat. `Actions.lua` loads after this file, so its kit is read here, at the call.
     if WORKFLOW_ACTION_EXECUTION_MODELS[family] == "secure_attribute"
         and BBB.ActionKit.inCombat("closed") then
         return refuseAction("in_combat")
     end
 
-    -- Gate 0b: the sole discriminator, whose deprecation latch answers `modern` however
-    -- the raw globals read; `unknown` (both or neither namespace) disarms every auction
-    -- family with a specific visible reason.
+    -- `unknown` means the client shows both auction house APIs or neither, so no auction task may
+    -- run.
     if WORKFLOW_AH_FAMILIES[family] then
         local generation
         if type(self.AuctionGeneration) == "function" then
@@ -2232,16 +1896,14 @@ function BBB:WorkflowActionTask(taskUid)
         end
     end
 
-    -- Gate 2: one family per kind, so one lookup answers all three switch votes.
     if type(self.ActionFamilyEnabled) ~= "function" then
         return refuseAction("adapter_unsupported")
     end
     local enabledOk, enabled = pcall(self.ActionFamilyEnabled, self, family)
     if not enabledOk or enabled ~= true then return refuseAction("adapter_disabled") end
 
-    -- Gate 3: the capability probe. A registry reason the wire has a word for keeps it;
-    -- everything else is `adapter_unsupported`, with the probe's own word as the fourth
-    -- answer, so a surface can tell a refusal latched this session from an absent API.
+    -- The capability check's own word goes along as the fourth value, so a surface can tell a
+    -- refusal this session from a missing client call.
     if type(self.DescribeAction) ~= "function" then
         return refuseAction("adapter_unsupported")
     end
@@ -2260,12 +1922,6 @@ function BBB:WorkflowActionTask(taskUid)
         return nil, "adapter_unsupported", nil, type(reason) == "string" and reason or nil
     end
 
-    -- Gate 4: the task's scope (MatchesWorkflowScope, all four kinds, a task compiled
-    -- for another game version included) and then its assigned character. Fails closed
-    -- on a scope this build cannot compare. A realm-faction key is accepted in three
-    -- readings (the market key, the data key, the display spelling), since the site
-    -- scopes `<Realm>-<Faction>` on every flavor while GetRealmKey drops the faction off
-    -- Classic. This market and another character is `wrong_character`.
     local scopeOk, inScope, axis = pcall(self.MatchesWorkflowScope, self,
         record.scopeKind, record.scopeValue, record.scopeGameVersion)
     if not scopeOk or inScope ~= true then
@@ -2278,10 +1934,8 @@ function BBB:WorkflowActionTask(taskUid)
             return refuseAction("wrong_character")
         end
     end
-    -- A neutral goblin house (Booty Bay, Gadgetzan, Everlook) is not the market any task
-    -- is scoped to (a task names a faction market), so an auction task there would post,
-    -- buy or cancel against the wrong market. Only a POSITIVE reading
-    -- (BBB:IsNeutralAuctionHouse) refuses; absent or raising does not.
+    -- A neutral goblin house is a market of its own, so a task there would trade on the wrong one.
+    -- Only a definite answer refuses.
     if WORKFLOW_AH_FAMILIES[family] and type(self.IsNeutralAuctionHouse) == "function" then
         local neutralOk, neutral = pcall(self.IsNeutralAuctionHouse, self)
         if neutralOk and neutral == true then
@@ -2289,15 +1943,12 @@ function BBB:WorkflowActionTask(taskUid)
         end
     end
 
-    -- Gate 5.
     if not workflowFrameOpen(family) then return refuseAction("house_closed") end
 
-    -- Gate 6, memoized (`workflowActionShapeOk`).
     if not workflowActionShapeOk(plan, record, block, taskUid) then
         return refuseAction("validation_failed")
     end
 
-    -- Gate 6b.
     if record.kind == "post" and workflowDurationHours(self, block.durationCode) == nil then
         return refuseAction("client_refused")
     end
@@ -2305,32 +1956,23 @@ function BBB:WorkflowActionTask(taskUid)
     return copyWorkflowAction(block, 1), nil, family
 end
 
---- The sentence for the choke's neutral-house refusal, shared by the post row, the
---- auctioning bar and the buy lane. Resolved at call time.
 function BBB:WorkflowNeutralHouseText()
     return BBB.LocaleLabel("AH_TASK_NEUTRAL_HOUSE",
         "this auction house is a neutral one; the task is for your faction's house")
 end
 
---- The resolved posting duration in HOURS for a semantic `durationCode`, or nil
---- where no client source answers. Published so a confirmation surface renders
---- the same number gate 6b resolved rather than resolving a second one.
+--- Hours, or nil. A confirmation must show this figure, so the player agrees to what was checked.
 function BBB:WorkflowActionDurationHours(code)
     return workflowDurationHours(self, code)
 end
 
--- ── A task's identity half, readable with its window shut ────────────────────
--- WHAT A ROW IS, without what it may DO: the item, quantity, recipient or recipe, so a
--- list painted while the family's window is shut or the craft family is latched can
--- still describe its rows. Answered under gate 1 (a readable plan) and gate 6 (the
--- block validated) only; it arms nothing, and every press still goes through
--- WorkflowActionTask. NO MONEY, BY SHAPE: the answer is built from a closed list of
--- identity fields, so no money leaf at any depth has a path out.
+-- ── What a task is, without what it may do ──────────────────────────────────
+--
+-- Lets a list describe a row while its window is shut. Only the fields named here are copied, so no
+-- amount of money can get out this way.
 local WORKFLOW_IDENTITY = {
-    -- Scalars, copied as they are.
     fields = { "itemKey", "qty", "direction", "recipient", "from", "to", "method",
         "moveUid", "outputItemKey", "outputQtyPerCraft", "coverageIncomplete" },
-    -- The recipe object, and the two lists of objects, each cut to the keys named.
     recipe = { "spellId", "profession" },
     lists = { reagents = { "k", "q", "o", "s", "ql" }, items = { "k", "q" } },
 }
@@ -2344,12 +1986,8 @@ function WORKFLOW_IDENTITY.pick(node, keys)
     return out
 end
 
---- A plan task's IDENTITY: `{ kind, itemKey?, qty?, direction?, recipient?, from?,
---- to?, method?, moveUid?, outputItemKey?, outputQtyPerCraft?, coverageIncomplete?,
---- recipe? = { spellId?, profession? }, reagents? = { { k, q, o?, s?, ql? } },
---- items? = { { k, q? } } }` — or nil where the plan is unreadable, the task carries no
---- action block, or its block failed validation. A fresh copy per call, with no money
---- key at any depth, answered whatever the task's window, scope or family switch say.
+--- The item, quantity, recipient or recipe of a task as a fresh copy without money, or nil when the
+--- plan cannot be read or the action is invalid. It does not say whether the task may run.
 function BBB:WorkflowTaskIdentity(taskUid)
     if type(taskUid) ~= "string" then return nil end
     local plan = currentWorkflowPlan(self)
@@ -2377,23 +2015,9 @@ function BBB:WorkflowTaskIdentity(taskUid)
     return out
 end
 
---- A LOCAL action block (built in game from the player's own list, rule or bag row, not
---- read from a plan) held to every plan-choke gate that is not ABOUT the plan. Returns
---- a fresh deep copy of the validated block, nil and `family`; or nil and the
---- `task_blocked` reason.
----   0   a secure-attribute family in combat lockdown           in_combat
----   0b  an auction family with no settled house generation     wrong_generation
----   2   the family's kill switch is off                        adapter_disabled
----   3   the capability probe refuses the family here           adapter_unsupported
----                                                              (or its own word)
----   5   the window the family's call needs is shut             house_closed
----   6   the block fails deep validation under the ceiling      validation_failed
----       (WORKFLOW_MAX_TASK_MONEY_COPPER; no plan echo to lower it)
----   6b  a post's `durationCode` resolves against no source     client_refused
---- No gate 1 (no plan) and no gate 4 (built on this character from this client's own
---- reads, which is the scope by construction). It never touches the plan's blocks or
---- memo. The block is validated as the task kind the registry routes `family` from;
---- money leaves are the plan's attributed shape against the block's own `srcs` legend.
+--- The checks of `WorkflowActionTask` for a block built in the game from the player's own list,
+--- rule or bags, without those about the plan and the scope. `block` has the shape of a plan's
+--- action, `srcs` included.
 function BBB:LocalActionTask(family, block)
     if type(family) ~= "string" or type(block) ~= "table" then
         return refuseAction("validation_failed")
@@ -2405,19 +2029,16 @@ function BBB:LocalActionTask(family, block)
     if type(kind) ~= "string" or WORKFLOW_ACTION_FIELDS[kind] == nil then
         return refuseAction("validation_failed")
     end
-    -- The one kind that routes to two families picks between them on the block's
-    -- own `direction`; a block offered under the other family is refused on shape.
+    -- Refuses a `vendor` block whose `direction` belongs to the other family.
     if workflowActionFamily(self, kind, block) ~= family then
         return refuseAction("validation_failed")
     end
 
-    -- Gate 0.
     if WORKFLOW_ACTION_EXECUTION_MODELS[family] == "secure_attribute"
         and BBB.ActionKit.inCombat("closed") then
         return refuseAction("in_combat")
     end
 
-    -- Gate 0b.
     if WORKFLOW_AH_FAMILIES[family] then
         local generation
         if type(self.AuctionGeneration) == "function" then
@@ -2429,15 +2050,12 @@ function BBB:LocalActionTask(family, block)
         end
     end
 
-    -- Gate 2.
     if type(self.ActionFamilyEnabled) ~= "function" then
         return refuseAction("adapter_unsupported")
     end
     local enabledOk, enabled = pcall(self.ActionFamilyEnabled, self, family)
     if not enabledOk or enabled ~= true then return refuseAction("adapter_disabled") end
 
-    -- Gate 3, mapped as the plan choke maps it minus the two plan words (a local block
-    -- has no plan to be absent or stale).
     if type(self.DescribeAction) ~= "function" then
         return refuseAction("adapter_unsupported")
     end
@@ -2453,16 +2071,13 @@ function BBB:LocalActionTask(family, block)
         return refuseAction("adapter_unsupported")
     end
 
-    -- Gate 5.
     if not workflowFrameOpen(family) then return refuseAction("house_closed") end
 
-    -- Gate 6. Not memoized: a local block has no uid to key a verdict by, and the
-    -- surface rebuilds it on every edit.
+    -- Not cached: the block has no uid, and the surface rebuilds it on every edit.
     if not validateWorkflowActionBlock(kind, block, WORKFLOW_MAX_TASK_MONEY_COPPER) then
         return refuseAction("validation_failed")
     end
 
-    -- Gate 6b.
     if kind == "post" and workflowDurationHours(self, block.durationCode) == nil then
         return refuseAction("client_refused")
     end
@@ -2470,12 +2085,8 @@ function BBB:LocalActionTask(family, block)
     return copyWorkflowAction(block, 1), nil, family
 end
 
---- The readable plan's `logistics` block as a fresh per-call copy, or nil (also below
---- schema 3). Read through currentWorkflowPlan like the other accessors, so an expired
---- plan has no logistics either. The RAW admitted block: only its envelope was checked
---- at accept, and Logistics.lua's LogisticsAdmitSections validates each entry,
---- counting what it drops. Copied with this block's own depth cap (seven, a move's own
---- refusal); anything nested deeper comes back nil and is dropped by the reader.
+--- A fresh copy of the raw `logistics` block, or nil. Its entries are unchecked;
+--- `LogisticsAdmitSections` validates them.
 function BBB:WorkflowLogistics()
     local plan = currentWorkflowPlan(self)
     if not plan then return nil end
@@ -2483,54 +2094,23 @@ function BBB:WorkflowLogistics()
     return copyWorkflowAction(plan.logistics, 1, MAX_WORKFLOW_LOGISTICS_DEPTH)
 end
 
--- ═══════════════════════════════════════════════════════════════════════════
--- THE CROSS-CUTTING RULES
--- ═══════════════════════════════════════════════════════════════════════════
--- The choke answers "may this task arm at all"; these four answer questions that span
--- EVERY lane, kept here so eight families cannot implement one rule eight ways:
---   1. The targeted-search budget: sixty searches per auction-house VISIT, shared by
---      every lane, lowered by the plan's maxTargetedSearchesPerVisit echo, on every
---      client but Retail and WoW Forever, where no count of searches ends a visit
---      (Constants.lua `AHVisitUncounted`). A scan in flight outranks every targeted
---      search on every client; exhaustion is `throttled` plus one printed sentence; NO
---      TIMER RETRIES (reopening the house is the next event).
---   2. The ADDON_ACTION_* correlation. Both events fire for ANY addon's violation,
---      carry the addon and function, and arrive with no correlation to a call, so a
---      pending-action token is set immediately before the protected call and cleared
---      on the next frame; an event is attributed only when it names this addon while
---      the token is live. Everything else reads `unknown`.
---   3. The generation verdict, consumed and never re-derived, the client's deprecation
---      latch final. An arm made under one generation stops holding when it moves
---      (`wrong_generation`).
---   4. The cancel-scan cursor: a sweep can end short of its last item (200 items cannot
---      finish in a sixty-search visit, and on any client a Stop or the house closing
---      ends one), so a resume point is kept as CLIENT state, generation-scoped, keyed by
---      the resident plan's sequence, bounded by the action-task ceiling, dropped when the
---      sequence advances.
--- None of this reads the action side table: WorkflowActionTask stays its only reader.
+-- ── Rules every kind of action shares ───────────────────────────────────────
 
--- The task_blocked words THESE rules can emit, a second subset of the wire's closed set,
--- kept apart from WORKFLOW_ACTION_BLOCK_REASONS (eligibility answers) because these name
--- facts only a spend, a client refusal or a moved verdict produces. `wrong_generation`
--- is in both: the choke refuses an unsettled generation, these rules a moved one.
+-- The `task_blocked` codes of these rules. Unlike `WORKFLOW_ACTION_BLOCK_REASONS`, they come from a
+-- search, a refusal by the client or a changed auction house.
 BBB.WORKFLOW_RULE_BLOCK_REASONS = {
     "throttled", "wrong_generation", "action_forbidden", "action_blocked",
 }
 
--- ── Rule 1: the targeted-search budget ──────────────────────────────────────
--- The wire's ECONOMY_MAX_TARGETED_SEARCHES_PER_VISIT: legacy has ONE shared query slot,
--- so sixty legacy queries is a minute of slot occupancy per visit against the sweep that
--- earns the realm's price grant. On Retail and WoW Forever the client's own gate and the
--- coordinator's rolling window pace every search, so no allowance binds there.
+-- ── Searches for one item ───────────────────────────────────────────────────
+--
+-- The wire's `ECONOMY_MAX_TARGETED_SEARCHES_PER_VISIT`. The legacy house has one query slot for
+-- everything, so sixty searches take about a minute from the scan.
 local WORKFLOW_SEARCH_BUDGET_DEFAULT = 60
 
--- Whether the exhaustion sentence was said for the current spend; cleared when the
--- budget has room again (AUCTION_HOUSE_SHOW resets the coordinator's counter), so once
--- per visit.
+-- Cleared when the budget has room again, so the player is told once a visit.
 local workflowSearchAnnounced = false
 
--- The resident plan's echo of a config ceiling, or nil. A local, so the plan choke keeps
--- exactly the accessors the enumeration guard counts.
 local function workflowPlanCeiling(self, name)
     local plan = currentWorkflowPlan(self)
     local limits = plan and plan.limits
@@ -2539,10 +2119,8 @@ local function workflowPlanCeiling(self, name)
     return nil
 end
 
--- The coordinator's visit counter, read at call time (AHCoordinator.lua loads after
--- this file); without it nothing has been spent. The third answer: the coordinator
--- answered and named no ceiling, so no allowance binds on this client. An absent or
--- raising reader is not that answer.
+-- Spent, ceiling, and whether no ceiling applies (Retail and WoW Forever). `AHCoordinator.lua`
+-- loads after this file, so its counter is looked up at the call.
 local function workflowSearchSpend(self)
     if type(self.AHVisitSearchBudget) ~= "function" then return nil, nil, false end
     local ok, spent, ceiling = pcall(self.AHVisitSearchBudget, self)
@@ -2553,8 +2131,6 @@ local function workflowSearchSpend(self)
     return spent, ceiling, unbound
 end
 
--- Is the contribution sweep holding the slot? Where no scanner is loaded this reads as
--- false rather than raising.
 local function workflowScanInFlight(self)
     if type(self.GetScanProgress) ~= "function" then return false end
     local ok, progress = pcall(self.GetScanProgress, self)
@@ -2562,9 +2138,7 @@ local function workflowScanInFlight(self)
     return progress.running == true
 end
 
--- This visit's targeted-search budget: spent, the shared ceiling (the coordinator's or
--- the plan's echo, the lower wins) and what is left; where no allowance binds, the spend
--- and two nils.
+-- Spent, ceiling and what is left; the last two are nil where no ceiling applies.
 function BBB:WorkflowSearchBudget()
     local spent, hostCeiling, unbound = workflowSearchSpend(self)
     if unbound then
@@ -2583,11 +2157,8 @@ function BBB:WorkflowSearchBudget()
     return spent, ceiling, remaining
 end
 
--- May a lane spend one targeted search now? Two refusals, one word: a sweep in flight
--- is contention (the budget is untouched), an exhausted budget ends the visit and is
--- said once. Neither arms a timer: reopening the auction house restores the budget.
--- Where no allowance binds only the sweep refuses. Answers whether a search is allowed,
--- and `throttled` where it is not.
+-- A running scan goes first on every client. No timer retries a refused search: reopening the
+-- auction house restores the budget.
 function BBB:WorkflowSearchAllowed()
     if workflowScanInFlight(self) then return false, "throttled" end
     local spent, ceiling, remaining = self:WorkflowSearchBudget()
@@ -2606,9 +2177,9 @@ function BBB:WorkflowSearchAllowed()
     return false, "throttled"
 end
 
--- ── Rule 2: the `ADDON_ACTION_*` correlation ────────────────────────────────
--- Which event carries which client fact, kept apart because "not right now" and
--- "tainted code may not, ever" lead the player to different actions.
+-- ── What the client says about a blocked call ───────────────────────────────
+--
+-- `BLOCKED` means not right now, `FORBIDDEN` never from an addon.
 local WORKFLOW_REFUSAL_EVENTS = {
     ADDON_ACTION_BLOCKED = "action_blocked",
     ADDON_ACTION_FORBIDDEN = "action_forbidden",
@@ -2617,17 +2188,17 @@ local WORKFLOW_REFUSAL_EVENT_ORDER = {
     "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
 }
 
--- The tie-break in frame-clock seconds, the secondary half of attribution: on a client
--- with no timer facility the token cannot be cleared on the next frame, so a refusal
--- minutes later is not read as the current call's. No clock falls back to liveness.
+-- Seconds. Where no timer can clear the token on the next frame, a later event is not about our
+-- call.
 local WORKFLOW_REFUSAL_WINDOW = 1
 
 local workflowActionToken = nil
+-- The last token armed, kept once it is cleared.
+local workflowLastToken = nil
 local workflowRefusalChannel = nil
 
--- Is this payload naming US? Equality, never a prefix (BootyBayBrokerInventoryExport is
--- a real sibling addon), and case-folded, because the client publishes no contract for
--- the form and a miss would fall through to `unknown` silently.
+-- Whole names only: `BootyBayBrokerInventoryExport` is another addon of ours. Case is ignored
+-- because the client does not document the form of the name.
 local function workflowOwnAddon(name)
     if type(name) ~= "string" then return false end
     local trimmed = name:match("^%s*(.-)%s*$")
@@ -2635,10 +2206,8 @@ local function workflowOwnAddon(name)
     return trimmed:lower() == ADDON_NAME:lower()
 end
 
--- The blocked call's bare name. The client reports the function's own name and
--- nothing says whether it carries its namespace (`Probe.lua` records the triple
--- verbatim without asserting a form), so both spellings normalise to the same
--- token and an adapter may arm with either.
+-- The client does not document whether it names the function with its namespace, so only the last
+-- part counts.
 local function workflowCallName(value)
     if type(value) ~= "string" then return nil end
     local trimmed = value:match("^%s*(.-)%s*$")
@@ -2662,10 +2231,8 @@ local function workflowTokenInWindow(token)
     return (now - at) <= WORKFLOW_REFUSAL_WINDOW
 end
 
--- Arm the session's refusal listener; idempotent, never raises. Through the Collectors
--- fan-out at priority 10 (a bare RegisterEvent would replace another module's
--- callback), one pcall per event (RegisterEvent raises on an unpublished event).
--- Answers `{ [event] = "armed"|"unknown" }`, or nil with no fan-out to register through.
+-- Through the shared listeners, because a bare `RegisterEvent` would replace another module's
+-- callback. It raises on an event the client does not know, so each has its own `pcall`.
 function BBB:ArmWorkflowRefusalChannel()
     if workflowRefusalChannel then return workflowRefusalChannel end
     if type(self.AddEventListener) ~= "function" then return nil end
@@ -2679,10 +2246,9 @@ function BBB:ArmWorkflowRefusalChannel()
     return armed
 end
 
--- Set the pending-action token immediately before a protected call. One token is live
--- at a time (one click, one call), cleared on the next frame where a timer facility
--- exists. `call` is the client function in either spelling; the caller keeps the token
--- to ask afterwards whether the client refused THIS call.
+-- Call this right before a protected call. The client's events fire for any addon and are tied to
+-- no call, so a refusal counts only while this token lives, until the next frame. Keep the token
+-- and ask `WorkflowActionRefusal` afterwards.
 function BBB:ArmWorkflowAction(taskUid, call)
     self:ArmWorkflowRefusalChannel()
     local token = {
@@ -2692,7 +2258,7 @@ function BBB:ArmWorkflowAction(taskUid, call)
         at = workflowFrameClock(),
         live = true,
     }
-    workflowActionToken = token
+    workflowActionToken, workflowLastToken = token, token
     local timer = _G.C_Timer
     local after = type(timer) == "table" and timer.After or nil
     if type(after) == "function" then
@@ -2704,8 +2270,7 @@ function BBB:ArmWorkflowAction(taskUid, call)
     return token
 end
 
--- Clear a token by hand, for an adapter that knows its call is over before the
--- frame ends. Idempotent. Answers whether this token was the live one.
+-- For a call that is over before the frame ends. Returns whether this token was the live one.
 function BBB:DisarmWorkflowAction(token)
     if type(token) ~= "table" then return false end
     token.live = false
@@ -2716,11 +2281,9 @@ function BBB:DisarmWorkflowAction(token)
     return false
 end
 
---- The fan-out handler. Records at most one refusal per token and acts on none.
 function BBB:OnWorkflowActionRefusal(event, addonName, action)
     local word = WORKFLOW_REFUSAL_EVENTS[event]
     if not word then return end
-    -- Another addon's violation never changes our verdict.
     if not workflowOwnAddon(addonName) then return end
     local token = workflowActionToken
     if type(token) ~= "table" or token.live ~= true
@@ -2729,8 +2292,8 @@ function BBB:OnWorkflowActionRefusal(event, addonName, action)
     end
     local named = workflowCallName(action)
     if token.call ~= nil and named ~= nil and named ~= token.call then
-        -- Our addon, our frame, another call: still not this one. Attributing it
-        -- would convert a purchase that may have succeeded into a refusal.
+        -- Another call of ours. Counting it would report a purchase that may have succeeded as
+        -- refused.
         return
     end
     token.refusal = {
@@ -2741,9 +2304,8 @@ function BBB:OnWorkflowActionRefusal(event, addonName, action)
     }
 end
 
--- What the client said about the call the token `BBB:ArmWorkflowAction` returned
--- armed: the verdict `action_blocked`, `action_forbidden` or `unknown`, with
--- `{ event, call, at }` beside it for an attributed refusal.
+-- `action_blocked`, `action_forbidden` or `unknown`. `unknown` means the client named no refusal,
+-- not that the call worked.
 function BBB:WorkflowActionRefusal(token)
     if type(token) ~= "table" then return "unknown", nil end
     local refusal = token.refusal
@@ -2753,12 +2315,16 @@ function BBB:WorkflowActionRefusal(token)
     }
 end
 
--- ── Rule 3: the generation verdict, consumed and latched ────────────────────
+--- Whether a refusal heard now may be that of a call one of our presses just made, which that press
+--- answers for where it stands (ErrorReport.lua says the others in chat).
+function BBB:WorkflowActionJustMade()
+    return workflowLastToken ~= nil and workflowTokenInWindow(workflowLastToken)
+end
 
--- The auction-house generation the action lanes act on, CONSUMED and never re-derived:
--- the coordinator's view (AHCoordinator.lua adds the session's deprecation latch, final
--- over every rung) where that file loads, else Constants.lua's AuctionGeneration
--- ladder. Answers `legacy`, `modern` or `unknown`, and which copy answered.
+-- ── Which auction house ─────────────────────────────────────────────────────
+
+-- The coordinator goes first, because it remembers for the session that the client called the
+-- legacy house deprecated. The second value says who answered.
 function BBB:WorkflowActionGeneration()
     if type(self.AHGeneration) == "function" then
         local ok, verdict = pcall(self.AHGeneration, self)
@@ -2771,9 +2337,8 @@ function BBB:WorkflowActionGeneration()
     return "unknown", "unreadable"
 end
 
--- Does an arm still describe this client? A task armed under `legacy` is refused with
--- `wrong_generation` once the client says the legacy script is not what the realm
--- runs. A token that recorded no verdict holds (absence is not a disagreement).
+-- False once the auction house differs from the one the token was armed under. A token that
+-- recorded none holds.
 function BBB:WorkflowActionArmHolds(token)
     if type(token) ~= "table" then return false, nil end
     if token.generation == nil then return true, nil end
@@ -2783,23 +2348,20 @@ function BBB:WorkflowActionArmHolds(token)
     return true, nil
 end
 
--- ── Rule 4: the cancel-scan cursor ──────────────────────────────────────────
--- `db.global.workflowScanCursor = { generation, sequences = { [planSequence] =
--- { [taskUid] = { nextIndex, lastVisitAt } } } }`. Exactly one sequence is resident:
--- an advance drops the table whole, which bounds the store by the action-task ceiling.
+-- ── Where a cancel scan goes on ─────────────────────────────────────────────
+--
+-- A scan can end before its last item, so its place is saved in `db.global.workflowScanCursor`: `{
+-- generation, sequences = { [planSequence] = { [taskUid] = { nextIndex, lastVisitAt } } } }`. Only
+-- one sequence is kept.
 local MAX_WORKFLOW_SCAN_CURSOR_TASKS = MAX_WORKFLOW_ACTION_TASKS
 
--- The structural twin of the wire's ECONOMY_CANCEL_SCAN_MAX_ITEMS; the plan's
--- `limits.maxCancelScanItems` applies too and the lower wins.
+-- The wire's `ECONOMY_CANCEL_SCAN_MAX_ITEMS`. The plan's `maxCancelScanItems` may lower it.
 local MAX_WORKFLOW_CANCEL_SCAN_ITEMS = 200
 
--- The scope token while the account generation is unreadable: zero is outside the
--- wire's positive-integer contract, so it never collides, and the store is dropped when
--- a real generation arrives.
+-- Stands for an unknown account generation; real ones are positive.
 local WORKFLOW_CURSOR_UNSCOPED = 0
 
--- The resident plan and its sequence when the uid names a task on it, or nil (no plan,
--- an expired plan, or a uid it does not carry has no worklist to resume).
+-- nil when no readable plan carries this task.
 local function workflowCursorScope(self, taskUid)
     if type(taskUid) ~= "string" then return nil end
     local plan = currentWorkflowPlan(self)
@@ -2812,10 +2374,8 @@ local function workflowCursorScope(self, taskUid)
     return nil
 end
 
--- The cursor rows for `sequence`, dropping the whole table on a generation rotation or
--- a sequence change: a recompiled plan is a different worklist under the same uid. The
--- drop happens at the first touch after the advance, read or write, since no event
--- marks the advance.
+-- A new generation or sequence drops every row: a recompiled plan is another list under the same
+-- `taskUid`.
 local function workflowCursorRows(self, sequence)
     local store = self:GlobalTable("workflowScanCursor")
     if type(store) ~= "table" then return nil end
@@ -2833,9 +2393,8 @@ local function workflowCursorRows(self, sequence)
     return rows
 end
 
--- Where the sweep for `taskUid` resumes, and when it last ran: the next index --
--- 1 for an unvisited worklist, nil with no plan -- and the server clock at the
--- last advance.
+-- The index to go on at (1 for a new list, nil without a plan), and the server time of the last
+-- advance.
 function BBB:WorkflowScanCursor(taskUid)
     local plan, sequence = workflowCursorScope(self, taskUid)
     if not plan then return nil end
@@ -2846,12 +2405,10 @@ function BBB:WorkflowScanCursor(taskUid)
     return row.nextIndex, type(lastVisitAt) == "number" and lastVisitAt or nil
 end
 
--- Record where the next visit resumes. Monotonic within a sequence (a lower index would
--- loop over the same head while later items stayed unreachable), except where a sweep
--- starts a new pass over a worklist it swept to the end (`restart`); a recompile restarts
--- as a new sequence. `nextIndex` runs 1..(items + 1), the ceiling meaning "swept".
--- Answers the recorded index, or nil and `plan_stale`, `out_of_range`, `regression`,
--- `cursor_full` or `unwritable`.
+-- The index only moves forward, or a scan would repeat the first items and never reach the later
+-- ones; `restart` begins a new pass after a complete one. One past the last item means done.
+-- Returns the index, or nil and `plan_stale`, `out_of_range`, `regression`, `cursor_full` or
+-- `unwritable`.
 function BBB:AdvanceWorkflowScanCursor(taskUid, nextIndex, restart)
     local plan, sequence = workflowCursorScope(self, taskUid)
     if not plan then return nil, "plan_stale" end

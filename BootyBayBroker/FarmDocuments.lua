@@ -1,28 +1,14 @@
--- FarmDocuments.lua — WoW Forever only: the reader of the farm documents the desktop app writes
--- into AppData.lua (FARM_YIELDS, FARM_ROUTES, CHEST_PLACES, FARM_INSTANCES, FARM_OFF), whose text Bridge.lua
--- holds in memory alone. Here: the one envelope every document passes before anything else,
--- the route, chest and off-list decoders, which copy of each document is in use (the delivered
--- one, only beside a delivered off list and where its part is on and its surface can draw,
--- unless the data file beside the addon holds a newer date or the delivered one is refused)
--- and the off list over whichever copy is, which only removes. FarmYields.lua, FarmRoute.lua
--- and ChestMarks.lua each ask for their copy on their own first use, so nothing is decoded at
--- load or earlier than today's code decodes it, and a delivered text is let go once its
--- document is settled; a route document is read at login only as far as its header and where
--- its lines lie, each line decoded when its route is first needed (FarmRoute.lua), so its
--- text stays with the routes. A landmass Ferryman walks otherwise loses its routes alone, and
--- a delivery the desktop app has not refreshed for STALE_SECONDS is used for nothing. /bbb
--- status asks for one row a document. A document reaches it from the login file alone: a
--- farm line once the first reader's login work began is refused as live. It reads no client
--- answer but the game version and the server's clock.
+-- FarmDocuments.lua — WoW Forever only: checks and decodes the farm documents the desktop app
+-- writes into AppData.lua, and decides whether the delivered copy or the addon's own data file is
+-- used. The rules and their reasons: docs/addon/world-and-farms.md.
 local _, BBB = ...
 
 local type, ipairs, pairs, pcall, tonumber, rawget = type, ipairs, pairs, pcall, tonumber, rawget
 local find, sub, byte, char, gmatch = string.find, string.sub, string.byte, string.char, string.gmatch
 local concat, floor = table.concat, math.floor
 
--- The bounds of the four documents, each in one place: the envelope's (the wire's section 1),
--- the route document's (addon/tests/tools/farm_routes/FORMAT.md), the chest document's
--- (addon/tests/tools/chest_marks/README.md) and the off list's.
+-- The caps in `TYPES` must match `farm.caps` in Bridge.lua. `R` is routes, `C` chest places, `I`
+-- dungeons and `O` the off list; their bounds must match what the builders write.
 local D = {
     TYPES = {
         FARM_YIELDS = { magic = "farmyields 1", cap = 1048576 },
@@ -32,8 +18,9 @@ local D = {
         FARM_OFF = { magic = "farmoff 1", cap = 65536 },
     },
     ORDER = { "FARM_YIELDS", "FARM_ROUTES", "CHEST_PLACES", "FARM_INSTANCES", "FARM_OFF" },
-    -- Anything but LF and printable ASCII, and the double quote, the backslash and "]": a class
-    -- of two items, then the three bytes found plain, faster than one class of them all.
+    -- Only LF and printable ASCII may stand, without the quote, backslash and "]", so that a
+    -- document can travel inside a Lua string. The three are searched as plain text because that is
+    -- faster than one pattern.
     UNPRINTABLE = "[^\n -~]", PLAIN_FORBIDDEN = { '"', "\\", "]" },
     ID_MAX = 2147483647,
     R = {
@@ -64,25 +51,23 @@ local D = {
     },
 }
 
--- A name's bytes that stand as themselves in a chest document: letters, the space, the
--- apostrophe and the hyphen. Every other byte is written %HH.
+-- The bytes a chest name holds as themselves: letters, space, apostrophe and hyphen. Every other
+-- byte is written %HH.
 D.PLAIN = { [32] = true, [39] = true, [45] = true }
 for b = 65, 90 do D.PLAIN[b] = true end
 for b = 97, 122 do D.PLAIN[b] = true end
 
--- The hand-off Bridge.lua leaves (the delivered text by type, the word a refused line left,
--- the lines refused as live), taken at load so no other addon finds it.
+-- Taken at load and cleared, so that no other addon can reach the delivered text.
 local bridge = rawget(BBB, "_farmDocumentsBridge")
 BBB._farmDocumentsBridge = nil
 if type(bridge) ~= "table" then bridge = { held = {}, refused = {}, live = {} } end
 
--- The decisions made: each document's copy in use, its date and its refusal word.
+-- `status` holds for each document the copy in use, its date and the word it was refused with.
 local S = { status = {}, offRead = false, off = nil }
 
 -- ── Spelling ────────────────────────────────────────────────────────────────
 
--- A whole number in [lo, hi] spelled as one (no sign, no leading zero but "0", at most ten
--- digits), else nil.
+-- Strict, so that a number has one spelling: no sign, no leading zero, at most ten digits.
 function D.int(text, lo, hi)
     if type(text) ~= "string" or text == "" or #text > 10 or find(text, "[^0-9]") then return nil end
     if #text > 1 and byte(text, 1) == 48 then return nil end
@@ -91,7 +76,7 @@ function D.int(text, lo, hi)
     return n
 end
 
--- A figure with one decimal over lo and under hi, kept as written ("61.2"), else nil.
+-- One decimal, strictly between `lo` and `hi`. Returns the text, not the number.
 function D.tenths(text, lo, hi)
     if type(text) ~= "string" then return nil end
     local whole = text:match("^([0-9]+)%.[0-9]$")
@@ -101,8 +86,7 @@ function D.tenths(text, lo, hi)
     return text
 end
 
--- A comma list of whole numbers in [lo, hi], or nil: the field is read once for its spelling,
--- then its numbers.
+-- A comma list of numbers spelled as `D.int` wants them. An empty field is an empty list.
 function D.ints(field, lo, hi)
     if field == "" then return {} end
     if find(field, "[^0-9,]") or find(field, ",,", 1, true) or byte(field, 1) == 44 or byte(field, -1) == 44
@@ -119,8 +103,8 @@ function D.ints(field, lo, hi)
     return out
 end
 
--- `text` cut at every `sep`, empty pieces kept; with `most`, into that many pieces at most,
--- the last holding the rest, so a field count past it is still told and the rest never cut.
+-- With `most`, the last piece holds the rest, so a line with too many fields still shows it in the
+-- count.
 function D.split(text, sep, most)
     local out, from, n = {}, 1, 0
     while true do
@@ -135,12 +119,10 @@ function D.split(text, sep, most)
     end
 end
 
--- Whether `s` is `n` lower-case hex digits.
 function D.hex(s, n)
     return type(s) == "string" and #s == n and not find(s, "[^0-9a-f]")
 end
 
--- Whether text is a calendar day spelled YYYY-MM-DD.
 function D.realDay(text)
     if type(text) ~= "string" then return false end
     local y, m, d = text:match("^([0-9][0-9][0-9][0-9])%-([0-9][0-9])%-([0-9][0-9])$")
@@ -151,7 +133,7 @@ function D.realDay(text)
     return y >= 1 and m >= 1 and m <= 12 and d >= 1 and d <= days[m]
 end
 
--- The UTC day of a stamp in seconds, YYYY-MM-DD.
+-- The UTC day of a stamp in seconds.
 function D.day(seconds)
     if type(seconds) ~= "number" then return nil end
     local z = floor(seconds / 86400) + 719468
@@ -165,7 +147,7 @@ function D.day(seconds)
     return ("%04d-%02d-%02d"):format(y, m, doy - floor((153 * mp + 2) / 5) + 1)
 end
 
--- Whether `a` comes before `b` byte by byte (the client's string order is its locale's).
+-- Compares bytes, because `<` on strings follows the client's locale.
 function D.less(a, b)
     for i = 1, (#a < #b and #a or #b) do
         local x, y = byte(a, i), byte(b, i)
@@ -174,7 +156,8 @@ function D.less(a, b)
     return #a < #b
 end
 
--- The characters of strict UTF-8 `s` (no overlong form, surrogate or code past U+10FFFF), or nil.
+-- Counts the characters, or returns nil where `s` is not strict UTF-8 (an overlong form, a
+-- surrogate, a code past U+10FFFF).
 function D.utf8(s)
     local i, n, count = 1, #s, 0
     while i <= n do
@@ -203,8 +186,7 @@ function D.utf8(s)
     return count
 end
 
--- A kind's name as the map addon takes a label and the builder writes one: 1 to NAME_MAX
--- characters of UTF-8 with no control byte, no "|", no digit and no space at either end.
+-- Only a name the map addon takes as a label and the chest builder writes.
 function D.plainName(name)
     local chars = D.utf8(name)
     if chars == nil or chars < 1 or chars > D.C.NAME_MAX then return false end
@@ -212,10 +194,8 @@ function D.plainName(name)
     return byte(name, 1) ~= 32 and byte(name, -1) ~= 32
 end
 
--- A name field back to the name, or nil: a byte that may stand plain written %HH, a misspelt
--- %HH, bytes that are no UTF-8 or a name that is no plain label are refused, so a name has one
--- spelling. A field longer than the longest name spelt (NAME_MAX characters of four bytes,
--- each written %HH) is refused before it is read.
+-- Decodes a %HH name. A byte that may stand plain is refused as %HH, so a name has one spelling.
+-- The length bound is `NAME_MAX` characters of four bytes, each written %HH.
 function D.nameRead(text)
     if #text > D.C.NAME_MAX * 12 then return nil end
     local raw, i, n = {}, 1, #text
@@ -239,9 +219,7 @@ function D.nameRead(text)
     return D.plainName(name) and name or nil
 end
 
--- `text`'s lines, the final LF its last line's end (the caller has found it): nil and
--- "lines" past `maxLines` lines, or "character" at an empty line or one ending in a space, whichever
--- comes first.
+-- The caller has checked that `text` ends in LF.
 function D.cut(text, maxLines)
     local out, from, last = {}, 1, #text - 1
     while true do
@@ -256,7 +234,6 @@ function D.cut(text, maxLines)
     end
 end
 
--- The header lines after the magic, each "key=value" in `keys`' order, or nil.
 function D.header(lines, keys, maxHeader)
     local head = {}
     for i, key in ipairs(keys) do
@@ -268,7 +245,6 @@ function D.header(lines, keys, maxHeader)
     return head
 end
 
--- Whether `text` holds a byte the envelope refuses.
 function D.forbidden(text)
     if find(text, D.UNPRINTABLE) then return true end
     for _, b in ipairs(D.PLAIN_FORBIDDEN) do
@@ -277,8 +253,7 @@ function D.forbidden(text)
     return false
 end
 
--- The whole-document rules every document shares, before its lines: nil and the word, or the
--- lines.
+-- Returns nil and a word on a refusal. The order of the checks decides the word.
 function D.lines(text, maxBytes, maxLines, magic)
     if type(text) ~= "string" then return nil, "magic" end
     if #text > maxBytes then return nil, "size" end
@@ -292,8 +267,8 @@ end
 
 -- ── The envelope ────────────────────────────────────────────────────────────
 
---- The envelope of the wire's section 1, the same for the four types: true, or false and the
---- word ("size", "character", "magic", "edition"). Pure.
+--- Bridge.lua holds a delivered document only after this check. Returns false and a word on a
+--- refusal.
 function D.envelope(dataType, text)
     local t = D.TYPES[dataType]
     if t == nil or type(text) ~= "string" then return false, "magic" end
@@ -308,7 +283,7 @@ end
 
 -- ── The route document ──────────────────────────────────────────────────────
 
--- A walking header, "<landmass>:<digest>" rising by landmass, as { [landmass] = digest }, or nil.
+-- Reads "<landmass>:<digest>" pairs, rising by landmass, into `{ [landmass] = digest }`.
 function D.walkingOf(text)
     local walking, last = {}, nil
     if text == "" then return walking end
@@ -321,10 +296,8 @@ function D.walkingOf(text)
     return walking
 end
 
--- A spot's ores, "+"-joined item ids: the first MAX_KINDS of them, whether any piece is
--- misspelt, how many pieces there are and whether one is twice. Every piece is read for its
--- spelling before the count is held to its bound, as the builder reads it; past the bound none
--- is kept.
+-- Reads a spot's ores, item ids joined by "+". Returns the first `MAX_KINDS` of them, whether one
+-- is misspelt, how many there are and whether one stands twice.
 function D.kinds(field)
     local kinds, seen, bad, twice, n, from = {}, {}, false, false, 0, 1
     if field == "" then return kinds, false, 0, false end
@@ -344,8 +317,8 @@ function D.kinds(field)
     return kinds, bad, n, twice
 end
 
--- One route line's fields into its record, or nil and why it is dropped: range, cap, shape or
--- yield, as the builder's own decoder answers it.
+-- Returns nil and a reason for a line to drop. The reasons and their order must match the route
+-- builder's decoder.
 function D.route(f)
     local R = D.R
     local lap, clearance = D.tenths(f[4], 0, R.LAP_MAX), D.int(f[5], 0, R.CLEAR_CAP)
@@ -401,9 +374,9 @@ function D.route(f)
         yield = units }
 end
 
---- Decode a route document: { generated, floor, walking = { [landmass] = digest }, zones = {
---- { uiMap, landmass, routes } }, dropped, reasons }, or nil and the refusal's word, the rules
---- and words of the builder's own decoder (addon/tests/tools/farm_routes/FORMAT.md).
+--- The rules and refusal words must match the builder's decoder
+--- (addon/tests/tools/farm_routes/FORMAT.md). The game itself reads routes through `D.routeIndex`,
+--- which must refuse the same documents.
 function D.routes(text)
     local R = D.R
     local lines, why = D.lines(text, R.MAX_BYTES, R.MAX_LINES, R.MAGIC)
@@ -441,8 +414,7 @@ function D.routes(text)
     local dropped, reasons, seen, prev = 0, {}, {}, nil
     for i = first + nz, last - 1 do
         local line = lines[i]
-        -- The tag, the zone and the size alone, for the order of the lines; the fields only once
-        -- the line is within its bound.
+        -- The order is checked before the fields, so a line that is dropped still counts for it.
         local f = D.split(line, ";", 4)
         local ui = (#f > 2 and f[1] == "r") and D.int(f[2], 1, D.ID_MAX) or nil
         if ui ~= nil and by[ui] == nil then return nil, "zone" end
@@ -478,8 +450,7 @@ function D.routes(text)
         reasons = reasons }
 end
 
--- A route document's header alone, read before its lines and held to the decoder's header
--- rules: { generated, walking, routes }, or nil where it does not read.
+-- Reads the header alone, by the header rules of `D.routes`. nil where it does not read.
 function D.routeHead(text)
     local R = D.R
     local nl = find(text, "\n", 1, true)
@@ -503,15 +474,12 @@ function D.routeHead(text)
     return { generated = head.generated, walking = walking, routes = nr }
 end
 
--- The landmasses a route document walks, by the number its walking header gives them.
 D.LANDMASS = { [0] = "Eastern Kingdoms", [1] = "Kalimdor" }
 
---- A route document's lines found and held to every rule D.routes holds the whole document to,
---- no route line decoded: { generated, floor, walking, zones = { { uiMap, landmass, routes =
---- { { id, from, to } } } }, routes, dropped } (a route line by its first and last byte; `routes`
---- the route lines it holds, `dropped` those left out for their length or their fields, as
---- D.routes drops them), or nil and the word D.routes refuses the document with. Read only off
---- a text the envelope passed: the characters are not read again.
+--- Finds where each route's line lies and decodes none of them, because decoding a full document at
+--- login can freeze the frame. Each route is `{ id, from, to }`, its first and last byte in `text`.
+--- It must refuse a document with the same word as `D.routes`. The characters are not checked
+--- again, so `text` must have passed `D.envelope`.
 function D.routeIndex(text)
     local R = D.R
     if type(text) ~= "string" then return nil, "magic" end
@@ -564,7 +532,7 @@ function D.routeIndex(text)
     local seen, prev, dropped = {}, nil, 0
     for i = first + nz, last - 1 do
         local s, e = starts[i], ends[i]
-        -- The tag, the zone and the size alone, off the line's head: none is longer than this.
+        -- The start of the line is enough: the tag, zone and size are never longer than this.
         local f = D.split(sub(text, s, s + 63 < e and s + 63 or e), ";", 4)
         local ui = (#f > 2 and f[1] == "r") and D.int(f[2], 1, D.ID_MAX) or nil
         if ui ~= nil and by[ui] == nil then return nil, "zone" end
@@ -595,10 +563,8 @@ function D.routeIndex(text)
         dropped = dropped }
 end
 
---- One route line's ranked fields, read off bytes `from` to `to` of `text` (a line D.routeIndex
---- found) with neither its spots nor its trail decoded: { lap (as written), clearance, count (its
---- spots, as many as its spots' trail points), units ({ item, units }, rising) }, or nil and why,
---- under the rules D.route holds those fields to. A line it takes may still fail D.route.
+--- Reads only what a route is ranked by, without its spots or trail; `lap` stays text. A line that
+--- passes here may still fail `D.route`.
 function D.routeSmall(text, from, to)
     local R = D.R
     local cuts, at = {}, from - 1
@@ -610,8 +576,8 @@ function D.routeSmall(text, from, to)
     local lap = D.tenths(sub(text, cuts[3] + 1, cuts[4] - 1), 0, R.LAP_MAX)
     local clearance = D.int(sub(text, cuts[4] + 1, cuts[5] - 1), 0, R.CLEAR_CAP)
     if lap == nil or clearance == nil then return nil, "range" end
-    -- The spots counted by their trail points, a shorter field than theirs: D.route holds the two
-    -- to one count.
+    -- Counts the spots by their trail points, a shorter field: `D.route` holds the two to one
+    -- count.
     local points = sub(text, cuts[7] + 1, cuts[8] - 1)
     local count = points == "" and 0 or #string.gsub(points, "[^,]+", "") + 1
     if count > R.MAX_SPOTS then return nil, "cap" end
@@ -629,18 +595,14 @@ function D.routeSmall(text, from, to)
     return { lap = lap, clearance = clearance, count = count, units = units }
 end
 
---- One route line, bytes `from` to `to` of `text` (a line D.routeIndex found), decoded whole:
---- D.route's record, or nil and why.
 function D.routeLine(text, from, to)
     local f = D.split(sub(text, from, to), ";", 11)
     if #f ~= 10 then return nil, "fields" end
     return D.route(f)
 end
 
---- A decoded route document on the table FarmRouteData_Camelot.lua sets: format 1, its day as
---- the cut, its floor, its one landmass's digest (none where it walks two), the ores its routes
---- name, rising, and each zone by uiMap with its landmass and its routes, a spot's kinds as
---- indexes into the ores and a route's yield by item.
+--- Turns a decoded document into the table FarmRouteData_Camelot.lua sets. A spot's `kinds` are
+--- indexes into `ores`; `walking` is nil for a document on two landmasses.
 function D.routeData(raw)
     local ores, index = {}, {}
     for _, z in ipairs(raw.zones) do
@@ -681,8 +643,8 @@ end
 
 -- ── The chest document ──────────────────────────────────────────────────────
 
--- One kind line's places, or nil and why it is dropped: range or shape. A line whose places
--- would take the document past `left` answers their count alone, none of them built.
+-- Returns nil and a reason for a line to drop. Past `left` it returns the count alone, because the
+-- document is then refused whole.
 function D.kindPlaces(f, left)
     local vals = D.ints(f[5], 0, D.C.GRID)
     if vals == nil or #vals == 0 or #vals % 2 ~= 0 or #vals / 2 > D.C.SET_MAX then return nil, "range" end
@@ -696,9 +658,8 @@ function D.kindPlaces(f, left)
     return places
 end
 
---- Decode a chest document: { generated, floor, zones = { { uiMap, kinds = { { name, opens,
---- places = { { x, y } } } } } }, dropped, reasons }, or nil and the refusal's word, the rules
---- and words of the builder's own decoder (addon/tests/tools/chest_marks/README.md).
+--- The rules and refusal words must match the builder's decoder
+--- (addon/tests/tools/chest_marks/README.md).
 function D.chests(text)
     local C = D.C
     local lines, why = D.lines(text, C.MAX_BYTES, C.MAX_LINES, C.MAGIC)
@@ -733,7 +694,8 @@ function D.chests(text)
         end
         local places, dropWhy
         if total > C.MARKS_MAX then
-            -- Past the cap the document is refused whole: a later line is read for its order alone.
+            -- Past the cap the document is refused whole. Later lines are read only for a wrong
+            -- order or a duplicate, whose word goes first.
             places = 0
         elseif #line > C.MAX_LINE then
             dropWhy = "length"
@@ -760,8 +722,8 @@ function D.chests(text)
     return { generated = head.generated, floor = floorOf, zones = zones, dropped = dropped, reasons = reasons }
 end
 
---- A decoded chest document on the table ChestData_Camelot.lua sets: format 1 and each zone by
---- uiMap with its kinds, each a name, how it opens and its places flat.
+--- Turns a decoded document into the table ChestData_Camelot.lua sets, with places as a flat list
+--- of x, y pairs.
 function D.chestData(raw)
     local zones = {}
     for _, zone in ipairs(raw.zones) do
@@ -805,8 +767,8 @@ local function parseCapture(text)
     return out
 end
 
--- Check the three lists across all entries in contract § 1.6 rule order:
--- cap, fields, range, figures, order, twice.
+-- Each check runs over all three lists before the next one starts, because the order decides the
+-- word a line is dropped with, and the website's decoder must give the same word.
 local function parseInstanceLists(f10, f11, f12)
     local I = D.I
     local specs = {
@@ -917,8 +879,8 @@ local function parseInstanceLine(f, id, inst, meth)
     }
 end
 
---- Decode a dungeon farms document (`farminstances 1`): { generated, to, floor, capture,
---- farms, dropped, reasons }, or nil and the refusal's word.
+--- The website's decoder must give the same answers: addon/tests/fixtures/farms/instance-cases.json
+--- holds both to them.
 function D.instances(text)
     local I = D.I
     local ok, why = D.envelope("FARM_INSTANCES", text)
@@ -927,7 +889,7 @@ function D.instances(text)
     local lines, cutWhy = D.cut(text, I.MAX_LINES)
     if lines == nil then return nil, cutWhy end
     local head = D.header(lines, I.HEADER, I.MAX_LINE)
-    -- In rules 7, 9 and 10, the end line is the text's last line, whatever it holds.
+    -- The last line is held to the length bound here, whatever it holds.
     if head == nil or #lines[#lines] > I.MAX_LINE then return nil, "header" end
     local generated = D.int(head.generated, 0, I.GENERATED_MAX)
     local capture = parseCapture(head.capture)
@@ -997,7 +959,8 @@ end
 
 -- ── The off list ────────────────────────────────────────────────────────────
 
--- A farm id (`<kind>:<map>:<key>`: a kill area names its creature, a gathering farm 0).
+-- A farm id is `<kind>:<map>:<key>`. The key is the creature of a kill area, and 0 for a gathering
+-- farm.
 function D.farmId(id)
     local p = D.split(id, ":")
     if #p ~= 3 or not D.O.KINDS[p[1]] or D.int(p[2], 1, D.O.FARM_MAP_MAX) == nil then return false end
@@ -1006,17 +969,8 @@ function D.farmId(id)
     return key == 0
 end
 
---- Decode an off list (`farmoff 1`) toward removing: { generated (nil where it is no stamp), parts,
---- partList, farms, farmList, routes = { [uiMap] = { [size] = true } }, routeList, chests =
---- { [uiMap] = { [name] = true } }, chestList, dropped }, or nil and the word. An entry line that
---- is malformed or of a type the list has not is dropped and counted and the rest kept, a
---- repeated one is one, order is not read, a word of the parts it does not know is counted with
---- them and an empty piece of the parts passed over; it is refused whole only on the envelope
---- ("size", "character", "magic", "edition"), an empty line or one ending in a space
---- ("character", as D.cut refuses one), a space in the parts ("character"), a header line
---- missing, repeated or out of order or a count that is no number ("header"), or entry lines
---- that differ from the counts or the end line, a document cut short ("count", "end"). A chest
---- kind is its name as the chest document writes the name field.
+--- The list only removes, so an entry or part it cannot read is skipped and counted, and the rest
+--- still applies. A list that was cut short is refused whole.
 function D.off(text)
     local O = D.O
     local ok, why = D.envelope("FARM_OFF", text)
@@ -1025,7 +979,7 @@ function D.off(text)
     if lines == nil then return nil, cut end
     local head = D.header(lines, O.HEADER)
     if head == nil then return nil, "header" end
-    -- No part word holds a space: a parts line with one could switch nothing off unseen.
+    -- "routes, chests" would otherwise leave the chests on, because " chests" is not a known part.
     if find(head.parts, " ", 1, true) then return nil, "character" end
     local nf, nr, nc = D.int(head.farms, 0, O.MAX_BYTES), D.int(head.routes, 0, O.MAX_BYTES),
         D.int(head.chests, 0, O.MAX_BYTES)
@@ -1077,12 +1031,11 @@ end
 
 -- ── Which copy is in use ────────────────────────────────────────────────────
 
--- The contributor floor a delivered yields or chests document states at least (a route
--- document's decoder holds its own); the data files beside the addon may state any.
+-- A delivered document must state that at least this many contributors stand behind its entries.
+-- `D.R.FLOOR` is the same rule for routes.
 D.FLOOR = 3
 
--- Whether this client may use a farm document at all: the page's own test (Farms.lua's
--- BBB:FarmsOffered), WoW Forever and not its Hardcore ruleset.
+-- WoW Forever, and not its Hardcore ruleset.
 function D.here()
     local fn = rawget(BBB, "FarmsOffered")
     if type(fn) ~= "function" then return false end
@@ -1090,29 +1043,26 @@ function D.here()
     return ok and here == true
 end
 
--- The window in which a farm line is taken closes at the first reader's login work, whichever
--- frame the game hands PLAYER_LOGIN first: from then the Bridge refuses one as live.
+-- From now on the Bridge refuses a farm line as live. Each reader calls this at its login work,
+-- because any of their frames may get PLAYER_LOGIN first.
 function D.close() bridge.closed = true end
 
--- The decision made for `dataType`: the copy in use, its date and the word it refused a
--- delivery with. The delivered text is let go: nothing reads it again.
+-- Records the decision and lets go of the delivered text, which nothing reads from the hold again.
 local function settle(dataType, st)
     S.status[dataType] = st
     bridge.held[dataType] = nil
     return st
 end
 
--- Off the client that may use one: nothing of either copy, a delivered one said off-client. A
--- document settled so already keeps its word.
+-- For a client that may not use farm documents. One settled earlier keeps its word.
 local function elsewhere(dataType, text)
     if text == nil and S.status[dataType] ~= nil then return end
     settle(dataType, { copy = "none", word = text ~= nil and "off-client" or nil })
 end
 
---- The off list in use, or nil: the delivered one where it reads (D.off). Settled once the
---- window has closed; before that, read once a text.
+--- Nothing is settled before the window closes, because the list's own line may still arrive.
 function D.offInUse()
-    -- Kept for a reading that turns back, and applied to nothing while the client may use none.
+    -- `S.off` is kept while `D.here` says no, because that answer can change back.
     if S.offRead then return D.here() and S.off or nil end
     local text = bridge.held.FARM_OFF
     if bridge.closed and not D.here() then
@@ -1137,18 +1087,15 @@ function D.offInUse()
     return off
 end
 
---- Whether the off list in use turns part `part` off ("yields", "routes", "chests" or "page").
 function D.partOff(part)
     local off = D.offInUse()
     return off ~= nil and off.parts[part] == true
 end
 
---- Whether the off list in use names the page: the Farm routes row, the chest button and every
---- mark are taken down as Farms switched off takes them.
+--- The part "page" takes down the Farm routes row, the chest button and every mark.
 function D.withheld() return D.partOff("page") end
 
---- Whether the delivered yields document's header lists a farm, where it may be used at all:
---- beside a delivered off list that leaves the yields on. Nothing is decoded.
+--- Answers from the header alone, so nothing is decoded before a farm is needed.
 function D.yieldsListed()
     local off = D.offInUse()
     local text = bridge.held.FARM_YIELDS
@@ -1158,8 +1105,7 @@ function D.yieldsListed()
     return (Y.headerRows(text) or 0) > 0
 end
 
---- Whether a usable delivered instances document lists a farm (`rows=` above 0), read off its
---- header without decoding until instancesInUse settles it.
+--- Answers from the header alone until `D.instancesInUse` has decoded the document.
 function D.instancesListed()
     if not D.here() then return false end
     if S.instancesRead then return S.instances ~= nil and #S.instances.farms > 0 end
@@ -1170,14 +1116,13 @@ function D.instancesListed()
     return (instancesHeaderRows(text) or 0) > 0
 end
 
--- The committed yields file's own text: a document with no farm, for a part the off list empties.
 D.NO_YIELDS = "farmyields 1\nedition=forever\ngenerated=0\nto=1970-01-01\ncapture=\nfloor=3\nnodes=0\nrows=0\naddons=0\nend 0\n"
 
--- A delivery stands this long past the desktop app's last write of AppData.lua: the off list
--- reaches a game through that write alone.
+-- The off list reaches a game only when the desktop app writes AppData.lua, so a delivery that was
+-- not refreshed for this long is not used.
 D.STALE_SECONDS = 7 * 86400
 
---- The first second, UTC, of a day spelled YYYY-MM-DD (D.realDay), or nil: D.day's inverse.
+--- The day's first second in UTC, the inverse of `D.day`.
 function D.epochOf(day)
     if not D.realDay(day) then return nil end
     local y, m, d = tonumber(sub(day, 1, 4)), tonumber(sub(day, 6, 7)), tonumber(sub(day, 9, 10))
@@ -1189,9 +1134,8 @@ function D.epochOf(day)
     return (era * 146097 + doe - 719468) * 86400
 end
 
---- When a delivered document was made, in seconds, off its own `generated=` line (the third): a
---- stamp in seconds as it stands, a day as its last second; nil where that line does not read or
---- states a time past GENERATED_MAX.
+--- Some documents state `generated=` in seconds and others as a day, which counts to its last
+--- second.
 function D.generatedOf(text)
     if type(text) ~= "string" then return nil end
     local value = string.match(text, "^[^\n]*\n[^\n]*\ngenerated=([0-9-]+)\n")
@@ -1202,11 +1146,9 @@ function D.generatedOf(text)
     return first ~= nil and first <= D.O.GENERATED_MAX and first + 86399 or nil
 end
 
---- Whether the delivered document `text` has gone unrefreshed: APP_INFO's lastSync (the desktop
---- app's last write) more than STALE_SECONDS before the server's clock (one ahead of the clock is
---- fresh); where lastSync is 0 or none (an install written before its first sync), the
---- document's own generated stamp so long past instead; and always where the client gives no
---- clock. Asked afresh each time.
+--- `lastSync` is the desktop app's last write, and 0 before its first sync: then the document's own
+--- stamp counts. Without a clock everything is stale. Do not cache the answer: a delivery can go
+--- stale during a session.
 function D.stale(text)
     local okNow, now = pcall(BBB.ServerNow, BBB)
     if not (okNow and type(now) == "number") then return true end
@@ -1217,8 +1159,8 @@ function D.stale(text)
     return made == nil or now - made > D.STALE_SECONDS
 end
 
--- Why the delivered document `text` cannot stand before it is read, or nil: no off list delivered
--- and read beside it, the delivery gone stale, or the surface it feeds unable to draw.
+-- Why a delivered document may not be used, asked before it is decoded. `draws` is false where
+-- Ferryman cannot draw it.
 local function barred(off, draws, text)
     if off == nil then return "no-off-list" end
     if D.stale(text) then return "stale" end
@@ -1226,10 +1168,8 @@ local function barred(off, draws, text)
     return nil
 end
 
---- The yields document in use, given the data file's (FarmYields.lua's first use): the
---- delivered copy where it may stand and decodes whole, every farm line read once to know it
---- does, unless the file lists a farm and holds a newer stamp; the off list's farms then left
---- out, and none at all where the off list turns the yields off.
+--- The delivered copy is used unless the file lists a farm and has a newer stamp. One unreadable
+--- farm line refuses the whole copy, so every line is read here.
 function D.yieldsInUse(fileDoc, fileWhy)
     D.close()
     local Y = BBB.FarmYields
@@ -1272,8 +1212,7 @@ function D.yieldsInUse(fileDoc, fileWhy)
     return doc, why
 end
 
---- The delivered instances document in use, or nil and the refusal's word; decoded once and
---- kept. No shipped copy or file fallback.
+--- Decoded once and kept. There is no data file to fall back on.
 function D.instancesInUse()
     if S.instancesRead then
         if not D.here() then return nil, S.instances ~= nil and "off-client" or S.instancesWhy end
@@ -1314,11 +1253,9 @@ function D.instancesInUse()
     return doc, st.word
 end
 
---- The disenchant yield the dungeon farms document in use states for a bound drop: its
---- material's item id and how many of it one disenchant brings; nil where no document is in
---- use, none lists the item with a material, or two listings disagree. Reads no price. Before
---- the farm window has closed (PLAYER_LOGIN) it answers nil and settles nothing; with
---- `noDecode`, so does it while the document has not been read yet.
+--- The material's item id and how many of it one disenchant of a bound drop brings; nil where two
+--- dungeons disagree. It answers nil before PLAYER_LOGIN, because asking would close the window for
+--- farm lines. `noDecode` answers nil instead of decoding the document now.
 function D.disenchantYield(itemId, noDecode)
     if not bridge.closed or (noDecode and not S.instancesRead) then return nil end
     local doc = D.instancesInUse()
@@ -1343,8 +1280,8 @@ function D.disenchantYield(itemId, noDecode)
     return entry[1], entry[2]
 end
 
--- Whether a data file's table holds a route, or a place; a table that cannot be read so (a
--- client's secret in it) holds nothing here, and its own reader judges it.
+-- The pcall is for a secret value in the table, which raises when tested. The table's own reader
+-- judges it then.
 local function holdsAny(data, inner)
     local ok, holds = pcall(function()
         if type(data) ~= "table" or type(data.zones) ~= "table" then return false end
@@ -1357,10 +1294,9 @@ local function holdsAny(data, inner)
     return ok and holds == true
 end
 
---- Of the landmasses `walking` (landmass -> digest) names, those the installed Ferryman states the
---- same digest for through `stated(landmass)`, as a set, and the lowest it states otherwise (nil
---- where none); nil where it states the same for none of them, or, for a document that names
---- none, where it states no digest at all. Each landmass is judged on its own.
+--- Routes stand only on a landmass where the installed Ferryman states the digest they were made
+--- on, each landmass judged alone. Returns the set of those and the lowest landmass that differs,
+--- or nil where none is left.
 function D.walked(walking, stated)
     local kept, any, other = {}, false, nil
     for m, digest in pairs(walking) do
@@ -1375,9 +1311,7 @@ function D.walked(walking, stated)
     return nil
 end
 
---- Why routes the routes copy held back would have offered are not offered: "ferryman" (no
---- Ferryman with the route calls), "walking" (one that walks other data than they were made
---- on), "stale" or "no-off-list"; nil where none was held back, or for another word.
+--- Only the words the page can explain; nil for any other.
 function D.routesWithheld()
     local st = S.status.FARM_ROUTES
     local word = st ~= nil and st.withheld and st.word or nil
@@ -1387,22 +1321,18 @@ function D.routesWithheld()
     return nil
 end
 
---- How many delivered routes failed their line when first read, each dropped alone.
+--- A delivered route's line is decoded when the route is first needed, and one that fails is
+--- dropped alone.
 function D.routeDropped()
     local st = S.status.FARM_ROUTES
     if st ~= nil then st.dropped = (st.dropped or 0) + 1 end
 end
 
---- Whether the Bridge's hold still keeps the delivered text of `dataType`.
 function D.holds(dataType) return bridge.held[dataType] ~= nil end
 
---- The route data in use, given the data file's table (FarmRoute.lua's PLAYER_LOGIN),
---- `stated(landmass)`, the walking digest the installed Ferryman states (nil where it states none),
---- and `draws` (Ferryman has the calls a route needs): the data file's table, or nil; or, for the
---- delivered document, { lazy, text, format, cut, floor, zones = { [uiMap] = { landmass, routes =
---- { { id, from, to } } } } }, its lines found and none decoded, only the zones of the landmasses
---- Ferryman walks on its digest. The off list's routes are left out, and none at all stand where
---- the off list turns the routes or the page off.
+--- `stated(landmass)` is the walking digest the installed Ferryman states, and `draws` whether it
+--- has the calls a route needs. For a delivered document the answer is marked `lazy`: its routes
+--- are the `{ id, from, to }` of `D.routeIndex`, to be decoded from `text` later.
 function D.routesInUse(fileData, stated, draws)
     D.close()
     local off = D.offInUse()
@@ -1418,8 +1348,8 @@ function D.routesInUse(fileData, stated, draws)
         settle("FARM_ROUTES", st)
         return nil
     end
-    -- The file is a copy where it holds a route and Ferryman states no other digest for a
-    -- landmass one of its routes stands on; one that cannot be read so goes to its own reader.
+    -- The file is not used where Ferryman states another digest for a landmass one of its routes
+    -- stands on. A file that cannot be read goes on to its own reader, which judges it.
     local fileOk = fileHolds
     if fileOk then
         for _, zone in pairs(fileData.zones) do
@@ -1438,8 +1368,8 @@ function D.routesInUse(fileData, stated, draws)
         local head = D.routeHead(text)
         st.withheld = head ~= nil and head.routes > 0
     end
-    -- A file Ferryman walks otherwise, with nothing delivered in its place and no word the Bridge
-    -- left for a line it refused, says why it is not used.
+    -- Nothing was delivered and the Bridge refused no line, so the row says why the file is not
+    -- used.
     if text == nil and fileHolds and not fileOk and bridge.refused.FARM_ROUTES == nil then
         st.word, st.withheld = "walking", true
     end
@@ -1487,10 +1417,8 @@ function D.routesInUse(fileData, stated, draws)
     return data
 end
 
---- The chest data in use, given the data file's table (ChestMarks.lua's PLAYER_LOGIN) and
---- `draws` (the map addon takes marks): the delivered document on that table where it may stand
---- and decodes whole, the file holding no date to be newer by, else the file; the off list's
---- kinds left out by zone and name, and none at all where the off list turns the chests off.
+--- The file has no date, so a delivered document that may be used always replaces it. `draws` is
+--- whether the map addon takes marks.
 function D.chestsInUse(fileData, draws)
     D.close()
     local off = D.offInUse()
@@ -1534,11 +1462,9 @@ function D.chestsInUse(fileData, draws)
     return data
 end
 
---- Whether the chest data ChestMarks.lua's login would read holds a place, judged before
---- anything is decoded: a data file holding one, or a delivered document that may stand. Its
---- offer while Farms is switched off, when the reading waits for the switch. A delivered document
---- that cannot stand beside a data file that holds a place is settled now with its reason, its
---- text let go, and the reason kept for the file's row once it is read.
+--- Whether there is a chest place to offer while Farms is switched off, found without decoding. A
+--- delivered document that cannot be used is settled now where the file holds a place, and its word
+--- is kept for the file's row.
 function D.chestsPending(fileData)
     if not D.here() then return false end
     D.close()
@@ -1556,13 +1482,11 @@ function D.chestsPending(fileData)
     return text ~= nil and why == nil
 end
 
---- The chest row while ChestMarks.lua's reading waits for Farms to be switched on: nothing in use
---- yet, a delivered text kept for then.
+--- The delivered text stays held until Farms is switched on.
 function D.chestsWaiting()
     if bridge.held.CHEST_PLACES ~= nil then S.status.CHEST_PLACES = { copy = "none", word = "farms-off" } end
 end
 
---- How many farm lines of `dataType` the Bridge refused as live.
 function D.liveRefused(dataType) return bridge.live[dataType] or 0 end
 
 -- ── /bbb status ─────────────────────────────────────────────────────────────
@@ -1575,13 +1499,8 @@ local PART = {
     FARM_OFF = function() return BBB.LocaleLabel("CMD_STATUS_FARM_OFF", "off list") end,
 }
 
---- /bbb status's rows, one a document in the order yields, routes, chests, off list: the copy
---- in use, its date (a delivered route document's with the routes it holds, its date the day
---- of the data they were made from), the word a refused delivery left (a route file Ferryman
---- walks otherwise: walking), and a data file the off list holds back with nothing delivered
---- for its part. Nil where no document was delivered and no data file holds one, so a client the
---- desktop app writes no farm line for says nothing. Off the client that may use one (D.here) nothing is
---- decoded, and a line held or a copy decided before says off-client.
+--- nil where no document was delivered and no data file holds one, so a player without farm data
+--- sees no rows. Nothing is decoded on a client that may not use farm documents.
 function BBB:FarmDocumentsStatusRows()
     local forever = D.here()
     if forever then
@@ -1619,7 +1538,7 @@ function BBB:FarmDocumentsStatusRows()
         if (st.dropped or 0) > 0 then
             row = BBB.FormatLabel("CMD_STATUS_FARM_DROPPED", "%s · dropped: %d", row, st.dropped)
         end
-        -- A held part has no copy in use, so its row is the part and its state alone.
+        -- A part that is switched off has no copy in use, so this replaces the row.
         if st.held then row = BBB.FormatLabel("CMD_STATUS_FARM_HELD", "Farm %s: switched off", PART[dataType]()) end
         if st.word ~= nil then row = BBB.FormatLabel("CMD_STATUS_FARM_REFUSED", "%s · refused: %s", row, st.word) end
         rows[#rows + 1] = row
@@ -1627,8 +1546,7 @@ function BBB:FarmDocumentsStatusRows()
     return any and rows or nil
 end
 
--- The Bridge asks the envelope of every string it holds; its window closes at the first
--- reader's login work or at PLAYER_LOGIN, whichever comes first (Bridge.lua).
+-- Bridge.lua refuses every farm line until this is set.
 bridge.envelope = D.envelope
 do
     local create = rawget(_G, "CreateFrame")
@@ -1637,9 +1555,9 @@ do
     if ok and type(frame) == "table" then
         pcall(frame.SetScript, frame, "OnEvent", function(self)
             D.close()
-            -- Off the client that may use one, every delivered text is settled and let go now;
-            -- with the off list's page off, the yields' too (the routes' and the chests' go at
-            -- their own readers' login work).
+            -- Lets go of text that nothing can use this session: all of it on another client, and
+            -- the yields where the off list takes the page down. The readers of routes and chests
+            -- let go of theirs.
             if not D.here() then
                 pcall(D.offInUse)
                 for _, dataType in ipairs(D.ORDER) do elsewhere(dataType, bridge.held[dataType]) end
@@ -1651,8 +1569,8 @@ do
                     local Y = rawget(BBB, "FarmYields")
                     if type(Y) == "table" and type(Y.shipped) == "function" then pcall(Y.shipped) end
                 elseif bridge.held.FARM_YIELDS ~= nil then
-                    -- No off list read beside the yields, or one that turns them off: nothing can
-                    -- use them this session, so their text goes now and their row keeps the word.
+                    -- Without an off list, or with one that turns the yields off, nothing can use
+                    -- them. `S.yieldsGone` keeps the word for the status row.
                     local okOff, off = pcall(D.offInUse)
                     if okOff and (off == nil or off.parts.yields) then
                         S.yieldsGone = off == nil and "no-off-list" or "part-off"

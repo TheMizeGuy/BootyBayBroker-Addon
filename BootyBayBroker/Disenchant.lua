@@ -1,5 +1,5 @@
--- WoW Forever. What disenchanting a piece gives and brings, and whether this character can do
--- it. The link carries the copy's bonuses, which an item id loses.
+-- WoW Forever: what disenchanting a piece brings, and whether this character can do it. Read by
+-- link, because an item id loses the copy's bonuses.
 local _, BBB = ...
 
 local DISENCHANT = 13262
@@ -11,10 +11,8 @@ local function itemAPI(name)
     if type(_G[name]) == "function" then return _G[name] end
 end
 
--- Whether the game refuses to break an item down, by the line on its own tooltip (DestroyLocal.lua),
--- for an item newer than the shipped list: kept by id once it could be read, since every copy is
--- refused alike. Until then nil, and true beside it while the client still loads that tooltip. A client
--- that has no such line refuses nothing by it.
+-- Whether the item's own tooltip says it cannot be disenchanted, which covers items newer than the
+-- shipped list. The second answer is true while the client still loads that tooltip.
 local refused = {}
 
 local function gameRefuses(id, link)
@@ -29,8 +27,9 @@ end
 
 -- A bracket, false for a refused copy, nil when only a measured yield can speak.
 -- The second answer asks the existing item-data listener for a repaint. The third, true beside
--- false, says no answer could be read, so the piece is not known to be refused.
-function BBB:DisenchantBracket(id, link)
+-- false, says no answer could be read, so the piece is not known to be refused. `listed`: by the
+-- shipped list alone, with no tooltip read, for a caller that asks whole before the answer counts.
+function BBB:DisenchantBracket(id, link, listed)
     if self.NoDisenchant[id] then return false end
     if rawequal(link, nil) then return nil end
     link = BBB.PlainValue(link)
@@ -63,6 +62,7 @@ function BBB:DisenchantBracket(id, link)
         for i = 1, #rows do
             local row = rows[i]
             if level >= row[1] and level <= row[2] then
+                if listed then return row end
                 local no, loading = gameRefuses(id, link)
                 if loading then return false, true end
                 if no == nil then return false, nil, true end
@@ -73,11 +73,10 @@ function BBB:DisenchantBracket(id, link)
     return false
 end
 
---- What disenchanting one piece in `row` (BBB:DisenchantBracket's) brings on average before the
---- auction house's cut: `copper, whole, at, quote, basis`. `read(materialId)` prices a material
---- as BBB:ItemUnitValue answers; false for the unit ends the read in nil. `copper` is over the
---- materials that have a price, rounded once, half up; `whole` whether every one has; the rest
---- are the oldest price's stamp, quote and basis.
+--- The average worth in copper of disenchanting one piece in `row`, before the auction house's cut:
+--- `copper, whole, at, quote, basis`. `copper` covers only the priced materials, and `whole` says
+--- whether that is all of them; the rest describe the oldest price used. `read(materialId)` answers
+--- as `BBB:ItemUnitValue` does, and false for the unit ends the count.
 function BBB:DisenchantAverage(row, read)
     local sum, whole, oldest, lead, basis = 0, true, nil, nil, nil
     for i = 3, #row, 4 do
@@ -95,16 +94,11 @@ function BBB:DisenchantAverage(row, read)
     return math.floor((sum + 100) / 200), whole, oldest, lead, basis
 end
 
---- What disenchanting the piece `link` names brings, off the player's own sources: `{ net,
---- gross, at, parts, skill }`. `gross` is the average worth of its materials in copper and `net`
---- that after the auction house's cut, both nil where any material has no price; `at` the oldest
---- price stamp used; `parts` each material as `{ itemId, chance (in percent), min, max, unit }`,
---- the most valuable first and one with no price (`unit` nil) last; `skill` the Enchanting skill
---- the piece asks, nil for every one: the client's own table (ItemDisenchantLoot.SkillRequired)
---- holds 0 for each. `floor`, in place of `net`, is what the materials with a price bring after the
---- cut: for the word on a stack alone (BagHighlight.lua), and no figure to show. False for a piece
---- the game refuses, by the shipped list or its own tooltip, or no bracket covers; nil where that
---- is not known, with a second answer, true, while the client still loads the item.
+--- What disenchanting this piece brings at the player's own price sources. `net` is after the
+--- auction house's cut. Where a material has no price, `floor` replaces `net` and `gross`: it is
+--- only enough to choose the word on a stack, never a figure to show. `parts` runs from the most
+--- valuable down, `chance` in percent. False for a refused piece; nil where that is unknown, with
+--- true beside it while the item loads.
 function BBB:DisenchantFigures(itemId, link)
     local id = tonumber((BBB.PlainValue(itemId)))
     if id == nil then return nil end
@@ -133,10 +127,9 @@ function BBB:DisenchantFigures(itemId, link)
     return { net = net, gross = gross, at = at, parts = parts }
 end
 
---- Whether this character can disenchant the piece: the one answer for the word on a stack, the
---- Destroy page and the bag value. True on any plain yes of the game's own readings: the spell
---- known, the spell in the spell book, any Disenchant spell known. False only where every one the
---- client has says a plain no, else nil. No piece asks a skill (BBB:DisenchantFigures).
+--- Whether this character can disenchant, by the spell alone: the client's table asks no Enchanting
+--- skill for any piece. One yes from any of the game's readings is enough; false only where every
+--- reading the client has is a plain no, else nil.
 function BBB:CanDisenchant(itemId, link)
     local book, banks = rawget(_G, "C_SpellBook"), rawget(_G, "Enum")
     if type(book) ~= "table" then book = {} end

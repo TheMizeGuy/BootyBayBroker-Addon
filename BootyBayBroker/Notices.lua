@@ -1,48 +1,33 @@
--- Notices.lua — what the addon says unasked about its own state, on Retail and WoW Forever
--- (no other manifest lists this file): a character whose identity cannot key an upload
--- (docs/superpowers/specs/2026-11-20-identity-resilience.md § 6), what the desktop app
--- carries for a running game (§ 9): the newer addon it installed and the operator's notice,
--- the app's own AppData.lua put back as the packaged placeholder by an addon manager, and
--- what an update brought. Each is one chat line, said once a session on a turn of its own;
--- of all that is due at a login, one is said (BBB:SayAtLogin). How the identity stands is
--- also kept in the account file for the desktop app (`identityHealth`).
+-- What the addon says unasked about its own state, on Retail and WoW Forever. Each line is said
+-- once a session, and one line at most is said at a login.
 local _, BBB = ...
 
 local clientCall = BBB.ClientCall
 local EMPTY = {}
 
--- Past the loading screen, as Core.lua's login note: the realm calls answer nothing between
--- loading screens.
+-- The realm calls answer nothing between loading screens, so the check waits past them.
 local SETTLE_DELAY = 8
--- At the login the desktop app's lines follow the settle's; mid-session a line waits long
--- enough to be a turn of its own.
+-- Later than SETTLE_DELAY, so the identity's line goes first.
 local LOGIN_SAY_DELAY = 12
 local LANDED_SAY_DELAY = 2
--- The least time between two lines this file says.
 local SAY_GAP = 4
 
--- The notice's form, refused again here because this file is what puts it in front of the
--- player (Bridge.lua HelperNotice refuses it first), and how far past the server clock
--- its expiry may stand.
+-- The same limits as `HelperNotice` in Bridge.lua; change both together.
 local NOTICE_TEXT_MAX = 100
 local NOTICE_TEXT_FORM = "^[A-Za-z0-9 %.,:;!%?%(%)/%-%+]+$"
 local NOTICE_MAX_LEAD = 30 * 24 * 60 * 60
 
--- A reading that finds a fault is decided on a second one this long after: the realm rule
--- answers a miss again for up to a second, so the first may predate the names answering.
+-- The realm rule repeats a miss for up to a second, so a fault is confirmed by a second reading
+-- after that.
 local CONFIRM_DELAY = 1.5
 
--- How long one identity reading answers the surfaces that ask on every repaint, as the
--- realm ladder holds a miss: the Dashboard reads it twice a repaint.
+-- The Dashboard asks twice a repaint; one reading serves both.
 local READING_HOLD = 1
 
--- Session state: whether the identity line was said and since when this session found a
--- fault; a settle check waiting on its timer; whether the login's loading screen has passed;
--- the GetTime before which no line of this file is scheduled, and the GetTime the last line
--- was said at; the disk versions and notice ids scheduled or said this session (nothing about
--- them is kept across sessions); the last identity reading and when it was taken; the lines
--- offered for the login's turn, the GetTime it is due (`at`), and whether it is timed and
--- over; whether the client hands this addon's chat links back.
+-- Never saved. `since` is when this session found a fault, `landed` whether the login's loading
+-- screen has passed, `nextAt` the GetTime before which no line is scheduled, `saidAt` when the last
+-- line was said. `disk` and `notices` hold what was said, and `linked` is whether the client hands
+-- this addon's chat links back.
 local voice = { said = false, since = nil, armed = false, confirming = false, landed = false,
     nextAt = 0, saidAt = nil, disk = {}, notices = {}, reading = nil,
     login = { offered = {}, at = nil, timed = false, over = false }, linked = false }
@@ -53,7 +38,6 @@ local function clientNow()
     return nil
 end
 
--- Print `speak()`'s words; false where it has none.
 local function utter(self, speak, clock)
     local ok, text = pcall(speak)
     if not ok or type(text) ~= "string" or text == "" or type(self.Print) ~= "function" then
@@ -64,11 +48,9 @@ local function utter(self, speak, clock)
     return true
 end
 
--- Say `speak()`'s answer `delay` seconds on and at least SAY_GAP after the last line this
--- file scheduled, so every line is a turn of its own; at its turn it waits on until SAY_GAP
--- has passed on the clock since the last line said (a timer that fired late, or the
--- identity's line, said when it is decided). `speak` answers nil to say nothing. Answers
--- whether a timer took the line.
+-- Says `speak()`'s answer, nil for nothing, at least SAY_GAP after the last line scheduled. The gap
+-- is checked again at its turn, because a timer can fire late and the identity's line may be said
+-- in between. Returns whether a timer took the line.
 local function sayLater(self, delay, speak)
     local now = clientNow() or 0
     local at = math.max(now + delay, voice.nextAt)
@@ -87,10 +69,8 @@ end
 
 -- ── One line at a login ──────────────────────────────────────────────────────
 
--- What the addon may say unasked at a login, the most urgent first. One of them is said, the
--- first with something to say; the others stay owed, to a later login or to the event that
--- says them mid-session. The saved data's report has no later turn, since the next logout
--- writes its own over it, so it goes before those that do.
+-- Most urgent first. One is said and the others stay owed. `budget` stands early because the next
+-- logout overwrites the report it tells of.
 local LOGIN_ORDER = { "mail", "budget", "disk", "notice", "appData", "update", "first" }
 
 local function sayAtLogin(self)
@@ -104,8 +84,8 @@ local function sayAtLogin(self)
     end
 end
 
--- The login's turn, timed once a line is offered for it, as long as it is still to come;
--- whether a timer runs.
+-- Starts the timer for the login's turn once a line is offered; false where the turn has passed or
+-- no timer runs.
 local function timeLogin(self)
     local login, now = voice.login, clientNow()
     if login.timed then return true end
@@ -118,9 +98,9 @@ local function timeLogin(self)
     return login.timed
 end
 
---- Offer a line for the login's one turn: `kind` is a word of LOGIN_ORDER, `speak()` answers
---- the words, or nil for nothing to say. It is asked only where no more urgent line spoke, so
---- what it marks as told was told. False once the turn has passed, or where no timer takes it.
+--- Offer a line for the login's one turn; `kind` is a word of LOGIN_ORDER. `speak()` is asked only
+--- where no more urgent line spoke, so it may mark its message as told. False once the turn has
+--- passed, or where no timer takes it.
 function BBB:SayAtLogin(kind, speak)
     local login = voice.login
     if login.over or type(speak) ~= "function" then return false end
@@ -136,10 +116,8 @@ end
 
 -- ── Identity ─────────────────────────────────────────────────────────────────
 
--- This session's identity, or nil where it is not asked: a build not yet read (the build's
--- own edge answers that) and a public-test client, which keys no upload by design. Read
--- anew, and held for heldReading; `fresh` asks the realm rule past a miss it holds, as
--- every reading a line is said on does.
+-- nil where the identity is not asked: before the build is read, and on a public-test client, which
+-- keys no upload. `fresh` asks the realm rule past a miss it still holds.
 local function identityReading(self, fresh)
     local state
     clientCall(self.GetGameVersion, self)
@@ -153,8 +131,7 @@ local function identityReading(self, fresh)
     return state
 end
 
--- The last reading while it is under READING_HOLD old and the upload region reads as it did
--- (a build or a ruleset that answers again heals at once), else a fresh one.
+-- The upload region is compared too, so a build or ruleset that answers again takes effect at once.
 local function heldReading(self)
     local held, now = voice.reading, clientNow()
     if held and now and now >= held.at and now - held.at < READING_HOLD
@@ -164,11 +141,8 @@ local function heldReading(self)
     return identityReading(self)
 end
 
--- The fault an identity shows, or nil: "unresolved" where no realm is known at all (a
--- conflict nothing established included; nothing is priced either), "partial" where the
--- realm is known and the region, faction or name is not, and "unconfirmed" for every other
--- known realm that keys no upload, whichever reading withholds it. A session that keys
--- every upload has no fault, unconfirmed or not.
+-- "unresolved": no realm is known, so nothing is priced either. "partial": the realm is known, but
+-- not the region, faction or name. "unconfirmed": any other known realm that keys no upload.
 local function faultOf(self, state)
     if #state.missing == 0 then return nil end
     local realm, character = false, false
@@ -180,19 +154,17 @@ local function faultOf(self, state)
     return "unconfirmed"
 end
 
--- A WoW Forever market only the player's own scan prices: there nothing but the own scan's
--- key (ScanStore.lua OwnScanKey) keys a price, whatever realm is known.
+-- Whether only the player's own scan prices this WoW Forever market. There nothing but the scan's
+-- own key prices, whatever realm is known.
 local function ownScanOnly(self)
     return clientCall(self.GetGameVersion, self) == "forever"
         and clientCall(self.LocalSweepOnlyMarket, self) == true
 end
 
--- Whether the identity keeps the price lookup shut, and why: "realm" where no realm is
--- known, "character" where the realm is known and the upload region is unread, or the
--- faction where the market key carries one (every house but Retail's). An unread name
--- keys no price, so it shuts none. Where only the own scan prices, the lookup is shut
--- unless its key answers: "character" where a realm is known and the faction is the part
--- unread, else "realm".
+-- Why the identity shuts the price lookup: "realm" where no realm is known, "character" where the
+-- region is unread, or the faction where the market key carries one (all but Retail's). An unread
+-- name shuts nothing, since it keys no price. Where only the own scan prices, the lookup is shut
+-- unless the scan's key answers.
 local function pricesClosed(self, state)
     local known = clientCall(self.GetKnownRealmName, self)
     if known ~= nil and #(state and state.missing or EMPTY) == 0 then return nil end
@@ -239,10 +211,8 @@ local SENTENCE = {
     end,
 }
 
--- The sentence key for a fault, or nil where it is told nowhere: a character read in part
--- whose prices are shut too says so, and an install no desktop app has written, like a
--- market only the player's own scan prices, syncs nothing, so there a fault is told only
--- where it pauses prices.
+-- nil where the fault is not told. An install no desktop app has written, and a market only the own
+-- scan prices, sync nothing, so there a fault is told only where it pauses prices.
 local function sentenceKey(self, fault, closed)
     if clientCall(self.IsStandalone, self) == true
         or clientCall(self.LocalSweepOnlyMarket, self) == true then
@@ -254,7 +224,7 @@ local function sentenceKey(self, fault, closed)
     return fault
 end
 
--- The client's build as `.build.info` spells it ("1.60.1.71037"), or what of it reads.
+-- The client's build as `.build.info` spells it ("1.60.1.71037"), or the part of it that reads.
 local function buildText()
     local ok, version, build = BBB.ClientCallAll(rawget(_G, "GetBuildInfo"))
     if not ok then return nil end
@@ -275,7 +245,6 @@ local function accountGlobal(self)
     return nil
 end
 
--- A kept `since` fit to carry: a whole second of the server clock, not after `now`.
 local function sinceStamp(value, now)
     if type(value) ~= "number" or value ~= math.floor(value) or value <= 0 or value >= 2 ^ 53 then
         return nil
@@ -284,9 +253,8 @@ local function sinceStamp(value, now)
     return value
 end
 
--- The account file's record for the desktop app, rewritten when the state, the missing
--- parts, the build or the addon changes: `since` is where the current run of faults began,
--- kept across sessions until a whole identity clears it.
+-- The desktop app reads `identityHealth` from the account file. `since` is when the current run of
+-- faults began, kept across sessions until a whole identity clears it.
 local function recordHealth(self, state, fault)
     local g = accountGlobal(self)
     if not g then return false end
@@ -310,13 +278,9 @@ local function recordHealth(self, state, fault)
     return true
 end
 
---- How this session's identity stands while a part of it cannot key an upload, or nil (also
---- where no surface tells it: on an install no desktop app has written, and on a market only
---- the player's own scan prices, a fault that pauses no price): `state` (IdentityState's
---- realm word), `fault` ("unresolved", "unconfirmed" or "partial"), `missing` (a fresh
---- list of "realm", "region", "faction", "name"), `prices` ("realm" or "character" where
---- the identity shuts the price lookup too, else nil) and `since` (when the run began, as
---- the account file keeps it, else when this session first found it).
+--- nil while the identity is whole or its fault is not told. Else `state` (IdentityState's realm
+--- word), `fault` (faultOf's), `missing` (a fresh list of "realm", "region", "faction", "name"),
+--- `prices` (pricesClosed's) and `since`, the server time the run of faults began.
 function BBB:IdentityHealth()
     local state = heldReading(self)
     if state == nil then return nil end
@@ -337,18 +301,14 @@ function BBB:IdentityHealth()
         since = since }
 end
 
---- The one sentence a fault is told in (the chat line, and the Dashboard's hover), or nil;
---- `prices` is IdentityHealth's, for a character read in part whose prices are shut too.
+--- The one sentence a fault is told in, or nil; `prices` is IdentityHealth's.
 function BBB:IdentitySentence(fault, prices)
     local words = SENTENCE[sentenceKey(self, fault, prices)]
     if words == nil then return nil end
     return words()
 end
 
---- Whether this character's identity keeps the price lookup shut: "realm" (no realm is
---- known), "character" (the realm is known and the region, or the faction a market key
---- carries, is not), or nil; where only the own scan prices, as pricesClosed reads it. Not asked of a build not yet read or a
---- public-test client.
+--- Why the identity shuts the price lookup, "realm" or "character", or nil (see `pricesClosed`).
 function BBB:IdentityFiguresShut()
     if clientCall(self.GetKnownRealmName, self) == nil and not ownScanOnly(self) then
         return "realm"
@@ -369,8 +329,8 @@ local function decideIdentity(self, speak)
         voice.said = true
         local now = clientNow()
         local wait = now and voice.saidAt and voice.saidAt + SAY_GAP - now
-        -- A line that waits its turn says the identity as it stands then; one that healed
-        -- meanwhile says nothing and leaves the line owed. One no timer takes is said now.
+        -- A line that waits says the identity as it stands at its turn; one that healed meanwhile
+        -- says nothing and stays owed.
         local queued = type(wait) == "number" and wait > 0 and sayLater(self, wait, function()
             local fresh = identityReading(self, true)
             local again = fresh and faultOf(self, fresh)
@@ -398,10 +358,8 @@ local function decideIdentity(self, speak)
     return fault
 end
 
---- The decision point: past each loading screen, and at the realm edge (Core.lua
---- OnRealmEdge). Keeps the account file's record and, when `speak` and a part of the
---- identity cannot key an upload, says so once a session, on a reading taken past the
---- realm rule's hold of a miss. Answers the fault the reading in hand shows.
+--- Keeps the account file's record and, when `speak`, tells a fault once a session, on a second
+--- reading past the realm rule's hold of a miss. Returns the fault the first reading shows.
 function BBB:CheckIdentity(speak)
     if speak ~= true then return decideIdentity(self, false) end
     local state = identityReading(self, true)
@@ -428,7 +386,7 @@ local function versionParts(v)
     return { tonumber(a), tonumber(b), tonumber(c) }
 end
 
--- Whether MAJOR.MINOR.PATCH `a` is numerically below `b`; false where either is no version.
+-- Numeric, and false where either is not MAJOR.MINOR.PATCH.
 local function versionBelow(a, b)
     local x, y = versionParts(a), versionParts(b)
     if not x or not y then return false end
@@ -438,9 +396,7 @@ local function versionBelow(a, b)
     return false
 end
 
--- Whether a notice may be said now: its form whole, the server clock before its expiry,
--- and this release and the one on disk below the one it is meant until (the installed
--- line already tells a player with that one on disk to /reload).
+-- The version on disk counts too: a player who has the fixed one there is already told to /reload.
 local function noticeSayable(self, notice)
     if type(notice) ~= "table" or type(notice.id) ~= "string" then return false end
     local text = notice.text
@@ -463,9 +419,9 @@ local function noticeSayable(self, notice)
     return true
 end
 
--- Say `speak()`'s line about `key` once a session, `heard` holding the keys said: on the
--- login's turn while that is still to come, where a more urgent line leaves it unsaid, else
--- `delay` seconds on, on a turn of its own.
+-- Says `speak()`'s line about `key` once a session: on the login's turn while that is still to
+-- come, else `delay` seconds on. A line that a more urgent one beats at the login is not marked in
+-- `heard`, so it stays owed.
 local function sayOnce(self, kind, delay, heard, key, speak)
     local function once()
         local text = speak()
@@ -477,10 +433,8 @@ local function sayOnce(self, kind, delay, heard, key, speak)
     sayLater(self, delay, once)
 end
 
---- Say what the desktop app carries for a running game, each once a session: the addon
---- version it installed where that is newer than this one, then the operator's notice. At the
---- login and whenever a live slot lands a policy (Bridge.lua LiveResettle); `delay` defaults
---- to the mid-session wait.
+--- Says the newer addon version the desktop app installed, then the operator's notice, each once a
+--- session. Called at the login and whenever live data brings a new policy.
 function BBB:SayHelperNotices(delay)
     if not voice.landed then return end
     delay = tonumber(delay) or LANDED_SAY_DELAY
@@ -500,17 +454,16 @@ function BBB:SayHelperNotices(delay)
             if type(current) ~= "table" or current.id ~= id or not noticeSayable(self, current) then
                 return nil
             end
-            -- In the addon's own ink: the chat list knows the line by it.
+            -- tests/support/chat_lines.lua knows the notice by this colour.
             return BBB.PaletteText("token", "accent", "e8b04b",
                 BBB.SafeEcho(current.text, NOTICE_TEXT_MAX))
         end)
     end
 end
 
--- The desktop app's own AppData.lua put back as the packaged placeholder (Bridge.lua
--- AppDataReplaced): said once until a policy is next accepted (Bridge.lua appInfoAccepted
--- clears the account file's `appDataReplacedSaid`), at the login, so a player who removed
--- the desktop app hears it once.
+-- An addon manager can put the packaged placeholder back over the desktop app's AppData.lua. It is
+-- told once until Bridge.lua next accepts a policy and clears `appDataReplacedSaid`, so a player
+-- who removed the app hears it once.
 local function offerAppDataReplaced(self)
     if clientCall(self.AppDataReplaced, self) ~= true then return end
     local g = accountGlobal(self)
@@ -527,12 +480,11 @@ end
 
 -- ── After an update ──────────────────────────────────────────────────────────
 
---- Whether MAJOR.MINOR.PATCH `a` is numerically below `b` (Core.lua's WhatsNew asks).
 BBB.VersionBelow = versionBelow
 
--- The account file's `news`: the version last told of (`told`) and when (`at`), and the one
--- whose What's new was on screen (`read`). A file from before it holds none and is owed the
--- line. A line comes once in seven days, sooner only for something that moved or left.
+-- `news` in the account file: `told` is the version last told of, `at` when, and `read` the version
+-- whose What's new was on screen. A line comes once in seven days, sooner only for something that
+-- moved or left.
 local NEWS_EVERY = 7 * 24 * 60 * 60
 local NEWS_LINK = "addon:BootyBayBroker:news"
 
@@ -549,21 +501,18 @@ local function keepNews(self, field, value)
     g.news[field] = value
 end
 
--- The version told of or read, or nil where the cell names none.
 local function newsVersion(self, field)
     local version = newsCell(self, field)
     return versionParts(version) and version or nil
 end
 
---- The press on What's new as a chat line carries it; nil where the client hands no link of
---- this addon's back.
+--- nil where the client does not hand this addon's links back.
 function BBB:WhatsNewLink()
     if not voice.linked then return nil end
     return BBB.PaletteText("token", "accent", "e8b04b", ("|H%s|h[%s]|h"):format(NEWS_LINK,
         BBB.LocaleLabel("UI_SETTINGS_NEWS", "What's new")))
 end
 
--- Whether an update is to be told of now, and the server's time.
 local function updateDue(self)
     local since, read = newsVersion(self, "told"), newsVersion(self, "read")
     if since == nil or (read ~= nil and versionBelow(since, read)) then since = read end
@@ -599,20 +548,18 @@ local function offerUpdate(self)
     end
 end
 
---- Whether What's new holds a line this account has not had on screen (the footer's dot).
+--- Whether What's new holds a line this account has not had on screen.
 function BBB:WhatsNewUnread()
     local read = newsVersion(self, "read")
     if read == nil and clientCall(self.IsNewAccount, self) == true then return false end
     return clientCall(self.WhatsNew, self, nil, read) ~= nil
 end
 
---- What's new was on screen.
 function BBB:WhatsNewSeen()
     if self:WhatsNewUnread() then keepNews(self, "read", BBB.PACKAGE_VERSION) end
 end
 
--- The press on the line, which the client hands to every addon that listens: our own link
--- opens the page, and another addon's is let pass.
+-- The client hands every addon's link to every listener, so any other link is let pass.
 local function onChatLink(self, link)
     if BBB.PlainValue(link) ~= NEWS_LINK then return end
     local shell = self.UI
@@ -623,10 +570,8 @@ end
 
 -- ── The loading screens ──────────────────────────────────────────────────────
 
---- On the PLAYER_ENTERING_WORLD fan-out: the decision point once the world has loaded, and at
---- the first the login's lines from the desktop app. A whole identity is decided at once; a
---- part missing is asked again past the loading screen's settling (one check waiting at a
---- time) before anything is said, since the realm calls answer nothing between screens.
+--- A whole identity is decided at once. A part missing is asked again after SETTLE_DELAY before
+--- anything is said, since the realm calls answer nothing between loading screens.
 function BBB:OnIdentityCheckpoint()
     local state = identityReading(self, true)
     if state ~= nil and faultOf(self, state) == nil then
@@ -651,11 +596,10 @@ function BBB:OnIdentityCheckpoint()
     end
 end
 
---- Called from Core:OnEnable.
 function BBB:InitNotices()
     if type(self.AddEventListener) ~= "function" then return false end
     pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD", "OnIdentityCheckpoint")
-    -- A clicked chat link of the `addon` type (Blizzard's ItemRefHandlersShared.lua).
+    -- The client reports a click on an `addon:` chat link through this callback.
     local registry = rawget(_G, "EventRegistry")
     if type(registry) == "table" and type(registry.RegisterCallback) == "function" then
         voice.linked = pcall(registry.RegisterCallback, registry, "SetItemRef", onChatLink, self)

@@ -1,23 +1,8 @@
--- UI/MarketFilters.lua — the running client's own auction-house filters for the Market: the
--- set its house offers, in its order and its words. The modern house (WoW Forever, Retail,
--- MoP Classic) builds its Filter menu from C_AuctionHouse.GetFilterGroups(), so the Market
--- does too where the engine answers, and otherwise offers the set recorded for the client's
--- type; the legacy house (Classic Era, TBC) shows Level Range, a Rarity radio over
--- #ITEM_QUALITY_COLORS - 4 and Usable Items. Every caption is a function that reads the
--- client's global at call time, our locale key last. It reads no price.
---
---   UI.MarketFilterSet()  the set, or nil where neither the house nor a recorded type is
---     known: { house, source, typeName, levelRange = true, exactMatchByQuotes = true,
---     levelRangeTitle(), buttonLabel(), rarity, groups, defaults(), omitted }.
---     rarity is { kind = "radio" | "set", qualities, mask, defaultOn, category, title(),
---     label(q), allLabel(), index } or nil where the engine offers no quality; its section
---     stands before groups[index]. groups are { category, title(), filters = { { id, label(),
---     default = false, filter } } } with id "uncollected", "usable", "expansion" or
---     "upgrades". source is "engine", "vendored" or "client" (the legacy house's own
---     globals). The engine's answer and the legacy set are kept for the session; a recorded
---     set is asked again, so it gives way to the engine once that answers.
---   BBB:MarketFiltersDiff()  beside a modern house, the first place the engine's groups part
---     from the recorded set, or nil and why not.
+-- The client's own auction-house filters for the Market, in its order and its words. The modern
+-- house (WoW Forever, Retail, MoP Classic) builds its Filter menu from
+-- `C_AuctionHouse.GetFilterGroups()`; where that does not answer, the set recorded for the client
+-- is offered. The legacy house (Classic Era, TBC) has a level range, a rarity radio and Usable
+-- Items.
 
 local _, BBB = ...
 
@@ -26,15 +11,14 @@ local UI = BBB.UI
 
 local R = {}   -- every function and table of the file
 
--- The recorded type per house and game version, as UI/MarketCategories.lua keys its data.
+-- Must match `TYPE_FOR` in UI/MarketCategories.lua.
 R.TYPE_FOR = {
     modern = { forever = "camelot", retail = "mainline", mists = "classic_modern" },
     legacy = { ["classic-era"] = "classic_legacy_era", tbc = "classic_legacy_tbc" },
 }
 R.HOUSES = { "modern", "legacy" }
 
--- Enum.AuctionHouseFilter and Enum.AuctionHouseFilterCategory as the three modern clients
--- document them; the client's own Enum is read first.
+-- The values the modern clients document; the client's own `Enum` is read first.
 R.FILTER_VALUES = {
     None = 0, UncollectedOnly = 1, UsableOnly = 2, CurrentExpansionOnly = 3, UpgradesOnly = 4,
     ExactMatch = 5, PoorQuality = 6, CommonQuality = 7, UncommonQuality = 8, RareQuality = 9,
@@ -42,8 +26,8 @@ R.FILTER_VALUES = {
 }
 R.CATEGORY_VALUES = { Uncategorized = 0, Equipment = 1, Rarity = 2 }
 
--- What each filter is to the Market: a fact it decides, or a quality. LegendaryCraftedItemOnly
--- is absent on purpose: no local fact decides it. ExactMatch is the search's quotes.
+-- A fact the Market can decide, or a quality number. `LegendaryCraftedItemOnly` is absent because
+-- no local fact decides it; `ExactMatch` is the search's quotes.
 R.KIND = {
     UncollectedOnly = "uncollected", UsableOnly = "usable",
     CurrentExpansionOnly = "expansion", UpgradesOnly = "upgrades",
@@ -55,23 +39,21 @@ R.NAME_OF_ID = {
     expansion = "CurrentExpansionOnly", upgrades = "UpgradesOnly",
 }
 
--- Each id's words on the modern house: the global its strings table holds, our key last.
+-- { the client's global, our locale key as the fallback }
 R.MODERN_WORDS = {
     uncollected = { "AUCTION_HOUSE_FILTER_UNCOLLECTED_ONLY", "MARKET_FILTER_UNCOLLECTED" },
     usable = { "AUCTION_HOUSE_FILTER_USABLE_ONLY", "MARKET_FILTER_USABLE" },
     expansion = { "AUCTION_HOUSE_FILTER_CURRENTEXPANSION_ONLY", "MARKET_FILTER_EXPANSION" },
     upgrades = { "AUCTION_HOUSE_FILTER_UPGRADES_ONLY", "MARKET_FILTER_UPGRADES" },
 }
--- A group's title by category name (AUCTION_HOUSE_FILTER_CATEGORY_STRINGS); Uncategorized
--- and a category the client names none for are "".
+-- A category missing here, such as Uncategorized, has an empty title.
 R.CATEGORY_WORDS = {
     Equipment = { "AUCTION_HOUSE_FILTER_CATEGORY_EQUIPMENT" },
     Rarity = { "AUCTION_HOUSE_FILTER_CATEGORY_RARITY", "MARKET_FILTER_RARITY" },
 }
 
--- The engine's groups recorded per type, by enum name, for a client whose engine has not
--- answered: inferred from each family's own filter tables, never read from an engine
--- (addon/tests/fixtures/ah_filters, groupsInferred).
+-- Used until the engine answers. Inferred from each client's own filter tables, never read from an
+-- engine.
 R.MAINLINE_GROUPS = {
     { "Uncategorized", "UncollectedOnly", "UsableOnly", "CurrentExpansionOnly" },
     { "Equipment", "UpgradesOnly" },
@@ -88,10 +70,10 @@ R.VENDORED = {
     },
 }
 
--- ITEM_QUALITY_COLORS' entries where the table cannot be read: Enum.ItemQuality's nine
--- values, keys 0..8, whose length is 8.
+-- The length of `ITEM_QUALITY_COLORS` where the table cannot be read: keys 0 to 8, and Lua does not
+-- count key 0.
 R.LEGACY_COLOR_LENGTH = 8
--- Qualities 0..8, every one on: what a set filters by default.
+-- A bit mask of qualities 0 to 8, all on.
 R.ALL_QUALITIES = 511
 
 -- ── Reading the client ──────────────────────────────────────────────────────
@@ -118,7 +100,7 @@ function R.ours(key)
     return R.named(L[key])
 end
 
--- The client's words for `keys` = { global, our key }, at call time.
+-- `keys` is { the client's global, our locale key }.
 function R.say(keys)
     return R.named(R.global(keys[1])) or R.ours(keys[2])
 end
@@ -127,8 +109,7 @@ local function indexOf(map, key)
     return map[key]
 end
 
--- name -> value from the client's Enum where it publishes the name, the recorded value
--- otherwise; and value -> name.
+-- Maps both ways, name to value and value to name; the client's value wins over the recorded one.
 function R.enum(field, recorded)
     local byName, byValue = {}, {}
     local enum = R.global("Enum")
@@ -148,7 +129,6 @@ function R.enum(field, recorded)
     return byName, byValue
 end
 
--- The client's Enum does not change within a session, so each map is read once.
 R.ENUMS = {}
 
 function R.enumOnce(field, recorded)
@@ -169,8 +149,7 @@ function R.categoryEnum()
     return R.enumOnce("AuctionHouseFilterCategory", R.CATEGORY_VALUES)
 end
 
--- The house the client reports, and the recorded type for it and the game version. Where the
--- house cannot be told, the version's own recorded house stands in.
+-- Where the client's house cannot be told, the one recorded for its game version stands in.
 function R.clientType()
     local okG, generation = pcall(BBB.AuctionGeneration, BBB)
     local okV, version = pcall(BBB.GetGameVersion, BBB)
@@ -185,9 +164,8 @@ function R.clientType()
     return nil, nil
 end
 
--- C_AuctionHouse.GetFilterGroups() as { { category, filters = { values } } }, or nil where
--- it is absent, raises, or answers no group with a number in it: away from the house the
--- engine may answer an empty list, which is no answer.
+-- nil unless some group holds a number: away from the auction house the engine may answer an empty
+-- list, which is no answer.
 function R.readEngine()
     local ns = R.global("C_AuctionHouse")
     local read = type(ns) == "table" and ns.GetFilterGroups or nil
@@ -216,7 +194,7 @@ function R.parseEngine(answer)
     return groups
 end
 
--- The recorded groups for a type, in the shape R.readEngine answers.
+-- In the shape `R.readEngine` answers.
 function R.vendored(typeName)
     local spec = R.VENDORED[typeName]
     if not spec then return nil end
@@ -233,8 +211,7 @@ end
 
 -- ── Words ───────────────────────────────────────────────────────────────────
 
--- A modern filter's caption: the house addon's own table while it is loaded, else the global
--- that table holds, else our key.
+-- `AUCTION_HOUSE_FILTER_STRINGS` exists only while the house's own addon is loaded.
 function R.modernWord(id)
     local strings = R.global("AUCTION_HOUSE_FILTER_STRINGS")
     if type(strings) == "table" then
@@ -245,8 +222,7 @@ function R.modernWord(id)
     return R.say(R.MODERN_WORDS[id])
 end
 
--- The plain quality name the house colours (ITEM_QUALITY<q>_DESC), or nil: a quality the
--- client names none for is never named here.
+-- nil for a quality the client has no name for; it is never named here.
 function R.qualityLabel(q)
     if type(q) ~= "number" then return nil end
     return R.named(R.global("ITEM_QUALITY" .. q .. "_DESC"))
@@ -258,7 +234,6 @@ for id in pairs(R.MODERN_WORDS) do
 end
 R.TITLES = {}
 
--- A group's title, one function per category value.
 function R.titleFor(category)
     local fn = R.TITLES[category]
     if fn then return fn end
@@ -311,9 +286,8 @@ function R.base(house, source, typeName)
     }
 end
 
--- The engine's groups (or the recorded ones) as the Market offers them: each named filter
--- a checkbox under its group's title, the qualities one set at the place their group
--- stands, and everything else left out and listed in `omitted`.
+-- Each known filter becomes a checkbox under its group's title, and the qualities one set where
+-- their group stands (`rarity.index`). Anything else is listed in `omitted`.
 function R.offer(groups, source, typeName)
     local set = R.base("modern", source, typeName)
     local _, names = R.filterEnum()
@@ -354,7 +328,8 @@ function R.offer(groups, source, typeName)
     return set
 end
 
--- AuctionFrameBrowse_OnLoad: All, then one radio per index = 0, #ITEM_QUALITY_COLORS - 4.
+-- As the legacy client builds its radio: All, then one per quality from 0 to `#ITEM_QUALITY_COLORS
+-- - 4`.
 function R.legacy(typeName)
     local colors = R.global("ITEM_QUALITY_COLORS")
     local length, source = R.LEGACY_COLOR_LENGTH, "vendored"

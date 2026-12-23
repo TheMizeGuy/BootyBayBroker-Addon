@@ -1,8 +1,6 @@
--- CraftRows.lua — Retail and WoW Forever: what a recipe's row says on the Crafting pages beside its
--- figures: what holds it back besides its materials (a station, a tool, a cooldown), how long it
--- casts, how old its prices are, how it sells, and the order each view of the Recipes list opens
--- on. `_Mainline.toc` alone lists it, after Crafting.lua, whose private table it takes at load. It
--- crafts nothing, buys nothing and reads no price but a lacking item's.
+-- What a recipe's row says on the Crafting pages besides its figures (Retail and WoW Forever): what
+-- holds it back, how long it casts, how old its prices are, how it sells, and the order of each
+-- view. It must load after Crafting.lua, whose private table it takes.
 
 local _, BBB = ...
 
@@ -18,13 +16,11 @@ local function callable(value) return type(value) == "function" end
 
 -- ── What holds a recipe back ────────────────────────────────────────────────
 
---- What beside its materials keeps `row`, a record of the recipe `key` over the bags `carried`, from
---- being made now: `lacks`, the station and the tools it needs that are not here (BBB:CraftLacks), how
---- many they are, `lacking`, their figures by `memo` under `lackFigures`, and `asked` where the game
---- itself said so; and `cooling`, the seconds its cooldown still runs. Where the bags cover a craft and
---- the game has said nothing, a station may stand near and none of it is there: the row waits for its
---- window or its press as ever. A row lacking or cooling makes none now, a recipe with a cooldown one at a
---- time; `covers` keeps what the bags alone cover.
+--- Notes on `row` what besides materials stops it now: `lacks` (missing station and tools) and
+--- `cooling` (seconds left on its cooldown). Where the bags cover a craft and the game has not
+--- said, a station may stand near, so nothing is reported. `makes` is 0 while either stops it, and
+--- at most 1 for a recipe that has a cooldown but is ready now; `covers` keeps what the bags allow.
+--- `asked`: the game itself said so.
 function view.holdBack(self, row, key, carried, memo)
     local recipe = callable(self.CraftBookRecipe) and self:CraftBookRecipe(key) or nil
     local lacks, answered = self:CraftLacks(key, carried)
@@ -45,12 +41,11 @@ function view.holdBack(self, row, key, carried, memo)
     end
 end
 
--- This section, as a place that waits for what no event says (BBB:CraftLook).
+-- No event says when a station comes near, so `CraftLook` keeps asking for this section.
 R.PLACE = { visible = function() return view.active == true end, repaint = function() view.repaintSoon() end }
 
---- After a paint: the game is asked again each second about the recipe of a press on screen it greyed for
---- a need (`view.greyedFor`), and about each station and tool that a row of `rows` waits for alone, its
---- materials in the bags.
+--- Asks the game again each second about the recipe whose press is greyed, and about each station
+--- or tool a row waits for while its materials are in the bags.
 function view.lookAgain(self, rows)
     local wants, asked, seen = {}, {}, {}
     local function want(key)
@@ -73,9 +68,10 @@ function view.lookAgain(self, rows)
 end
 
 --- Whether `row` is short of nothing but goods a merchant sells without limit (BBB:MerchantPriceFor) and
---- waits for nothing else: one stop away from being made. `sold` keeps what was asked, by item.
+--- waits for nothing else: one stop away from being made. `sold` keeps what was asked, by item. Asked
+--- through `view.canMake`, the one rule of what can be made.
 function view.merchantCovers(self, row, sold)
-    if not row.readable or (tonumber(row.short) or 0) < 1 or row.lacking ~= nil or row.cooling ~= nil
+    if row.learnRow or not row.readable or (tonumber(row.short) or 0) < 1 or row.lacking ~= nil or row.cooling ~= nil
         or not callable(self.MerchantPriceFor) or view.rowLocked(row) then
         return false
     end
@@ -91,12 +87,10 @@ function view.merchantCovers(self, row, sold)
     return true
 end
 
---- "Ready in 14 h" for `seconds` of a cooldown still to run, a minute at the least.
 function view.readyIn(seconds)
     return BBB.FormatLabel("CRAFT_COOLDOWN_IN", "Ready in %s", BBB.AgeSpanText(math.max(60, seconds)))
 end
 
---- Each thing `row` lacks beside its materials as its words count it ("1 × Loom").
 function view.lackEntries(self, row)
     local out = {}
     for index = 1, row.lacking or 0 do
@@ -106,8 +100,7 @@ function view.lackEntries(self, row)
     return out
 end
 
---- A To learn row's hover for the camp station its craft needs and this character lacks: its price,
---- and that Pays back counts one where it does.
+--- On To learn: the station this craft needs, its price, and whether Pays back includes it.
 function view.stationHover(self, row, write)
     if row.station == nil then return end
     local name = self:CraftReagentName({ itemId = row.station })
@@ -118,10 +111,8 @@ function view.stationHover(self, row, write)
     write:Pair(words, self:FormatMoneyIcons(row.stationFigure.copper))
 end
 
---- What `crafts` crafts of `row` take once, however many they are: the price of the stations and tools they
---- and the parts made for them still need, as the queue's profit counts them (CraftPlan.lua's `toGet`), nil
---- where one has none; and the sums `row` is priced by with them, for the oldest price behind a batch that
---- pays for them.
+--- What is bought once however many are made: the price of missing stations and tools, nil where
+--- one has no price. Second, the row's sums with those parts, from which the oldest price is shown.
 function view.sumsWithLacks(self, row, crafts)
     local sums, parts, owed = row.math, {}, 0
     for index, part in ipairs(sums.parts or {}) do parts[index] = part end
@@ -131,29 +122,25 @@ function view.sumsWithLacks(self, row, crafts)
         owed = owed ~= nil and figure ~= nil and owed + figure.copper or nil
         parts[#parts + 1] = { figure = figure }
     end
-    return owed, { parts = parts, valueFigure = sums.valueFigure, sale = sums.sale }
+    return owed, { parts = parts, valueFigure = sums.valueFigure, dustFigure = sums.dustFigure, sale = sums.sale }
 end
 
 -- ── How long it takes ───────────────────────────────────────────────────────
 
---- "5 m crafting", or nil under a minute.
 function view.castingText(seconds)
     local span = BBB.AgeSpanText(seconds, { units = 2 })
     return span ~= nil and BBB.FormatLabel("CRAFT_LEVEL_CASTING", "%s crafting", span) or nil
 end
 
---- "Each press makes 5 · 5 m crafting" for a press that makes `casts` of the recipe `key`, the bare
---- count under a minute or where the book does not time it.
 function view.pressText(self, key, casts)
     local span = BBB.AgeSpanText((self:CraftSeconds(key) or 0) * casts, { units = 2 })
     if span == nil then return BBB.FormatLabel("CRAFT_QUEUE_PRESS_MAKES", "Each press makes %d.", casts) end
     return BBB.FormatLabel("CRAFT_QUEUE_PRESS_MAKES_TIME", "Each press makes %d · %s crafting", casts, span)
 end
 
---- What the Recipes bar says of `wanted` crafts of `row` where the shipped book times them: how long
---- they take, the parts still to be made included (nil under a minute), or where the bags cover only
---- `makes` of them, with no station or tool still to get, what each press makes, and that without its
---- time for a bar with less room. The first answer is whether the book times the recipe.
+--- Whether the book knows the cast time, then what the Recipes bar says: the time for `wanted`
+--- crafts with their parts, or what each press makes where the bags cover only `makes`. Third, that
+--- text without its time, for a narrow bar.
 function view.castNote(self, row, wanted, makes)
     local key = row.recipeKey or row.key
     local cast = self:CraftSeconds(key)
@@ -173,9 +160,8 @@ end
 
 -- ── How old a price is ──────────────────────────────────────────────────────
 
--- When the price behind `figure` was seen, and the one word its Age cell may carry: none for a
--- delivered price, else "scan", "trainer", "vendor", "made" or the first name of the player whose scan
--- it was. The third answer is true where that player has more of a name.
+-- When the price was seen, and one word for its source: none for a delivered price, or the first
+-- name of the player whose scan it was. Third, true where that name was shortened.
 function R.seen(figure)
     if figure.basis == "made" then
         return type(figure.from) == "table" and R.seen(figure.from) or nil, label("CRAFT_FIGURE_MADE", "made")
@@ -196,10 +182,7 @@ function R.seen(figure)
     return at
 end
 
---- An Age cell's words for one figure: how long ago its price was seen ("32 m ago") and at most one
---- word before it (`R.seen`); `whole`, the figure's own words, where that is not known. The second
---- answer is what the row's hover says for a cell that says less: the figure's whole words where a
---- player is named by the first name alone.
+--- Second answer: the full words for the hover, where the cell shows only a player's first name.
 function view.ageCell(self, figure, whole)
     local at, word, more = R.seen(figure)
     if at == nil or at <= 0 or not callable(self.ScanAgeText) then return whole end
@@ -209,8 +192,6 @@ function view.ageCell(self, figure, whole)
         more and view.figureWords(self, figure) or nil
 end
 
---- A figure's source and age in a detail or a bar: CraftFigureText's words, a delivered price's
---- being its bare age ("16 m ago").
 function view.figureWords(self, figure)
     if type(figure) ~= "table" then return nil end
     if figure.basis == "made" and type(figure.from) == "table" and figure.from.basis ~= "made" then
@@ -225,16 +206,18 @@ end
 
 -- ── How it sells ────────────────────────────────────────────────────────────
 
--- The quote that values `row`'s product, where one does.
 function R.quoteOf(row)
     local sums = type(row) == "table" and type(row.math) == "table" and row.math or nil
     local figure = sums ~= nil and (sums.quoteFigure or sums.valueFigure) or nil
     return type(figure) == "table" and type(figure.quote) == "table" and figure.quote or nil
 end
 
---- How the product of a recipe priced by `sums` sells, for a line that names the recipe: about how many
---- a day ("~38/day"), else how many are listed ("44 listed"), or nil.
+--- How the product of a recipe priced by `sums` sells, for a line that names the recipe: "to a vendor" or
+--- "disenchanted" where its figure counts that, else about how many a day ("~38/day"), else how many
+--- are listed ("44 listed"), or nil.
 function BBB:CraftSellsText(sums)
+    local way = BBB.CraftSaleWord(sums)
+    if way ~= nil then return way end
     local row = { math = sums }
     local day = view.soldCell(self, row)
     if day ~= nil then return BBB.FormatLabel("CRAFT_OVERVIEW_SOLD", "%s/day", day) end
@@ -242,32 +225,53 @@ function BBB:CraftSellsText(sums)
 end
 
 --- Whether a paying recipe, of the key `key` and priced by `sums`, may be named among those that pay
---- best: somebody lists its product now, or a vendor pays the figure it is counted at, and no
---- cooldown holds it back.
+--- best: its product is listed now, and as more than one or two whose price nobody else holds to, or
+--- the figure it is counted at needs no buyer of it, and no cooldown holds it back.
 function BBB:CraftMayLead(key, sums)
-    if sums.sale ~= "vendor" and select(2, view.listedText({ math = sums })) then return false end
+    if BBB.CraftSaleWord(sums) == nil then
+        local _, none, few = view.listedText({ math = sums })
+        if none or few then return false end
+    end
     return self:CraftCooling(key) == nil
 end
+
+-- Listed as often as this at most, a product's price is one or two sellers' wish.
+R.FEW_LISTED = 2
 
 --- How `row`'s product stands at the auction house where no estimate of its sales does: "none
 --- listed" where a delivery says so, else how many a delivery counted ("44 listed"), or with `bare` the
 --- number alone; nil for the player's own scan, which holds no count. The second answer is true for
---- "none listed".
+--- "none listed", the third for one or two.
 function view.listedText(row, bare)
     local quote = R.quoteOf(row)
     if quote == nil then return nil end
-    -- The delivery's word goes by its own list: a newer scan that found one up says otherwise.
+    -- A newer scan that found one contradicts the delivered "none listed", so a buyout wins.
     if quote.notListed == true and quote.buyout == nil then
         return bare and "0" or label("CRAFT_NONE_LISTED", "none listed"), true
     end
     local count = tonumber(quote.auctions)
     if count == nil or count < 1 then return nil end
+    local few = count <= R.FEW_LISTED
     count = view.grouped(count)
-    return bare and count or BBB.FormatLabel("CRAFT_COUNT_LISTED", "%s listed", count)
+    return bare and count or BBB.FormatLabel("CRAFT_COUNT_LISTED", "%s listed", count), nil, few
 end
 
---- Whether a row of `rows` has an estimate of its product's sales to show: their column is then Sold/day,
---- else the Market's Auctions.
+--- Whether nobody lists what `row` makes, and its figure waits for a buyer there: the age of a price nobody
+--- asks tells nothing.
+function view.unlisted(row)
+    return BBB.CraftSaleWord(row.math) == nil and select(2, view.listedText(row)) == true
+end
+
+--- After the list's columns are laid: where none of them says how the products sell, the Age cell of a row
+--- nobody lists the product of says that (`provider.saysUnlisted`), its rows bound again where that moved.
+function view.bomUnlistedFit(list, provider)
+    local says = provider.unlisted and list:ColumnShown("sold") ~= true or nil
+    if says == provider.saysUnlisted then return end
+    provider.saysUnlisted = says
+    list:Refresh()
+end
+
+--- Decides whether the column is Sold/day or Auctions.
 function view.someSold(self, rows)
     for _, row in ipairs(rows) do
         if row.figures and view.soldCell(self, row) ~= nil then return true end
@@ -276,35 +280,37 @@ function view.someSold(self, rows)
 end
 
 --- The cell of `row` for how its product sells, under the tooltip's own Sold per day switch: "none listed"
---- over any estimate, since nothing stands for sale to be sold; then the estimate; then the count listed.
+--- over any estimate, since nothing stands for sale to be sold, and "1 listed" or "2 listed", since that
+--- many hold its price up; then the estimate; then the count listed.
 --- `counted`, where no row of the list has an estimate: the count alone, under Auctions.
 function view.sellsCell(self, row, counted)
     if not callable(self.Preference) or self:Preference("tooltip.sold") ~= true then return nil end
     if counted then return (view.listedText(row, true)) end
-    local listed, none = view.listedText(row)
-    if none then return listed end
+    local listed, none, few = view.listedText(row)
+    if none or few then return listed end
     return view.soldCell(self, row) or listed
 end
 
 --- A row's hover for where its product sells, where no cell says so (`said`: the Sold/day column
---- stands): to a vendor, at what one pays; or nowhere now, since nobody lists one.
+--- stands): to a vendor, at what one pays, or disenchanted, at what its materials bring after the cut; or
+--- nowhere now, since nobody lists one, or how few do.
 function view.saleHover(self, row, write, said)
     local sums = row.figures and type(row.math) == "table" and row.math or nil
     if sums == nil then return end
-    if sums.sale == "vendor" then
+    local way = BBB.CraftSaleWord(sums)
+    if way ~= nil then
         write:Pair(BBB.FormatLabel("CRAFT_FIGURE_BASIS_AGED", "%s · %s",
-            label("CRAFT_FIGURE_VALUE", "Sells for"), label("CRAFT_FIGURE_TO_VENDOR", "to a vendor")),
-            self:FormatMoneyIcons(sums.vendor))
+            label("CRAFT_FIGURE_VALUE", "Sells for"), way),
+            self:FormatMoneyIcons(sums.sale == "vendor" and sums.vendor or sums.dust))
         return
     end
-    local listed, none = view.listedText(row)
-    if none and not said then write:Text(UI.OpenOnCapital(listed)) end
+    local listed, none, few = view.listedText(row)
+    if (none or few) and not said then write:Text(UI.OpenOnCapital(listed)) end
 end
 
 -- ── The order each view opens on, and keeps ─────────────────────────────────
--- Known, To learn and All each open on an order of their own and keep the one the player gave them
--- for the session; Known's is stored besides (`view.storedSort`). To learn opens on what pays back
--- soonest where the client says what learning costs, All on what can be had soonest.
+--
+-- Each view keeps the order the player gave it for the session; Known's is also saved.
 view.sorts = {}
 
 R.OPENS = {
@@ -316,15 +322,13 @@ R.OPENS = {
     end,
 }
 
---- The view of the Recipes list on screen: "known", "learn" or "all".
 function view.viewName(self)
     local flag = view.learnFlag(self)
     return flag == false and "known" or flag == "all" and "all" or "learn"
 end
 
---- Keep `list` in the order of the view on screen: the one the player gave that view, while its
---- column stands, else the one it opens on (whose own column a narrow list may have dropped). A view
---- never takes the order of the one the player came from.
+--- The player's own order while its column is on screen, else the one the view opens on. A view
+--- never takes over another view's order.
 function view.sortView(self, list)
     local name = view.viewName(self)
     local want = view.sorts[name] or (name == "known" and view.storedSort(self)) or nil
@@ -334,28 +338,27 @@ function view.sortView(self, list)
 end
 
 --- What a To learn row's Pays back sorts by, `down` where the list runs from most crafts to fewest:
---- among equals the bigger profit first; a recipe item already in the bags, which costs nothing, as
---- no craft at all; one that pays at a cost not yet known after every number; and one that never pays
---- last (nil), whichever way the list runs.
+--- among equals the bigger profit first; one that costs nothing (its item in the bags, Merchant's Favor
+--- a crate pays for itself) as no craft at all; one that pays at a cost not yet known after every
+--- number; and one that never pays last (nil), whichever way the list runs.
 function view.paybackSort(row, down)
     local profit = type(row.profit) == "number" and row.profit or 0
     if profit <= 0 then return nil end
     local crafts = type(row.payback) == "number" and row.payback or nil
     if crafts == nil and row.station == nil and type(row.learnFigure) == "table"
-        and row.learnFigure.basis == "held" then
+        and row.learnFigure.copper == 0 then
         crafts = 0
     end
     if crafts == nil then crafts = down and -2 or 1e9 end
-    -- Under one, and less the more it earns.
+    -- Between 0 and 1, and smaller for a bigger profit, so it only breaks ties.
     local tie = 1 - profit / (profit + 10000)
     return down and crafts - tie or crafts + tie
 end
 
 -- ── The band over the Known list ────────────────────────────────────────────
 
---- Whether the overview band stands over `list`: in any order but the most profit first, whose own
---- first rows it would repeat. A head pressed leaves the list where it is: the band comes or goes
---- once the pointer has left the heads.
+--- Not over the most profit first order, whose first rows it would repeat. The band waits until the
+--- pointer has left the headers, so that the list does not move under a click.
 function view.bandWanted(list)
     local wanted = not (list:SortKey() == "profit" and list:SortDirection() == "desc")
     local over = view.bandOn ~= nil and wanted ~= view.bandOn
@@ -366,7 +369,7 @@ function view.bandWanted(list)
     return wanted
 end
 
--- While the band waits for the pointer, one script a frame looks for it to leave the heads.
+-- No event says when the pointer leaves, so look once a frame while waiting.
 function R.watchHeads(list, on)
     if (view.headsWatched == true) == on then return end
     view.headsWatched = on
@@ -380,8 +383,7 @@ end
 
 -- ── Only what I can make ────────────────────────────────────────────────────
 
---- The tick at the right end of the Known list's filter row: the list keeps only what can be made
---- now, and the tick says how many recipes that is. This session's alone.
+--- For this session only.
 function view.buildMakeable(row, height)
     local tick
     tick = UI.CheckBox(row, { row = true, faceRoom = true, height = height,
@@ -403,8 +405,8 @@ function view.buildMakeable(row, height)
     tick._hintFn = function() return tick.short and whole() or nil end
 end
 
---- What the tick and the gap before it take of the filter row in `say`: its whole words, its short
---- ones, or nothing.
+--- The width the tick needs in the filter row, with its gap: `say` is its full words, "short", or
+--- nil for none.
 function view.makeableNeed(row, say)
     local tick = row.makeable
     if tick == nil or say == nil then return 0 end
@@ -413,8 +415,8 @@ function view.makeableNeed(row, say)
     return tick:Measure() + view.space("md", 8)
 end
 
---- Lay the tick so at the right end of a filter row `width` wide. A row with no room for it draws none
---- and filters nothing by it: never a list narrowed with no control to undo it.
+--- Without room the tick is hidden and filters nothing: a list must never be narrowed with no
+--- control to undo it.
 function view.layMakeable(row, width, say)
     local tick = row.makeable
     if tick == nil then return end
@@ -431,34 +433,30 @@ function view.layMakeable(row, width, say)
     end
 end
 
---- Whether the Known list is narrowed to what can be made now.
 function view.onlyMakeable() return view.makeable == true and view.makeableFits ~= false end
 
 -- ── Recipes put away on To learn ────────────────────────────────────────────
 
---- Where the character keeps the recipes hidden from the view on screen: Known's apart from those put
---- away on To learn and All, which a recipe leaves by being learned.
+--- Known has its own list of hidden recipes, because learning a recipe takes it off the other.
 function view.hiddenField(self) return view.learnShown(self) and "craftLearnHidden" or "craftHidden" end
 
 --- Whether `row` can be hidden with the detail's Hide: any known recipe, and one still to learn where
---- the view has the row of filters whose press brings it back (WoW Forever).
+--- the view has the press that brings it back (WoW Forever).
 function view.hideable(row)
     if not row.learnRow then return true end
-    return view.learnFilters ~= nil and row.learnStanding ~= "known"
+    return view.learnFilters ~= nil and view.learnFilters.struck ~= nil and row.learnStanding ~= "known"
 end
 
---- The recipes this character put away from To learn, as a set of their keys, and how many: for a
---- count of that view taken elsewhere.
+--- A set of recipe keys, and how many.
 function BBB:CraftLearnPutAway()
     local read = view.learnBook(self) and view.hiddenRead("craftLearnHidden") or nil
     return read ~= nil and read.set or {}, read ~= nil and #read.list or 0
 end
 
---- `rows` of the To learn or All view without the recipes put away, counting them on
---- `view.learnStruck` and naming them on `view.struckNames`.
+--- Leaves out the recipes put away; `learnStruck` counts them and `struckNames` names them.
 function view.learnKept(self, rows)
     view.learnStruck, view.struckNames = 0, nil
-    if view.learnFilters == nil then return rows end
+    if view.learnFilters == nil or view.learnFilters.struck == nil then return rows end
     local read = view.hiddenRead("craftLearnHidden")
     local set = read ~= nil and read.set or {}
     if next(set) == nil then return rows end
@@ -475,8 +473,8 @@ function view.learnKept(self, rows)
     return out
 end
 
---- Whether "Hide bind on pickup" hides `row`, a recipe not known yet, for its recipe item: one that
---- binds, is not in the bags and has no price in gold or Favor, so nothing says what it takes to have.
+--- For the "Hide bind on pickup" filter: the recipe item binds, is not in the bags and has no price
+--- in gold or Favor, so nothing says how to get it.
 function view.itemOutOfReach(self, row)
     local learn = type(row.learn) == "table" and row.learn or nil
     return row.figures == true and row.learnStanding ~= "known" and learn ~= nil and learn.kind == "item"

@@ -1,6 +1,7 @@
 -- UI/PriceLine.lua — UI.PriceLine, a line over fourteen numbers inside the rectangle its
--- owner gives the frame. A day's point stands in the middle of its fourteenth of the width,
--- at a height scaled from the series' own lowest to its highest value. Segments are the
+-- owner gives the frame. The days from the first with a value to the last share the width, each
+-- point in the middle of its day's share, at a height scaled from the series' own lowest to its
+-- highest value. Segments are the
 -- client's line regions where it publishes them, else a hairline cap over each day joined
 -- by risers, the Dashboard's gold chart's fallback. A gap breaks the line, and a value
 -- alone between gaps is a dot.
@@ -16,7 +17,7 @@ local UI = BBB.UI
 
 local P = {
     CELLS = 14,
-    -- The line's thickness and a lone value's dot, in physical pixels.
+    -- In physical pixels.
     EDGE_PIXELS = 2,
     DOT_PIXELS = 6,
     -- The share of the height kept clear above the highest point and under the lowest.
@@ -46,7 +47,7 @@ local function finite(v)
     return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
 
--- One of the frame's measures as a plain finite number, else nil.
+-- Nil for a secret value, or for anything that is not a finite number.
 function P.measure(frame, method)
     local ok, value = call(frame, method)
     if not ok then return nil end
@@ -91,8 +92,7 @@ function P.paint(region)
     call(region, "SetColorTexture", r, g, b, a)
 end
 
--- A texture `pixels` physical pixels thick on `axis`, kept on the grid through every
--- re-snap; that many units where the theme has no grid.
+-- `pixels` are physical: the theme keeps the size on the pixel grid when the scale moves.
 function P.texture(frame, pixels, axis)
     local ok, texture = call(frame, "CreateTexture", nil, P.LAYER)
     if not ok or type(texture) ~= "table" then return nil end
@@ -107,8 +107,7 @@ function P.texture(frame, pixels, axis)
     return texture
 end
 
--- Thirteen line regions, or nil where the client publishes none or refused one; a line
--- made before a refusal stays hidden.
+-- Nil where the client publishes none or refused one; a line made before a refusal stays hidden.
 function P.lines(frame)
     if type(frame.CreateLine) ~= "function" then return nil end
     local lines = {}
@@ -149,7 +148,6 @@ function P.blank(frame)
     frame._lineDrawn = false
 end
 
--- A region's anchor from the frame's bottom-left, and its size where given; latched.
 function P.at(frame, region, x, y, w, h)
     if region._lineX ~= x or region._lineY ~= y then
         region._lineX, region._lineY = x, y
@@ -174,14 +172,14 @@ function P.segment(frame, line, x0, y0, x1, y1)
     end
 end
 
--- Lay the held cells out at the frame's measured size. Answers whether a line is drawn.
 function P.draw(frame)
     local cells, ys = frame._lineCells, frame._lineYs
-    local lo, hi, present = nil, nil, 0
+    local lo, hi, present, from, to = nil, nil, 0, nil, nil
     for i = 1, P.CELLS do
         local v = cells[i]
         if v then
             present = present + 1
+            from, to = from or i, i
             if lo == nil or v < lo then lo = v end
             if hi == nil or v > hi then hi = v end
         end
@@ -200,7 +198,7 @@ function P.draw(frame)
     local pad = math.max(h * P.PAD, dot / 2)
     local span = h - 2 * pad
     local level = span <= 0 or hi - lo < math.max(1, math.abs(hi) * P.FLAT)
-    local colW = w / P.CELLS
+    local colW, before = w / (to - from + 1), from - 1
     for i = 1, P.CELLS do
         local v = cells[i]
         if not v then
@@ -220,19 +218,18 @@ function P.draw(frame)
         for i = 1, P.CELLS - 1 do
             local line, a, b = segments[i], ys[i], ys[i + 1]
             if a and b then
-                P.segment(frame, line, (i - 0.5) * colW, a, (i + 0.5) * colW, b)
+                P.segment(frame, line, (i - before - 0.5) * colW, a, (i - before + 0.5) * colW, b)
                 P.shown(line, true)
             else
                 P.shown(line, false)
             end
         end
     else
-        -- Each cap runs from one whole physical pixel to the next, so neighbours meet on
-        -- one line with no seam.
+        -- Each cap ends on a whole physical pixel, so neighbours meet with no seam.
         for i = 1, P.CELLS do
             local cap, y = frame.caps[i], ys[i]
-            local left = P.edge((i - 1) * colW, ratio)
-            local run = (i < P.CELLS and P.edge(i * colW, ratio) or w) - left
+            local left = P.edge((i - before - 1) * colW, ratio)
+            local run = (i < to and P.edge((i - before) * colW, ratio) or w) - left
             local joined = y and (ys[i - 1] or ys[i + 1]) and run > 0
             if cap ~= nil then
                 if joined then P.at(frame, cap, left, y - edge / 2, run) end
@@ -245,7 +242,7 @@ function P.draw(frame)
             if riser ~= nil then
                 if step then
                     local low = math.min(a, b) - edge / 2
-                    P.at(frame, riser, P.edge(i * colW, ratio) - edge / 2, low, nil,
+                    P.at(frame, riser, P.edge((i - before) * colW, ratio) - edge / 2, low, nil,
                         math.abs(a - b) + edge)
                 end
                 P.shown(riser, step and true or false)
@@ -257,19 +254,19 @@ function P.draw(frame)
         local alone = y and not ys[i - 1] and not ys[i + 1]
         if region ~= nil then
             if alone then
-                P.at(frame, region, (i - 0.5) * colW - dot / 2, y - dot / 2, dot, dot)
+                P.at(frame, region, (i - before - 0.5) * colW - dot / 2, y - dot / 2, dot, dot)
             end
             P.shown(region, alone and true or false)
         end
     end
     frame._lineW, frame._lineH, frame._lineDrawn = w, h, true
+    frame._lineFrom, frame._lineTo, frame._lineColW = from, to, colW
     return true
 end
 
 local Line = {}
 
--- Draw `cells`, read 1 to 14: a finite number is a point, anything else a gap. Answers
--- whether a line is drawn. The same cells again ask the client nothing.
+-- Anything but a finite number is a gap. Answers whether a line is drawn.
 function Line:Set(cells)
     local held, same, present = self._lineCells, true, 0
     for i = 1, P.CELLS do
@@ -291,25 +288,23 @@ function Line:Clear()
     P.blank(self)
 end
 
--- Day `i`'s fourteenth of the rectangle: left, bottom, width and height from the frame's
--- bottom-left, while a line is drawn.
+-- Day `i`'s share of the rectangle: left, bottom, width and height from the frame's
+-- bottom-left, while a line is drawn; nil for a day before its first or after its last.
 function Line:PointRect(i)
-    if not self._lineDrawn or type(i) ~= "number" or i < 1 or i > P.CELLS or i % 1 ~= 0 then
+    if not self._lineDrawn or type(i) ~= "number" or i < self._lineFrom or i > self._lineTo
+        or i % 1 ~= 0 then
         return nil
     end
-    local colW = self._lineW / P.CELLS
-    return (i - 1) * colW, 0, colW, self._lineH
+    return (i - self._lineFrom) * self._lineColW, 0, self._lineColW, self._lineH
 end
 
--- The day whose fourteenth holds `x`, in units from the frame's left, while a line is drawn.
+-- The day whose share holds `x`, in units from the frame's left, while a line is drawn.
 function Line:IndexAt(x)
     x = BBB.PlainValue(x)
     if not self._lineDrawn or not finite(x) or x < 0 or x >= self._lineW then return nil end
-    return math.min(P.CELLS, math.floor(x / (self._lineW / P.CELLS)) + 1)
+    return math.min(self._lineTo, math.floor(x / self._lineColW) + self._lineFrom)
 end
 
--- opts: width, height and point, as UI.Frame takes them. Answers the frame, or nil where
--- the client built none.
 function UI.PriceLine(parent, opts)
     if type(UI.Frame) ~= "function" then return nil end
     opts = type(opts) == "table" and opts or {}
@@ -324,7 +319,7 @@ function UI.PriceLine(parent, opts)
     if not call(frame, "HookScript", "OnSizeChanged", relay) then
         call(frame, "SetScript", "OnSizeChanged", relay)
     end
-    -- The theme's broadcasts: a moved scale re-lays the line, a moved palette repaints it.
+    -- The theme calls these: a moved scale lays the line out again, a moved palette repaints it.
     frame._lineFollower = {
         Recut = function() P.draw(frame) end,
         Repaint = function() P.eachRegion(frame, P.paint) end,

@@ -1,7 +1,6 @@
--- MerchantRepairs.lua — what the player's own purse paid the open merchant for repairs, read
--- off the game's own Repair All, whoever presses it. The client says nothing of the sum
--- afterwards, and a sale only the purse can prove (VendorHistory.lua's `reconcile`) needs it
--- apart. It repairs nothing, and guild money is no part of it.
+-- What the player's own purse paid the open merchant for repairs. The client never reports the sum,
+-- and `VendorHistory.lua` has to take it out of a sale that only the change in the purse proves.
+-- Guild money is not counted.
 local _, BBB = ...
 
 local function callable(value) return type(value) == "function" end
@@ -12,8 +11,8 @@ local function clock()
     return ok and BBB.PlainValue(now) or nil
 end
 
--- `paid`: { copper, at } per repair since the merchant opened; `cost`: what repairing all would
--- cost as the durability last stood; `moved`: the durability changed since the last repair.
+-- `paid`: { copper, at } per repair since the merchant opened. `cost`: the price of repairing all
+-- when the durability last changed. `moved`: the durability changed since the last repair.
 local R = { paid = {}, cost = 0, moved = true }
 
 function R.price()
@@ -23,8 +22,8 @@ function R.price()
     return copper > 0 and copper < math.huge and copper or 0
 end
 
--- The game's own Repair All, after it. The cost still reads as it stood until the server
--- answers; a second press before that answer is the same repair.
+-- Runs after the game's `RepairAllItems`. The cost keeps its old value until the server answers, so
+-- a second press before that answer is the same repair.
 function R.repaired(guild)
     if BBB.PlainValue(guild) == true then return end
     local copper = R.price()
@@ -35,8 +34,8 @@ function R.repaired(guild)
     R.moved = false
 end
 
--- Another addon may repair in this same event, before this file hears it: what was paid in
--- this very frame is this merchant's.
+-- Another addon may repair on this same event before this file hears it, so a repair paid in this
+-- very frame belongs to this merchant.
 function R.opened()
     local now, kept = clock(), {}
     for _, repair in ipairs(R.paid) do
@@ -47,8 +46,7 @@ end
 
 function R.durability() R.cost, R.moved = R.price(), true end
 
---- What the player's own purse paid for repairs at the merchant open now, or the last one, in
---- copper: 0 for nothing.
+--- In copper, for the merchant open now or the last one.
 function BBB:MerchantRepairSpent()
     local copper = 0
     for _, repair in ipairs(R.paid) do copper = copper + repair.copper end

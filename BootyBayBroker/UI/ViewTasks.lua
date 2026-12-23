@@ -1,25 +1,17 @@
--- UI/ViewTasks.lua — the Tasks section: the plan's own task list, every family in one
--- table, with a press that opens the section working each task and an Acknowledge press
--- for the note kinds (spec 2026-09-22 section 3.2). A workflow surface, not a price
--- surface: no money and no price accessor. It performs nothing ("Go to" navigates,
--- "Acknowledge" calls what `/bbb tasks ack <n>` calls). Row numbers and hidden rows are
--- the slash arm's; website text goes through the untrusted setter; a row's state is the
--- eligibility choke's verdict, re-read on opening and on window edges, never a timer; with
--- no list the section is never a dead page.
+-- The Tasks section: the synced task list in one table, with a press that opens the section working
+-- each task and Acknowledge for the note kinds. It runs no task itself and shows no money.
 
 local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
 
--- Captured as a FUNCTION, resolved to a string at call time: the locale table does not
--- exist when this file loads. The formatted sentences call `BBB.FormatLabel` by that
--- name, which is the name test_locales' scanner reads a key and its fallback under.
+-- A function, because the locale table does not exist when this file loads. Formatted sentences
+-- call `BBB.FormatLabel` by that name, which test_locales' scanner looks for.
 local label = BBB.LocaleLabel
 
 local SECTION_ID = "tasks"
 
--- One guarded method call, the shape every file in the toolkit uses.
 local function call(object, method, ...)
     if type(object) ~= "table" then return false end
     local fn = object[method]
@@ -30,8 +22,7 @@ local function call(object, method, ...)
     return value
 end
 
--- The design system, read at call time: a density or a scale a player changes is a
--- different answer on the next paint.
+-- Read at call time, since a player can change the density or the scale.
 local function themeSpace(token, fallback)
     local theme = UI.Theme
     if type(theme) == "table" and type(theme.space) == "function" then
@@ -41,26 +32,21 @@ local function themeSpace(token, fallback)
     return fallback
 end
 
--- The admission bounds the plan ingest enforced (WorkflowPlan.lua's
--- MAX_WORKFLOW_TITLE_BYTES, and MAX_WORKFLOW_CHARACTER_UNITS' 64 UTF-16 units at three
--- UTF-8 bytes each), so every accepted string renders whole.
+-- The longest title and character name the plan ingest accepts (WorkflowPlan.lua), so each is drawn
+-- whole.
 local TITLE_BYTES = 480
 local CHARACTER_BYTES = 192
--- And MAX_WORKFLOW_BODY_BYTES for a task's body, drawn in at most DETAIL_LINES lines:
--- the wire's longest body needs more at the default window, so the block's hover carries
--- the whole of it.
+-- The longest body it accepts. The block draws `DETAIL_LINES` lines and its hover the whole.
 local BODY_BYTES = 2000
 local DETAIL_LINES = 3
 
--- Which section works each kind. A note kind has none: it is read, not worked.
 local SECTION_OF_KIND = {
     buy = "shopping", post = "auctioning", cancel_scan = "cancel",
     craft = "crafting", gather = "crafting",
     move = "warehouse", mail = "mail", vendor = "vendor", destroy = "destroy",
 }
 
--- The note kinds (Actions.lua's ACTION_NOTE_KINDS, read at call time where it is
--- published), which carry no action block and are the ones Acknowledge is for.
+-- Used where Actions.lua does not publish `ACTION_NOTE_KINDS`.
 local NOTE_KINDS_FALLBACK = { acknowledge = true, manual_note = true, restock_note = true }
 
 local function isNote(kind)
@@ -76,8 +62,7 @@ end
 
 -- ── The vocabulary ──────────────────────────────────────────────────────────
 --
--- One-line resolvers holding their literal keys beside their literal fallbacks, the
--- only shape test_locales' scanner reads.
+-- One-line resolvers, each key beside its English text: the only shape test_locales' scanner reads.
 
 local function sectionWord(id)
     if type(UI.SectionLabel) ~= "function" then return id or "" end
@@ -92,7 +77,7 @@ local TEXT = {
             "Select a task to see where to do it.")
     end,
     titleNone = function() return label("UI_TASKS_TITLE_NONE", "No task list yet") end,
-    -- A standalone install waits on no delivery, so its title says no "yet".
+    -- A standalone install waits for nothing, so its title says no "yet".
     titleStandalone = function() return label("UI_TASKS_TITLE_STANDALONE", "No task list") end,
     titleExpired = function()
         return label("UI_TASKS_TITLE_EXPIRED", "Your task list is out of date")
@@ -105,8 +90,7 @@ local TEXT = {
     titleHidden = function()
         return label("UI_TASKS_TITLE_HIDDEN", "Nothing on your task list can be shown")
     end,
-    -- The how-to an empty section shows, one step a line: the one menu state that sends
-    -- the player to the site, because a task list is made there and nowhere else.
+    -- The steps an empty section shows. A task list is made on the website and nowhere else.
     stepInstall = function()
         return label("UI_TASKS_STEP_INSTALL", "Install the desktop app from bootybaybroker.com.")
     end,
@@ -117,8 +101,7 @@ local TEXT = {
     stepReload = function()
         return label("UI_TASKS_STEP_RELOAD", "With the desktop app running, press Reload now.")
     end,
-    -- A client with no character lane (plain Classic Era) has no task list to wait
-    -- for: the words Mail and Destroy use for the same fact.
+    -- A client without character uploads (plain Classic Era) never gets a task list.
     noneNoLane = function()
         return label("UI_TASKS_NONE_NO_LANE",
             "Task lists are not available on this version of WoW.")
@@ -172,8 +155,7 @@ local function expiredAtText(stamp)
     return BBB.FormatLabel("UI_TASKS_EXPIRED_AT", "It expired at %s.", stamp)
 end
 
--- The title row's meta: how many tasks the list holds, and the clock it is good until
--- where the plan names one. A static stamp, never a countdown: the expiry is one timer.
+-- A fixed time, never a countdown: nothing redraws it as the time passes.
 local function metaText(count, untilStamp)
     if untilStamp ~= nil then
         if count == 1 then
@@ -189,7 +171,6 @@ local function metaText(count, untilStamp)
     return BBB.FormatLabel("UI_TASKS_META_MANY", "%d tasks", count)
 end
 
--- A task's progress in a few words ("20 of 40 done").
 local function progressText(done, requested)
     return BBB.FormatLabel("UI_TASKS_DETAIL_PROGRESS", "%d of %d done", done, requested)
 end
@@ -204,10 +185,9 @@ end
 
 -- ── Where a task runs ───────────────────────────────────────────────────────
 --
--- The window a family's call needs open (WorkflowPlan.lua's WORKFLOW_ACTION_FRAMES),
--- named as a noun for a row that can run there now and as an instruction for a row
--- waiting on it: whole phrases, since a translation's article and case follow the verb. A
--- kind with no window runs anywhere.
+-- The window each kind needs open, which must agree with `WORKFLOW_ACTION_FRAMES` in
+-- WorkflowPlan.lua. A kind with none runs anywhere. Each phrase is whole, because a translation's
+-- article and case follow the verb.
 local PLACE_TEXT = {
     auction = function() return label("UI_TASKS_PLACE_AH", "Auction house") end,
     mailbox = function() return label("UI_TASKS_PLACE_MAILBOX", "Mailbox") end,
@@ -228,9 +208,7 @@ local OPEN_TEXT = {
     end,
 }
 
--- And a third time, as the selected row's state line after "Waiting:": a lower-case
--- fragment, one whole one per window, so no noun is spliced into a frame and the line
--- carries one colon, the bar's own.
+-- The state line after "Waiting:", so each is a lower-case fragment with no colon of its own.
 local QUEUED_TEXT = {
     auction = function()
         return label("UI_TASKS_QUEUED_AH", "you can do it once the auction house is open.")
@@ -267,9 +245,8 @@ local function openText(kind)
     return resolver()
 end
 
--- The short reasons a blocked row's Details cell carries, by the choke's refusal
--- word. The whole sentence is the action bar's when the row is selected; these are
--- the cell's few words. A refusal not named here reads the general one.
+-- Keyed by the refusal word of `BBB:WorkflowActionTask`. The cell gets a few words; the action bar
+-- says the whole sentence.
 local WHY_TEXT = {
     adapter_disabled = function() return label("UI_TASKS_WHY_OFF", "Switched off in the addon") end,
     adapter_unsupported = function()
@@ -287,9 +264,8 @@ local function whyNeutralText()
     return label("UI_TASKS_WHY_NEUTRAL", "At a neutral auction house")
 end
 
--- The website's sentence for a switched-off row whose own family it switched off for
--- this addon release, or nil: "in the addon" would not be true of it. The row carries
--- its family from the read (`refusedFamily`), since a row's cell asks on every bind.
+-- The website can switch a family off for this addon release. "Switched off in the addon" would not
+-- be true of such a row, so it gets this sentence instead.
 local function releaseOffText(row)
     if row == nil or row.reason ~= "adapter_disabled" or row.family == nil then return nil end
     local said = BBB.ActionFamilyReleaseOffText
@@ -301,9 +277,9 @@ end
 
 local function whyOtherText() return label("UI_TASKS_WHY_OTHER", "Cannot run here") end
 
--- Whether the receipts lane can keep an acknowledgement here: "on", "off" where the
--- desktop app's own policy names the task lane switched off, else "unknown" (no policy,
--- or one this account era cannot read), which is not a switch the player turned.
+-- Whether an acknowledgement can be kept here: "on", "off" where the desktop app's policy says so,
+-- else "unknown" (no policy, or one this account cannot read), which is not a switch the player
+-- turned.
 local function noteSync()
     local fn = BBB.TaskSyncAllowed
     if type(fn) ~= "function" then return "unknown" end
@@ -319,8 +295,6 @@ local function noteSyncText(sync)
     return TEXT.noteSyncUnknown()
 end
 
--- The choke's refusal sentence for a row, or nil where it has none: another character's
--- task names that character where the list does.
 local function blockedText(row)
     local fn = BBB.LogisticsBlockedText
     if type(fn) ~= "function" then return nil end
@@ -329,7 +303,6 @@ local function blockedText(row)
     return nil
 end
 
--- A task partly done leads its state line with how far it got.
 local function withProgress(row, sentence)
     if row == nil or row.done == nil or row.requested == nil or row.done >= row.requested
         or type(sentence) ~= "string" then
@@ -339,13 +312,9 @@ local function withProgress(row, sentence)
         row.requested, sentence)
 end
 
--- The row states: the badge the row wears (a shared status id from UI.STATUS_IDS, so
--- "Blocked" is the same amber mark here as in every list, or a tone and a word of this
--- section's own), the overview group it is counted under, the action bar's kind that
--- wears the same register on the state line, and the sentence that says why. A queued
--- row reads "Waiting" in the info register: its window is shut, which is not a fault.
--- A task for another character or realm is queued in the muted register, not blocked:
--- it is that character's to do.
+-- `status`, or `tone` and `word`, make the row's badge; `group` is its overview count; `barKind` is
+-- its look in the action bar. A task for another character or realm is muted, not blocked: it is
+-- that character's to do.
 local STATES = {
     ready = {
         status = "ready", group = "ready", barKind = "done",
@@ -356,7 +325,7 @@ local STATES = {
         end,
     },
     queued = {
-        -- The bar's info kind, so its mark is the row badge's own "i".
+        -- The info kind, so the bar wears the same mark as the row's badge.
         status = "waiting", group = "waiting", barKind = "pending",
         because = function(row)
             local resolver = row and QUEUED_TEXT[PLACE_OF_KIND[row.kind] or ""] or nil
@@ -371,9 +340,8 @@ local STATES = {
     },
     blocked = {
         status = "blocked", group = "blocked", barKind = "stale",
-        -- The choke's own sentence, unchanged. At a neutral auction house the scope's
-        -- wire word is not the reason: the player is on the task's own realm, so the
-        -- row says what the auction surfaces say.
+        -- At a neutral auction house the refusal word says wrong realm, but the player is on the
+        -- task's own realm, so the row says what the auction sections say.
         because = function(row)
             if row ~= nil and row.cause == "task_expired" then return TEXT.taskExpired() end
             if row ~= nil and row.cause == "neutral_house"
@@ -394,8 +362,7 @@ local STATES = {
                 or label("UI_TASKS_BLOCKED_BECAUSE", "this task cannot run here.")
         end,
     },
-    -- The game refused the family's call here (a latch this session, or the guided
-    -- fallback a refusal persisted): the player makes it in the game's own window.
+    -- The game refused this family's call here, so the player does it in the game's own window.
     handOnly = {
         tone = "info", word = TEXT.wordByHand, mark = "byHand", group = "handOnly",
         barKind = "pending",
@@ -412,7 +379,7 @@ local STATES = {
     },
     -- A note: read, then acknowledged where the task lane keeps the answer.
     -- The word alone while the answer is kept: the Acknowledge press beside it is the ask.
-    -- `mark`: the kit's own mark, so a note is not Waiting's twin (ownMark).
+    -- `mark`: the kit's own mark, so a note is not Waiting's twin.
     waiting = {
         tone = "info", word = TEXT.wordToRead, mark = "toRead", group = "toRead",
         barKind = "guided",
@@ -423,8 +390,8 @@ local STATES = {
             return nil
         end,
     },
-    -- Two sentences, by where the answer is: queued on this device, where the next
-    -- reload or logout hands it to the desktop app, or already delivered by it.
+    -- Either still on this device, until a reload or logout hands it to the desktop app, or already
+    -- synced by the app.
     done = {
         status = "done", group = "done", barKind = "done",
         because = function(row)
@@ -442,15 +409,6 @@ local STATES = {
     },
 }
 
--- The kit's own mark a state or overview group names beside its word, on Retail and WoW
--- Forever (BBB.FIRST_OPEN); the Classic manifests keep the tone's mark.
-local function ownMark(entry)
-    if BBB.FIRST_OPEN ~= true or entry == nil then return nil end
-    return entry.mark
-end
-
--- The state's word, through the shared vocabulary or the state's own, resolved at
--- call time.
 local function stateWord(state)
     local entry = STATES[state]
     if entry == nil then return nil end
@@ -459,7 +417,6 @@ local function stateWord(state)
     return UI.StatusWord(entry.status)
 end
 
--- What a row's Details cell says: where it runs, what it waits for, or why it cannot.
 local function detailText(row)
     local state = row.state
     if state == "ready" then
@@ -504,10 +461,8 @@ local function ask(method, ...)
     return a, b, c, d
 end
 
--- Whether the receipts lane holds an acknowledgement of this exact task revision, and
--- whether the desktop app has already delivered it. Feature-detected: where no reader
--- is published a note stays `waiting`, which is what the section can honestly say, and
--- an answer the reader does not call delivered is still on this device.
+-- Whether this task revision is acknowledged, and whether the desktop app has synced it. Without a
+-- reader the note stays `waiting`.
 local function acknowledged(task)
     local fn = BBB.WorkflowTaskAcknowledged
     if type(fn) ~= "function" then return false, false end
@@ -516,11 +471,9 @@ local function acknowledged(task)
     return true, delivered == true
 end
 
--- A MOVE'S BANK LEG, FOR THE ROW'S WORDS ONLY: the choke names no window for a move, so a
--- bank move would read "Ready" anywhere while the Warehouse section lists it as waiting.
--- The leg is read as that section and the adapter read it (`BBB:MoveEndpoint`, shut only
--- on its own `house_closed`), one answer per endpoint per read. DISPLAY ONLY: it arms and
--- refuses nothing; a client without the reader keeps the choke's answer.
+-- Display only. `WorkflowActionTask` names no window for a move, so a bank move would read Ready
+-- anywhere while the Warehouse section shows it waiting. `shut` keeps one answer per endpoint for
+-- one read.
 local function legShut(place, shut)
     if type(place) ~= "string" or place == "bags" then return false end
     local known = shut[place]
@@ -537,12 +490,8 @@ local function moveWaitsOnBank(block, shut)
     return legShut(block.from, shut) or legShut(block.to, shut)
 end
 
--- The choke's verdict on one task, as this section's five states. A done note's
--- reason says where its answer is, for the sentence that goes with it. A refusal's
--- fourth answer (the neutral house's) rides along as its cause. `shut` is the read's
--- own memo of the move endpoints (`legShut`).
--- The family a task switched off at the choke belongs to, which the refusal does not
--- name: a vendor task's own direction picks one of its two arms.
+-- The family a switched-off task belongs to, which the refusal does not name. A vendor task's
+-- direction picks between two.
 local function refusedFamily(task)
     if task.kind == "vendor" then
         local identity = ask("WorkflowTaskIdentity", task.taskUid)
@@ -555,11 +504,8 @@ local function refusedFamily(task)
     return type(families) == "table" and families[1] or nil
 end
 
--- HOW FAR AN ACTION TASK GOT, FOR THE ROW'S WORDS ONLY: the plan's own count, or the
--- family's own running total on this character where that is larger (each family's
--- published reader, the one its own section shows). A gather or a cancel sweep asks for
--- no quantity it could finish, so it never reads done. DISPLAY ONLY: it arms and refuses
--- nothing.
+-- Display only: how far a task got, as the plan's count or this character's own running total,
+-- whichever is larger. A gather or a cancel scan asks for no quantity it could finish.
 local PROGRESS = {
     buy = function(task, requested)
         local left = ask("AHBuyRemaining", task)
@@ -607,8 +553,7 @@ local function progressOf(task)
     return done, requested
 end
 
--- Whether a task names a character other than the one playing. The wire's string is
--- compared whole, as the choke compares it.
+-- Compared whole, as `WorkflowActionTask` compares it.
 local function assignedElsewhere(task)
     local assigned = task.assignedCharacter
     if type(assigned) ~= "string" then return false end
@@ -616,9 +561,8 @@ local function assignedElsewhere(task)
     return type(name) ~= "string" or name ~= assigned
 end
 
--- Whether the game refused this family's call here: the session latch the capability
--- probe reports (`cause`, the probe's own word), or the guided fallback a refusal
--- persisted (`StoredActionMechanism`), which only a refusal writes.
+-- `unverified_client` is a refusal from this session. A stored `player-executes` is an earlier one:
+-- only a refusal writes it.
 local function refusedHere(task, cause)
     if cause == "unverified_client" then return true end
     local family = refusedFamily(task)
@@ -626,7 +570,7 @@ local function refusedHere(task, cause)
     return ask("StoredActionMechanism", family) == "player-executes"
 end
 
--- Whether a task's own good-until time has passed by the server clock. Display only.
+-- By the server clock. Display only.
 local function taskExpired(task)
     local untilAt = tonumber(task.validUntil)
     if untilAt == nil or untilAt ~= untilAt then return false end
@@ -649,10 +593,9 @@ local function verdict(task, shut, done, requested)
         if refusedHere(task, nil) then return "handOnly" end
         return "ready"
     end
-    -- A family's own window probe can refuse before the choke's scope and character
-    -- gates are asked: another realm's or character's task reads as theirs, never as a
-    -- window this one should open. Asked in the choke's order; an absent reader keeps
-    -- the choke's answer.
+    -- A shut window can be reported before the realm and the character are checked, so both are
+    -- checked here: another character's task must not read as waiting for a window this one could
+    -- open.
     if reason == "house_closed" then
         local inScope, axis = ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue,
             task.scopeGameVersion)
@@ -668,8 +611,8 @@ local function verdict(task, shut, done, requested)
     if reason == "adapter_unsupported" and refusedHere(task, cause) then
         return "handOnly", reason, cause
     end
-    -- The choke says plan_stale for the list's expiry and for the task's own `validUntil`
-    -- alike; rows exist only under a current list, so a passed `validUntil` is the task's.
+    -- `plan_stale` also covers a task's own `validUntil`. Rows exist only under a current list, so
+    -- a passed `validUntil` is the task's.
     if reason == "plan_stale" and taskExpired(task) then
         return "blocked", reason, "task_expired"
     end
@@ -684,9 +627,7 @@ local view = {
     fighting = false,
 }
 
--- THE COLUMNS, in two sets: the For column only while some row names a character (UI.List
--- rebuilds its heads when the set changes). The Details column says where a task runs or
--- why it cannot.
+-- The For column is there only while some row names a character.
 local SAMPLED_STATES = { "ready", "queued", "blocked", "elsewhere", "handOnly", "waiting",
     "done" }
 
@@ -699,8 +640,7 @@ local function statusSample()
     return widest
 end
 
--- The widest State word the rows say now (`view.writtenStates`, set by the fill): the
--- column's floor, so it shrinks to them before Details or Kind drops.
+-- The widest State word the rows use now. The column shrinks to it before Details or Kind drops.
 local function writtenStateSample(measure)
     local best, widest = nil, -1
     for _, word in ipairs(view.writtenStates or {}) do
@@ -710,13 +650,11 @@ local function writtenStateSample(measure)
     return best
 end
 
--- The Details column is measured from the widest string the rows carry and gives way
--- (dropOrder) rather than cut (the selected row's state line says it whole). The title's
--- floor is the widest title up to a typical length, so a narrow well drops Details
--- before it cuts ordinary titles; a longer title is cut with its whole string on hover.
+-- Titles are measured up to this length, so a narrow window drops Details before it cuts an
+-- ordinary title. A longer title is cut, with the whole of it on hover.
 local TITLE_SAMPLE_BYTES = 34
 
--- The widest of `texts` as the column draws them (`measure`), or nil for none.
+-- `measure` gives the drawn width; without it the byte length stands in.
 function view.widestOf(texts, measure)
     local best, widest = nil, -1
     for _, text in ipairs(texts or {}) do
@@ -730,8 +668,7 @@ local function detailsSample(measure)
     return view.widestOf(view.detailsSamples, measure) or OPEN_TEXT.auction()
 end
 
--- The longest of `texts` by its bytes: the floor the title and Details columns keep
--- (`floorSample`), so each gives way at the width it always gave way at.
+-- The longest by bytes: the floor at which the title and Details columns give way.
 function view.longestOf(texts)
     local best = nil
     for _, text in ipairs(texts or {}) do
@@ -744,11 +681,10 @@ local function detailsFloor()
     return view.longestOf(view.detailsSamples) or OPEN_TEXT.auction()
 end
 
--- The widest Details the rows draw: the room those words keep (UI.List `want`).
 local function detailsWant(measure) return view.widestOf(view.detailsSamples, measure) end
 
--- The floor every title column keeps however short the list's titles are: a typical
--- task title, so a narrow well gives the Details column up before the titles shrink.
+-- The least a title column keeps however short the titles are, so a narrow window gives up Details
+-- first.
 local TITLE_FLOOR_SAMPLE = "Craft 4 Bolt of Linen Cloth"
 
 local function titleFloor()
@@ -757,12 +693,9 @@ local function titleFloor()
     return sample
 end
 
--- The widest whole title the rows draw: the room the titles keep (UI.List `want`).
 local function titleWant(measure) return view.widestOf(view.titleWants, measure) end
 
--- The sections a task can send the player to, each named by its nav word in the Kind
--- column; the column measures the widest of them so a translation longer than the
--- English is never cut.
+-- The Kind column measures these names, so a translation longer than the English is never cut.
 local KIND_SECTIONS = { "shopping", "auctioning", "cancel", "crafting", "mail", "vendor",
     "warehouse", "destroy" }
 
@@ -787,31 +720,22 @@ local function titleSample(measure)
     return sample
 end
 
--- The section's mark before the Kind word, in the room the column's inset keeps in front of
--- it (paintKindMark): the mark, then the sm gap to the word.
+-- The mark drawn before the Kind word, and the gap between them.
 local KIND_MARK_UNITS = 12
 local KIND_MARK_GAP = 4
 
--- The task leads its row in text.hi; the kind and the details are what the row is about,
--- in text.mid (rule L1 holds it on both stripes and under the hover and selection).
 local function columns(withFor, unmarked)
     local set = {
-        -- 44 rather than section 3.2's 32: a numeric head is right-justified clear of
-        -- the 9-unit sort arrow, and "No." plus that reserve needs 33 units at the
-        -- shipped face and 41 at a translation's 1.4x width. Quiet: the number is the
-        -- slash arm's handle for the row, and the title is what the row says.
+        -- 44, because a right-aligned head also keeps room for the 9-unit sort arrow: "No." needs
+        -- 33 units, and 41 in a longer translation.
         { key = "num", titleId = "NUM", cell = "num", width = 44, color = "text.low" },
-        -- The title takes twice the Details column's share of the room left over, and
-        -- never less than the list's longest title up to a typical title's length
-        -- (titleSample): in the minimum window's 528-unit well, or at a large text
-        -- scale, the For and Details columns give way before an ordinary title is cut.
+        -- Twice the share of Details. In the smallest window, or at a large text scale, For and
+        -- Details give way before an ordinary title is cut.
         { key = "task", titleId = "TASK", cell = "text", flex = 2,
           sample = titleSample, floorSample = titleFloor, want = titleWant },
-        -- The kind reads as a section's nav word, measured (kindSample), so a longer
-        -- translation widens it; its mark stands in the inset, inside the 96 units the
-        -- column has always taken at the shipped face. A word that needs the mark's room
-        -- takes the column without it (`unmarked`, view.kindMarked).
-        -- It comes in only beside whole titles and Details (`yields`), as 0.55 brought it in.
+        -- 96 units with the mark's inset inside them; where a translation needs the mark's room,
+        -- `unmarked` gives the word the whole column. `yields`: shown only beside whole titles and
+        -- Details.
         unmarked and { key = "kind", titleId = "KIND", cell = "text", width = 96,
           dropOrder = 1, yields = true, sample = kindSample, color = "text.mid" }
         or { key = "kind", titleId = "KIND", cell = "text",
@@ -819,16 +743,14 @@ local function columns(withFor, unmarked)
           sample = kindSample, color = "text.mid",
           inset = KIND_MARK_UNITS + KIND_MARK_GAP },
     }
-    -- Where the width runs out, the Kind column gives way first (the Go to press names
-    -- the section), then the For column (a task for another character says whose in its
-    -- Details cell), and the Details column last (the selected row's state line says the
-    -- same thing whole).
+    -- Drop order: Kind first (the Go to press names the section), then For (Details names the
+    -- character), then Details (the selected row's state line says it whole).
     if withFor then
         set[#set + 1] = { key = "for", titleId = "FOR", cell = "text", width = 90,
             dropOrder = 2 }
     end
-    -- Never under its 74: a translation's longer word gives way only to what the rows
-    -- say, before Details or Kind drops; the shipped face's columns stand where they did.
+    -- A longer translation widens this column, which shrinks back to the words in use before
+    -- Details or Kind drops.
     set[#set + 1] = { key = "state", titleId = "STATE", cell = "badge", width = 74,
         minWidth = 74, sample = statusSample, floorSample = writtenStateSample }
     set[#set + 1] = { key = "details", titleKey = "UI_TASKS_COL_DETAILS",
@@ -841,9 +763,8 @@ end
 local COLUMNS_WITH_FOR = columns(true)
 local COLUMNS_PLAIN = columns(false)
 
--- The Kind head over the mark its cells draw, on Retail and WoW Forever; the Classic
--- manifests keep it over the word. Asked when the list is built, not here: FirstOpen.lua
--- loads after this file.
+-- On Retail and WoW Forever the Kind head stands over the mark. Asked when the list is built,
+-- because FirstOpen.lua loads after this file.
 function view.kindHeads()
     for _, set in ipairs({ COLUMNS_WITH_FOR, COLUMNS_PLAIN }) do
         for _, column in ipairs(set) do
@@ -853,8 +774,7 @@ function view.kindHeads()
 end
 view.unmarked = { [COLUMNS_WITH_FOR] = columns(true, true), [COLUMNS_PLAIN] = columns(false, true) }
 
--- Whether the Kind words fit beside their mark in the 96 units: the list's own measure of
--- the column with no floor of its own, less an empty set's.
+-- Whether the Kind words fit beside their mark in the column's 96 units.
 function view.kindFitsMark()
     if type(UI.ListDeclaredWidth) ~= "function" then return true end
     local okBare, bare = pcall(UI.ListDeclaredWidth, {})
@@ -866,8 +786,7 @@ function view.kindFitsMark()
     return one - bare <= 96 - KIND_MARK_UNITS - KIND_MARK_GAP
 end
 
--- One palette ink on a text cell. Unlatched: the list dresses a pooled cell again for
--- whichever column it serves next, in that column's ink.
+-- Not cached: the list dresses a pooled cell again, in the ink of whichever column it serves next.
 local function ink(cell, token)
     local theme = UI.Theme
     if type(theme) ~= "table" or type(theme.color) ~= "function" then return end
@@ -876,9 +795,7 @@ local function ink(cell, token)
     call(cell, "SetTextColor", r, g, b, a)
 end
 
--- THE SECTION'S MARK before the Kind word: the nav's own picture for the section that
--- works the task (UI.SectionMark), none for a note. Made once per pooled row, on its first
--- bind that shows one, and pointed again after; shown only while the Kind column is.
+-- The mark is made once per pooled row, on the first bind that shows one. A note has none.
 local function paintKindMark(row, section)
     local cell = row.cells and row.cells.kind
     local list = row._list
@@ -908,15 +825,14 @@ local function paintKindMark(row, section)
     end
 end
 
--- One memoized cell. Hoisted to file scope rather than written as a closure inside
--- the refill loop, for the reason Logistics.lua gives for its own.
+-- At file scope, so the refill loop makes no closure per cell.
 local function memo(cache, index, key, value)
     if value == nil then return false end
     return cache:Set(index, key, type(value) == "string" and value or tostring(value))
 end
 
--- A plan item key (`i:<id>`, `i:<id>:<suffix>`) as a hover takes it: a variant's own
--- item string where the variant table names it, else the item's id.
+-- `i:<id>` or `i:<id>:<suffix>` as a hover takes it: the variant's item string where one is known,
+-- else the id.
 local function hoverItemOf(key)
     if type(key) ~= "string" then return nil end
     local id, suffix = key:match("^i:(%d+):(%d+)$")
@@ -931,9 +847,8 @@ local function hoverItemOf(key)
     return id
 end
 
--- The provider: it OWNS the rows, memoizes every display string when the rows change,
--- and its `bind` only reads and writes. Rows are addressed by ORDINAL — the display
--- number — which is stable across a sort, so a selection survives one.
+-- Rows are addressed by their place in the task list, which a sort does not change, so a selection
+-- survives one.
 local function makeProvider()
     view.kindHeads()
     local provider = {
@@ -947,10 +862,7 @@ local function makeProvider()
     function provider:idFor(i) return self.index[i] end
     function provider:idIsStable() return true end
 
-    -- The one item a row's task is about, for the row's hover (UI.List): a craft's
-    -- product, the item of every other action kind, a mail's or a sweep's only entry.
-    -- Nothing for a note, or for a task naming several items or none: the plan's
-    -- identity half, which arms nothing and carries no money, says which.
+    -- The one item a task is about; nil for a note or a task naming several items.
     function provider:hoverItem(id)
         local record = self.rows[id]
         if type(record) ~= "table" then return nil end
@@ -964,9 +876,7 @@ local function makeProvider()
         return hoverItemOf(key)
     end
 
-    -- Every cell is written, a dropped column's too (UI.List hides it again after the
-    -- bind), so a returning column shows its own row's words. The row's hover carries the
-    -- whole of every cell the client cut short.
+    -- A dropped column's cell is written too, so a column that returns shows its own row's words.
     function provider:bind(row, i)
         local id = self.index[i]
         local cells = row.cells
@@ -983,7 +893,6 @@ local function makeProvider()
         end
         if cells["for"] then
             cells["for"]:SetUntrusted(cache:Get(id, "for"), CHARACTER_BYTES)
-            -- A name is the cell's figure; the dash for nobody in particular is not.
             ink(cells["for"], (record and record.assigned ~= nil) and "text.hi" or "text.low")
         end
         if cells.details then
@@ -993,7 +902,7 @@ local function makeProvider()
         if badge and record then
             local state = STATES[record.state]
             if state.word ~= nil then
-                badge:SetState(state.tone, state.word, nil, ownMark(state))
+                badge:SetState(state.tone, state.word, nil, state.mark)
             elseif type(badge.SetStatus) == "function" then
                 badge:SetStatus(state.status)
             else
@@ -1002,9 +911,7 @@ local function makeProvider()
         end
     end
 
-    -- Sorting: the number and the task both sort by DISPLAY ORDER (section 3.2), the
-    -- plan's own sequence; the kind, the character, the state and the details by what
-    -- they read.
+    -- The number and the title both sort by the list's own order, the rest by what they read.
     local function displayOrder(i) return i end
 
     function provider:sort(key, dir)
@@ -1014,13 +921,12 @@ local function makeProvider()
     end
 
     function provider:setFilter()
-        -- The whole list, always: a plan is bounded and this section has no search.
+        -- This section has no search.
         self.cache:FilterIndex(self.index, #self.rows)
         return false
     end
 
-    -- Refill from the plan. EVERY string a bind reads is built here, once per change,
-    -- and the column set follows whether any row names a character.
+    -- Every string `bind` reads is built here, once per change.
     function provider:Fill(rows)
         self.rows = rows
         local cache = self.cache
@@ -1046,10 +952,9 @@ local function makeProvider()
         self.columns = assigned and COLUMNS_WITH_FOR or COLUMNS_PLAIN
         view.kindMarked = view.kindFitsMark()
         if not view.kindMarked then self.columns = view.unmarked[self.columns] end
-        -- The two measured columns' samples, each the widest the list draws of: the
-        -- details, and the titles (each bounded), sanitized, since a title arrives off
-        -- disk. A character's name off the wire is not measured: the For column carries it
-        -- too, and a long one is cut with its whole string on the row's hover.
+        -- What the columns are measured from. Titles come off disk, so they are sanitized and
+        -- bounded. Another character's name is not measured: the For column shows it too, and a
+        -- long one is whole on the row's hover.
         local details, titles, whole = {}, {}, {}
         for i = 1, #rows do
             local detail = rows[i].state ~= "elsewhere" and cache:Get(i, "details") or nil
@@ -1072,13 +977,11 @@ local function makeProvider()
 end
 
 -- ── Tasks the item lock hides ───────────────────────────────────────────────
--- A task its own section leaves out because only locked stock could fill it (Logistics.lua's
--- four sections, Auctioning's rows) is left out here too, so the counts and Go to follow the
--- section. Another character's task and a note are not about these bags, and Crafting keeps
--- its rows (they say Locked there).
+--
+-- A task its own section leaves out because only locked stock could fill it is left out here too,
+-- so the counts and Go to follow the section. Crafting keeps such rows and says Locked there.
 local LOCK_SECTION = { move = "warehouse", mail = "mail", vendor = "vendor", destroy = "destroy" }
 
--- Whether a stack of an item the task names is locked.
 local function namesLockedItem(task)
     local containers = BBB.Containers
     if type(containers) ~= "table" or type(containers.playerHeldKey) ~= "function" then
@@ -1096,8 +999,7 @@ local function namesLockedItem(task)
     return false
 end
 
--- Whether the row's own section hides its task for the lock. `sets` memoizes each logistics
--- section's left-out uids for one read.
+-- `sets` keeps each logistics section's hidden uids for one read.
 local function lockHides(row, sets)
     if type(row) ~= "table" or row.state == "elsewhere" or isNote(row.kind)
         or type(row.task) ~= "table" or not namesLockedItem(row.task) then
@@ -1118,11 +1020,8 @@ local function lockHides(row, sets)
     return false
 end
 
--- The plan as this section's rows, one per displayable task in display order, each with
--- the choke's verdict, less the tasks the lock hides in their own sections (`lockHides`).
--- EVERY LAZY ADAPTER IS KNOCKED ON FIRST (`BBB:EnsureActionAdapters`, each adapter's
--- idempotent door): a family not yet registered this login would read
--- `adapter_unsupported`, "blocked" on every row of a fresh session.
+-- Adapters register lazily, so all of them are asked for first: an unregistered family reads
+-- `adapter_unsupported`, which would show every row of a fresh session as blocked.
 local function readRows()
     ask("EnsureActionAdapters")
     local tasks = ask("WorkflowTasks")
@@ -1155,12 +1054,11 @@ end
 
 -- ── Go to ───────────────────────────────────────────────────────────────────
 --
--- The owning section first (`Select` builds and activates it), then its own selection
--- through the entry point each surface publishes; each surface mirrors the selection into
--- its own list.
+-- The section is selected first, since that builds it, then the row through the section's own entry
+-- point.
 
--- A logistics row is keyed by its moveUid where it has one (spec 07 D1), read off the
--- section's own rows.
+-- A logistics row is keyed by its `moveUid` where it has one, so the key is read off the section's
+-- own rows.
 local function logisticsKey(sectionId, taskUid)
     local rows = ask("LogisticsRows", sectionId)
     if type(rows) == "table" then
@@ -1185,9 +1083,8 @@ local SELECT = {
         ask("SelectCraftingTab", "gather")
         ask("SelectCraftGatherRow", row.taskUid)
     end,
-    -- No per-task selection for a cancel scan: its rows are the player's own
-    -- auctions, which the task does not name, and the section works the plan's
-    -- cancel task itself.
+    -- A cancel scan has no entry: its rows are the player's own auctions, which the task does not
+    -- name.
 }
 -- A jump goes to the task list even if the player left the section on a different tab.
 for kind, where in pairs({ move = { "warehouse", "moves" }, mail = { "mail" },
@@ -1217,12 +1114,13 @@ end
 
 local function goTo(row)
     if type(row) ~= "table" or row.section == nil then return false end
-    -- A task locked since its row was drawn is no row of its section: the list lets it go.
+    -- The task's items may have been locked since its row was drawn; its section no longer shows
+    -- it.
     if lockHides(row) then
         BBB:TasksViewRefresh()
         return false
     end
-    -- A section the player hid is neither opened nor acted on (the bar greys its press).
+    -- A section the player hid is never opened.
     if type(UI.SectionReachable) == "function" and not UI.SectionReachable(row.section) then
         return false
     end
@@ -1241,13 +1139,11 @@ end
 
 -- ── The action bar ──────────────────────────────────────────────────────────
 
--- The title of the task in the bar's context line. Untrusted like every title: the
--- bar's note is a catalog TextBlock and takes the catalog's untrusted setter, after
--- the context has made room for it.
+-- Used as the context's note, which only makes room for the title. The title is untrusted text, so
+-- the note's `SetUntrusted` writes it.
 local function blank() return "" end
 
--- The Acknowledge press's width: the kit's fit for its caption, never under the width
--- it is built at and never over the bar's secondary ceiling.
+-- The bar's secondary slot has a ceiling; the press never asks for more.
 local ACK_WIDTH = 120
 
 local function ackWidth(ack)
@@ -1257,9 +1153,8 @@ local function ackWidth(ack)
     return width
 end
 
--- The bar's note in the face of what it says: the hint small and quiet, the selected
--- task's own name at the body step in text.hi, the line the bar leads with. Through the
--- theme's own door, so a scale broadcast re-dresses it at the step asked for.
+-- The hint is small and quiet, the selected task's name in the body face. Set through the theme, so
+-- a scale change dresses it again at the same step.
 local function dressNote(bar, selected)
     local region = bar.contextNote and bar.contextNote.text
     if region == nil or view.noteSelected == selected then return end
@@ -1286,9 +1181,8 @@ local function paintBarNow()
     end
     if row.section ~= nil and go ~= nil then
         view.goSection = row.section
-        -- Still the way to the section, but not the bar's lead where the task cannot be
-        -- done there: it expired, or it is another character's, and the section would
-        -- only say so.
+        -- The section cannot do an expired task or another character's, so the press is not the
+        -- bar's lead.
         local quiet = row.state == "elsewhere"
             or (row.state == "blocked" and row.cause == "task_expired")
         if type(go.SetKind) == "function" then go:SetKind(quiet and "secondary" or "primary") end
@@ -1300,15 +1194,13 @@ local function paintBarNow()
     end
     if isNote(row.kind) and ack ~= nil then
         if row.state == "done" and row.reason == "delivered" then
-            -- Greyed with the done state's own sentence: pressing it again would only
-            -- print that the task is already acknowledged.
+            -- Pressed again, it would only print that the task is already acknowledged.
             ack:SetReason("UI_TASKS_DONE_SYNCED_BECAUSE",
                 "acknowledged; the desktop app has synced it.")
         elseif row.state == "done" then
             ack:SetReason("UI_TASKS_DONE_BECAUSE", "acknowledged; reload or log out to sync it.")
         elseif row.sync == "off" then
-            -- Greyed with the state line's own sentence: the receipts lane would refuse
-            -- the press into chat, behind this window.
+            -- Pressed, it would be refused in chat, behind this window.
             ack:SetReason("UI_TASKS_NOTE_SYNC_OFF",
                 "a note on your task list; to acknowledge it, turn on \"Results of tasks you"
                 .. " run in game\" in the desktop app.")
@@ -1319,11 +1211,9 @@ local function paintBarNow()
         else
             ack:SetReason(nil)
         end
-        -- SIZED BEFORE IT MOUNTS. The bar measures a secondary by GetWidth after
-        -- anchoring it across its slot, and the client answers that from the slot's
-        -- own width: a slot the idle bar folded to one unit handed the press back one
-        -- unit wide, its caption spilling past the window. Widening the slot first
-        -- gives that measure the press's own width.
+        -- Size the slot before mounting. The client answers a secondary's width from the slot it is
+        -- anchored across, and an idle bar folds that slot to one unit, which would leave the press
+        -- one unit wide.
         local slot = bar.slots and bar.slots.secondary
         if slot ~= nil then call(slot, "SetWidth", ackWidth(ack)) end
         bar:SetSecondary(ack)
@@ -1335,19 +1225,16 @@ local function paintBarNow()
     if bar.contextNote then bar.contextNote:SetUntrusted(row.title, TITLE_BYTES) end
     bar:Layout()
     local state = STATES[row.state]
-    -- `tone`: a state with its own word wears the row badge's register, as the rest do
-    -- through their bar kind (a note's guided bar is the info "i", not a warning).
+    -- `tone` gives a state with its own word the look of its row badge instead of the bar kind's.
     bar:SetState(state.barKind, {
-        tone = state.tone, mark = ownMark(state),
+        tone = state.tone, mark = state.mark,
         titleResolver = function() return stateWord(row.state) end,
         becauseResolver = function() return state.because(row) end,
     })
 end
 
--- The selected row whole on screen after the block took rows from a cut card or gave
--- them back, the list scrolled no further than that. The stack hands the list its new
--- height inside the reflow (the body's SetListSize), so the rows counted here are the
--- new ones.
+-- The task's words can take rows from the list, so the selected row is scrolled back into view, no
+-- further than needed. The reflow has already given the list its new height.
 local function keepSelectionInView()
     local list, provider = view.list, view.provider
     if list == nil or provider == nil or type(list.ScrollTo) ~= "function" then return end
@@ -1370,15 +1257,12 @@ local function keepSelectionInView()
     end
 end
 
--- The words' card comes and goes with them.
 local function showDetail(shown)
     call(view.detail, shown and "Show" or "Hide")
     if view.detailStrip then call(view.detailStrip, shown and "Show" or "Hide") end
 end
 
--- The selected task's body under the card, or nothing: WorkflowPlan.lua's own reading
--- (`WorkflowTaskBodyText`, the one /bbb tasks prints), through the untrusted setter at
--- the admission bound. The stack re-flows only when the block came, went or re-folded.
+-- The stack is laid out again only when the height of the task's words changed.
 local function paintDetail()
     local detail = view.detail
     if detail == nil then return end
@@ -1399,7 +1283,7 @@ local function paintDetail()
     end
 end
 
--- The presses, the context and the state each re-lay the bar whole: one layout a paint.
+-- Each part of the paint would lay the bar out again; holding it makes one layout.
 local function paintBar()
     paintDetail()
     local bar = view.bar
@@ -1412,8 +1296,7 @@ end
 
 -- ── The header's overview ───────────────────────────────────────────────────
 --
--- The list's state split on the header's second row: one badge per group held, with its
--- count ("+ Ready 4"), the same glyph, colour and word as the rows' badges.
+-- One badge per group with its count, worded and coloured as the rows' badges are.
 local OVERVIEW = {
     { id = "ready", status = "ready" },
     { id = "blocked", status = "blocked" },
@@ -1454,12 +1337,12 @@ local function paintOverview(rows)
         if badge ~= nil then
             if counts[id] > 0 then
                 if group.word ~= nil then
-                    badge:SetState(group.tone, group.word, nil, ownMark(group))
+                    badge:SetState(group.tone, group.word, nil, group.mark)
                 else
                     badge:SetStatus(group.status)
                 end
                 badge:SetCount(counts[id])
-                -- The kit's padded width: the pill's ends clear of the mark and the figure.
+                -- `PaddedWidth` keeps the badge's ends clear of its mark and figure.
                 local w = badge:PaddedWidth()
                 call(badge, "SetWidth", w)
                 call(badge, "ClearAllPoints")
@@ -1480,20 +1363,16 @@ end
 
 -- ── The section's own state, in the list's place ────────────────────────────
 --
--- Rule 6. The four plan states draw here, under the section's heading, rather than
--- as a shell state that replaces the whole section: the title row stays, and the
--- presses to the player's own lists stand under the state's sentences.
+-- Drawn here and not as a shell state, which would replace the heading too.
 
 local ROUTES = { "shopping", "auctioning", "crafting" }
 
--- The how-to's steps, in order; the layout numbers them, so no translation carries a
--- number. A standalone install has the app to get first.
+-- The layout numbers the steps, so no translation carries a number.
 local STEPS = { TEXT.stepMake, TEXT.stepPublish, TEXT.stepReload }
 local STANDALONE_STEPS = { TEXT.stepInstall, TEXT.stepMake, TEXT.stepPublish, TEXT.stepReload }
 
--- Whether the desktop app writes this install, and whether this client has a lane
--- for a task list at all. Either answer missing reads as "it can": a sentence that
--- waits on a reload is the safe default on a build whose readers predate this one.
+-- A missing reader counts as a client the desktop app can send a task list to: asking for a reload
+-- is the safe default.
 local function standalone()
     local yes = ask("IsStandalone")
     return yes == true
@@ -1507,9 +1386,7 @@ local function laneAvailable()
     return supported and true or false
 end
 
--- A short stamp for the expiry, in the player's own language: the clock for today,
--- else the short date and the clock (the kit's one stamp, UI.WhenText, which reads the
--- Dashboard's UI_DASH_DATE_* short dates).
+-- The time alone for today, else the short date and the time.
 local function stampText(at)
     if type(at) ~= "number" or type(UI.WhenText) ~= "function" then return nil end
     local ok, text = pcall(UI.WhenText, at, ask("ServerNow"))
@@ -1517,20 +1394,17 @@ local function stampText(at)
     return nil
 end
 
--- Whether a fight is on, for the Reload press: PLAYER_REGEN_DISABLED fires BEFORE
--- InCombatLockdown answers true, so the event is the fight's start (`view.fighting`, set
--- and cleared by BBB:OnTasksViewHostChanged), with the lockdown for an earlier fight.
+-- `PLAYER_REGEN_DISABLED` fires before `InCombatLockdown` answers true, so the flag that event sets
+-- is read first.
 local function fighting()
     if view.fighting then return true end
     return BBB.ActionKit.inCombat("open")
 end
 
--- The model each plan state draws, built at call time: the state view's rows, the
--- how-to's `steps`, and `reload` where the Reload press stands under them.
+-- `steps` are the how-to's lines; `reload` puts the Reload press under them.
 local function stateModel(status, hidden)
     if status == "none" then
-        -- The lane first: a client with no task lane has no list to come, whether or
-        -- not a desktop app writes this install, so no step below may be said.
+        -- First, because no step helps on a client that can have no task list.
         if not laneAvailable() then
             return { titleResolver = TEXT.titleNoLane, becauseResolver = TEXT.noneNoLane }
         end
@@ -1549,25 +1423,22 @@ local function stateModel(status, hidden)
                 if stamp ~= nil then return expiredAtText(stamp) end
                 return TEXT.expired()
             end,
-            -- The desktop app's next fetch has the site compile the list afresh, so
-            -- nothing is to be made or published again.
+            -- The website compiles the list afresh at the desktop app's next fetch, so nothing has
+            -- to be published again.
             nextResolver = TEXT.stepReload, reload = true,
         }
     elseif status == "clockless" then
         return { titleResolver = TEXT.titleNoClock, becauseResolver = TEXT.noClock }
     end
-    -- A list whose every row this version cannot show is not empty: its rows' count is
-    -- the reason, as on /bbb tasks.
+    -- A list whose every row this version cannot show is not empty: say how many it could not show.
     if hidden then
         return { titleResolver = TEXT.titleHidden, becauseResolver = function() return hidden end }
     end
     return { titleResolver = TEXT.titleEmpty, becauseResolver = TEXT.empty }
 end
 
--- The how-to's measure at the block's width: a number column as wide as its widest
--- number, then each step at the widest step's own width, so a step that folds keeps
--- its second line under its own text, never under its number. Answers the steps'
--- width and height; a model with none answers zero.
+-- Each step has its own column beside its number, so a folded line never runs under the number.
+-- Answers the steps' width and height.
 local function measureSteps(panel, blockW, rowGap, colGap)
     local steps = panel.steps
     local count = steps and steps.count or 0
@@ -1592,12 +1463,8 @@ local function measureSteps(panel, blockW, rowGap, colGap)
     return indent + textW, h
 end
 
--- Lay the state out in the list's place, centred the way a list's own empty view is
--- (UI.StateView's "center" placement): the state's block, the how-to's steps as one
--- left-aligned block centred under it, the Reload press, then the line over the
--- presses and the presses, as one group about two fifths of the way down. The
--- presses wrap to a second row where one row would leave the panel. Re-run when the
--- panel's size moves (a sentence folds, a press re-fits).
+-- Lays the state, the steps and the presses out as one centred group, about two fifths of the way
+-- down. Runs again whenever the panel's size changes.
 local function layoutEmpty()
     local panel = view.empty
     if panel == nil or panel.state == nil then return end
@@ -1611,15 +1478,12 @@ local function layoutEmpty()
     if type(height) ~= "number" or height <= 0 then height = nil end
     local blockW = UI.STATE_CENTER_MAX_WIDTH or 440
     if width ~= nil and blockW > width - 2 * pad then blockW = width - 2 * pad end
-    -- The state's block first, at its own size: it folds its sentences at the block
-    -- width before it measures.
+    -- First, because it folds its sentences at this width before it measures.
     local okBlock, blockH = pcall(stateView.Layout, stateView)
     blockH = okBlock and tonumber(blockH) or 0
     local inset = stateView._inset or pad
     local stepsW, stepsH = measureSteps(panel, blockW, sm, pad)
     local stepsGap = stepsH > 0 and sm or 0
-    -- The Reload press under the steps (or the state's sentences), and the fight's
-    -- line under it while it is greyed.
     local reload = panel.reload
     local reloadShown = reload ~= nil and panel.reloadShown == true
     local reloadH, noteH = 0, 0
@@ -1640,7 +1504,6 @@ local function layoutEmpty()
         local measuredH = call(routes.caption, "ContentHeight")
         captionH = (type(measuredH) == "number" and measuredH > 0) and measuredH
             or UI.TextHeight(routes.caption, 16)
-        -- The presses, in rows that fit the panel.
         local room = (width or blockW + 2 * pad) - 2 * pad
         local row, rowW = {}, 0
         for i = 1, #routes.presses do
@@ -1676,8 +1539,7 @@ local function layoutEmpty()
     if height ~= nil and height > total + 2 * pad then
         top = math.max(pad, math.floor((height - total) * 0.4))
     end
-    -- The view is exactly its block's height, inset on both sides, so its own centring
-    -- puts the block at its inset and the group's top is the one decided here.
+    -- Exactly the block's height plus its inset, so the view's own centring does not move it.
     call(stateView, "ClearAllPoints")
     call(stateView, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -(top - inset))
     call(stateView, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", 0, -(top - inset))
@@ -1709,7 +1571,7 @@ local function layoutEmpty()
         end
     end
     if routes == nil then return end
-    -- The line over the presses goes with the last of them.
+    -- The caption goes when no press is left under it.
     call(routes.caption, #rows > 0 and "Show" or "Hide")
     if #rows == 0 then return end
     y = y + lg
@@ -1730,7 +1592,6 @@ local function layoutEmpty()
     end
 end
 
--- The fight's line under a greyed Reload press, in the action bar's own combat words.
 local function combatNote()
     local title = type(UI.ActionTitle) == "function" and UI.ActionTitle("combat") or nil
     local because = type(UI.CombatText) == "function" and UI.CombatText() or nil
@@ -1740,8 +1601,7 @@ local function combatNote()
     return UI.OpenOnCapital(UI.ReasonText("IN_COMBAT"))
 end
 
--- The model's steps into the step rows, numbered by place; a row past them is emptied,
--- so no step a previous state drew stays behind it.
+-- Rows past the model's steps are cleared, so none of a previous state's stays.
 local function paintSteps(panel, list)
     local steps = panel.steps
     if steps == nil then return end
@@ -1762,13 +1622,8 @@ local function paintSteps(panel, list)
     end
 end
 
--- Show the list, or the state in its place. The Reload press is offered GREYED in a
--- fight with the shared reason: `BBB:RequestSync` refuses there, into chat behind this
--- window, so a live press would do nothing the player could see. The fight's line
--- stands under it as under the shell's own states (UI/Window.lua), so the reason is on
--- screen and not only on the press's hover. The section repaints on
--- PLAYER_REGEN_ENABLED, which lifts it after the fight, and the click asks again in
--- case it came first.
+-- In combat the Reload press is greyed with its reason under it: `BBB:RequestSync` would refuse
+-- into chat, behind this window. `PLAYER_REGEN_ENABLED` repaints the section.
 local function showEmpty(model)
     local panel = view.empty
     if view.list then call(view.list, model and "Hide" or "Show") end
@@ -1805,8 +1660,7 @@ local function showEmpty(model)
     return true
 end
 
--- The rows this version could not show, in `/bbb tasks`'s own sentences, joined for
--- one line.
+-- How many tasks this version could not show, in the words of `/bbb tasks`.
 local function hiddenText(state)
     local lines = ask("WorkflowUndisplayableText", state)
     if type(lines) ~= "table" or #lines == 0 then return nil end
@@ -1849,7 +1703,7 @@ local function paint()
     if #rows == 0 then
         paintMeta(nil)
         paintOverview(nil)
-        -- The empty list's hidden-row lines are its next step, not a banner over it.
+        -- With no rows, the count of hidden ones is part of the empty state instead.
         paintBanner(nil)
         showEmpty(stateModel(status, hidden))
         if view.stack then view.stack:Reflow() end
@@ -1861,8 +1715,7 @@ local function paint()
     paintBanner(hidden)
     view.provider:Fill(rows)
     view.list:SetProvider(view.provider)
-    -- A row's id is its place in the list: the picked task keeps its pick at its new place,
-    -- and one no longer listed lets it go.
+    -- A row's id is its place in the list, so the selected task is found again by its uid.
     if picked ~= nil and type(view.list.SetSelection) == "function" then
         local at = nil
         for i, row in ipairs(rows) do
@@ -1880,10 +1733,9 @@ end
 
 -- ── The verdicts the nav badge reads ────────────────────────────────────────
 --
--- The badge is read on EVERY section change, and each verdict is a pass through the
--- choke, so the rows are kept and re-read only when something they depend on moved (the
--- plan's status, sequence and expiry, the families the website paused for this release,
--- or a window, a fight or a task's own deadline: `invalidations`).
+-- The badge is read on every section change and each verdict is costly, so the rows are kept until
+-- something they depend on moves. `invalidations` counts the windows, fights and deadlines the
+-- plan's state does not show.
 local invalidations = 0
 local cached = { key = nil, rows = nil }
 
@@ -1895,9 +1747,8 @@ local function planKey()
         type(paused) == "table" and table.concat(paused, ",") or "")
 end
 
--- A family books progress with no edge the key hears (a buy settles on its own deadline),
--- so each row the badge counts has its progress re-read against the kept one; a finished
--- row leaves the count, and progress never goes back, so no other row can change it.
+-- A buy settles on its own deadline with no event `planKey` sees, so each counted row's progress is
+-- read again. Progress never goes back, so no uncounted row can join the count.
 local BADGE_COUNTED = { ready = true, handOnly = true, blocked = true }
 
 local function progressMoved(rows)
@@ -1914,14 +1765,10 @@ end
 
 -- ── The plan's own deadline ─────────────────────────────────────────────────
 --
--- ONE timer at the next deadline, never a poll: the resident plan's `expiresAt`, or a
--- task's own `validUntil` falling inside it (the choke refuses that task from then on).
--- It repaints a section on screen, marks a hidden one dirty, and refreshes every nav
--- badge, since each family section counted the list's rows too. Armed wherever the rows
--- are read, once per deadline; the read it causes arms the next.
+-- One timer at the next deadline, never a poll: the list's `expiresAt`, or an earlier task's
+-- `validUntil`. It refreshes every section's badge, since each counts the list's rows too.
 local expiry = { armedFor = nil }
 
--- The earliest of the plan's expiry and every task's own deadline still ahead.
 local function nextDeadline(planEnds, now)
     local at = planEnds
     local tasks = ask("WorkflowTasks")
@@ -1947,24 +1794,20 @@ local function armExpiry()
     local at = nextDeadline(planEnds, now)
     local key = tostring(state.planSequence) .. ":" .. tostring(at)
     if expiry.armedFor == key then return false end
-    -- A deadline that fired while the server clock was still short of it (a server-time
-    -- resync behind the frame clock) is armed once more, at the server's own distance
-    -- from it, which a clock that keeps time reaches; a clock that never does must still
-    -- stop waking the same repaint.
+    -- The server clock can still be short of the deadline when the timer fires. It is armed once
+    -- more and no further, or a stuck clock would wake the same repaint for ever.
     if expiry.firedFor == key then
         if expiry.rearmedFor == key then return false end
         expiry.rearmedFor = key
     end
     expiry.armedFor = key
-    -- One second past the deadline: the plan reads "expired" once the clock has
-    -- reached it, and a timer that woke a frame early would repaint it as active.
+    -- One second late: a timer that wakes a frame early would repaint the list as active.
     local delay = at - now + 1
     if delay < 0 then delay = 0 end
     local ok = pcall(timer.After, delay, function()
         if expiry.armedFor ~= key then return end
         expiry.armedFor, expiry.firedFor = nil, key
-        -- A task's own deadline moves no part of the plan's state: the badge's kept
-        -- rows are stale from here.
+        -- A task's own deadline changes nothing else in `planKey`.
         invalidations = invalidations + 1
         if view.container ~= nil and call(view.container, "IsVisible") == true then
             BBB:TasksViewRefresh()
@@ -1990,9 +1833,8 @@ end
 
 -- ── The windows and the fight the verdicts read ─────────────────────────────
 --
--- Each window edge (auction house, mailbox, bank, merchant, profession) and combat
--- re-reads the verdicts, at once while on screen, else on the next showing. Through
--- Collectors' fan-out, each pcall'd, never a bare RegisterEvent, and wired on first use.
+-- Each of these re-reads the verdicts, at once while on screen, else at the next showing. Heard
+-- through `BBB:AddEventListener`, because AceEvent keeps one callback per addon and event.
 local HOST_EVENTS = {
     "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "MAIL_SHOW", "MAIL_CLOSED",
     "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "MERCHANT_SHOW", "MERCHANT_CLOSED",
@@ -2003,8 +1845,8 @@ local HOST_EVENTS = {
 local function ensureListening()
     if view.listening then return end
     view.listening = true
-    -- A lock pressed or released moves which tasks the sections hide, with no window edge:
-    -- read again on the next frame, as the sections are.
+    -- A lock changes which tasks the sections hide with no window event. Read on the next frame, as
+    -- the sections do.
     local containers = BBB.Containers
     if type(containers) == "table" and type(containers.onLockChange) == "function" then
         containers.onLockChange(function()
@@ -2030,15 +1872,14 @@ local function visible()
     return container ~= nil and call(container, "IsVisible") == true
 end
 
---- Repaint the section from the plan, now. Answers whether it painted.
+--- Repaints the section now; answers whether it painted.
 function BBB:TasksViewRefresh()
     if view.container == nil or view.painting then return false end
     view.painting = true
     local ok, painted = pcall(paint)
     view.painting = false
     view.dirty = not ok
-    -- The rows just read are the badge's too, and the plan they came from arms its
-    -- expiry.
+    -- The rows just read serve the badge too.
     cached.key, cached.rows = planKey(), view.rows
     armExpiry()
     if type(UI.RefreshSectionBadge) == "function" then
@@ -2047,9 +1888,8 @@ function BBB:TasksViewRefresh()
     return ok and painted == true
 end
 
--- Collectors' fan-out hands each listener the event's name. The fight's two edges set
--- and clear `view.fighting` BEFORE the repaint, because PLAYER_REGEN_DISABLED fires
--- while InCombatLockdown still answers false.
+-- The flag is set before the repaint, because `PLAYER_REGEN_DISABLED` fires while
+-- `InCombatLockdown` still answers false.
 function BBB:OnTasksViewHostChanged(event)
     if event == "PLAYER_REGEN_DISABLED" then
         view.fighting = true
@@ -2062,9 +1902,8 @@ function BBB:OnTasksViewHostChanged(event)
         return
     end
     view.dirty = true
-    -- The nav badge re-reads every task through the choke, so a closed window's waits for
-    -- its next showing (its OnShow reads every badge) rather than paying it per fight;
-    -- a reader outside the window asks again and finds the key moved.
+    -- With the window closed the badge waits for its next showing, so a fight does not cost a read
+    -- of every task.
     local win = type(UI.WindowFrame) == "function" and UI.WindowFrame() or nil
     if call(win, "IsVisible") == true and type(UI.RefreshSectionBadge) == "function" then
         pcall(UI.RefreshSectionBadge, SECTION_ID)
@@ -2072,14 +1911,8 @@ function BBB:OnTasksViewHostChanged(event)
 end
 
 -- ── The build ───────────────────────────────────────────────────────────────
---
--- One UI.Stack (spec section 3.2): the section header (nav word, task count, the state
--- split on its second row), the hidden-row banner while it has something to say, the list
--- or the section's own state taking the rest, and the action bar at the foot. Built once,
--- on first selection.
 
 local function buildEmpty(parent)
-    -- The well the list would stand on: the state takes the list's place, not a card's.
     local panel = UI.Panel(parent, {
         material = "well",
         point = { { "TOPLEFT", parent, "TOPLEFT", 0, 0 },
@@ -2094,8 +1927,7 @@ local function buildEmpty(parent)
             height = 96,
         })
     end
-    -- The how-to's rows, as many as the longest list of steps; a long step folds to a
-    -- third line at most (German and Russian in the smallest window).
+    -- A long step folds to three lines at most (German and Russian in the smallest window).
     local steps = { numbers = {}, lines = {}, heights = {}, count = 0 }
     for i = 1, #STANDALONE_STEPS do
         steps.numbers[i] = UI.Label(panel, { font = "body", color = "text.low",
@@ -2106,7 +1938,6 @@ local function buildEmpty(parent)
         call(steps.lines[i], "Hide")
     end
     panel.steps = steps
-    -- At the window's one press height, as the presses under it.
     panel.reload = UI.Button(panel, {
         kind = "secondary", fit = true, minWidth = 140, size = "lg",
         onClick = function()
@@ -2126,7 +1957,6 @@ local function buildEmpty(parent)
     if routes.caption then routes.caption:SetResolver(TEXT.withoutList) end
     for i = 1, #ROUTES do
         local sectionId = ROUTES[i]
-        -- At the window's one press height, the shell's own state press's.
         local press = UI.Button(panel, {
             kind = "secondary", fit = true, minWidth = 120, size = "lg",
             onClick = function() openSection(sectionId) end,
@@ -2135,7 +1965,7 @@ local function buildEmpty(parent)
             press:SetWords(function() return goToText(sectionId) end)
             press._sectionId = sectionId
             routes.presses[#routes.presses + 1] = press
-            -- A HANDLE per press, so the frame walk reaches each caption.
+            -- A named handle, so a walk over the frame's fields reaches the caption.
             panel["route" .. i] = press
         end
     end
@@ -2157,7 +1987,7 @@ local function buildOverview(header)
             key = group.word, width = 60, point = { "LEFT", strip, "LEFT", 0, 0 } })
         if badge then
             strip.badges[id] = badge
-            -- A HANDLE on the strip, so the frame walk reaches the badge's words.
+            -- A named handle, so a walk over the frame's fields reaches the badge.
             strip[id] = badge
             call(badge, "Hide")
         end
@@ -2200,9 +2030,8 @@ local function build(container, win)
         stack:Add(view.banner, { measure = true })
     end
 
-    -- THE BODY is the stack's one fill child, and it holds two things pinned on all
-    -- four corners: the list, and the section's own state in its place (rule 6). One
-    -- is shown at a time, so the heading and the bar's slot never move between them.
+    -- The list and the state that takes its place share this frame, one shown at a time, so the
+    -- heading and the bar never move between them.
     local body = UI.Frame(host, { point = { "TOPLEFT", host, "TOPLEFT", 0, 0 } })
     container.body = body
     view.provider = makeProvider()
@@ -2211,17 +2040,15 @@ local function build(container, win)
         point = { { "TOPLEFT", body, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0 } },
         onSelectionChanged = function() paintBar() end,
-        -- A double-click is the Go to press, for the row it lands on.
+        -- A double-click does what the Go to press does.
         onActivate = function(id) goTo(view.rows[id]) end,
     }) or nil
     container.list = view.list
     view.empty = body and buildEmpty(body) or nil
     container.empty = view.empty
     if body then
-        -- THE STACK'S FILL, whole: the list's well runs down to the selected task's
-        -- words and the bar however few rows it holds, and those hold the foot. The list
-        -- takes the body's height in the same pass, not a frame later from its own size
-        -- follow.
+        -- Gives the list the body's height in the same pass; following its own size change would
+        -- come a frame later.
         function body:SetListSize(width, height)
             local h = tonumber(height)
             if h == nil then return end
@@ -2231,11 +2058,8 @@ local function build(container, win)
         stack:Add(body, { fill = true, min = 60 })
     end
 
-    -- The selected task's own words, as the website wrote them: sanitized and bounded,
-    -- the whole of a long one on the block's hover, in text.mid on a card of their own
-    -- inset from its sides as the rows and the bar are, so the title stays the line that
-    -- leads. The card stands a hair over and under its words and a step off the list:
-    -- every further unit there is a row of the list's.
+    -- The selected task's words, on a card of their own. Its padding is thin because every further
+    -- unit is taken from the list.
     local strip = UI.Panel(host, { material = "card" })
     view.detailStrip, container.detailStrip = strip, strip
     view.detail = UI.TextBlock(strip or host, { maxLines = DETAIL_LINES, font = "body",
@@ -2246,8 +2070,6 @@ local function build(container, win)
         local pad = themeSpace("xs", 2)
         call(view.detail, "SetPoint", "TOPLEFT", strip, "TOPLEFT", side, -pad)
         call(view.detail, "SetPoint", "TOPRIGHT", strip, "TOPRIGHT", -side, -pad)
-        -- Measured by the stack as its words plus the card's padding, at the width the
-        -- words have inside it.
         function strip:SetTextWidth(width)
             local w = tonumber(width)
             if w == nil then return false end
@@ -2268,20 +2090,18 @@ local function build(container, win)
     view.bar = UI.ActionBar(host, {})
     container.bar = view.bar
     if view.bar then
-        -- "Go to": a plain press, because navigation is not an economic action. Its
-        -- caption is a Label of ours fed a resolver, for the reason the shell's own
-        -- steppers take one, and it tells the bar how wide it needs to be.
+        -- A plain button, not a confirm press: it only navigates.
         view.go = UI.Button(view.bar.slots.primary, {
             kind = "primary", minWidth = 0, onClick = function() goTo(selectedRow()) end,
         })
         if view.go then
-            -- The press's own caption, so its ink follows its kind (`SetKind`).
+            -- The button's own caption, so its ink follows `SetKind`.
             view.go:SetWords(function() return goToText(view.goSection) end)
             view.go.label = view.go.caption
             function view.go:SetBarMode() end
             function view.go:BarPressWidth() return self:FitWidth() end
             call(view.go, "Hide")
-            -- One slot under every section the press can name.
+            -- The slot is as wide as the widest section name, so it does not change with the task.
             local family = {}
             for i = 1, #KIND_SECTIONS do
                 local sectionId = KIND_SECTIONS[i]
@@ -2296,8 +2116,7 @@ local function build(container, win)
         if view.ack then call(view.ack, "Hide") end
         container.go, container.ack = view.go, view.ack
         stack:Add(view.bar, { measure = true })
-        -- A bar that tells its host its height (`bar:OnHeight`) has the list laid to its
-        -- top in the same call; one without it re-flows this stack itself.
+        -- A bar that tells its height has the list laid out to its top in the same call.
         local bar = view.bar
         if type(bar.OnHeight) == "function" then
             pcall(bar.OnHeight, bar, function()
@@ -2305,20 +2124,18 @@ local function build(container, win)
                 stack._barFlowing = true
                 pcall(stack.Reflow, stack)
                 stack._barFlowing = nil
-                -- The list just gave the bar its rows: the selected one stays on screen.
+                -- The bar may have just taken rows from the list.
                 keepSelectionInView()
             end)
         end
-        -- The bar stands at its least, its press row on the section's own foot: the
-        -- band's room over, between and under its rows is a row of the list's.
+        -- The bar stays at its smallest height; the room it saves goes to the list.
         call(bar, "SetSnug", true)
         call(bar, "SetFixed", true)
     end
 
-    -- A font that moved moves every measured width: the header re-lays itself, the
-    -- overview badges and the routes are sized again. The list re-lays its columns on
-    -- the same broadcast, in whichever order the listeners hear it and with no rebind,
-    -- so the rows are bound again on the next turn and each kind mark follows its column.
+    -- A scale change moves every measured width. The list lays its columns out on the same
+    -- broadcast, before or after this and without a rebind, so its rows are bound again on the next
+    -- frame and each kind mark follows its column.
     view.rebindMarks = function()
         view.marksArmed = nil
         if view.list ~= nil and call(view.list, "IsVisible") == true then view.list:Refresh() end
@@ -2335,8 +2152,6 @@ local function build(container, win)
     end
     if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(container) end
 
-    -- Shown again after the player looked elsewhere: repaint only if a window or the
-    -- fight moved the verdicts while the section was out of sight.
     call(container, "SetScript", "OnShow", function()
         if view.dirty then BBB:TasksViewRefresh() end
     end)
@@ -2359,11 +2174,8 @@ entry.activate = function()
     return BBB:TasksViewRefresh()
 end
 
--- The nav row's badge (spec section 1.4): warn with the count of blocked rows while
--- any row is blocked, else ok with the count of rows this character can do now (by
--- hand included), else nothing. Another character's task, a done one, a note and one
--- the website's release switch paused (as Logistics and Auctioning count it) are
--- neither.
+-- Blocked rows are counted first, else the rows this character can do now. Another character's
+-- task, a note, a finished task and one the website paused count for neither.
 entry.badge = function()
     ensureListening()
     local rows = currentRows()
@@ -2379,8 +2191,8 @@ entry.badge = function()
     return nil
 end
 
--- On Retail and WoW Forever the row stands only while a task list with something on it is
--- here, asked at each opening of the window: without one the page can only say how to get one.
+-- On Retail and WoW Forever the section is in the navigation only while a task list has something
+-- on it: without one the page could only say how to get one.
 entry.navLive = true
 entry.navShown = function()
     if BBB.FIRST_OPEN ~= true then return true end

@@ -1,6 +1,5 @@
--- ScanPrices.lua — the scan-fresh in-game price source: the snapshot of this device's own
--- last banked sweep, its read choke (openScanPrices) and the accessors built on it.
--- Loaded after ScanStore.lua, whose readers it takes at load, and before Scanner.lua.
+-- ScanPrices.lua: prices the game from the player's own last scan. Every read goes through
+-- `openScanPrices`. Loads after ScanStore.lua, whose readers it takes, and before Scanner.lua.
 
 local _, BBB = ...
 
@@ -13,48 +12,42 @@ local scanMaxRows, scanPriceWindowMax = shared.scanMaxRows, shared.scanPriceWind
 local exportStoredListeners = shared.exportStoredListeners
 local LOW_LEVELS_MAX = shared.LOW_LEVELS_MAX
 
--- How long the player's own banked sweep may price this realm's in-game surfaces where a
--- delivered window exists: the server's earned window (180 minutes), so the two agree.
--- An explicit zero or less switches the source off on every edition, Forever included.
+-- Seconds a scan may price the game where prices are also delivered; the website grants the same
+-- time for an uploaded scan. Zero or less switches this source off on every edition.
 BBB.SCAN_PRICE_WINDOW_SECONDS = BBB.SCAN_PRICE_WINDOW_SECONDS or 3 * 60 * 60
 
 -- ── The scan-fresh in-game price source ─────────────────────────────────────
 --
--- What the player's own last banked sweep observed, pricing this realm as soon as the
--- sweep finishes; Bridge.lua arbitrates it against delivered chunks. File-local (BBB is
--- reachable by any addon), and a source guard forbids other files from naming these or
--- `priceMap`. The map always describes the envelope: adopted only where StoreExport
--- wrote, rebuilt at OnEnable, closed by a revocation; installScanPrices copies it.
+-- Locals, because any addon can reach BBB. The map always belongs to the envelope (the stored scan)
+-- beside it, and a withdrawal of consent closes both.
 local scanPriceMap = nil   -- itemId -> the lowest unit buyout the sweep banked (OUR copy)
 local scanPriceKey = nil   -- the fail-closed identity key the envelope was written under
 local scanPriceAt = nil    -- the envelope's OWN scannedAt, never the adoption's clock
--- The envelope table the map was built beside, compared with rawequal in the choke: the
--- second-granular stamp alone would pass a same-second replacement.
+-- The stored scan the map was built from, compared by identity: its time is in whole seconds, so a
+-- scan replaced within the same second would pass.
 local scanPriceEnvelope = nil
--- itemId -> the sweep's own level where its min buyout is far under it (the envelope's
--- `lowLevelsPacked`, ScanStore.lua), or nil; installed and cleared with the map.
+-- itemId -> the scan's own price level, where an item's lowest buyout is far below it, or nil.
 local scanLevelMap = nil
+-- What the level pass answered of the sweep's goods for the Market's Deals: itemId -> the level
+-- its min buyout stands a deal's share under, or false; and the units standing there, or in the
+-- session that swept them all the units of a good with too few auctions for a level. nil until
+-- asked after an install, false where nothing kept describes this sweep.
+local scanGoods, scanStanding = nil, nil
 
--- Cached only on success, like Bridge.currentBucket's pool check: an unresolved region
--- may resolve later.
+-- Kept only once true, since a region not known yet may be known later.
 local scanPricePoolEligible = false
 
--- The snapshot's identity key, memoized on success like Bridge's dataKey (it runs on
--- every priced slot); refused while identity settles, and cleared with the snapshot.
+-- Kept once it is known, because it is asked for every priced slot.
 local scanKeyMemo = nil
--- On a WoW Forever market only the player's own scan prices, the key (ScanStore.lua
--- OwnScanKey) can change within the session whatever its kind, so there it is held for
--- KEY_HOLD_SECONDS of the frame clock instead; `built` is the held key the snapshot was last
--- built or adopted for, installed or not, `rebuilding` guards that build and `telling` its
--- one deferred notice.
+-- On a WoW Forever market that only the player's own scan prices, the key can change during the
+-- session, so it is held for KEY_HOLD_SECONDS instead. `built` is the key the snapshot was last
+-- built for, `rebuilding` guards that build, and `telling` its one notice.
 local heldKey = { key = nil, at = nil, built = nil, rebuilding = false, telling = false }
 local KEY_HOLD_SECONDS = 1
 
--- One item's lowest unit buyout into a caller-owned map: a whole number of copper above zero
--- and at most SCAN_PRICE_MAX_COPPER, Bridge's MAX_COPPER render ceiling, or a snapshot could
--- report an open source that renders nothing, under a whole item id from one under 2^31 (the
--- client's ids, as Bridge.lua's listableItemId reads them). A summary read back from disk may
--- hold anything, and a reader hands these figures out as they are. Scoped in a block.
+-- Keeps an item's lowest unit buyout. Item ids are below 2^31 and prices at most
+-- SCAN_PRICE_MAX_COPPER, the most Bridge.lua shows; a saved summary may hold anything, and readers
+-- hand these figures on unchecked.
 local recordScanPrice, scanCopper
 do
     local SCAN_PRICE_MAX_COPPER = 10 ^ 12
@@ -75,9 +68,7 @@ do
     end
 end
 
--- Every `id:unit` pair in a packed summary's chunks (ScanStore.lua's grammar), anchored
--- like the row reader, so a corrupt pair costs only itself; `visit` answering true ends
--- the walk.
+-- Calls `visit` for each `id:unit` pair until it answers true. A corrupt pair costs only itself.
 local function eachPackedPair(packed, visit)
     for i = 1, #packed do
         local chunk = packed[i]
@@ -97,10 +88,8 @@ local function eachPackedPair(packed, visit)
     end
 end
 
--- The levels a WoW Forever envelope keeps beside `prices`, the map installed from it, or
--- nil: a pair stands where its item is in that map under the level, the level is a figure
--- the map could hold, and ItemVersionKind reads the item as "item". At most LOW_LEVELS_MAX
--- pairs are read.
+-- The saved price levels that still make sense beside `prices`: the item is priced below the level
+-- and has no versions. WoW Forever only; nil where there are none.
 local function levelsOf(envelope, prices)
     local packed = envelope.lowLevelsPacked
     if type(packed) ~= "table" or envelope.gameVersion ~= "forever"
@@ -123,8 +112,51 @@ local function levelsOf(envelope, prices)
     return levels
 end
 
--- Price bookkeeping for the sweep in flight, maintained incrementally on whichever table
--- banks the row (as noteUniqueItem), never as a pass at the finish or at hover time.
+-- The goods of the newest sweep alone are kept on disk, for a /reload: `db.global.scanLevels`,
+-- the market key and stamp of the sweep they describe and its goods as `id:level:units`, a level
+-- of 0 for a no and units past a full stack of anything cut to GOODS_UNITS_MAX. More goods than
+-- GOODS_MAX keep none: a set cut short would leave out a no.
+local GOODS_PER_CHUNK = 2000
+local GOODS_MAX = 4000
+local GOODS_UNITS_MAX = 9999
+
+local function keepGoods(key, at, goods, standing)
+    local global = type(BBB.db) == "table" and BBB.db.global or nil
+    if type(global) ~= "table" then return end
+    local chunks, cells, n, total = {}, {}, 0, 0
+    for id, level in pairs(goods) do
+        n, total = n + 1, total + 1
+        cells[n] = ("%.0f:%.0f:%.0f"):format(id, level or 0,
+            math.min(level and standing[id] or 0, GOODS_UNITS_MAX))
+        if n == GOODS_PER_CHUNK then
+            chunks[#chunks + 1] = table.concat(cells, ",", 1, n)
+            n = 0
+        end
+    end
+    if n > 0 then chunks[#chunks + 1] = table.concat(cells, ",", 1, n) end
+    global.scanLevels = total <= GOODS_MAX and { key = key, at = at, packed = chunks } or nil
+end
+
+local function readGoods()
+    scanGoods, scanStanding = false, nil
+    local global = type(BBB.db) == "table" and BBB.db.global or nil
+    local kept = type(global) == "table" and global.scanLevels or nil
+    if type(kept) ~= "table" or type(kept.packed) ~= "table" or kept.key ~= scanPriceKey
+        or kept.at ~= scanPriceAt then
+        return
+    end
+    local goods, standing = {}, {}
+    for _, chunk in ipairs(kept.packed) do
+        for id, level, units in (type(chunk) == "string" and chunk or ""):gmatch("(%d+):(%d+):(%d+)") do
+            id, level = tonumber(id), tonumber(level)
+            goods[id] = scanCopper(level) and level or false
+            standing[id] = goods[id] and tonumber(units) or nil
+        end
+    end
+    scanGoods, scanStanding = goods, standing
+end
+
+-- Kept up as each row is stored, never in one pass at the end of the scan.
 local function noteScanPrice(holder, itemId, unitBuyout)
     local prices = holder.priceMap
     if not prices then
@@ -134,9 +166,6 @@ local function noteScanPrice(holder, itemId, unitBuyout)
     recordScanPrice(prices, itemId, unitBuyout)
 end
 
--- The key StoreExport writes under, or nil where it would refuse (GetUploadRegionKey, never
--- GetRegionKey's "US" fallback). Checked against the snapshot's key on every read, so an
--- identity change closes the source. Memoized on success only.
 local function frameNow()
     local ok, now = pcall(rawget(_G, "GetTime"))
     now = ok and BBB.PlainValue(now) or nil
@@ -144,8 +173,8 @@ local function frameNow()
     return now
 end
 
--- Whether the key is held rather than memoized: WoW Forever, on a market only the player's
--- own scan prices, where the realm ladder loads (Identity.lua's scan key).
+-- Whether the key is held for a moment rather than kept: WoW Forever, on a market that only the
+-- player's own scan prices.
 local function keyHeldHere()
     if type(BBB.OwnScanRealm) ~= "function" then return false end
     local okVersion, version = pcall(BBB.GetGameVersion, BBB)
@@ -177,18 +206,16 @@ local function scanExportKey()
     return scanKeyMemo
 end
 
--- Forget the memo and the held key, so the next read asks the identity again.
+-- The next read asks for the identity again.
 local function forgetScanKey()
     scanKeyMemo = nil
     heldKey.key, heldKey.at = nil, nil
 end
 
--- ── Snapshot listeners: the lanes that act when the scan-fresh snapshot moves ──
+-- ── Snapshot listeners ──────────────────────────────────────────────────────
 --
--- Each gets the snapshot's market key on install and (nil) on withdrawal, pcall'd, after
--- Bags.lua's OnScanSnapshotChanged; then the open section repaints, as Bridge.lua's
--- NotifyPriceSourcesChanged does. Never the envelope: it is the stored export, and the
--- registry is on the addon table, which any addon holds.
+-- A listener gets the market key, or nil when the snapshot closes. Never the envelope: any addon
+-- can register here, and that table is the stored export itself.
 local snapshotListeners = {}
 function BBB:RegisterScanSnapshotListener(fn)
     if type(fn) ~= "function" then return false end
@@ -204,8 +231,16 @@ local function notifyScanSnapshotChanged(key)
     end
 end
 
--- Forget the key and pool memos, which read the Forever ruleset (Core's
--- ResetRulesetIdentity); the snapshot closes if its key no longer matches.
+-- Call `fn()` once the open sweep's goods have been read for their levels (BBB:ScanLevelsRead). That is
+-- no price: who reads those is told by the listeners above, and only where one moved.
+local levelsListeners = {}
+function BBB:RegisterScanLevelsListener(fn)
+    if type(fn) ~= "function" then return false end
+    levelsListeners[#levelsListeners + 1] = fn
+    return true
+end
+
+-- For a changed WoW Forever ruleset reading. The snapshot closes if its key no longer matches.
 function BBB:ResetScanIdentity()
     forgetScanKey()
     scanPricePoolEligible = false
@@ -213,13 +248,12 @@ function BBB:ResetScanIdentity()
     for i = 1, #exportStoredListeners do pcall(exportStoredListeners[i], nil) end
 end
 
--- Install a snapshot built from `map`; the map is copied, never stored (a resumed crawl
--- keeps writing the sweep's), unless `owned` says its producer is done with it (a
--- Retail-sized map is not copied in one frame). Refusing leaves no snapshot, and an empty
--- map is refused, since a snapshot that prices nothing must look like none.
+-- Copies `map`, since a resumed scan goes on writing to it, unless `owned` says that its maker is
+-- done with it: a Retail map is too large to copy in one frame. An empty map installs nothing,
+-- because a snapshot without prices must look like none.
 local function installScanPrices(map, key, envelope, owned)
     scanPriceMap, scanPriceKey, scanPriceAt, scanPriceEnvelope = nil, nil, nil, nil
-    scanLevelMap = nil
+    scanLevelMap, scanGoods, scanStanding = nil, nil, nil
     if type(map) ~= "table" or next(map) == nil then return end
     if type(key) ~= "string" or type(envelope) ~= "table" then return end
     local held = map
@@ -232,15 +266,13 @@ local function installScanPrices(map, key, envelope, owned)
     scanLevelMap = levelsOf(envelope, held)
 end
 
--- Take the sweep's map as the live source only where StoreExport wrote, reading the
--- stamp back off the envelope: the one the write hands back (a local write on an install
--- that uploads), else the one in the store the write chose (standalone or export).
--- `writtenKey`, where the caller has it, must be this client's own market: a neutral
--- goblin house's sweep (`<Realm>-Neutral`) prices no tooltip, bag line, menu or peer.
+-- Takes a scan's prices only where they were stored, with the time read back from the stored scan.
+-- `writtenKey` must be this client's own market: a goblin house's scan prices nothing here.
 local function adoptScanPrices(holder, stored, writtenKey, writtenEnvelope)
     if not stored then return end
     local key = scanExportKey()
-    -- A held key can trail the identity the write was keyed by: it is asked once more.
+    -- A held key can be older than the identity the scan was stored under, so it is asked once
+    -- more.
     if writtenKey ~= nil and writtenKey ~= key and key ~= scanKeyMemo then
         forgetScanKey()
         key = scanExportKey()
@@ -256,13 +288,11 @@ local function adoptScanPrices(holder, stored, writtenKey, writtenEnvelope)
     notifyScanSnapshotChanged(scanPriceMap and key or nil)
 end
 
--- Set when the login rebuild refused because identity had not resolved yet, and
--- consumed by the FIRST read after that. See rebuildScanPrices.
+-- Set when the rebuild at login found no identity yet; the next read tries again.
 local scanRebuildPending = false
 
--- The prices an envelope on disk holds, or nil where it prices nothing. A Retail summary
--- is held to the own scan's truth rule again here (ScanStore.lua ownScanPriceable), so a
--- summary on disk can price no item one figure cannot describe.
+-- A saved scan's prices, or nil where it has none. A Retail summary is filtered again, since one
+-- price cannot describe an item whose id covers several levels or bonuses.
 local function pricesOf(envelope)
     local okVersion, version = pcall(BBB.GetGameVersion, BBB)
     local judged = envelope.gameVersion == "retail" or (okVersion and version == "retail")
@@ -271,10 +301,9 @@ local function pricesOf(envelope)
         if judged and not ownScanPriceable(id, reader) then return end
         recordScanPrice(prices, id, unit)
     end
-    -- Prefer the summary (about 1,300 pairs, not 40,000 rows), bounded like the rows; when
-    -- it yields nothing usable the rows are read instead. Packed pairs are anchored like
-    -- the row reader. An empty summary is an answer, not corruption: the sweep priced
-    -- nothing, or its rows are a slice that must not become slice minimums.
+    -- The summary first: about 1,300 pairs against 40,000 rows. An empty one is an answer, not a
+    -- fault: the scan priced nothing, or its rows are only part of a house and their lowest prices
+    -- prove nothing.
     local packedSummary = envelope.priceSummaryPacked
     if type(packedSummary) == "table" then
         if next(packedSummary) == nil then return nil end
@@ -289,8 +318,7 @@ local function pricesOf(envelope)
         for id, unit in pairs(summary) do record(fromSummary, id, unit) end
         if next(fromSummary) ~= nil then return fromSummary end
     end
-    -- Through the one iterator, every shape alike; only cells 1 and 3 price a tooltip, and
-    -- the row cap is re-applied.
+    -- The row limit applies again when the rows are read back.
     local prices = {}
     for itemId, _, unitBuyout in exportRows(envelope, scanMaxRows()) do
         record(prices, itemId, unitBuyout)
@@ -298,13 +326,11 @@ local function pricesOf(envelope)
     return prices
 end
 
--- Rebuild the snapshot from disk once, at OnEnable, so a /reload keeps the source (the row
--- cap is re-applied). `armRetry` (the login call) keeps a lazy rebuild armed until
--- identity resolves (a Pandaren has no faction until they choose); it clears once
--- scanExportKey answers.
+-- Rebuilds from the saved data, so that a /reload keeps the prices. With `armRetry` the first read
+-- after the identity is known tries again: a Pandaren has no faction until they choose one.
 local function rebuildScanPrices(armRetry)
     scanPriceMap, scanPriceKey, scanPriceAt, scanPriceEnvelope = nil, nil, nil, nil
-    scanLevelMap = nil
+    scanLevelMap, scanGoods, scanStanding = nil, nil, nil
     local key = scanExportKey()
     if not key then
         if armRetry then scanRebuildPending = true end
@@ -312,8 +338,7 @@ local function rebuildScanPrices(armRetry)
     end
     scanRebuildPending = false
     if key ~= scanKeyMemo then heldKey.built = key end
-    -- The newer of the two stores prices this market (a connected install keeps its
-    -- standalone readings); NormalizeStamp, so a corrupt stamp sorts oldest.
+    -- The newer of the uploaded and the local scan. A corrupt time sorts oldest.
     local envelope = currentEnvelope(key)
     local held = currentEnvelope(key, LOCAL_SCAN_STORE)
     if held and (not envelope or BBB.NormalizeStamp(held, "scannedAt")
@@ -324,11 +349,9 @@ local function rebuildScanPrices(armRetry)
     installScanPrices(pricesOf(envelope), key, envelope)
 end
 
--- Whether no delivered window exists to agree with: a standalone install, a market only
--- the player's own sweep prices, or a Retail market the desktop app holds no fresh delivery
--- for (Bridge.lua FreshDeliveryHeld). Read on every call, never memoized, like the choke's
--- other per-read terms; the market is the open snapshot's own key, which the choke has
--- just matched to this client.
+-- Whether no delivered prices exist to agree with: an install without the desktop app, a market
+-- that only the player's own scan prices, or a Retail market with no fresh delivery. Asked on every
+-- read, since that can change.
 local function noDeliveredWindow()
     local okAlone, alone = pcall(BBB.IsStandalone, BBB)
     if okAlone and alone == true then return true end
@@ -337,65 +360,57 @@ local function noDeliveredWindow()
     if okLocal and sweepsLocally == true then return true end
     local okRetail, retail = pcall(BBB.RetailOwnScanMarket, BBB, region)
     if not (okRetail and retail == true) then return false end
-    -- A hold that cannot be read is no lapse.
+    -- A delivery that cannot be read is not taken for a missing one.
     local okHeld, held = pcall(BBB.FreshDeliveryHeld, BBB)
     return okHeld and held == false
 end
 
--- The window rules over `envelope`'s own stamp: the stamp, the instant the source stops
--- answering (nil where it never does) and whether it is open-ended, or nil where the
--- source is closed.
+-- The scan's time, when it stops pricing (nil for never) and whether it is open-ended; nil where it
+-- may not price now.
 local function envelopeWindow(envelope)
     local at = envelope.scannedAt
     if type(at) ~= "number" or at <= 0 or at >= 2 ^ 53 or at ~= math.floor(at) then
         return nil
     end
-    -- The generation, refused only when both sides state one and they differ (an account
-    -- transition without a revocation); a missing one is the ordinary older shape.
+    -- Refused only where both sides name a generation and they differ, which means that the website
+    -- account changed. Older scans carry none.
     local stamped = envelope.collectionGeneration
     if stamped ~= nil then
         local current = BBB:CollectionGeneration()
         if current ~= nil and current ~= stamped then return nil end
     end
     local now = BBB:ServerNow()
-    -- NaN gets its own clause: the window arms below are refusal-form, and every
-    -- comparison against NaN is false, so a NaN clock would open the source forever.
+    -- NaN is refused by name: every comparison with it is false, so the checks below would let it
+    -- through for good.
     if type(now) ~= "number" or now ~= now or now <= 0 then return nil end
     if at > now then return nil end
-    -- The window is read first, on every edition: its zero is the source's escape hatch,
-    -- Forever included. Unreadable is the shipped default, never zero.
+    -- Before the WoW Forever rule, so that zero switches the source off there too. An unreadable
+    -- setting means the default, never zero.
     local window = BBB.StoredBound(BBB.SCAN_PRICE_WINDOW_SECONDS, 3 * 60 * 60)
     if type(window) ~= "number" or window ~= window or window <= 0 then return nil end
-    -- Forever's own completed snapshot stays a source until replaced or closed by consent,
-    -- generation, identity or the clock. Both the client and the envelope must say
-    -- Forever, so a copied Classic export cannot become open-ended.
+    -- A WoW Forever scan prices until it is replaced. Both the client and the scan must say WoW
+    -- Forever, so a copied Classic scan never becomes open-ended.
     local continuous = false
     if envelope.gameVersion == "forever" and type(BBB.GetGameVersion) == "function" then
         local ok, version = pcall(BBB.GetGameVersion, BBB)
         continuous = ok and version == "forever"
     end
     if continuous then return at, nil, true end
-    -- A ceiling too, which StoredBound cannot supply: a replaced AppData.lua could set a
-    -- window of 1e12. Seven days matches the desktop's sanity bound on a delivered chunk.
-    -- With no delivered window to agree with, the ceiling alone bounds the source.
+    -- AppData.lua could set any window, so a ceiling holds as well. Where no prices are delivered,
+    -- the ceiling alone applies.
     local ceiling = scanPriceWindowMax()
     if window > ceiling or noDeliveredWindow() then window = ceiling end
     if now - at >= window then return nil end
     return at, at + window, false
 end
 
--- The read-eligibility and window choke for this source: every accessor, and Bridge's
--- through them, reaches the map only here. It mirrors Bridge.currentBucket (a device
--- reading under an addon-bounded window) and fails closed on: no snapshot; no canonical
--- price pool outside a LocalSweepOnlyMarket; a changed identity; a stamp out of contract
--- (`1/0` would never expire) or ahead of the clock; no usable clock; an envelope not the
--- same table or with a moved stamp; a readable, different collection generation; a
--- window of zero or less, or past the ceiling. Returns the map, the stamp and the instant
--- the source stops answering.
+-- Every read of the snapshot passes here, and every doubt closes it: a changed identity, a
+-- withdrawn or replaced scan, another account's generation, a time that is impossible or ahead of
+-- the clock, an unreadable clock, or a window that has ended. Answers the map, the scan's time and
+-- when it stops pricing.
 local function openScanPrices()
-    -- The login rebuild's deferred attempt; it clears itself once identity answers.
     if scanRebuildPending then rebuildScanPrices() end
-    -- A held key that has moved: the source is rebuilt once for the key it reads under now.
+    -- The held key has changed, so the snapshot is rebuilt once for the new one.
     if (heldKey.built ~= nil or heldKey.at ~= nil) and not heldKey.rebuilding then
         local key = scanExportKey()
         if key ~= nil and key ~= scanKeyMemo and key ~= heldKey.built then
@@ -403,7 +418,7 @@ local function openScanPrices()
             heldKey.rebuilding = true
             pcall(rebuildScanPrices)
             heldKey.rebuilding = false
-            -- The listeners hear the new snapshot once, after this read has returned.
+            -- Listeners hear of it a frame later, once this read has returned.
             if scanPriceEnvelope ~= before and not heldKey.telling then
                 heldKey.telling = true
                 local armed = BBB.ClientAfter(0, function()
@@ -420,10 +435,8 @@ local function openScanPrices()
         scanPricePoolEligible = true
     end
     if scanExportKey() ~= scanPriceKey then return nil end
-    -- Re-ask for the envelope on every read: it must be the same table, with the same
-    -- stamp, which is how a revocation, an eviction or a hand-edit closes this source
-    -- (identity catches a same-second replacement, the stamp a mutation). The standalone
-    -- store is asked only when the export is not that table.
+    -- The stored scan is looked up on every read. It must be the same table with the same time, so
+    -- a withdrawal, a dropped scan or an edit closes the source.
     local envelope = currentEnvelope(scanPriceKey)
     if not rawequal(envelope, scanPriceEnvelope) then
         envelope = currentEnvelope(scanPriceKey, LOCAL_SCAN_STORE)
@@ -438,19 +451,45 @@ end
 
 -- This device's last banked sweep's lowest unit buyout for `itemId`, its stamp and the
 -- source's end, or nil; the stamps return even for an absent item ("not listed"). After
--- them, the sweep's own level for the item where it set that min buyout aside, else nil.
+-- them, the sweep's own level for the item where it set that min buyout aside, else nil, and
+-- what the level pass answered of a good for the Market's Deals (scanGoods), nil where nothing.
 function BBB:ScanPriceFor(itemId)
     local prices, at, endsAt, open, continuous = openScanPrices()
     if not prices then return nil end
     local value = prices[itemId]
     if type(value) ~= "number" then return nil, at, endsAt, open, continuous end
-    return value, at, endsAt, open, continuous, scanLevelMap and scanLevelMap[itemId] or nil
+    if scanGoods == nil then readGoods() end
+    local good, units = nil, nil
+    if scanGoods then good, units = scanGoods[itemId], scanStanding[itemId] end
+    return value, at, endsAt, open, continuous, scanLevelMap and scanLevelMap[itemId] or nil,
+        good, units
 end
 
--- What the open sweep read of one version of a WoW Forever item ("of the Bear"): its lowest
--- unit buyout, how many auctions stood behind it, and the sweep's stamp; nil where it listed
--- none, or keeps no versions (ScanVersions.lua: a sweep nothing uploads, on an install no
--- desktop app delivers to).
+--- Whether the goods of the player's open sweep have been read for their levels, which the
+--- Market's Deals judge them by (ScanPriceFor's last two answers, on the quote `ownLevel` and
+--- `ownUnits`): true, or false and whether that reading is under way. nil with no open sweep and
+--- where a sweep is read for none (every client but WoW Forever). Last, when that sweep was made,
+--- nil with none open.
+function BBB:ScanLevelsRead()
+    local prices, at, _, _, continuous = openScanPrices()
+    if not prices or not continuous or type(BBB.ItemVersionKind) ~= "function" then
+        return nil, false, at
+    end
+    if scanGoods == nil then readGoods() end
+    if scanGoods then return true, false, at end
+    return false, shared.records.levelPassPending() == true, at
+end
+
+-- What the open sweep counted of what Waylaid Crates take, as ListedUnits.lua wrote it, and the
+-- sweep's stamp; nil for a reading kept without.
+function BBB:ScanListedUnits()
+    local prices, at = openScanPrices()
+    if not prices then return nil end
+    return scanPriceEnvelope.listedUnits, at
+end
+
+-- One version of a WoW Forever item ("of the Bear"): its lowest unit buyout, how many auctions it
+-- had and the scan's time. Nil where the scan listed none or keeps no versions.
 function BBB:ScanVersionPrice(itemId, variant)
     if type(shared.versionPrice) ~= "function" then return nil end
     local prices, at = openScanPrices()
@@ -460,8 +499,8 @@ function BBB:ScanVersionPrice(itemId, variant)
     return unit, auctions, at
 end
 
--- Append the versions of `itemId` the open sweep priced to `into` after position `n`, and
--- answer the new length, as ScanPriceIds does for its items, and the sweep's stamp. Ids only.
+-- Appends the item's priced versions to `into` after position `n`; answers the new length and the
+-- scan's time.
 function BBB:ScanVersionIds(itemId, into, n)
     if type(shared.versionIds) ~= "function" then return n end
     local prices, at = openScanPrices()
@@ -469,16 +508,13 @@ function BBB:ScanVersionIds(itemId, into, n)
     return shared.versionIds(scanPriceEnvelope, itemId, into, n), at
 end
 
---- Whether that scan holds any version's price, behind the same choke.
 function BBB:ScanVersionsHeld()
     return type(shared.versionsHeld) == "function" and openScanPrices() ~= nil
         and shared.versionsHeld(scanPriceEnvelope)
 end
 
--- The last price a sweep of the player's saw of a version of `itemId`, the open one included,
--- or an earlier one of the item itself (`variant` nil), that the open one lists no more, and
--- when it saw it. Display and an offer alone (Bridge.lua PriceVariantLastSeen, which asks where
--- no price of its own stands).
+-- The last price an earlier scan saw for a version, or for the item itself (`variant` nil), that
+-- the current one no longer lists, and when. For display or an offer, never as a current price.
 function BBB:ScanLastSeen(itemId, variant)
     if type(shared.lastSeenPrice) ~= "function" then return nil end
     local prices = openScanPrices()
@@ -486,24 +522,20 @@ function BBB:ScanLastSeen(itemId, variant)
     return shared.lastSeenPrice(scanPriceEnvelope, itemId, variant)
 end
 
--- When this source stops answering (epoch seconds), or nil when none is open; through
--- the same choke as the figures.
+-- In epoch seconds. Nil where no scan is open, and for WoW Forever's open-ended one.
 function BBB:ScanPriceWindowExpiresAt()
     local _, _, endsAt = openScanPrices()
     return endsAt
 end
 
--- Presence is separate from a deadline: Forever's source is deliberately open
--- ended, while every established edition still exposes its finite window above.
+-- Whether a scan prices now, and whether it is open-ended: WoW Forever's has no end time, so a
+-- missing one does not mean closed.
 function BBB:ScanPriceSourceOpen()
     local prices, _, _, open, continuous = openScanPrices()
     return prices ~= nil and open == true, continuous == true
 end
 
--- Append the ids this device's open sweep priced to `into` after position `n`, through
--- openScanPrices, and answer the new length (`n` itself when no snapshot is open; a
--- position that is not a whole number from zero reads as zero). Ids only: every figure
--- stays behind ScanPriceFor. Bridge's PricedItemIds is its reader.
+-- Appends the priced item ids to `into` after position `n` and answers the new length.
 function BBB:ScanPriceIds(into, n)
     if type(n) ~= "number" or n < 0 or n >= 2 ^ 31 or n ~= math.floor(n) then n = 0 end
     if type(into) ~= "table" then return n end
@@ -516,26 +548,21 @@ function BBB:ScanPriceIds(into, n)
     return n
 end
 
--- The peer lane's one read (PeerPrices.lua): a copy of the open snapshot's map, stamp, key
--- and game version, or the key alone with none open. Another addon's answer (an envelope
--- with an `origin`) is never this client's to hand on: while it is the open snapshot, the
--- upload export of the player's own last sweep is offered in its place, under the same
--- window rules. `stampOnly` skips the copy. An install the desktop app writes offers nothing
--- at all, its older export and its stamp included, unless its market lane is granted
--- (MarketCollectionConsented); a standalone install offers its own reading.
+-- A copy of the player's own scan for other players: prices, time, key and game version, or the key
+-- alone where nothing may be shared. A scan another addon asked for is never passed on; the
+-- player's own last exported scan stands in for it. `stampOnly` skips the copy.
 function BBB:ScanSnapshotForPeers(stampOnly)
     local key = scanExportKey()
-    -- Only the upload realm's key is ever offered: a scan key it is not never leaves here.
+    -- Only the key used for uploads is ever offered; a local scan key stays here.
     if key ~= scanKeyMemo then return nil, nil, nil, nil end
-    -- An install the desktop app writes shares only under market consent; a raise of
-    -- either predicate shares nothing.
+    -- An install the desktop app has written shares only with market consent. A check that raises
+    -- shares nothing.
     local okAlone, alone = pcall(BBB.IsStandalone, BBB)
     if not (okAlone and alone == true) then
         local okGranted, granted = pcall(BBB.MarketCollectionConsented, BBB)
         if not (okGranted and granted == true) then return nil, nil, key, nil end
     end
-    -- A refused policy keeps the kept prices for this install alone, a standalone one too:
-    -- what the payload said cannot be known.
+    -- The app's policy was refused, so what it said about sharing is unknown and nothing is shared.
     if type(BBB.AppInfoRefusal) == "function" and BBB:AppInfoRefusal() ~= nil then
         return nil, nil, key, nil
     end
@@ -564,21 +591,15 @@ function BBB:ScanSnapshotForPeers(stampOnly)
     return copy, at, key, version
 end
 
--- Both of a WoW Forever realm's faction houses, which the move below takes together.
 local FACTION_HOUSES = { "Alliance", "Horde" }
 
---- The own scan's local store on its realm's own key, on a WoW Forever market only the
---- player's own scan prices and nowhere else (IdentityRepair.lua's pass, `ctx` its context,
---- and `/bbb realm forget` with none). Where the session's upload realm is the realm the
---- repair established and `BBB:OwnScanRealm` answers an id key to move, what the local store
---- holds under that key in this region moves to the realm's key (ScanStore.lua rekeyLocal),
---- and the scan-fresh source is rebuilt from what stands. Every key is the live session's
---- own: `ctx` only says the identity is established and which realm it named. Answers how
---- many entries moved.
+--- Moves this computer's scans from an id-based realm key to the realm's own key, once the session
+--- knows it, and rebuilds the prices. WoW Forever only, on a market that only the player's own scan
+--- prices. Without `ctx` it only forgets the held key. Answers how many moved.
 function BBB:ScanStoreRepairRealmKey(ctx)
     if not keyHeldHere() then return 0 end
     local okScan, realm, kind, moveKey = pcall(BBB.OwnScanRealm, BBB)
-    -- The key may have moved: the next read asks the identity again and rebuilds for it.
+    -- The key may have changed, so the next read asks for the identity again.
     heldKey.key, heldKey.at = nil, nil
     if not okScan then return 0 end
     local count = 0
@@ -601,44 +622,50 @@ function BBB:ScanStoreRepairRealmKey(ctx)
     return count
 end
 
--- This file's half of the shared seam.
 shared.noteScanPrice = noteScanPrice
 shared.adoptScanPrices = adoptScanPrices
 shared.notifyScanSnapshotChanged = notifyScanSnapshotChanged
 
--- The items the open snapshot prices, ids alone, for the scan lane to have the game load them
--- (ReplicateScan.lua).
+-- The priced items, whose data ReplicateScan.lua has the game load.
 function shared.openScanItems()
     local ids = {}
     for itemId in pairs(openScanPrices() or {}) do ids[#ids + 1] = itemId end
     return ids
 end
 
--- Close the snapshot priced under `key` (the Hardcore retraction withdrew that export).
+-- For a realm that turned out to be Hardcore: its export under `key` was withdrawn.
 function shared.closeScanPricesFor(key)
     if scanPriceKey == key then installScanPrices(nil) end
 end
 
--- The level pass wrote `lowLevelsPacked` into `envelope`, stored at `key`: read it where
--- the snapshot still describes that envelope, and tell the surfaces.
-function shared.adoptScanLevels(key, envelope)
+-- The level pass over `envelope`, stored at `key`, ended: the levels it wrote there, and
+-- `goods` and `standing`, what it answered of every good (nil where it was asked for none), are
+-- read where the snapshot still describes that envelope: the surfaces are told of the first, and
+-- who judges goods by their levels of the second.
+function shared.adoptScanLevels(key, envelope, goods, standing)
     if not scanPriceMap or scanPriceKey ~= key or not rawequal(scanPriceEnvelope, envelope) then
         return
     end
     scanLevelMap = levelsOf(envelope, scanPriceMap)
+    if goods then
+        scanGoods, scanStanding = goods, standing
+        keepGoods(key, envelope.scannedAt, goods, standing)
+    end
     if scanLevelMap then notifyScanSnapshotChanged(key) end
+    if goods then
+        for i = 1, #levelsListeners do pcall(levelsListeners[i]) end
+    end
 end
 
--- The versions' pass wrote into `envelope`, stored at `key`: tell the surfaces where the
--- snapshot describes it.
+-- The versions are also stored later; surfaces are told only if the snapshot still belongs to that
+-- scan.
 function shared.scanVersionsStored(key, envelope)
     if scanPriceMap and scanPriceKey == key and rawequal(scanPriceEnvelope, envelope) then
         notifyScanSnapshotChanged(key)
     end
 end
 
--- The login rebuild InitScanner runs: the key memo is valid for one enable, so it is
--- re-minted first.
+-- The key is asked again at each enable, since the identity may have changed.
 function shared.rebuildScanPricesAtEnable()
     forgetScanKey()
     rebuildScanPrices(true)

@@ -1,9 +1,6 @@
--- Introspect.lua — the diagnostic and test surface, BBB._introspect: one table of readers
--- over state the owning files keep file-local. Each file hands its readers on
--- BBB._seams (made by Constants.lua) at load; this file, the last of the addon's own
--- sources, takes that table off BBB and publishes every reader under its own name.
--- Invariant: a reader calls no price accessor, commit, client function or BBB:GlobalTable,
--- makes no frame and leaves SavedVariables as it found them (test_introspect calls each).
+-- Introspect.lua: publishes, for diagnostics and tests, the readers each file left in `BBB._seams`.
+-- It must load after every file that adds one. A reader reads no price, calls no client function,
+-- makes no frame and changes no saved data.
 
 local _, BBB = ...
 

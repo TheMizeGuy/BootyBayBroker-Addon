@@ -1,54 +1,41 @@
--- Collectors.lua — shared helpers for the character-data collectors: the character key
--- and identity upsert every collector writes through, the shared stamp and eviction
--- rules, the AUCTION_HOUSE_SHOW event fan-out, and the /bbb characters and /bbb bmah
--- printers. Loaded in every TOC; the gating lives in the predicates it calls.
---
--- Character records land in db.global.characters keyed
--- "<regionToken>/<normalizedRealm>/<charName>"; every part is fail-closed and never a
--- display placeholder. BMAH snapshots land in db.global.bmah.
+-- What the character collectors share: the character key and record, eviction, the event fan-out,
+-- and the `/bbb characters` and `/bbb bmah` printers. Characters are keyed
+-- "region/normalizedRealm/name", and a part that cannot be read means no key, never a placeholder.
 
 local _, BBB = ...
 
--- AGGREGATE BUDGET. Every cap here and in the sibling stores shares three all-or-nothing
--- ceilings on what the addon leaves on disk: PUC 5.1's 262,143-slot constant table per
--- SavedVariables file, the helper parser's node budget, and the file's bytes.
--- test_savedvars_budget.lua bills all three; docs/addon-design.md decision 19 says why.
--- Treat the caps as ONE budget and change any of them against the sum.
+-- Every cap here and in the other stores shares one budget: Lua 5.1 loads at most 262,143 constants
+-- from a SavedVariables file, and the desktop app bounds the nodes and bytes it parses. Passing any
+-- of these loses the whole file. test_savedvars_budget.lua adds them up; change a cap only against
+-- that sum.
 
--- Distinct characters retained in db.global.characters; beyond the cap the
--- least-recently-captured alts are pruned, never the current character.
+-- Beyond this the characters captured longest ago go, never the current one.
 BBB.CHARACTERS_MAX = BBB.CHARACTERS_MAX or 120
 
--- Distinct market keys retained in db.global.bmah, pruned oldest snapshot first.
+-- Beyond this the oldest snapshot goes.
 BBB.BMAH_MAX_KEYS = BBB.BMAH_MAX_KEYS or 200
 
--- Market lines /bbb bmah prints before it summarises the rest: a bound on one chat
--- burst, not a storage cap.
+-- Lines in one chat burst.
 BBB.BMAH_STATUS_MAX_LINES = BBB.BMAH_STATUS_MAX_LINES or 10
 
--- The same bound for /bbb characters.
 BBB.CHARACTERS_STATUS_MAX_LINES = BBB.CHARACTERS_STATUS_MAX_LINES or 10
 
--- Fail-closed: a key ending in a placeholder name would upload as a real character and
--- make every unnameable character share one RAM-state owner key.
+-- Nil, never a placeholder: that would upload as a real character and be shared by every unnamed
+-- one.
 local function playerName()
     local name = BBB:GetPlayerName()
     if type(name) ~= "string" or name == "" then return nil end
     return name
 end
 
--- Display realm name (with spaces), falling back to the normalized spelling. Composes
--- over Constants.lua's hardened GetDisplayRealmName rather than reading the global.
+-- The realm name as the game shows it, with its spaces, else the normalized one.
 function BBB:GetRealmDisplayName()
     local r = self.GetDisplayRealmName and self:GetDisplayRealmName()
     return r or self:GetRealmName()
 end
 
--- "<regionToken>/<normalizedRealm>/<charName>", or nil when any part is unresolved. The
--- parts come from GetUploadRegionKey and GetUploadRealmName, never their display twins,
--- whose placeholders must not authorize a capture. `name` is a pre-resolved name for a
--- caller that also stores it: two reads can disagree, and the helper drops a record whose
--- name is empty.
+-- Nil when a part cannot be read. Uses the upload accessors, because the display ones answer
+-- placeholders. A caller that also stores the name passes it in: two reads can disagree.
 function BBB:GetCharacterKey(region, name)
     region = region or self:GetUploadRegionKey()
     if not region then return nil end
@@ -59,10 +46,8 @@ function BBB:GetCharacterKey(region, name)
     return region .. "/" .. realm .. "/" .. name
 end
 
--- Whether a stored record belongs to a character deleted and recreated under the same
--- name: its stored level is above the live `level`, as WoW has no de-levelling, or its
--- stored class token is not the live `class`, as no class changes. Shared so
--- Locations.lua applies the same test. Each half is inert where either side is absent.
+-- Whether the record belongs to a deleted character of the same name: a level never goes down and a
+-- class never changes. A missing value on either side proves nothing.
 function BBB.CharacterRecordRecreated(entry, level, class)
     if type(entry) ~= "table" then return false end
     local storedLevel = tonumber(entry.level)
@@ -74,14 +59,13 @@ function BBB.CharacterRecordRecreated(entry, level, class)
         and class ~= "" and class ~= storedClass
 end
 
--- Upsert the identity block for the current character, stamp capturedAt, and return the
--- entry for the collector's own fields. `allowLocalOnly` (Gold.lua, Mail.lua) creates it
--- under the local-only gold tier too, as a minimal row: identity, gold and timestamp.
+-- Creates or updates the current character's record and stamps it. `allowLocalOnly`: also while
+-- only gold is kept on this computer; the record then holds identity, gold and time alone.
 function BBB:EnsureCharacterEntry(allowLocalOnly)
     local region = self:GetUploadRegionKey()
-    -- The WoW Forever ruleset re-check (Bridge.lua ConfirmRulesetKey) catches a session
-    -- keyed under an earlier reading. It runs ahead of the consent gate because a
-    -- Hardcore region opens no character lane, so a later check would never see the flip.
+    -- The WoW Forever ruleset may have been read differently at login. This comes before the
+    -- consent check, because no character may be collected in a Hardcore region and a later check
+    -- would never run.
     if region and type(self.ConfirmRulesetKey) == "function"
         and not self:ConfirmRulesetKey(region) then
         return nil
@@ -90,42 +74,36 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
     local allowed = fullCollection
         or (allowLocalOnly and self:LocalGoldCaptureAllowed(region))
     if not region or not allowed then return nil end
-    -- The name is read ONCE for both the key and the stored field: two reads can
-    -- disagree, and the helper drops a keyed record whose name is empty.
+    -- Read once for the key and the field: two reads can disagree, and the desktop app drops a
+    -- record with an empty name.
     local name = playerName()
     if not name then return nil end
     local key = self:GetCharacterKey(region, name)
     if not key then return nil end
     local realm = self:GetUploadRealmName()
-    -- GlobalTable rather than `or {}`: AceDB leaves a truthy non-table scalar in place,
-    -- and a write into it would throw inside a handler that swallows the error.
+    -- `GlobalTable`, because AceDB keeps a corrupt value that is not a table, and writing into it
+    -- would raise.
     local chars = self:GlobalTable("characters")
     if not chars then return nil end
     local entry = chars[key]
     local generation = self:CollectionGeneration()
-    -- Read once, before the replace decision, and reused by the stamps below.
     local level = tonumber(BBB.PlainValue(BBB.ClientCall(_G.UnitLevel, "player")))
-    -- UnitClass answers (localized, token, id); only the token is portable.
+    -- Only the token is the same in every language.
     local _, _, class = BBB.ClientCallAll(_G.UnitClass, "player")
     class = BBB.PlainValue(class)
-    -- A character deleted and RECREATED under the same name lands on the dead one's record
-    -- and would inherit its bank rows (seedBankCacheFromStored keys only on
-    -- `includesBank`). A level that went down or another class proves a different
-    -- character without storing an account-linked id. The reset replaces the WHOLE record
-    -- on purpose: every field belongs to the dead character, and each collector refills its
-    -- own. A level squish would trip it; a recreation of the same class at the dead one's
-    -- level or above is not caught.
+    -- Without this a character made again under the same name would inherit the dead one's bank
+    -- rows. The whole record goes, and each collector refills its part. One of the same class at
+    -- the same or a higher level is not noticed.
     local recreated = BBB.CharacterRecordRecreated(entry, level, class)
-    -- A truthy scalar under the key is healed too: indexing it would throw.
+    -- A corrupt value under the key is replaced as well.
     if type(entry) ~= "table" or entry.collectionGeneration ~= generation or recreated then
-        -- The location record under this key is the dead character's too, and a login
-        -- sweep carries it forward without a live read. Contained: a raise here would
-        -- cost the capture.
+        -- The location record is the dead character's too. Contained, so that a raise does not cost
+        -- the capture.
         if recreated and type(self.DropInheritedLocationRecord) == "function" then
             pcall(self.DropInheritedLocationRecord, self, key)
         end
-        -- A generation is the helper's account/consent boundary: replace the record so
-        -- fields captured under an older grant cannot be relabelled and uploaded.
+        -- A new generation means another account or a new consent: data captured under the old one
+        -- must not be uploaded under it.
         entry = {}
         chars[key] = entry
     end
@@ -133,23 +111,19 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
     entry.realm = self:GetRealmDisplayName()
     entry.normalizedRealm = realm
     entry.name = name
-    -- The upload accessor answers nil where the key accessor says "Neutral". Written only
-    -- when the client answered: assigning nil would delete a faction the record already
-    -- has, and the helper drops a record with no faction.
+    -- Written only when the client answers: nil would erase a known faction, and the desktop app
+    -- drops a record without one.
     local faction = self:GetUploadFaction()
     if faction then entry.faction = faction end
     entry.gameVersion = self:GetGameVersion()
     entry.collectionGeneration = generation
-    -- On-disk shape version: the tuples inside are read by an exact-length parser, so
-    -- without it an arity change would drop every row silently.
+    -- The desktop app parses the rows by exact length, so a changed row shape needs a new version
+    -- here.
     entry.svSchema = BBB.SV_SCHEMA
-    -- The addon build, stamped under both tiers like gameVersion.
     entry.addonVersion = BBB.version
 
-    -- Level, class and the inventory, auction and mail-item payloads are full-collection
-    -- fields, cleared here under the local-only tier: this is the one funnel every
-    -- collector goes through, so the minimal row is minimal whether or not Core's startup
-    -- policy pass ran. The mail-gold trio stays: mail gold is gold.
+    -- With gold only, everything else is cleared here, because every collector passes through this
+    -- function. The mail gold stays.
     if fullCollection then
         if level and level > 0 then entry.level = level end
         if type(class) == "string" then entry.class = class end
@@ -161,18 +135,16 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
         entry.mail = nil
     end
 
-    -- nil, never 0 or the previous stamp, when the clock cannot answer: the helper skips
-    -- a record whose capturedAt is not positive.
+    -- Nil without a clock; the desktop app skips such a record.
     entry.capturedAt = self:ServerNow()
 
     self:PruneCharacters(key)
     return entry
 end
 
--- Withdraw this character's `characters` and `locations` records under the NORMAL WoW
--- Forever key once the client positively reports Hardcore. The whole record is this
--- character's: a Forever name is unique in its region across rulesets and a character
--- never moves INTO Hardcore. For Core's ResetRulesetIdentity.
+-- Removes this character's records from the normal WoW Forever key once the client says that the
+-- realm is Hardcore. A name is unique in its region across rulesets and no character moves into
+-- Hardcore, so both records are this one's.
 function BBB:RetractRulesetCharacter()
     if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
         return
@@ -188,11 +160,8 @@ function BBB:RetractRulesetCharacter()
     if type(g.locations) == "table" then g.locations[key] = nil end
 end
 
--- A record's stamp as an ORDERABLE number, every non-finite value read as 0 (oldest). A
--- hand-edited file can hold `0/0` or `1/0`, which tonumber returns as is: NaN compares
--- false both ways (a non-transitive sort comparator) and an infinity would pin its slot
--- against eviction. Shared so the pruners, the printers and the scan and realm stores
--- order an undatable record the same way.
+-- A stamp that can be sorted: anything unusable is 0, the oldest. A hand-edited file can hold NaN,
+-- which breaks a sort, or infinity, which would never be evicted.
 local function normalizeStamp(record, field)
     local at = tonumber(type(record) == "table" and record[field])
     if not at or at ~= at or at >= math.huge or at <= -math.huge then return 0 end
@@ -200,9 +169,7 @@ local function normalizeStamp(record, field)
 end
 BBB.NormalizeStamp = normalizeStamp
 
--- Evict `map`'s entries oldest first, by `field` read through normalizeStamp, until at
--- most `cap` remain, and NEVER `keepKey`: the entry just written is the one about to be
--- read. Stops early when only `keepKey` is left.
+-- Drops the oldest entries until `cap` remain, never `keepKey`.
 local function evictOldest(map, cap, field, keepKey)
     local n = 0
     for _ in pairs(map) do n = n + 1 end
@@ -223,15 +190,13 @@ local function evictOldest(map, cap, field, keepKey)
 end
 BBB.EvictOldest = evictOldest
 
--- Bound db.global.characters to BBB.CHARACTERS_MAX, never evicting the current character.
 function BBB:PruneCharacters(keepKey)
     local chars = self:GlobalTable("characters")
     if not chars then return end
-    -- Through StoredBound: `n > nan` is false, so a NaN cap would stop eviction.
+    -- `StoredBound`, because a NaN cap would stop eviction.
     evictOldest(chars, BBB.StoredBound(BBB.CHARACTERS_MAX, 120), "capturedAt", keepKey)
 end
 
--- Bound db.global.bmah to BBB.BMAH_MAX_KEYS, never evicting the key just written.
 function BBB:PruneBmahKeys(keepKey)
     local bmah = self:GlobalTable("bmah")
     if not bmah then return end
@@ -239,30 +204,26 @@ function BBB:PruneBmahKeys(keepKey)
 end
 
 -- ── AUCTION_HOUSE_SHOW event fan-out ────────────────────────────────────────
--- AceEvent stores one callback per (addon, event), and several modules need the same
--- events, so Collectors owns the AceEvent registration and dispatches to a listener list.
+--
+-- AceEvent keeps one callback per addon and event, so this file holds it and passes the event on to
+-- a list of listeners.
 BBB._eventListeners = BBB._eventListeners or {}
 
--- `priority` (default 0) makes dispatch order contractual: lower runs first, equal
--- priorities keep registration order. On a Classic auction-house visit the scanner must
--- reach CanSendAuctionQuery before anything spends the visit's first query slot, so
--- OwnedAuctions registers at 10.
+-- Lower `priority` runs first; equal ones keep their order. On Classic the scanner (0) must reach
+-- `CanSendAuctionQuery` before anything else spends the visit's first query.
 function BBB:AddEventListener(event, method, priority)
     local list = self._eventListeners[event]
     if not list then
         list = {}
         self._eventListeners[event] = list
-        -- The modern-auction-house cue is seeded when the list is created, so every
-        -- AddEventListener call re-asserts its registration (a registration made once at
-        -- file load would not survive AceAddon's :Disable()). Priority 30 runs it after
-        -- AuctionTab's 20. It says nothing on Retail or where no scanner is loaded.
+        -- Seeded here, so that it comes back after AceAddon's `:Disable()` with every other
+        -- listener. 30 puts it after AuctionTab (20).
         if event == "AUCTION_HOUSE_SHOW" then
             list[1] = { method = "OnAuctionHouseModernCue", priority = 30 }
         end
     end
-    -- Deduped by method, so a repeated Init* cannot run a handler twice per event. A
-    -- repeat with a DIFFERENT priority is a remove and a fresh sorted insert, so order
-    -- never depends on which call site ran first.
+    -- One entry per method. A repeat with another priority moves it, so the order never depends on
+    -- which call came first.
     local wanted = tonumber(priority) or 0
     local listed = nil
     for i, listener in ipairs(list) do
@@ -286,23 +247,19 @@ function BBB:AddEventListener(event, method, priority)
         end
         table.insert(list, at, entry)
     end
-    -- Re-asserted unconditionally: AceAddon's :Disable() unregisters every event while
-    -- these lists survive, so a cached "already registered" would leave the whole
-    -- fan-out dead after an enable cycle. AceEvent stores one callback per event, so a
-    -- repeat registration is idempotent.
+    -- Always registered again: AceAddon's `:Disable()` drops every event but leaves these lists.
     self:RegisterEvent(event, "DispatchEvent")
 end
 
--- One report per (event, method), not one per dispatch.
+-- One report for each event and method.
 BBB._eventListenerFaults = BBB._eventListenerFaults or {}
 
--- The events whose fan-out is running, by depth: Core.lua's realm edge leaves a loading
--- screen's captures to that screen's own listeners.
+-- Which events are being passed on, by depth: during a loading screen Core.lua leaves the captures
+-- to that event's own listeners.
 BBB._eventDispatching = BBB._eventDispatching or {}
 
--- Each listener runs in its own pcall: AceEvent's safecall wraps only the outer
--- dispatch, so one throw would skip every later listener, which on PLAYER_LOGOUT has no
--- retry.
+-- One pcall each, because AceEvent guards only the whole dispatch: one raise would skip the rest,
+-- and `PLAYER_LOGOUT` has no second try.
 local function runListeners(self, list, event, ...)
     for _, listener in ipairs(list) do
         local method = listener.method
@@ -322,8 +279,7 @@ local function runListeners(self, list, event, ...)
                 end
             end
         else
-            -- A listener name the addon does not define is reported like a throw, or a
-            -- logout flush would silently never run.
+            -- A missing method is reported too, or a flush at logout could silently never run.
             local faultKey = event .. "/" .. method
             if not self._eventListenerFaults[faultKey] then
                 self._eventListenerFaults[faultKey] = true
@@ -346,21 +302,18 @@ function BBB:DispatchEvent(event, ...)
     if not ok then error(err, 0) end
 end
 
--- Whether `event`'s fan-out is running now.
 function BBB:EventDispatching(event)
     local depth = BBB._eventDispatching[event]
     return type(depth) == "number" and depth > 0
 end
 
--- A Classic realm running the MODERN auction house, said once per session: AuctionTab
--- stands down there (no legacy AuctionFrame), and silence would read as a broken addon.
--- A message only; it attaches to no frame and touches no scanner.
+-- On a Classic realm with the modern auction house the auction tab stays away, which would look
+-- like a broken addon. Said once a session, as a message only.
 function BBB:OnAuctionHouseModernCue()
     if self._modernAuctionCueSaid then return end
-    -- No scanner predicate means this client loaded no scanner: nothing to say.
+    -- No scanner is loaded on this client, so there is nothing to say.
     if not self.IsAuctionHouseScannable then return end
-    -- Retail's house is modern by design and has no legacy panel to miss; a shut scan
-    -- there is /bbb status's and the Scan tab's to say.
+    -- Retail never had the old auction window.
     local okVersion, version = pcall(self.GetGameVersion, self)
     if okVersion and version == "retail" then return end
     local ok, scannable = pcall(self.IsAuctionHouseScannable, self)
@@ -374,10 +327,8 @@ end
 
 -- ── /bbb subcommand status printers ─────────────────────────────────────────
 
--- An account section, or nil when this client cannot read one. pcall'd because AceDB
--- raises while evaluating a corrupt `db.global`, and AceConsole does not wrap a slash
--- handler: an unguarded read would print nothing on the install that most needs a
--- diagnostic.
+-- Guarded, because AceDB raises on a corrupt `db.global` and AceConsole does not catch a raise in a
+-- slash command.
 local function globalSection(self, name)
     if not self.GlobalTable then return nil end
     local ok, section = pcall(self.GlobalTable, self, name)
@@ -385,9 +336,8 @@ local function globalSection(self, name)
     return nil
 end
 
--- One age cell, through Core's ScanAgeText, pcall'd: its ladder reads the client clock,
--- whose globals another addon can replace, and a raise would end the slash handler
--- mid-command. A non-string answer reads as "unknown" too.
+-- Guarded, because another addon can replace the client's clock functions, and a raise would end
+-- the command.
 local function ageText(self, at)
     if not self.ScanAgeText then
         return BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown")
@@ -399,20 +349,17 @@ local function ageText(self, at)
     return text
 end
 
--- Why the inventory and owned-auction lanes are not collected on this client, or nil
--- when they are. Consent first, capability as the qualifier, the order the no-record
--- ladder below uses.
+-- Why bags and auctions are not collected here, or nil when they are. Consent comes first, then
+-- what the region allows.
 local function payloadLanesClosedText(self)
     if self:CharacterCollectionAllowed() then
-        -- Consent and capability are open, so only a build that loaded neither
-        -- collector reaches this.
+        -- Only a build with neither collector gets past this.
         if self.InitInventory or self.InitOwnedAuctions then return nil end
         return BBB.LocaleLabel("CMD_CHAR_NO_PAYLOAD_COLLECTORS",
             "Only gold is collected on this game version.")
     end
-    -- A standalone install (Bridge.lua IsStandalone) is waiting for nothing and has no
-    -- switch to turn on, so the sentence asks for nothing. It scopes this list only: the
-    -- Dashboard keeps each character's bags and listings on this computer either way.
+    -- An install without the desktop app has nothing to switch on. This is about this list only:
+    -- the Dashboard keeps bags and listings either way.
     if self:IsStandalone() then
         return BBB.LocaleLabel("CMD_CHAR_STANDALONE_GOLD",
             "This list keeps each character's gold on this computer; bags and auctions"
@@ -421,10 +368,7 @@ local function payloadLanesClosedText(self)
     local region = self:GetUploadRegionKey()
     local localOnly = ""
     if region and not self:IsCharacterUploadSupported(region) then
-        -- Capability is version x REGION, and every game version a manifest loads
-        -- uploads in some region, so the region is the axis to name. Whether gold is
-        -- still kept locally is LocalGoldCaptureAllowed's answer, which a helper that
-        -- never wrote `localGoldCaptureEnabled` reads as off.
+        -- Every game version uploads in some region, so name the region.
         local localOpen = self:LocalGoldCaptureAllowed(region)
         localOnly = localOpen
             and BBB.LocaleLabel("CMD_CHAR_LOCAL_ONLY_REGION",
@@ -433,15 +377,12 @@ local function payloadLanesClosedText(self)
                 " In this region, not even gold is tracked while \"Track gold on this computer\""
                 .. " is off in the desktop app.")
     end
-    -- Rung 1: capability closed over a consent the player GRANTED. Read through the raw
-    -- consent bit: CharacterCollectionAllowed folds capability in, so it would blame a
-    -- switch the player turned on. Standing alone the qualifier loses its leading space.
+    -- The player did consent, so do not blame the switch: `CharacterCollectionAllowed` mixes the
+    -- region in. Alone, the sentence loses its leading space.
     if localOnly ~= "" and self:CharacterCollectionConsented() then
         return (localOnly:gsub("^%s+", ""))
     end
-    -- Rungs 2 and 3: a missing policy (an overwritten AppData.lua, or a desktop app never
-    -- signed in, which waits on its sign-in) is told apart from a switch that is off. The
-    -- capability qualifier rides either.
+    -- A desktop app that has written no settings yet is not a switch that is off.
     local closed
     if not self:CollectionPolicyUnwritten() then
         closed = BBB.LocaleLabel("CMD_CHAR_SYNC_OFF",
@@ -456,17 +397,14 @@ local function payloadLanesClosedText(self)
     return closed .. localOnly
 end
 
--- How much of a character's own auction ledger this record represents, or nil for an
--- unreadable payload. Shared by /bbb characters, the alt roster and the auction panel,
--- and the rule the desktop applies to the same record (`holdings::auction_completeness`).
--- Keyed on the SHORTFALL (`listingsTotal > stored`), not on `truncated`: every row-drop
--- path leaves `truncated` false while the total still counts the row. "At least" only
--- when no usable total exists, since both readers set `truncated` at exactly the cap.
+-- How much of a character's listings this record holds, or nil where it is unreadable. The desktop
+-- app's `holdings::auction_completeness` follows the same rule. It compares the total with the
+-- rows, because dropped rows do not set `truncated`.
 function BBB:AuctionCompletenessText(auctions)
     if type(auctions) ~= "table" or type(auctions.entries) ~= "table" then return nil end
     local stored = #auctions.entries
-    -- Off disk, so bounded and integral: %d saturates a 1e300 and truncates a 7.5 into a
-    -- confident wrong count.
+    -- Bounded and whole, because the saved value can be anything and `%d` would print a wrong
+    -- count.
     local total = tonumber(auctions.listingsTotal)
     local cap = BBB.StoredBound(BBB.SCAN_SHARE_MAX_COUNT, 1e9)
     local usable = total and total == total and total >= 0 and total <= cap
@@ -484,8 +422,7 @@ function BBB:AuctionCompletenessText(auctions)
     return BBB.FormatLabel("CMD_CHAR_LISTINGS_MANY", "%d listings", stored)
 end
 
--- The auctions cell of /bbb characters and its roster, with the reading's own age: the
--- record's capturedAt is re-stamped by every collector, so it dates nothing here.
+-- Shows the reading's own age: every collector stamps the record's `capturedAt` again.
 local function auctionsCell(self, auctions)
     local text = self:AuctionCompletenessText(auctions)
     if text == nil then return "—" end
@@ -494,26 +431,21 @@ local function auctionsCell(self, auctions)
         ageText(self, auctions.at))
 end
 
--- The stored inventory count, or nil for an unreadable payload. Singular at one, like
--- the auctions cell on the same line.
 function BBB:InventoryCountText(inventory)
     if type(inventory) ~= "table" or type(inventory.items) ~= "table" then return nil end
     local items = #inventory.items
     local text = items == 1
         and BBB.FormatLabel("CMD_CHAR_ITEMS_ONE", "%d item", items)
         or BBB.FormatLabel("CMD_CHAR_ITEMS_MANY", "%d items", items)
-    -- Tracks the COVERAGE claim: a capture INVENTORY_MAX_ITEMS cut short withholds
-    -- includesBank even over rows that hold some bank stock, so this understates rather
-    -- than overstates.
+    -- A capture cut short does not claim the bank, even if it holds some of it.
     if inventory.includesBank then
         text = text .. BBB.LocaleLabel("CMD_CHAR_ITEMS_BANK", " (+bank)")
     end
     return text
 end
 
--- The mailbox's item reading (Mail.lua's `entry.mail`) as one cell with its age, or nil.
--- A mailbox is read only when the player opens one, so its count is often days older
--- than the record; a reading that missed mails says so, since it is then a floor.
+-- The mailbox is read only when the player opens one, so it has an age of its own, and a partial
+-- reading says so.
 function BBB:MailboxCountText(mail)
     if type(mail) ~= "table" or type(mail.items) ~= "table" then return nil end
     local items = #mail.items
@@ -527,21 +459,19 @@ function BBB:MailboxCountText(mail)
         ageText(self, mail.at))
 end
 
--- WoW flushes SavedVariables only on /reload, logout and quit, so a count just printed
--- is not on disk yet and the desktop app cannot see it.
+-- The game writes SavedVariables only on `/reload`, logout and quit, so the desktop app cannot see
+-- a new count before that.
 function BBB:PrintSyncHint()
     if not self.SyncHintText then return end
     self:Print(self:SyncHintText())
 end
 
--- A record's own string field, or nil for an absent, non-string or blank one.
 local function spelled(value)
     if type(value) ~= "string" or value:match("^%s*$") then return nil end
     return value
 end
 
--- Where a stored character stands (OwnCharacters.lua, Retail and WoW Forever): whether its
--- realm is a WoW Forever world, its side and the side's words.
+-- Whether the character's realm is a WoW Forever world, then its side and the words for that side.
 local function sideOf(self, key, faction)
     if type(self.CharacterSide) ~= "function" then return false end
     local ok, ruled, side, words = pcall(self.CharacterSide, self, key, faction)
@@ -549,11 +479,9 @@ local function sideOf(self, key, faction)
     return ruled, side, words
 end
 
--- A roster row's label: the realm as the game spells it ("Area 52"), then the character's
--- name, each from the record, falling back to the stored key's own segments (the key carries
--- the space-stripped realm). The region prefix is the same on every row, so it is left out. On
--- WoW Forever the name alone, with its side where the roster spans more than one (`several`):
--- the inner realm name tells a player nothing.
+-- The realm as the game spells it, then the name; the stored key fills a gap. On WoW Forever the
+-- name alone, with its side where the list has several: the realm name there means nothing to a
+-- player.
 local function rosterLabel(self, row, several)
     local entry = row.entry
     local keyRealm, keyName = row.key:match("^[^/]*/(.+)/([^/]+)$")
@@ -567,10 +495,8 @@ local function rosterLabel(self, row, several)
     return row.key:match("^[^/]*/(.+)$") or row.key
 end
 
--- The other characters, newest capture first, bounded to a chat burst with a "… and N
--- more" tail and a key tiebreak, the shape /bbb bmah uses. Counts and ages only, no
--- gold: chat is what a streaming player has on camera. A character the player forgot is not
--- among them. Answers whether it printed.
+-- The other characters, newest capture first, without those the player forgot. No gold: a streaming
+-- player shows the chat. Answers whether it printed.
 function BBB:PrintCharacterRoster(chars, currentKey)
     if type(chars) ~= "table" then return false end
     local rows, several = {}, false
@@ -593,26 +519,24 @@ function BBB:PrintCharacterRoster(chars, currentKey)
         if a.at ~= b.at then return a.at > b.at end
         return a.key < b.key
     end)
-    -- max(0, …) so a negative cap prints nothing. The cap comes through StoredBound
-    -- because a NaN behaves differently on PUC-Rio, which then printed every row.
+    -- A NaN limit prints every row on one Lua build and none on another, hence `StoredBound`.
     local shown = math.max(0, math.min(#rows,
         math.floor(BBB.StoredBound(BBB.CHARACTERS_STATUS_MAX_LINES, 10))))
     for i = 1, shown do
         local row = rows[i]
         local cells = { rosterLabel(self, row, several) }
-        -- Spelled, not omitted: a nil cell would drop the column on a gold-only alt.
+        -- A dash, because a nil cell would drop the column.
         cells[#cells + 1] = self:InventoryCountText(row.entry.inventory) or "—"
         local mailCell = self:MailboxCountText(row.entry.mail)
         if mailCell then cells[#cells + 1] = mailCell end
         cells[#cells + 1] = auctionsCell(self, row.entry.auctions)
-        -- 0 folds back to nil ("never") here, unlike the BMAH printer: a character record
-        -- legitimately has no capturedAt when the client publishes no clock.
+        -- 0 becomes nil ("never"): a client without a clock leaves no stamp.
         cells[#cells + 1] = ageText(self, row.at ~= 0 and row.at or nil)
         self:Print("  " .. table.concat(cells, BBB.JoinSeparator()))
     end
     if #rows > shown then
         local rest = #rows - shown
-        -- The indent stays outside the translated value: translators' tooling strips it.
+        -- The indent stays outside the text, because translation tools strip it.
         self:Print("  " .. (rest == 1
             and BBB.FormatLabel("CMD_CHAR_MORE_ONE", "… and %d more character", rest)
             or BBB.FormatLabel("CMD_CHAR_MORE_MANY", "… and %d more characters", rest)))
@@ -621,8 +545,7 @@ function BBB:PrintCharacterRoster(chars, currentKey)
 end
 
 function BBB:PrintCharacterStatus()
-    -- Core's CharacterSummaryText, the cell the auction panel renders too, so one state
-    -- has one spelling; the fallback renders the same locale key.
+    -- The auction panel shows the same text.
     local chars = globalSection(self, "characters") or {}
     local n = 0
     for _ in pairs(chars) do n = n + 1 end
@@ -631,18 +554,15 @@ function BBB:PrintCharacterStatus()
     local key = self:GetCharacterKey()
     local me = key and type(chars[key]) == "table" and chars[key] or nil
     if me then
-        -- Each payload is type-guarded to its own depth: `#` on a scalar would throw out
-        -- of a slash handler AceConsole does not wrap.
+        -- Each part is checked down to its own table: a raise would escape the slash command.
         local inv = self:InventoryCountText(me.inventory) or "—"
         local auc = auctionsCell(self, me.auctions)
-        -- The age is owed: Gold.lua and Inventory.lua keep a stale value rather than trust
-        -- a suspicious read, so the cell can be hours old. Handed over raw, so the ladder
-        -- applies its own rules to it.
+        -- Gold.lua and Inventory.lua keep an old value over a suspicious read, so the record can be
+        -- hours old.
         local age = ageText(self, me.capturedAt)
         self:Print("  " .. BBB.FormatLabel("CMD_CHAR_THIS_CHARACTER",
             "this character: inventory %s · auctions %s · updated %s", inv, auc, age))
-        -- The mailbox on its own line with its own age, and "not counted yet" while the
-        -- inventory lane is open, so the inventory cell is not read as the whole of it.
+        -- Mail has its own line and age, so that nobody takes the inventory count for everything.
         local mail = self:MailboxCountText(me.mail)
         if mail then
             self:Print("  " .. mail)
@@ -653,8 +573,7 @@ function BBB:PrintCharacterStatus()
         end
         local closed = payloadLanesClosedText(self)
         if closed then self:Print("  " .. closed) end
-        -- Keyed on the state OwnedAuctions recorded at Init rather than a second probe;
-        -- nil means the collector never ran, which is not a client defect.
+        -- "none" is what OwnedAuctions.lua recorded at startup; nil means that it never ran.
         if self._ownedApi == "none" then
             self:Print("  " .. BBB.LocaleLabel("CMD_CHAR_NO_OWNED_API",
                 "The game does not report your auctions here. They are not captured."))
@@ -663,10 +582,8 @@ function BBB:PrintCharacterStatus()
         self:PrintSyncHint()
         return
     end
-    -- No row for this character: name the axis that is actually closed, probing the same
-    -- predicates the collectors do. Identity first. The local gold lane is
-    -- flavor-agnostic, so once region and realm resolve the game version is never the
-    -- answer; upload capability rides the consent sentence as its qualifier.
+    -- No record for this character: name what is really closed, region and realm first. The game
+    -- version is never the reason, because gold is kept on every one.
     local region = self:GetUploadRegionKey()
     local rulesetUnreadable = not region
         and type(self.ForeverRulesetUnreadable) == "function" and self:ForeverRulesetUnreadable()
@@ -683,7 +600,6 @@ function BBB:PrintCharacterStatus()
     elseif not (self:CharacterCollectionAllowed(region) or self:LocalGoldCaptureAllowed(region)) then
         self:Print(payloadLanesClosedText(self))
     else
-        -- Bag changes record only where Inventory.lua loaded and full collection is on.
         if self.InitInventory and self:CharacterCollectionAllowed(region) then
             self:Print(BBB.LocaleLabel("CMD_CHAR_EMPTY_FULL",
                 "Nothing recorded for this character yet. Recording starts when"
@@ -694,12 +610,11 @@ function BBB:PrintCharacterStatus()
                 .. " when your gold changes."))
         end
     end
-    -- The alts on this path too; the sync hint only when there is something stored.
     if self:PrintCharacterRoster(chars, key) then self:PrintSyncHint() end
 end
 
 function BBB:PrintBmahStatus()
-    -- BlackMarket.lua loads only on the flavors that have a Black Market.
+    -- BlackMarket.lua loads only on game versions with a Black Market.
     if not self.InitBlackMarket then
         self:Print(BBB.LocaleLabel("CMD_BMAH_NO_VERSION",
             "The Black Market auction house does not exist on this game version."))
@@ -709,8 +624,8 @@ function BBB:PrintBmahStatus()
     local n = 0
     for _ in pairs(bmah) do n = n + 1 end
     if n == 0 then
-        -- The file shipping proves nothing about capture, which is version AND region AND
-        -- consent: name the axis that is closed, region first.
+        -- Capture needs the region and the player's consent as well: name the one that is missing,
+        -- the region first.
         if not self:GetUploadRegionKey() then
             self:Print(BBB.LocaleLabel("CMD_BMAH_REGION_UNKNOWN",
                 "Couldn't tell this realm's region, so no Black Market data can be collected."))
@@ -724,7 +639,7 @@ function BBB:PrintBmahStatus()
         elseif not self:MarketCollectionConsented() and self:CollectionPolicyUnwritten() then
             self:Print(self:PolicyUnwrittenText() .. ".")
         elseif not self:MarketCollectionConsented() then
-            -- The shared value carries no period; chat sentences add their own.
+            -- The shared text has no full stop of its own.
             self:Print(BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
                 "Auction scans are not collected; open the BootyBayBroker"
                 .. " desktop app and follow its prompts, then /reload") .. ".")
@@ -735,14 +650,10 @@ function BBB:PrintBmahStatus()
         return
     end
     self:Print(BBB.FormatLabel("CMD_BMAH_SNAPSHOTS", "Black Market snapshots: %d", n))
-    -- Bounded, newest first, with a key tiebreak, so the snapshot the player is checking
-    -- leads the list.
     local rows = {}
     for key, snap in pairs(bmah) do
         local listings = type(snap) == "table" and type(snap.listings) == "table"
             and #snap.listings or nil
-        -- Through normalizeStamp: a NaN or infinite stamp off disk would otherwise sort
-        -- anywhere or first and spend one of the bounded lines.
         rows[#rows + 1] = {
             key = tostring(key),
             listings = listings,
@@ -753,18 +664,15 @@ function BBB:PrintBmahStatus()
         if a.at ~= b.at then return a.at > b.at end
         return a.key < b.key
     end)
-    -- max(0, …) so a negative cap prints nothing; see the roster bound above.
     local shown = math.max(0, math.min(#rows,
         math.floor(BBB.StoredBound(BBB.BMAH_STATUS_MAX_LINES, 10))))
-    -- The market the player is standing in, marked so a failed capture is not read as
-    -- another realm's success. Built as BlackMarket.lua builds the key it writes, and
-    -- fail-closed: an unresolved region or realm marks nothing.
+    -- Marks the realm the player is on, so that another realm's snapshot is not taken for this
+    -- one's. The key must match the one BlackMarket.lua writes.
     local here = nil
     local region, realm = self:GetUploadRegionKey(), self:GetUploadRealmName()
     if region and realm then here = region .. "/" .. realm end
-    -- Until the next auctioneer visit runs BlackMarket.lua's migrateLegacyRealmKey, this
-    -- realm's snapshot can still sit under its display-name key, which marks it too.
-    -- `not bmah[here]` keeps it to one marked row and lets the migrated record win.
+    -- The snapshot may still be under the realm's display name until the next visit moves it
+    -- (`migrateLegacyRealmKey` in BlackMarket.lua). A moved record wins, so only one row is marked.
     local hereLegacy = nil
     if here and not bmah[here] then
         local display = self:GetRealmDisplayName()
@@ -778,17 +686,14 @@ function BBB:PrintBmahStatus()
             marked = true
             label = label .. BBB.LocaleLabel("CMD_BMAH_THIS_REALM", " (this realm)")
         end
-        -- A non-table listings cell came off disk corrupt: "unreadable", never a 0.
+        -- A corrupt snapshot reads "unreadable", never 0.
         local listings = row.listings
             and (row.listings == 1
                 and BBB.FormatLabel("CMD_BMAH_LISTINGS_ONE", "%d listing", row.listings)
                 or BBB.FormatLabel("CMD_BMAH_LISTINGS_MANY", "%d listings", row.listings))
             or BBB.LocaleLabel("CMD_BMAH_UNREADABLE", "unreadable")
-        -- The age matters on this lane: an emptied market cannot overwrite a stocked
-        -- snapshot until two separated empty reads and an hour have passed, so a stale
-        -- count is the designed state. The normalized 0 is passed through (ScanAgeText
-        -- answers "unknown"): a stored snapshot was captured at some moment, since
-        -- BlackMarket.lua refuses a write without a server clock.
+        -- An empty market replaces a stocked snapshot only after two separate empty reads and an
+        -- hour, so an old count is normal here. 0 reads as "unknown".
         local age = ageText(self, row.at)
         self:Print("  " .. BBB.FormatLabel("CMD_BMAH_ROW", "%s · %s · %s",
             label, listings, age))
@@ -799,8 +704,7 @@ function BBB:PrintBmahStatus()
             and BBB.FormatLabel("CMD_BMAH_MORE_ONE", "… and %d more market", rest)
             or BBB.FormatLabel("CMD_BMAH_MORE_MANY", "… and %d more markets", rest)))
     end
-    -- The current market absent from the table, which differs from "nothing is stored";
-    -- a key pushed past the bound or not yet migrated is still stored.
+    -- Nothing stored for this realm, which is not the same as a row left out by the limit.
     if here and not marked and not bmah[here]
         and not (hereLegacy and bmah[hereLegacy]) then
         self:Print("  " .. BBB.LocaleLabel("CMD_BMAH_NOT_HERE",

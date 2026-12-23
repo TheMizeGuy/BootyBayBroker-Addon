@@ -1,12 +1,7 @@
--- Pack.lua — pack v1, the one byte codec the live lanes share (docs/addon-design.md
--- decision 24): "BBP1", a kind byte, the kind's fields and a Fletcher-32 trailer;
--- unsigned LEB128 varints refused above 2^53 - 1; itemId-ascending, delta-coded rows.
--- Kind 1 is a PRICES chunk, kind 2 a scan snapshot. Two text forms: the `BBB1!` base64
--- paste string, and the addon-message escape of 0x00 and 0x01.
--- Invariants: the helper's encoder (pack.rs) and this decoder are one byte contract,
--- pinned by the hex vectors in test_pack.lua; every failure answers nil and a reason and
--- returns nothing partial; the checksum is sums only, identical under LuaJIT, PUC 5.1
--- and the client.
+-- Pack v1, the byte codec for prices and scan snapshots: "BBP1", a kind byte, the kind's fields,
+-- itemId-ascending delta-coded rows and a Fletcher-32 trailer. The desktop app's pack.rs must write
+-- and read the same bytes; test_pack.lua pins them. A failure returns nil and a reason, never a
+-- partial record.
 local _, BBB = ...
 
 local Pack = {}
@@ -25,7 +20,7 @@ local MAX_SAFE = 2 ^ 53 - 1
 
 local byte, char, floor = string.byte, string.char, math.floor
 
--- ── varints ───────────────────────────────────────────────────────────────────
+-- ── varints (unsigned LEB128) ───────────────────────────────────────────────
 
 local function isCount(n)
     return type(n) == "number" and n >= 0 and n <= MAX_SAFE and n == floor(n)
@@ -45,7 +40,7 @@ local function putVarint(out, n)
     return true
 end
 
--- Reads one varint at `pos`; answers the value and the next position, or nil.
+-- Returns the value and the next position, or nil.
 local function getVarint(s, pos, len)
     local value, scale, i = 0, 1, pos
     while true do
@@ -75,10 +70,8 @@ local function getString(s, pos, len)
 end
 
 -- ── Fletcher-32 ───────────────────────────────────────────────────────────────
---
--- Words are consecutive byte pairs read big-endian; an odd final byte is the high
--- byte of a word whose low byte is zero. Both sums are reduced modulo 65535 every
--- word, so nothing here ever exceeds 2^17.
+--   Words are big-endian byte pairs; an odd final byte is the high byte of a word whose low byte is
+--   zero.
 local function fletcher32(s, len)
     local s1, s2 = 0, 0
     local i = 1
@@ -104,8 +97,7 @@ end
 
 -- ── encoders ──────────────────────────────────────────────────────────────────
 
--- Sorted, validated itemId list from a map or a row list; nil when any id is
--- not a positive safe integer or appears twice.
+-- Sorts `ids` in place; nil when one is not a positive safe integer or appears twice.
 local function sortedIds(ids)
     table.sort(ids)
     local prev = 0
@@ -117,10 +109,8 @@ local function sortedIds(ids)
     return ids
 end
 
--- A PRICES chunk as the bridge reads it: `{ key=, gameVersion=, deliveryMode=,
--- downloadTime=, expiresAt=, observedAt=, token=, fields={...}, data={{...},...},
--- itemObservedAt={[id]=} }`. `fields[1]` must be "itemId" and every row's first cell
--- that item's id.
+-- `fields[1]` must be "itemId", and every row's first cell is that item's id. A missing cell is
+-- written as 0.
 function Pack.encodePrices(chunk)
     if type(chunk) ~= "table" then return nil, "shape" end
     local fields = chunk.fields
@@ -182,7 +172,7 @@ function Pack.encodePrices(chunk)
     return seal(out)
 end
 
--- A scan snapshot: `{ key=, gameVersion=, scannedAt=, prices={[itemId]=unitBuyout} }`.
+-- `{ key=, gameVersion=, scannedAt=, prices={[itemId]=unitBuyout} }`
 function Pack.encodeScan(snapshot)
     if type(snapshot) ~= "table" then return nil, "shape" end
     local prices = snapshot.prices
@@ -214,8 +204,7 @@ end
 
 -- ── decoders ──────────────────────────────────────────────────────────────────
 
--- A PRICES pack up to and including its token, ahead of the fields and rows, so a
--- reader can refuse a record by what it names before paying for what it carries.
+-- Stops after the token, so a reader can refuse a record before it decodes the rows.
 local function decodePricesHead(s, pos, len)
     local rec = { kind = Pack.KIND_PRICES }
     rec.key, pos = getString(s, pos, len)
@@ -314,8 +303,7 @@ local function decodeScan(s, pos, len)
     return rec, pos
 end
 
--- Decodes the ONE pack starting at `pos`; answers the record and the position after
--- its trailer, or nil and a reason.
+-- Returns the record and the position after its trailer, or nil and a reason.
 local function decodeOne(s, pos, len)
     if len - pos + 1 < #MAGIC + 1 + 4 then return nil, "short" end
     if s:sub(pos, pos + #MAGIC - 1) ~= MAGIC then return nil, "magic" end
@@ -389,7 +377,7 @@ local function base64Decode(s)
     local out, acc, bits = {}, 0, 0
     for i = 1, #s do
         local b = byte(s, i)
-        -- '=' padding is skipped: tolerated at the end, never carrying data.
+        -- 61 is `=`: padding, which carries no data.
         if b ~= 61 then
             local v = B64_VALUE[b]
             if v == nil then return nil end
@@ -412,9 +400,8 @@ function Pack.encodeText(bytes)
     return Pack.TEXT_PREFIX .. base64Encode(bytes)
 end
 
--- The pasted string's base64 body: prefix required, ASCII whitespace ignored. The six
--- bytes are spelled out rather than `%s`, which follows the C locale, so the helper's
--- mirror (pack.rs `decode_text`) can accept exactly this set.
+-- The six whitespace bytes are spelled out because `%s` follows the C locale, and pack.rs
+-- `decode_text` must accept exactly this set.
 local function textBody(text)
     if type(text) ~= "string" then return nil, "type" end
     local body = text:gsub("[ \t\n\v\f\r]+", "")
@@ -424,7 +411,6 @@ local function textBody(text)
     return body
 end
 
--- The pasted string back to pack bytes.
 function Pack.decodeText(text)
     local body, why = textBody(text)
     if not body then return nil, why end
@@ -434,14 +420,13 @@ function Pack.decodeText(text)
     return bytes
 end
 
--- The longest a pack can run before a PRICES record's fields: the magic, the kind
--- byte, four strings and three varints, a varint at the nine bytes the reader allows.
+-- The longest a pack can run before its fields: magic, kind, four strings and three varints of at
+-- most nine bytes.
 local HEAD_MAX_BYTES = #MAGIC + 1 + 4 * (9 + Pack.MAX_STRING) + 3 * 9
 
--- The pasted string's FIRST pack by its head alone: its kind and, for a PRICES pack,
--- the record up to its token (decodePricesHead), with no field or row read and no
--- checksum proved; or nil and the reason Pack.decodeAll would give for that head. What
--- a paste is refused by before the rest is decoded.
+-- The kind of the first pack and, for prices, its record up to the token, so that a paste can be
+-- refused before the rest is decoded. The checksum is not proved. Otherwise nil and the reason
+-- `Pack.decodeAll` would give for that head.
 function Pack.peekText(text)
     local body, why = textBody(text)
     if not body then return nil, why end
@@ -461,7 +446,7 @@ function Pack.peekText(text)
     return kind, rec
 end
 
--- ── the addon-message form ────────────────────────────────────────────────────
+-- ── the addon-message form (escapes 0x00 and 0x01) ───────────────────────────
 
 function Pack.escapeComm(bytes)
     if type(bytes) ~= "string" then return nil, "type" end
@@ -492,7 +477,6 @@ function Pack.unescapeComm(text)
     return table.concat(out)
 end
 
--- Exposed for the tests and for any lane that frames its own bytes.
 Pack.fletcher32 = function(s) return fletcher32(s, #s) end
 Pack.putVarint = putVarint
 Pack.getVarint = function(s, pos) return getVarint(s, pos or 1, #s) end

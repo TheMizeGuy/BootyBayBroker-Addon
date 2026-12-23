@@ -1,68 +1,35 @@
--- Locations.lua — per-location capture and coverage verdicts.
---
--- Banks WHERE this character's stock is, as nine blocks per character, each with its
--- own coverage verdict, clock and rows, so the website's move solver can tell "nothing
--- there" from "we could not look".
---
--- CONSENT FIRST: every entry point returns early unless
--- BBB:CharacterCollectionAllowed(region) holds (as Collectors.lua's
--- EnsureCharacterEntry). The delivered settings map only NARROWS inside that grant.
--- Core:ApplyCollectionPolicy clears `db.global.locations` whole on either character
--- revocation arm.
---
--- Captured: `bags`, `equipped`, `bank`, `reagent_bank`, `warband_bank`, `auctions` (a
--- re-read of OwnedAuctions.lua's ledger), `mail` (a re-read of Mail.lua's attachment
--- sweep, owner 2026-09-25; it stays LOCAL: the helper still sends the `mail` block
--- without rows, savedvars_locations.rs), and `unknown` for rows the container map
--- could not attribute. `guild_bank` is always present (the block set is complete or
--- refused) and never carries rows: guild-bank contents stay deferred (ESC-04), and no
--- guild-bank read or tab query is ever issued.
---
--- Store shape, the desktop parser's contract (savedvars_locations.rs):
---   BootyBayBrokerDB.global.locations["<REGION>/<normalizedRealm>/<name>"] = {
---     at = <server seconds>, ordinal = <monotonic per generation>,
---     collectionGeneration = <the grant this was captured under>,
---     identity = { region, realm, normalizedRealm, name, gameVersion },
---     settings = { version = <int>, map = { <the eight switchable locations> } },
---     blocks = { { loc, cov, at, trunc, scope, amb = { <ids> }, ambRows,
---                  ambTrunc, rows = { {id, variant, qty}, … } }, … } }
--- Rows are NUMERIC triples (the helper composes `i:<id>[:<variant>]`): string keys
--- would add fresh constants to a file near PUC 5.1's ceiling. Collectors.lua's
--- AGGREGATE BUDGET block bills these terms.
---
--- Every client call is feature-detected and pcall'd; every `for` bound goes through
--- Containers.lua's ceilings.
+-- Records where this character's stock is, as nine blocks per character, each with its own coverage
+-- verdict, clock and rows, so a reader can tell "nothing there" from "we could not look". Every
+-- entry point needs the player's consent (`grant`). The desktop parser (savedvars_locations.rs)
+-- reads this store's shape. Rows are number triples `{ id, variant, qty }`, not strings, because
+-- every distinct string adds a constant to a saved file that is near Lua 5.1's limit.
 
 local _, BBB = ...
 
 local Locations = {}
 BBB.Locations = Locations
 
--- The closed location vocabulary. The ORDER is the desktop's `LOCATION_KINDS` and the
--- server's `PLAN_LOCATION_KINDS`: completeness counts nine names, and the settings
--- hash walks the first eight.
+-- The desktop app's `LOCATION_KINDS` and the website's `PLAN_LOCATION_KINDS` hold the same names in
+-- the same order: completeness counts all nine, and the settings hash walks the first eight.
 local LOCATION_KINDS = {
     "bags", "equipped", "bank", "reagent_bank", "warband_bank",
     "mail", "auctions", "guild_bank", "unknown",
 }
 
--- The eight SWITCHABLE locations (`unknown` is an outcome, not a place).
+-- `unknown` is an outcome, not a place, so it has no switch.
 local SETTING_LOCATIONS = {
     "bags", "equipped", "bank", "reagent_bank", "warband_bank",
     "mail", "auctions", "guild_bank",
 }
 
--- The two coverage verdicts that may carry rows or a clock. The others are
--- `not_observed`, `unsupported` (a statement about the client) and `disabled` (the
--- applied settings map's answer).
+-- The two verdicts that may carry rows or a clock. The others are `not_observed`, `unsupported`
+-- (the client has no such place) and `disabled` (switched off in the settings).
 local OBSERVING = { observed = true, partial = true }
 
--- The scope a `warband_bank` block's stock belongs to, rather than the capturing
--- character's.
+-- Warband bank stock belongs to the account, not to the character that read it.
 local ACCOUNT_SCOPE_KEY = "account"
 
--- The default map: everything on but the guild bank (a third party's property, so
--- opt-in). Used until a delivered map is accepted.
+-- Used until a delivered map is accepted. The guild bank is off because it is not the player's own.
 local DEFAULT_SETTINGS_VERSION = 1
 local function defaultSettingsMap()
     local map = {}
@@ -72,21 +39,19 @@ local function defaultSettingsMap()
     return map
 end
 
--- Equipped slots: nineteen on every supported client. No client publishes a count;
--- INVSLOT_LAST_EQUIPPED is consulted where present, bounded either way.
+-- Used where the client does not publish `INVSLOT_LAST_EQUIPPED`.
 local EQUIPPED_SLOTS = 19
 local MAX_EQUIPPED_SLOTS = 40
 
--- Retail's reagent-bank container id, a fallback for a global without a usable value.
--- The reagent bank is derived by callability, never pinned per flavor, so a client
--- that re-exposes one reports it.
+-- Retail's reagent bank container id, the lowest one accepted.
 local REAGENT_BANK_FALLBACK = -3
 
 -- ── Bounds ──────────────────────────────────────────────────────────────────
--- Read through BBB.StoredBound at call time, so no `for` bound can be NaN and the
--- Collectors.lua budget bills the live value.
+--
+-- `BBB.StoredBound` keeps NaN out of a `for` bound, and reading at call time keeps the bounds equal
+-- to what Collectors.lua budgets for.
 
--- Bounds a RECORD (all nine blocks' rows), not one sweep; see fitToKeyCap.
+-- Bounds all nine blocks of a record together, not one sweep; see `fitToKeyCap`.
 local function keyCap()
     return math.max(0, math.floor(BBB.StoredBound(BBB.LOCATIONS_MAX_KEYS_PER_CHARACTER, 3000)))
 end
@@ -107,8 +72,7 @@ local function workBudgetMs()
     return math.max(0, BBB.StoredBound(BBB.LOCATIONS_WORK_BUDGET_MS, 2))
 end
 
--- The wire's integer bounds: the desktop drops a row outside them, so the writer
--- refuses it and costs one row rather than the block.
+-- The desktop app drops a row outside these bounds, so the row is refused here instead.
 local MAX_ITEM_ID = 9999999
 local MAX_ITEM_VARIANT = 99999
 local PG_INT4_MAX = 2147483647
@@ -121,8 +85,8 @@ local function safeInteger(value, lo, hi)
 end
 
 -- ── Clocks ──────────────────────────────────────────────────────────────────
--- The frame clock for the work budget (immune to time syncs); the server clock for
--- wire stamps. Inventory.lua's nowSeconds/ServerNow split.
+--
+-- `GetTime` for intervals, since a time sync does not move it; server time for the stored stamps.
 local function frameSeconds()
     local get = _G.GetTime
     if type(get) == "function" then
@@ -136,13 +100,11 @@ local function frameSeconds()
         local n = tonumber(ok and value)
         if n and n == n then return n end
     end
-    -- No clock reads a constant: the sweep runs in one turn, slower to yield, never
-    -- wrong.
     return 0
 end
 
--- The work budget's clock in milliseconds, or nil: the client holds GetTime for the whole
--- frame, so only the profiling clock can see a turn's own elapsed time.
+-- `GetTime` stands still for the whole frame, so only the profiling clock can time a turn.
+-- Milliseconds, or nil.
 local function workClockMs()
     local clock = rawget(_G, "debugprofilestop")
     if type(clock) ~= "function" then return nil end
@@ -158,26 +120,16 @@ local function serverNow(self)
 end
 
 -- ── The container read surface ──────────────────────────────────────────────
--- Containers.lua's contained read, resolved per walk (the client globals can be
--- replaced, by tests or another addon). A container claiming more slots than this
--- reads as one that did not answer.
+--
+-- A container that claims more slots than this reads as one that did not answer.
 local MAX_CONTAINER_SLOTS = 500
 
 -- ── Module state ────────────────────────────────────────────────────────────
--- ALL character-scoped RAM state in ONE table, so claimStateFor resets it as a set (a
--- forgotten field is a bank belief surviving a character switch).
---   bankOpen / mailOpen — beliefs from the BANKFRAME_* / MAIL_* events; a turn that
---                         finds one false abandons that block's sweep.
---   inboxVouched        — a post-MAIL_SHOW MAIL_INBOX_UPDATE has landed this visit
---                         (the event also fires away from a mailbox).
---   blocks              — the nine blocks as last derived, seeded from the stored
---                         record so an unchanged block keeps its verdict and clock.
---   sweep               — an in-flight chunked sweep's job queue, or nil.
---   batch               — a MailAdapter collection batch is in flight: capture is
---                         suppressed and re-run once at the end.
---   settings            — the applied settings record, {version, map}.
---   rescanAt / rescanArmed / deferred — throttledCapture's leading-edge time,
---                         queued trailing capture, and owed triggers.
+--
+-- All per-character memory lives in this one table, so a character switch resets all of it.
+-- `inboxVouched`: a `MAIL_INBOX_UPDATE` has come since the mailbox opened. `blocks` starts from the
+-- stored record, so an unchanged block keeps its verdict and clock. `batch`: mail is being
+-- collected, and one capture runs at its end.
 local state
 local function freshState(owner)
     return {
@@ -194,11 +146,12 @@ local function freshState(owner)
         rescanArmed = false,
         deferred = nil,
         -- Each block's widest read this session, the floor a later read is measured
-        -- against (the bank's seeded from the stored width; OnLocationsBankOpened).
+        -- against (the bank's seeded from the stored width; OnLocationsBankOpened), and
+        -- the bags worn at the carried block's (followWornBags).
         widest = {},
-        -- Per bank VISIT (cleared by OnLocationsBankOpened): the first bank-group read's
-        -- frame time and the blocks installed (walkContainers' narrow-read refusal), and
-        -- the visit's one re-read of a held-back read (armBankRecheck).
+        wornBags = nil,
+        -- Reset per bank visit: when the first bank read came, which blocks have been installed,
+        -- and the one planned re-read (`armBankRecheck`).
         bankFirstReadAt = nil,
         bankInstalled = {},
         bankRecheck = nil,
@@ -206,7 +159,7 @@ local function freshState(owner)
 end
 state = freshState(nil)
 
--- A state no character owned yet is this character's own visit, named late: it is kept.
+-- A state with no owner is this character's own, named late, so it is kept.
 local function claimStateFor(key)
     if not key or key == state.owner then return end
     if state.owner == nil then
@@ -217,8 +170,8 @@ local function claimStateFor(key)
 end
 
 -- ── The consent gate ────────────────────────────────────────────────────────
--- One predicate for every entry point; it answers the region too, so callers cannot
--- re-read a different one.
+--
+-- Answers the region too, so a caller cannot act on a different one than was checked.
 local function grant(self)
     if type(self.GetUploadRegionKey) ~= "function" then return nil end
     local ok, region = pcall(self.GetUploadRegionKey, self)
@@ -231,13 +184,10 @@ local function grant(self)
 end
 
 -- ── The applied settings map ────────────────────────────────────────────────
--- The server resolves per-location settings, the helper renders them into APP_INFO as
--- `locationSettings` (savedvars.rs location_settings_field), and this applies two
--- rules: the HIGHEST settingsVersion wins, and a block that is not self-consistent is
--- REJECTED (falling back to the last accepted map, then the default). The helper
--- already refuses to render a block whose sha256 does not describe its map, and it
--- hashes the record of what the addon APPLIED, so this side checks version,
--- completeness and hash SHAPE without a Lua sha256.
+--
+-- The highest valid version wins; an invalid block falls back to the last accepted map, then the
+-- default. Only the hash's shape is checked here, because the desktop app refuses to deliver a map
+-- its hash does not describe.
 local function validSettingsBlock(block)
     if type(block) ~= "table" then return nil end
     local version = safeInteger(block.settingsVersion, 1, PG_INT4_MAX)
@@ -261,8 +211,7 @@ local function deliveredSettings(self)
     return validSettingsBlock(payload.locationSettings)
 end
 
--- The settings this capture APPLIES, resolved per sweep (the helper can advance the
--- version mid-session).
+-- Asked per sweep, because a newer version can arrive during a session.
 local function appliedSettings(self)
     local delivered = deliveredSettings(self)
     local current = state.settings
@@ -293,8 +242,7 @@ local function emptyBlock(location)
     }
 end
 
--- Seed the RAM block set from the stored record, carrying coverage and clock forward;
--- a record from another collection generation seeds nothing.
+-- A record from another collection generation (an earlier consent) seeds nothing.
 local function seedBlocks(self, key, generation)
     local blocks = {}
     for _, location in ipairs(LOCATION_KINDS) do blocks[location] = emptyBlock(location) end
@@ -329,11 +277,11 @@ local function blocksFor(self, key, generation)
 end
 
 -- ── The row accumulator ─────────────────────────────────────────────────────
--- One per block walk. Rows are keyed by (id, variant), so two stacks of one item are
--- one row with a summed quantity. A slot whose variant the key format cannot represent
--- is counted under its BASE key and the key listed in `amb`: the count is certain, the
--- identity is not. Marking the block `partial` instead would make every Retail capture
--- partial (bonus-ID gear) and freeze logistics for reagents it never moves.
+--
+-- Rows are keyed by item and variant. Where the key format cannot hold a slot's variant, it counts
+-- under the base item and the id goes in `amb`: the count is certain, the version is not. Do not
+-- mark the block `partial` for this, or gear with bonus ids would make every Retail capture
+-- partial.
 local Accumulator = {}
 Accumulator.__index = Accumulator
 
@@ -361,12 +309,9 @@ function Accumulator:noteAmbiguous(itemId, cap)
     self.ambiguousOrder[#self.ambiguousOrder + 1] = itemId
 end
 
--- add(link, count, cap [, fallbackId]) -> whether the read was ATTRIBUTED to a key.
--- False means nothing could name the item (the caller lowers completeness); a row the
--- key cap refused was attributed and says so through `truncated`. `fallbackId` is the
--- id a slot answers before its link is cached (GET_ITEM_INFO_RECEIVED): read only
--- when the link named nothing, and counted under the base key with the variant
--- unknown.
+-- Answers whether the item could be named; a row the key cap refused was named, and sets
+-- `truncated`. `fallbackId` is what a slot answers before the client has cached its link, so it
+-- counts under the base item with the variant unknown.
 function Accumulator:add(link, count, cap, fallbackId)
     local quantity = safeInteger(count, 1, PG_INT4_MAX)
     if not quantity then return false end
@@ -385,7 +330,7 @@ function Accumulator:add(link, count, cap, fallbackId)
     local key = itemId * (MAX_ITEM_VARIANT + 1) + variant
     local row = self.keys[key]
     if row then
-        -- Clamped, not wrapped: a wrapped quantity is a plausible-looking lie.
+        -- Clamped, because a wrapped quantity would look plausible.
         row[3] = math.min(row[3] + quantity, PG_INT4_MAX)
         return true
     end
@@ -400,9 +345,8 @@ function Accumulator:add(link, count, cap, fallbackId)
     return true
 end
 
--- Install the accumulator onto a block with its verdict. `exemptAmbiguousTruncated` is
--- the `auctions` block's exemption: nothing destructive computes over it and it is
--- never a move endpoint, while an active auctioneer routinely passes the key cap.
+-- The auctions block is exempt from `ambTrunc`: no move is planned from it, and an active seller
+-- often passes the cap.
 function Accumulator:install(block, complete, at, scope, exemptAmbiguousTruncated)
     block.rows = self.rows
     block.amb = self.ambiguousOrder
@@ -414,8 +358,8 @@ function Accumulator:install(block, complete, at, scope, exemptAmbiguousTruncate
     block.scope = scope
 end
 
--- A block that observed nothing, cleared whole: the desktop refuses a non-observing
--- block with a clock and the ingest one with items, either costing the whole capture.
+-- Cleared whole: the desktop app refuses a non-observing block that has a clock, the website one
+-- that has items, and either refusal loses the whole capture.
 local function markUnobserved(block, verdict)
     block.cov = verdict
     block.at = nil
@@ -428,23 +372,19 @@ local function markUnobserved(block, verdict)
 end
 
 -- ── The per-location walks ──────────────────────────────────────────────────
--- Each returns true when it published a verdict, false when ABANDONED (the liveness
--- gate found the frame shut mid-sweep); the previous block then stands with its clock.
--- Otherwise a sweep straddling BANKFRAME_CLOSED would read 0 slots and publish an
--- `observed` empty list: "unknown is not zero" inverted.
 --
--- The container walk is RESUMABLE: given the sweep as `resume`, it checks the turn's
--- budget after every container and parks its progress (answering "yield") when more
--- remains. Nothing is installed until the last container is read.
+-- Each answers true when it set a verdict, and false when it gave up, which leaves the previous
+-- block and its clock standing. A walk that ran past the bank closing would otherwise read 0 slots
+-- and record an empty bank. A container walk may also answer "yield" and continue next turn;
+-- nothing is installed until its last container is read.
 
 -- The blocks only an open bank frame can read.
 local BANK_GROUP = { bank = true, reagent_bank = true, warband_bank = true }
 
 local capture
 
--- A held-back narrow read is re-read once its separation has passed, at most once per
--- visit: a player standing at an unchanged bank fires no other bank event, so the held
--- rows would otherwise stand until one came.
+-- Re-reads a held-back narrow read once per visit, because a player standing at an unchanged bank
+-- fires no further bank event.
 local function armBankRecheck(self, delay)
     if state.bankRecheck then return end
     local visit = {}
@@ -459,9 +399,8 @@ local function walkContainers(self, block, containers, at, scope, budget, livene
     local progress = resume and resume.progress
     if progress and progress.loc ~= block.loc then progress = nil end
     local accumulator, slotsSeen, first
-    -- Whether every OCCUPIED slot could be named. An unattributed slot under-reports,
-    -- and `observed` over a missing row is worse than `partial` (a solver acts on the
-    -- first). walkEquipped holds the same rule.
+    -- False when an occupied slot could not be named: `observed` over a missing row is worse than
+    -- `partial`, because a reader acts on it.
     local named
     if progress then
         containers, accumulator = progress.containers, progress.accumulator
@@ -480,8 +419,7 @@ local function walkContainers(self, block, containers, at, scope, budget, livene
         for slot = 1, slots do
             local held = BBB.Containers.readSlot(api, bag, slot, scratch)
             if held and (held.itemId or held.link) then
-                -- The id is the FALLBACK, not a second key: an id alone is a real
-                -- state while the client is still fetching the item's data.
+                -- A slot answers only its id while the client still fetches the item's data.
                 if not accumulator:add(held.link, held.count, budget.ambiguousCap,
                     held.itemId) then
                     named = false
@@ -497,27 +435,24 @@ local function walkContainers(self, block, containers, at, scope, budget, livene
     end
     budget.remaining = accumulator.remaining
     if slotsSeen == 0 then
-        -- Inventory.lua's aggregate trust gate (scanBankIntoCache): 0 slots is what an
-        -- unreadable container answers, indistinguishable from an empty one, so only
-        -- zero across the whole set means the client did not answer.
+        -- An unreadable container answers 0 slots, the same as an empty one, so only zero across
+        -- the whole set means the client did not answer.
         return false
     end
-    -- The visit's anchor for BANK_NARROW_MIN_SEPARATION, stamped on its first
-    -- bank-group read past the trust bail and never advanced (Inventory.lua's rule).
+    -- Set by the visit's first bank read that answered, and never moved after.
     local bankGroup = BANK_GROUP[block.loc]
     if bankGroup and not state.bankFirstReadAt then state.bankFirstReadAt = frameSeconds() end
     -- The completeness floor: a read NARROWER than this block's widest is a frame that
     -- stopped answering for part of itself. Per block, since the bank-group blocks are
-    -- read on their own trigger and the carried bags have no floor.
+    -- read on their own trigger and the carried bags' floor goes with a change of bag.
     local floor = state.widest[block.loc]
     local complete = named
     if floor and slotsSeen < floor then
-        -- MARK, never refuse, EXCEPT a bank-group block's first read of the visit
-        -- (Inventory.lua's scanBankIntoCache rule): a bank bag whose cache has not
-        -- repopulated answers 0 slots, and installing that deletes its rows for good.
-        -- The held reading stands until the narrow answer persists for
-        -- BANK_NARROW_MIN_SEPARATION. OnLocationsBankOpened seeds the floor from the
-        -- stored bank width.
+        -- A narrow read is marked `partial`, except a bank block's first read of the visit: a bank
+        -- bag the client has not loaded yet answers 0 slots, and installing that would delete its
+        -- rows. The earlier reading stands until the narrow answer has lasted
+        -- `BANK_NARROW_MIN_SEPARATION` seconds. Inventory.lua's `scanBankIntoCache` has the same
+        -- rule.
         if bankGroup and not state.bankInstalled[block.loc] then
             local separation = math.max(0, BBB.StoredBound(BBB.BANK_NARROW_MIN_SEPARATION, 10))
             local waited = frameSeconds() - state.bankFirstReadAt
@@ -533,6 +468,32 @@ local function walkContainers(self, block, containers, at, scope, budget, livene
     if bankGroup then state.bankInstalled[block.loc] = true end
     accumulator:install(block, complete, at, scope)
     return true
+end
+
+-- The bags worn in the slots of `containers`, as one text, or nil where the client does not say.
+local function wornBags(containers)
+    local ns = rawget(_G, "C_Container")
+    local slotOf = type(ns) == "table" and ns.ContainerIDToInventoryID or nil
+    local worn = {}
+    for _, bag in ipairs(containers) do
+        if bag > 0 then
+            local slot = BBB.PlainValue(BBB.ClientCall(slotOf, bag))
+            if type(slot) ~= "number" then return nil end
+            local link = BBB.PlainValue(BBB.ClientCall(_G.GetInventoryItemLink, "player", slot))
+            worn[#worn + 1] = tostring(BBB.Containers.ParseItemLink(link) or "")
+        end
+    end
+    return table.concat(worn, ",")
+end
+
+-- The carried bags' floor holds only while the same bags are worn: a smaller bag put on, or one
+-- taken off, is a narrower read that is whole.
+local function followWornBags(containers)
+    local worn = wornBags(containers)
+    if worn ~= nil and worn ~= state.wornBags then
+        state.widest.bags, state.wornBags = nil, worn
+    end
+    return containers
 end
 
 local function walkEquipped(self, block, at, budget)
@@ -553,7 +514,7 @@ local function walkEquipped(self, block, at, budget)
             if itemId then
                 accumulator:add(link, 1, budget.ambiguousCap)
             else
-                -- Occupied but unnameable: a partial read, not an empty one.
+                -- Occupied but unnameable: a partial read, not an empty slot.
                 complete = false
             end
         end
@@ -564,11 +525,11 @@ local function walkEquipped(self, block, at, budget)
     return true
 end
 
--- The bank, in Containers.lua's map. Never `unsupported`: a missing BANK_CONTAINER
--- means the tab API, not an absent bank, so an unknown layout is `not_observed`.
+-- Never `unsupported`: a missing `BANK_CONTAINER` means the client uses bank tabs, not that it has
+-- no bank.
 local function walkBank(self, block, at, budget, liveness, resume)
-    -- With the frame shut this answers only for a block holding no reading: capture()
-    -- carries one that does (carriedWhileShut), here and in the two walks below.
+    -- Reached with the bank shut only where the block holds no reading or is switched off;
+    -- otherwise `capture` carries the block forward (`carriedWhileShut`).
     if not state.bankOpen then
         markUnobserved(block, "not_observed")
         return true
@@ -581,11 +542,8 @@ local function walkBank(self, block, at, budget, liveness, resume)
     return walkContainers(self, block, containers, at, nil, budget, liveness, resume)
 end
 
--- The reagent bank, derived by callability: a published container id the container
--- API answers slots for.
 local function walkReagentBank(self, block, at, budget, liveness)
-    -- Bounded here, not through Containers.containerIndex, whose -1 floor exists so
-    -- every other walk refuses this container; this is the one walk about it.
+    -- Not `Containers.containerIndex`, which refuses this container for every other walk.
     local published = safeInteger(_G.REAGENTBANK_CONTAINER,
         REAGENT_BANK_FALLBACK, BBB.Containers.MAX_CONTAINER_INDEX)
     if not published then
@@ -599,16 +557,12 @@ local function walkReagentBank(self, block, at, budget, liveness)
     return walkContainers(self, block, { published }, at, nil, budget, liveness)
 end
 
--- The Warband bank: account-scoped stock (scope `account`). `unsupported` when C_Bank
--- or the Account bank type is absent, or a viewable-type list omits it: statements
--- about the client, not about a missing read.
+-- The Warband bank's tabs, or nil where this client has no such bank.
 local function warbandTabs()
     local bank = _G.C_Bank
     if type(bank) ~= "table" or type(bank.FetchPurchasedBankTabIDs) ~= "function" then
         return nil
     end
-    -- Type-tested at both depths; an unreadable enum answers `unsupported` through the
-    -- safeInteger refusal below.
     local enum = _G.Enum
     local bankTypes = type(enum) == "table" and enum.BankType or nil
     local bankType = type(bankTypes) == "table" and bankTypes.Account or nil
@@ -650,10 +604,8 @@ local function walkWarbandBank(self, block, at, budget, liveness, resume)
         resume)
 end
 
--- Whether the stored record under this key belongs to a deleted-and-recreated character
--- of the same name (Collectors.lua's BBB.CharacterRecordRecreated). Asked because the
--- login sweep runs before any collector replaces that record. False where the rule
--- cannot be asked.
+-- Whether the stored record belongs to a deleted character of the same name. The login sweep runs
+-- before any collector replaces that record.
 local function recreatedRecord(entry)
     local rule = BBB.CharacterRecordRecreated
     if type(rule) ~= "function" then return false end
@@ -662,17 +614,15 @@ local function recreatedRecord(entry)
 end
 
 -- ── An owned listing's end of life ──────────────────────────────────────────
--- The owner list is re-read only at an auction house, so a listing that ended while
--- away stays ACTIVE. Its band bounds how long it could still run from that reading:
--- Medium 2 h, Long 12 h (or the client's later Long edge), Very Long 48 h. Band 1 is
--- Short but also the ledger's value for a row with no band (OwnedAuctions.lua
--- clampBand), so it takes the 48-hour ceiling, as does an unreadable band.
+--
+-- The most each time-left band can still run. The owner list is read only at an auction house, so a
+-- listing that ended since still looks active. Band 1 (Short) takes the 48-hour ceiling, because
+-- OwnedAuctions.lua also stores 1 where the band was unreadable.
 local OWNED_BAND_CEILING_SECONDS = { [2] = 2 * 3600, [3] = 12 * 3600 }
 local LONGEST_LISTING_SECONDS = 48 * 3600
 
---- Whether a listing read at `readAt` in time-left `band` (1..4) has certainly ended by
---- `now` (server seconds). False where either clock does not read. The one rule for
---- the auctions block and the Dashboard's item value and listings count.
+--- Whether a listing read at `readAt` in time-left `band` (1..4) has certainly ended by `now`
+--- (server seconds). False where either clock cannot be read.
 function BBB.OwnedAuctionEnded(band, readAt, now)
     readAt, now = tonumber(readAt), tonumber(now)
     if readAt == nil or now == nil or readAt ~= readAt or now ~= now then return false end
@@ -691,12 +641,9 @@ function BBB.OwnedAuctionEnded(band, readAt, now)
     return true
 end
 
--- The auctions block re-reads the ledger OwnedAuctions.lua banked; no new query (the
--- owner list is a paced server request). Base keys only: the stored tuple has no
--- variant. A ledger from another collection generation is not this grant's to carry
--- (the login sweep runs before EnsureCharacterEntry replaces it). The block keeps the
--- READING's clock and holds only listings that could still be at the house at `now`:
--- the site counts this stock toward a restock floor beside the mail block.
+-- Re-reads what OwnedAuctions.lua stored, because asking for the owner list is a paced server
+-- request. The block keeps that reading's clock and leaves out listings that have ended, whose
+-- items may be in the mail block already. A ledger from another collection generation is not used.
 local function walkAuctions(self, block, key, generation, now, budget)
     local characters = self:GlobalTable("characters")
     local entry = characters and key and characters[key]
@@ -713,8 +660,7 @@ local function walkAuctions(self, block, key, generation, now, budget)
     end
     local accumulator = newAccumulator(budget.remaining)
     for _, row in ipairs(auctions.entries) do
-        -- A SOLD row is money bound for the mailbox, not an item at the house
-        -- (Dashboard.lua and AHCancel.lua agree).
+        -- A sold row is money on its way to the mailbox, not an item at the house.
         if type(row) == "table" and tonumber(row[6]) ~= 1
             and not BBB.OwnedAuctionEnded(row[5], at, now) then
             local itemId = safeInteger(row[1], 1, MAX_ITEM_ID)
@@ -730,12 +676,8 @@ local function walkAuctions(self, block, key, generation, now, budget)
     return true
 end
 
--- The mail block re-reads Mail.lua's banked reading (owner 2026-09-25), in the auction
--- block's shape: the inbox is walked once, in Mail.lua's throttled sweep, so no frame
--- belief is needed. Its clock is the READING's (`mail.at`), so a login sweep never
--- re-dates an old mailbox. No reading under this grant is `not_observed`, never an
--- empty mailbox. Base keys only; a row the reading's bounds refuse lowers the block to
--- `partial`.
+-- Re-reads what Mail.lua stored and keeps that reading's clock, so a login does not make an old
+-- mailbox look new. No reading is `not_observed`, never an empty mailbox.
 local function walkMail(self, block, key, generation, budget)
     local characters = self:GlobalTable("characters")
     local entry = characters and key and characters[key]
@@ -768,21 +710,19 @@ local function walkMail(self, block, key, generation, budget)
 end
 
 -- ── The sweep ───────────────────────────────────────────────────────────────
--- The scanner's chunked-turn shape (SCAN_ROWS_PER_TICK / SCAN_WORK_BUDGET_MS): rows and
--- milliseconds per turn, continuation across C_Timer.After, pcall per turn, and a
--- partial sweep never publishes a block. It also YIELDS to a running scan crawl
--- (GetScanProgress().running, a read): the budget is per frame, not per consumer.
+--
+-- Limited in rows and milliseconds per turn, and continued by timer. It waits while an auction scan
+-- runs, because both share the frame.
 local function crawlInFlight(self)
     if type(self.GetScanProgress) ~= "function" then return false end
     local ok, progress = pcall(self.GetScanProgress, self)
     return ok and type(progress) == "table" and progress.running and true or false
 end
 
--- The container walks take the sweep as their `resume` handle (see walkContainers).
 local WALKS = {
     bags = function(self, ctx, block)
-        return walkContainers(self, block, BBB.Containers.carriedBags(), ctx.at, nil,
-            ctx.budget, nil, ctx)
+        return walkContainers(self, block, followWornBags(BBB.Containers.carriedBags()), ctx.at,
+            nil, ctx.budget, nil, ctx)
     end,
     equipped = function(self, ctx, block)
         return walkEquipped(self, block, ctx.at, ctx.budget)
@@ -805,13 +745,12 @@ local WALKS = {
     mail = function(self, ctx, block)
         return walkMail(self, block, ctx.key, ctx.generation, ctx.budget)
     end,
-    -- Guild-bank contents stay deferred (ESC-04); it still answers a verdict.
+    -- The guild bank is never read, but the block must be there: a record needs all nine.
     guild_bank = function(self, ctx, block)
         markUnobserved(block, "not_observed")
         return true
     end,
-    -- Rows the container map could not attribute: normally empty, and re-derived
-    -- only on the publish path.
+    -- Rows no container explained: always empty at present, but the block must be there.
     unknown = function(self, ctx, block)
         block.cov = "observed"
         block.at = ctx.at
@@ -825,9 +764,7 @@ local WALKS = {
     end,
 }
 
--- Which blocks a trigger invalidates: a bag update re-reads two blocks, not nine, and
--- an unchanged block carries its clock and verdict forward (which is what makes the
--- per-block clocks meaningful).
+-- The blocks each trigger re-reads. The others keep their verdict and clock.
 local TRIGGER_BLOCKS = {
     bags = { "bags", "equipped" },
     bank = { "bank", "reagent_bank", "warband_bank" },
@@ -837,20 +774,16 @@ local TRIGGER_BLOCKS = {
     all = LOCATION_KINDS,
 }
 
--- Whether a sweep naming a bank-group block with the frame SHUT carries the block
--- forward instead of walking it. Shut-frame sweeps (a loading screen, a batch's end)
--- learn nothing about the bank, so a block holding a reading keeps it, verdict and
--- clock. The walk still runs for a block with no reading (`not_observed`) and for one
--- the map switched off (`disabled` is the account's choice, not a frame fact).
+-- Whether a bank block keeps its reading because the bank is shut and cannot be read. Not for a
+-- block with no reading, nor for one switched off, which must become `disabled`.
 local function carriedWhileShut(location, block, settings)
     return BANK_GROUP[location] and not state.bankOpen and OBSERVING[block.cov]
         and settings.map[location] and true or false
 end
 
 local function publish(self, key, region, generation, blocks, settings)
-    -- The WoW Forever ruleset, re-read at the write (Bridge.lua ConfirmRulesetKey): the
-    -- sweep spans timer turns, and one that started under a normal reading must not
-    -- write a Hardcore character's locations under the normal key.
+    -- Asked again at the write, because a sweep spans timer turns: one that began before WoW
+    -- Forever's ruleset was known must not store a Hardcore character under the normal key.
     if type(self.ConfirmRulesetKey) == "function" and not self:ConfirmRulesetKey(region) then
         return false
     end
@@ -870,8 +803,8 @@ local function publish(self, key, region, generation, blocks, settings)
         if type(identity[field]) ~= "string" or identity[field] == "" then return false end
     end
 
-    -- The ordinal is the desktop's transmission watermark: monotonic within a
-    -- generation and across reloads, so derived from the table, not a counter.
+    -- The desktop app sends records past the last ordinal it saw, so this must rise within a
+    -- generation and across reloads. That is why it comes from the stored table.
     local highest = 0
     local existing = stored[key]
     for _, record in pairs(stored) do
@@ -910,8 +843,7 @@ local function publish(self, key, region, generation, blocks, settings)
         blocks = ordered,
     }
 
-    -- Past the character cap, prune the oldest capture, never the current character
-    -- (PruneCharacters' rule).
+    -- Past the cap the oldest capture goes, never the current character's.
     local cap = characterCap()
     local count = 0
     for _ in pairs(stored) do count = count + 1 end
@@ -933,28 +865,14 @@ local function publish(self, key, region, generation, blocks, settings)
     return true
 end
 
--- ── The key cap bounds the RECORD, not the sweep ────────────────────────────
--- LOCATIONS_MAX_KEYS_PER_CHARACTER (billed by Collectors.lua's AGGREGATE BUDGET) bounds
--- all nine blocks of one record TOGETHER. A sweep re-walks only its trigger's blocks and
--- carries the rest, so a per-sweep budget let each trigger spend the whole cap. Two
--- steps hold the sum:
+-- ── The key cap bounds the record, not the sweep ────────────────────────────
 --
--- SIZING (in capture(), where the job list is final): the budget is the cap less the
--- rows of every block the sweep will NOT re-walk, including bank-group blocks carried
--- while the frame is shut. A re-walked block is being replaced, so its old rows reserve
--- nothing (a withdrawal can land in the bags out of the bank's old share).
---
--- THE FIT (fitToKeyCap, just before publish()) MEASURES the record, for what sizing
--- cannot see: an abandoned walk's rows still standing, or a record this rule did not
--- write (a hand edit, a lowered cap). Excess is cut first from blocks the sweep set out
--- to re-read and could not, then from carried-forward blocks, last from this sweep's
--- own reads; within each rank from the END of LOCATION_KINDS, so the auction ledger
--- gives way before stock a move can use.
+-- A sweep re-reads only its trigger's blocks, so its budget (set in `capture`) is the cap less the
+-- rows of the blocks it carries forward. `fitToKeyCap` then measures the whole record, for rows
+-- that budget cannot see: an abandoned walk's old rows, or a cap that was lowered. Within a rank it
+-- cuts from the end of `LOCATION_KINDS`, so auctions give way before stock that can be moved.
 
--- Cut a block to its first `keep` rows (the walk's own order) and state it as the key
--- cap does: `trunc`, an observing verdict lowered to `partial`. A fresh table, since
--- the stored record still holds the old rows until the new one replaces it. Returns
--- the rows kept.
+-- Builds a new table, because the stored record still holds the old rows. Returns the number kept.
 local function cutRows(block, keep)
     local rows = block.rows
     if #rows <= keep then return #rows end
@@ -974,7 +892,7 @@ local function fitToKeyCap(sweep)
     for _, location in ipairs(LOCATION_KINDS) do
         excess = excess + #blocks[location].rows
     end
-    -- Rank 1: set out to re-read and could not; 2: carried forward; 3: re-read.
+    -- Rank 1 was to be re-read and could not be, 2 is carried forward, 3 was re-read.
     for rank = 1, 3 do
         for index = #LOCATION_KINDS, 1, -1 do
             if excess <= 0 then return end
@@ -989,14 +907,10 @@ local function fitToKeyCap(sweep)
     end
 end
 
--- One block's walk, the settings map consulted first; shared by the turn loop's two
--- exits so they cannot disagree about a verdict.
 local function runSweepJob(self, sweep, location)
     local walk, block = WALKS[location], sweep.blocks[location]
     if not (walk and block) then return end
     if not sweep.settings.map[location] and location ~= "unknown" then
-        -- Off in the applied map is `disabled` (the account's choice), never
-        -- `not_observed`.
         markUnobserved(block, "disabled")
         sweep.fresh[location] = true
         return
@@ -1004,18 +918,16 @@ local function runSweepJob(self, sweep, location)
     local ok, published = pcall(walk, self, sweep, block)
     if ok and published == "yield" then return "yield" end
     if not ok or not published then
-        -- Abandoned or raised: the previous block stands with its clock, and its
-        -- unreserved rows are what fitToKeyCap cuts first.
+        -- The previous block stands with its clock; `fitToKeyCap` cuts its rows first.
         sweep.abandoned = true
         return
     end
-    -- Never cleared: a close-time flush (OnLocationsBankClosed) can re-read the block
-    -- inside a walk that then abandons, and the block still holds this sweep's reading.
+    -- Never cleared: when the bank closes, a nested sweep can finish this block inside a walk that
+    -- then gives up, and the block still holds this sweep's reading.
     sweep.fresh[location] = true
 end
 
--- How often a sweep parked behind a scan crawl asks again: the crawl runs for minutes, and
--- each ask builds the scanner's progress table.
+-- A scan runs for minutes, and each ask builds its progress table.
 local CRAWL_RECHECK_SECONDS = 0.25
 local resumeSweep
 
@@ -1023,13 +935,12 @@ local function runSweepTurn(self)
     local sweep = state.sweep
     if not sweep then return end
 
-    -- The scanner's crawl owns this frame: yield the turn (the sweep is resumable).
     if crawlInFlight(self) then
         if type(_G.C_Timer) == "table" and type(_G.C_Timer.After) == "function" then
             pcall(_G.C_Timer.After, CRAWL_RECHECK_SECONDS, resumeSweep)
             return
         end
-        -- No timer to resume from: spend the turn rather than drop the sweep.
+        -- With no timer to resume from, sweep now rather than never.
     end
 
     local budget = sweep.budget
@@ -1039,9 +950,8 @@ local function runSweepTurn(self)
     local milliseconds = workBudgetMs()
 
     local hasTimer = type(_G.C_Timer) == "table" and type(_G.C_Timer.After) == "function"
-    -- The budget paces; it is consulted only where a timer can resume the sweep, so a
-    -- client with no C_Timer finishes in this turn. Published on the sweep so a
-    -- container walk can ask it between containers.
+    -- Yields only where a timer can resume the sweep; a client without `C_Timer` finishes in this
+    -- turn.
     sweep.shouldYield = function()
         if not hasTimer then return false end
         if budget.rows >= limit then return true end
@@ -1050,7 +960,7 @@ local function runSweepTurn(self)
         return now ~= nil and (now - started) >= milliseconds
     end
     while sweep.next <= #sweep.jobs do
-        -- A walk that parked itself mid-block keeps its job; the next turn resumes it.
+        -- A walk that yielded keeps its job, and the next turn resumes it.
         if runSweepJob(self, sweep, sweep.jobs[sweep.next]) == "yield" then break end
         sweep.next = sweep.next + 1
         if sweep.shouldYield() then break end
@@ -1068,14 +978,13 @@ end
 
 resumeSweep = function() runSweepTurn(BBB) end
 
--- Start (or extend) a sweep over the blocks a trigger invalidates. `trigger` is one
--- TRIGGER_BLOCKS name or a list of them, whose blocks are walked as one union.
+-- `trigger` is a `TRIGGER_BLOCKS` name or a list of them.
 capture = function(self, trigger)
     local region = grant(self)
     if not region then return false end
     if state.batch then
-        -- Every inbox take fires MAIL_INBOX_UPDATE, so a batch suppresses capture and
-        -- re-captures once at its end.
+        -- Every take from the inbox fires `MAIL_INBOX_UPDATE`, so a batch gets one capture at its
+        -- end.
         state.pendingAfterBatch = true
         return false
     end
@@ -1084,9 +993,8 @@ capture = function(self, trigger)
     claimStateFor(key)
     local generation = self:CollectionGeneration()
     if not generation then return false end
-    -- A record left by a deleted-and-recreated character of this name leaves RAM and
-    -- disk before anything is seeded from it; asked every capture, because the
-    -- character record keeps the dead level until a collector replaces it.
+    -- Asked on every capture, because the dead character's record keeps its level until a collector
+    -- replaces it.
     local characters = self:GlobalTable("characters")
     if recreatedRecord(characters and characters[key]) then
         local stored = self:GlobalTable("locations")
@@ -1110,9 +1018,8 @@ capture = function(self, trigger)
         end
     end
 
-    -- A trigger during an in-flight sweep REPLACES it (both write the same block set),
-    -- and the replaced sweep's unreached jobs are carried over behind it, so no block is
-    -- stranded until some later trigger names it.
+    -- Both sweeps write the same blocks, so a new one replaces the one in flight and takes over the
+    -- jobs it had not reached.
     local replaced = state.sweep
     if replaced and replaced.key == key and replaced.generation == generation then
         for index = replaced.next, #replaced.jobs do
@@ -1123,8 +1030,8 @@ capture = function(self, trigger)
             end
         end
     end
-    -- Bank-group blocks the shut frame cannot re-read leave the job list here, so
-    -- sizing reserves their rows and the fit ranks them carried forward.
+    -- Bank blocks a shut bank cannot answer leave the job list here, so the budget below counts
+    -- their rows as carried forward.
     local walked = {}
     for _, location in ipairs(jobs) do
         if carriedWhileShut(location, blocks[location], settings) then
@@ -1134,7 +1041,7 @@ capture = function(self, trigger)
         end
     end
     jobs = walked
-    -- The key cap's SIZING (see above fitToKeyCap), here because the job list is final.
+    -- The key cap's budget: rows of blocks this sweep will not re-read are already spent.
     local reserved, held = {}, 0
     for _, location in ipairs(LOCATION_KINDS) do
         if not seen[location] then
@@ -1152,7 +1059,6 @@ capture = function(self, trigger)
         jobs = jobs,
         next = 1,
         abandoned = false,
-        -- The fit's ranks: blocks sizing reserved, and blocks this sweep published.
         reserved = reserved,
         fresh = {},
         budget = { rows = 0, remaining = math.max(0, keyCap() - held),
@@ -1163,14 +1069,11 @@ capture = function(self, trigger)
 end
 
 -- ── The bag and bank-slot throttle ──────────────────────────────────────────
--- BAG_UPDATE_DELAYED fires per change (a vendor-all, a looting burst, a bank sort).
--- Inventory.lua's shape: the first trigger of a window captures at once, the rest
--- collapse into ONE trailing capture over the union of what they asked for. Declared
--- beside the code it bounds and read through BBB.StoredBound: an unreadable value is
--- the shipped window, an explicit 0 means no throttle.
+--
+-- `BAG_UPDATE_DELAYED` fires per change, as in a bank sort or a sale of many items. The first
+-- trigger captures at once and the rest share one capture at the window's end. 0 means no throttle.
 BBB.LOCATIONS_RESCAN_THROTTLE = BBB.LOCATIONS_RESCAN_THROTTLE or 0.5 -- seconds
 
--- The trigger lists the throttled handlers pass, built once: capture() only reads them.
 local DEFERRABLE = { "bags", "bank", "equipment" }
 local BAGS_TRIGGER = { "bags" }
 local BAGS_AND_BANK_TRIGGER = { "bags", "bank" }
@@ -1192,7 +1095,7 @@ local function runDeferred(self)
 end
 
 local function throttledCapture(self, triggers)
-    -- No grant, no timer: capture() would refuse the trailing read anyway.
+    -- No timer without consent: `capture` would refuse the later read anyway.
     if not grant(self) then return end
     local throttle = math.max(0, BBB.StoredBound(BBB.LOCATIONS_RESCAN_THROTTLE, 0.5))
     local now = frameSeconds()
@@ -1205,19 +1108,18 @@ local function throttledCapture(self, triggers)
     for _, name in ipairs(triggers) do state.deferred[name] = true end
     if state.rescanArmed then return end
     state.rescanArmed = true
-    -- The state the trailing read was armed on: claimStateFor replaces it for the next
-    -- character, whose bags a stale timer must not read, and keeps it for one named late.
+    -- `claimStateFor` replaces the state for the next character, whose bags this timer must not
+    -- read.
     local armedState = state
     local armed = BBB.ClientAfter(throttle, function()
         if state ~= armedState or not state.rescanArmed then return end
         runDeferred(self)
     end)
-    -- No timer to serve the deferral: read now rather than never.
+    -- No timer, so read now rather than never.
     if armed == false then runDeferred(self) end
 end
 
--- Finish an in-flight sweep now, for the bank closing (every bank job would abandon
--- next frame). Bounded.
+-- For the bank closing: next frame every bank job would give up.
 local function finishSweepNow(self)
     local passes = 0
     while state.sweep and passes < 64 do
@@ -1229,17 +1131,15 @@ local function finishSweepNow(self)
 end
 
 -- ── Event handlers ──────────────────────────────────────────────────────────
--- Listeners on Collectors' fan-out, behind the shipped consumers; each re-checks the
--- consent grant, since a revocation arrives as AppData.lua policy and re-registers
--- nothing.
+--
+-- Each checks consent again, because a revocation arrives as data and unregisters nothing.
 
 function BBB:OnLocationsEnteringWorld(event)
     local region = grant(self)
     if not region then return end
     claimStateFor(self:GetCharacterKey(region))
-    -- Neither frame survives a zone change or login; dropping the belief retires no
-    -- READING (the sweep carries the bank group's forward, carriedWhileShut). The realm
-    -- edge's replay (Core.lua) is no world entry and leaves both.
+    -- No bank or mail window survives a zone change or a login. `BBB_REALM_SETTLED` replays this
+    -- handler without one, so it leaves both as they are.
     if event ~= "BBB_REALM_SETTLED" then
         state.bankOpen = false
         state.mailOpen = false
@@ -1248,16 +1148,14 @@ function BBB:OnLocationsEnteringWorld(event)
     capture(self, "all")
 end
 
--- While the bank is open a bag update is a BANK update too: moves between bags and
--- bank fire BAG_UPDATE_DELAYED, and re-walking `bags` alone would lose a deposit and
--- double a withdrawal.
+-- Moves between bags and bank fire `BAG_UPDATE_DELAYED` too: re-reading the bags alone would lose a
+-- deposit and count a withdrawal twice.
 function BBB:OnLocationsBagUpdate()
     throttledCapture(self, state.bankOpen and BAGS_AND_BANK_TRIGGER or BAGS_TRIGGER)
 end
 
--- The width the character record's bank rows were read at (`inventory.bankSlots`;
--- both walk Containers.bankContainersToScan), or nil (no floor). A stale width only
--- holds a narrow first read back one separation; a recreated character's is ignored.
+-- The slots the character record's bank was read at, or nil for no floor. A stale width only delays
+-- a narrow first read once.
 local function storedBankWidth(self, key)
     local characters = key and self:GlobalTable("characters")
     local entry = characters and characters[key]
@@ -1271,10 +1169,8 @@ function BBB:OnLocationsBankOpened()
     local key = self:GetCharacterKey()
     claimStateFor(key)
     state.bankOpen = true
-    -- A new visit resets the separation anchor, the installed set and the re-read (a
-    -- timer the last visit armed stands down). The floor is not per visit: with no bank
-    -- read this session it starts from the stored width, so the session's first
-    -- (likeliest narrow) read is guarded.
+    -- With no bank read this session the floor starts from the stored width, since the session's
+    -- first read is the likeliest to be narrow.
     state.bankFirstReadAt = nil
     state.bankInstalled = {}
     state.bankRecheck = nil
@@ -1289,15 +1185,12 @@ end
 function BBB:OnLocationsBankClosed()
     if not grant(self) then return end
     claimStateFor(self:GetCharacterKey())
-    -- FLUSH a deferred bank read and an in-flight sweep while the belief stands: the
-    -- close is the read that cannot be retried. If the containers no longer answer, a
-    -- 0-slot read is refused by walkContainers and the previous block stands.
+    -- Finish the bank's reads while it still counts as open: they cannot be retried. If the
+    -- containers no longer answer, `walkContainers` refuses the 0-slot read.
     if state.bankOpen then
         if state.rescanArmed then runDeferred(self) end
         finishSweepNow(self)
     end
-    -- Then drop the belief, so a later sweep abandons rather than publishing an empty
-    -- bank.
     state.bankOpen = false
 end
 
@@ -1305,8 +1198,8 @@ function BBB:OnLocationsMailShow()
     if not grant(self) then return end
     claimStateFor(self:GetCharacterKey())
     state.mailOpen = true
-    -- MAIL_SHOW alone does not vouch: until the first MAIL_INBOX_UPDATE a live client
-    -- answers zero mails for a non-empty mailbox.
+    -- Until the first `MAIL_INBOX_UPDATE` the client answers zero mails for a mailbox that is not
+    -- empty.
     state.inboxVouched = false
 end
 
@@ -1314,13 +1207,11 @@ function BBB:OnLocationsMailInboxUpdate()
     if not grant(self) then return end
     claimStateFor(self:GetCharacterKey())
     if not state.mailOpen then return end
-    -- The belief only: this event precedes Mail.lua's throttled sweep, so the `mail`
-    -- block is re-read on OnLocationsMailbox instead.
+    -- Only the belief changes here: this event comes before Mail.lua's sweep, so the block is
+    -- re-read in `OnLocationsMailbox`.
     state.inboxVouched = true
 end
 
--- Mail.lua banked a new mailbox reading: re-read the `mail` block (inside a collection
--- batch, deferred like any trigger).
 function BBB:OnLocationsMailbox()
     if not grant(self) then return end
     claimStateFor(self:GetCharacterKey())
@@ -1334,7 +1225,7 @@ function BBB:OnLocationsMailClosed()
     state.inboxVouched = false
 end
 
--- Throttled like a bag update: an equipment-set swap fires one event per slot.
+-- Throttled, because an equipment-set swap fires one event per slot.
 function BBB:OnLocationsEquipmentChanged()
     throttledCapture(self, EQUIPMENT_TRIGGER)
 end
@@ -1343,7 +1234,6 @@ function BBB:OnLocationsOwnedAuctions()
     capture(self, "auctions")
 end
 
--- MailAdapter raises this for an inbox collection batch: one capture, not one per take.
 function BBB:SetLocationCaptureBatch(active)
     state.batch = active and true or false
     if not state.batch and state.pendingAfterBatch then
@@ -1353,14 +1243,11 @@ function BBB:SetLocationCaptureBatch(active)
 end
 
 -- ── Init ────────────────────────────────────────────────────────────────────
--- Inventory.lua registers the bank events bare (`BBB:InitInventory`), and AceEvent
--- binds ONE callback per (addon, event), so a second bare registration would silently
--- replace the shipped bank capture. Instead each shipped handler is ADOPTED onto
--- Collectors' fan-out at priority 0, with this file's listener behind it; that is why
--- Core:WireVersionGatedCollectors wires this file after Inventory and OwnedAuctions.
--- The MAIL events adopt nothing: Mail.lua's handlers ride its own private frame.
--- Each registration is pcall'd separately (RegisterEvent raises on an unpublished
--- event), so losing one costs one block.
+--
+-- AceEvent keeps one callback per addon and event, so registering the bank events again would
+-- silently replace Inventory.lua's handlers. Those move onto the shared fan-out at priority 0, with
+-- this file's listeners behind them, so wire this file after Inventory and OwnedAuctions.
+-- Registering an event the client lacks raises, hence a pcall for each.
 local ADOPTED = {
     { event = "BAG_UPDATE_DELAYED", shipped = "OnBagUpdate", mine = "OnLocationsBagUpdate" },
     { event = "BANKFRAME_OPENED", shipped = "OnBankOpened", mine = "OnLocationsBankOpened" },
@@ -1377,8 +1264,7 @@ local ADOPTED = {
 function BBB:InitLocations()
     state = freshState(nil)
     for _, row in ipairs(ADOPTED) do
-        -- Adopted only when it EXISTS: DispatchEvent reports a listener the addon does
-        -- not define.
+        -- The fan-out reports a listener that does not exist.
         if row.shipped and type(self[row.shipped]) == "function" then
             pcall(self.AddEventListener, self, row.event, row.shipped, 0)
         end
@@ -1388,10 +1274,8 @@ function BBB:InitLocations()
         "OnLocationsEnteringWorld", 20)
 end
 
--- Collectors.lua's EnsureCharacterEntry calls this when it replaces a recreated
--- character's record (after which recreatedRecord can no longer tell). A record this
--- session's sweep published is already this character's and stays; any other leaves
--- disk before a sweep can seed from it.
+-- For Collectors.lua, when it replaces a recreated character's record. A record this session's
+-- sweep wrote is already the new character's and stays.
 function BBB:DropInheritedLocationRecord(key)
     if not key or (state.owner == key and state.blocks) then return end
     local stored = self:GlobalTable("locations")
@@ -1399,8 +1283,6 @@ function BBB:DropInheritedLocationRecord(key)
 end
 
 -- ── Read-only accessors ─────────────────────────────────────────────────────
--- For /bbb locations, the logistics surfaces and the suite. Copies: a caller holding the
--- live blocks could move a clock without a reading.
 function BBB:LocationsState()
     local settings = state.settings
     return {

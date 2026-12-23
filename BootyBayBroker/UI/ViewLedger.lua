@@ -5,39 +5,34 @@
 -- the store's (`BBB:LedgerSummary`); this file only displays it. Net is signed (the sign
 -- carries the direction); a class never recorded reads "Not recorded yet", never 0; only
 -- failures shout. Handles are kept on the container and panels for the price fence's frame
--- walk. On Retail and WoW Forever a Holdings view beside the ranges draws what
--- LedgerHoldings.lua answers, the one file that reads a price for it: this file names no
--- price reader, and its trade views ask none.
+-- walk. On Retail and WoW Forever the chips beside the ranges turn between the trades, the
+-- Holdings and Bought views (UI/ViewHoldings.lua) and the Profit view (UI/ViewProfit.lua) in the
+-- section's place, and a press hands the trades on screen out as text (UI/CopyText.lua).
+-- This file names no price reader, and its trade views ask none.
 
 local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
 
--- Captured as a FUNCTION at load and resolved to a string at CALL time: every
--- `UI/*.lua` file loads before `Locales\enUS.lua` in every TOC, so a label
--- captured here would be nil for the whole session.
+-- Locale files load after `UI/*.lua`, so a label read at load would be nil for the whole session.
+-- Resolve it when it is shown.
 local label = BBB.LocaleLabel
 
 local SECTION_ID = "ledger"
 
 local DAY = 24 * 60 * 60
 
--- Every sentence and word this section says, as one table of resolvers: one local
--- for all of them, because Lua 5.1 allows a chunk 200 and this file's keep growing.
+-- One table for every text resolver, because Lua 5.1 allows a chunk 200 locals.
 local TEXT = {}
 
--- An item name off disk, bounded for a caption it is composed into. The admission
--- bound the store keeps for a name is larger; a chip or a meta line shows a name, not
--- a paragraph.
+-- Bytes of a stored item name shown in a chip or a meta line. The store admits longer ones.
 local NAME_BYTES = 96
 
--- ── The vocabularies, each declared once as a resolver ──────────────────────
+-- ── The texts ────────────────────────────────────────────────────────────────
 --
--- One-line resolvers, as in UI/Widgets.lua: resolved at call time, in the shape
--- test_locales reads (a key handed through an opts field would ship orphaned).
+-- Each key is written out in a resolver call, because `test_locales` finds the used keys that way.
 
--- The heading is the section's nav word, the shape every section's header takes.
 function TEXT.titleText()
     if type(UI.SectionLabel) == "function" then
         local word = UI.SectionLabel(SECTION_ID)
@@ -46,19 +41,16 @@ function TEXT.titleText()
     return SECTION_ID
 end
 
--- Whose record this is. Where it is kept is the footer's to say, once.
 function TEXT.scopeText()
     return label("UI_LEDGER_SCOPE", "This character's own record.")
 end
 
--- The same while the range holds another character's rows: a copied character folder or
--- an account rotation leaves them in this character's file.
+-- A copied character folder or a rotated account leaves another character's rows in this file.
 function TEXT.scopeSharedText()
     return label("UI_LEDGER_SCOPE_SHARED",
         "This character's record, with some rows another character recorded.")
 end
 
--- The title row's right-hand meta: the range on screen and how many rows it holds.
 function TEXT.metaText(rangeText, rows)
     if rows == 1 then
         return BBB.FormatLabel("UI_LEDGER_META_ONE", "%s · %d row", rangeText, rows)
@@ -66,7 +58,6 @@ function TEXT.metaText(rangeText, rows)
     return BBB.FormatLabel("UI_LEDGER_META_MANY", "%s · %d rows", rangeText, rows)
 end
 
--- The same meta while one item is drilled: its name and its rows of the range's.
 function TEXT.metaDrilledText(name, shown, total)
     if total == 1 then
         return BBB.FormatLabel("UI_LEDGER_META_DRILLED_ONE", "%s · %d of %d row",
@@ -76,11 +67,14 @@ function TEXT.metaDrilledText(name, shown, total)
         name, shown, total)
 end
 
--- The four range chips, in the Dashboard's words where the two share a span ("1 day").
 function TEXT.range24hText() return label("UI_LEDGER_RANGE_24H", "1 day") end
 function TEXT.range7dText() return label("UI_LEDGER_RANGE_7D", "7 days") end
 function TEXT.range30dText() return label("UI_LEDGER_RANGE_30D", "30 days") end
 function TEXT.rangeAllText() return label("UI_LEDGER_RANGE_ALL", "All") end
+-- The three with days in them, on a row too narrow for the word.
+function TEXT.rangeShortText(days) return BBB.FormatLabel("TIME_UNIT_DAYS", "%d d", days) end
+-- The Ledger's own list, among the views beside the ranges.
+function TEXT.tradesText() return label("UI_LEDGER_TRADES", "Trades") end
 
 local RANGES = {
     { id = "24h", seconds = DAY, text = TEXT.range24hText },
@@ -90,21 +84,17 @@ local RANGES = {
 }
 
 local DEFAULT_RANGE = "30d"
--- The range with no bound, the one an empty range's press turns to.
 local ALL_RANGE = "all"
 
 local RANGE_BY_ID = {}
 for i = 1, #RANGES do RANGE_BY_ID[RANGES[i].id] = RANGES[i] end
 
--- The admissible kinds, in the store's own code order. A word a later build
--- adds resolves to nil and renders as the muted glyph rather than leaking the wire
--- token onto a frame, which is the rule `BBB.WorkflowEnumLabel` states.
+-- A kind missing here, from a later build, draws the muted glyph rather than its raw word.
 local KIND_TEXT = {
     sale_invoice_observed = function()
         return label("UI_LEDGER_KIND_SALE", "Sold")
     end,
-    -- The guided buy and the buyer invoice are one trade's two routes (the buying lane
-    -- claims the invoice it booked, AHBuyClaimsInvoice), so they read with one word.
+    -- A guided buy and the buyer's invoice are two routes of one trade, so they share a word.
     purchase_observed = function()
         return label("UI_LEDGER_KIND_SALE_BUYER", "Bought")
     end,
@@ -126,13 +116,11 @@ local KIND_TEXT = {
     craft_observed = function()
         return label("UI_LEDGER_KIND_CRAFT", "Crafted")
     end,
-    -- A row rebuilt from the mail history reads as the sale it was, marked (kindText).
     sale_invoice_recovered = function()
         return label("UI_LEDGER_KIND_SALE", "Sold")
     end,
 }
 
--- The mark a rebuilt row's word carries, and what its hover says.
 function TEXT.recoveredKindText(word)
     return BBB.FormatLabel("UI_LEDGER_KIND_RECOVERED", "%s*", word)
 end
@@ -143,26 +131,21 @@ function TEXT.priceNotRecordedText()
     return label("UI_LEDGER_PRICE_NOT_RECORDED", "Price not recorded.")
 end
 
--- A BUYER invoice is the same kind as a seller's and the opposite money flow, so
--- the two read differently on screen.
+-- A buyer's invoice has the same kind as a seller's, and its money flows the other way.
 function TEXT.buyerKindText()
     return label("UI_LEDGER_KIND_SALE_BUYER", "Bought")
 end
 
--- The two kinds whose Gross is a LISTING's asking total rather than money that
--- moved (Ledger.lua `rowMoney`), and whose Gross and Unit price are drawn low.
+-- Their Gross is the asking total, not money that moved.
 local LISTING_KINDS = { post_observed = true, cancel_observed = true }
 
--- The money cells a row draws as the low-register dash rather than a figure: a listing's
--- Gross and Unit price, which nobody paid; a mail's Fee (the postage the game charges,
--- which nothing records) and Unit price (gold attached to a mail is no price of its
--- items), and its Gross when it carried no gold, as a post's is for a row that moved no
--- money.
+-- Money cells drawn as a dash. Nobody paid a listing's Gross or Unit price; a mail's postage is not
+-- recorded, and gold attached to a mail is no price of its items.
 local DASHES = {
     listing = { gross = true, unit = true },
     mail = { fee = true, unit = true },
     mailNoGold = { fee = true, gross = true, unit = true },
-    -- A row rebuilt from the mail history: no bid, cut or price was recorded.
+    -- Rebuilt from the mail history, which has no bid, cut or price.
     recovered = { fee = true, gross = true, unit = true },
 }
 
@@ -175,7 +158,6 @@ local SUMMARY_TEXT = {
 
 local SUMMARY_ORDER = { "sales", "purchases", "fees", "net" }
 
--- A tile's sub-line: how many rows in the range carried the class.
 local SUB_TEXT = {
     sales = function(n)
         if n == 1 then return BBB.FormatLabel("UI_LEDGER_SUB_SALES_ONE", "%d sale", n) end
@@ -193,20 +175,16 @@ local SUB_TEXT = {
     end,
 }
 
--- The Fees tile's sub-line while deposits came back in the range: the tile is the Fee
--- column less them, and says so. %s is the count's own words, then the money, last, so
--- a tile too narrow for the line folds before the amount.
+-- The tile shows the fees less the returned deposits. The first %s is the count in words; the money
+-- comes last, so a line too long for the tile folds before it.
 function TEXT.feesBackText(countText, money)
     return BBB.FormatLabel("UI_LEDGER_SUB_FEES_BACK", "%s · returned %s", countText, money)
 end
 
 function TEXT.notRecordedText() return label("UI_LEDGER_NOT_RECORDED", "Not recorded yet") end
 
--- The five columns the shared catalog does not publish (Date and Type map onto its
--- `WHEN` and `KIND`). Each key is spelled twice on purpose: UI/List.lua resolves a head
--- through the button's own (key, fallback) fields, invisible to test_locales, so the key
--- also sits at a resolver call here (`COLUMN_TEXT`, which measures each head);
--- test_ledger_view keeps the two in agreement.
+-- The columns the shared catalog has no title for. Each key also stands in `COLUMNS`, where
+-- `test_locales` cannot see it; the two must agree.
 function TEXT.colUnitText() return label("UI_LEDGER_COL_UNIT", "Unit price") end
 function TEXT.colGrossText() return label("UI_LEDGER_COL_GROSS", "Gross") end
 function TEXT.colFeeText() return label("UI_LEDGER_COL_FEE", "Fee") end
@@ -221,100 +199,17 @@ local COLUMN_TEXT = {
     who = TEXT.colWhoText,
 }
 
--- ── The Holdings view (Retail and WoW Forever) ──────────────────────────────
---
--- Each item this character bought at auction and still carries or banks: what the units on
--- record cost and what one brings now, as LedgerHoldings.lua answers them. Offered where that
--- file is loaded; never stored, so a reload opens the range the player chose.
-local HOLD = { ID = "holdings", ORDER = { "invested", "worth", "realised" },
-    SET = { invested = true, worth = true, realised = true } }
-
-function TEXT.holdingsText() return label("UI_LEDGER_HOLDINGS", "Holdings") end
-function TEXT.colHeldText() return label("UI_LEDGER_COL_HELD", "Held") end
-function TEXT.colAvgCostText() return label("UI_LEDGER_COL_AVG_COST", "Avg cost") end
-function TEXT.colInvestedText() return label("UI_LEDGER_COL_INVESTED", "Invested") end
-function TEXT.colNowText() return label("UI_LEDGER_COL_NOW", "Now") end
-function TEXT.colGainText() return label("UI_LEDGER_COL_GAIN", "Gain") end
-function TEXT.sumWorthText() return label("UI_LEDGER_SUM_WORTH", "Worth now") end
-function TEXT.sumRealisedText() return label("UI_LEDGER_SUM_REALISED", "Realised") end
-function TEXT.holdUncostedText(n)
-    return BBB.FormatLabel("UI_LEDGER_HOLD_UNCOSTED", "Held with no cost on record: %d", n)
-end
--- What Invested and Worth now leave out: the rows with a cost and no price, or no gain shown.
-function TEXT.holdLeftOutText(model)
-    local n = model.leftOut
-    if model.leftOutGain then
-        if n == 1 then
-            return BBB.FormatLabel("UI_LEDGER_HOLD_NO_GAIN_ONE",
-                "%d item with no gain shown is left out", n)
-        end
-        return BBB.FormatLabel("UI_LEDGER_HOLD_NO_GAIN", "%d items with no gain shown are left out", n)
-    end
-    if n == 1 then
-        return BBB.FormatLabel("UI_LEDGER_HOLD_UNPRICED_ONE", "%d item with no price is left out", n)
-    end
-    return BBB.FormatLabel("UI_LEDGER_HOLD_UNPRICED", "%d items with no price are left out", n)
-end
-function TEXT.holdUnrecordedText(units, n)
-    return BBB.FormatLabel("UI_LEDGER_HOLD_UNRECORDED",
-        "You bought %d, and there is no record of where %d of them went.", units, n)
-end
-function TEXT.holdOldestText(age)
-    return BBB.FormatLabel("UI_LEDGER_HOLD_OLDEST", "Oldest price: %s", age)
-end
-function TEXT.holdVersionsText()
-    return label("UI_LEDGER_HOLD_VERSIONS", "Each version has its own price.")
-end
-function TEXT.holdUnmatchedText()
-    return label("UI_LEDGER_HOLD_UNMATCHED", "Sales with no purchase on record add nothing to Realised.")
-end
-function TEXT.holdEmptyTitle() return label("UI_LEDGER_HOLD_EMPTY_TITLE", "No holdings yet") end
-function TEXT.holdEmptyText()
-    return label("UI_LEDGER_HOLD_EMPTY",
-        "Items you bought at auction show here while they are in your bags or bank.")
-end
-function TEXT.holdBankText()
-    return label("UI_LEDGER_HOLD_BANK", "Bank not counted yet: open it once.")
-end
-
-SUMMARY_TEXT.invested = TEXT.colInvestedText
-SUMMARY_TEXT.worth = TEXT.sumWorthText
-SUMMARY_TEXT.realised = TEXT.sumRealisedText
-
--- The Holdings list's columns, in the trade list's way: money columns take the measured money
--- width, Held and Item are measured (`view.measureHold`). A narrow window drops Invested
--- (Held times Avg cost), then Avg cost, then Now, each said on the row's hover; Item, Held and
--- Gain never drop.
-HOLD.COLUMNS = {
-    { key = "item", titleId = "ITEM", width = 118, min = 118, flex = true,
-      cell = "item", priority = 1 },
-    { key = "held", titleKey = "UI_LEDGER_COL_HELD", titleFallback = "Held", width = 40,
-      cell = "num", justify = "RIGHT", priority = 1 },
-    { key = "average", titleKey = "UI_LEDGER_COL_AVG_COST", titleFallback = "Avg cost",
-      cell = "money", priority = 3 },
-    { key = "invested", titleKey = "UI_LEDGER_COL_INVESTED", titleFallback = "Invested",
-      cell = "money", priority = 4 },
-    { key = "now", titleKey = "UI_LEDGER_COL_NOW", titleFallback = "Now",
-      cell = "money", priority = 2 },
-    { key = "gain", titleKey = "UI_LEDGER_COL_GAIN", titleFallback = "Gain",
-      cell = "money", priority = 1 },
-}
-
--- The Gross head's hover: why a post's and a cancel's Gross is a dash.
 function TEXT.grossTipText()
     return label("UI_LEDGER_GROSS_TIP",
         "Money paid or received. Posts and cancels have none; hover the row for its listing price.")
 end
 
--- The Net head's hover while the width has dropped the Gross column.
 function TEXT.grossHiddenText()
     return label("UI_LEDGER_NET_TIP_GROSS_HIDDEN",
         "The Gross column does not fit at this width; each row's hover shows its Gross.")
 end
 
--- A row's own lines on its hover (the provider's `hoverLines`): what the auction house
--- took from a sale, what a post put down, and the deposit a sale or a cancel brought
--- back, none of which has a column of its own.
+-- Row hover lines for figures that have no column of their own.
 function TEXT.hoverCutText() return label("UI_LEDGER_HOVER_CUT", "Auction house cut") end
 function TEXT.hoverDepositText() return label("UI_LEDGER_HOVER_DEPOSIT", "Deposit") end
 function TEXT.hoverDepositBackText()
@@ -322,24 +217,15 @@ function TEXT.hoverDepositBackText()
 end
 function TEXT.hoverListedText() return label("UI_LEDGER_HOVER_LISTED", "Listed at") end
 
--- Every row's hover is titled the same way: its kind, then its date.
 function TEXT.hoverHeadText(kind, when)
     return BBB.FormatLabel("UI_LEDGER_HOVER_HEAD", "%s · %s", kind, when)
 end
 
--- THE COLUMNS. MONEY columns state no width, so they take UI.MoneyColumnWidth() (the
--- measured worst case). DATE, TYPE, QTY and CHARACTER are re-measured by
--- `measureColumns` from the widest string each holds (the numbers here are the fallback;
--- TYPE measures only the kinds the range holds). ITEM is the one flex column.
---
--- A narrow window drops, in priority order, the character (one name on nearly every row),
--- then the unit price, the fee and the gross, and the type last; date, item, quantity and
--- net never drop. While the range holds two characters' rows the character never drops
--- either (`keepWho`): it is then the one cell that tells a row's owner. The unit price
--- goes before the fee: with Gross, Fee and Net on screen a row reads as its own sum, and
--- the unit price is what quantity and gross already state.
--- Once the character, unit price and fee are gone, a compact section cuts the type to its
--- widest first word to keep Gross (`fitKindColumn`); the whole word is the row's hover head.
+-- Money columns state no width and take `UI.MoneyColumnWidth()`. The other widths are fallbacks
+-- that `measureColumns` replaces. A narrow window drops Character, Unit price, Fee, Gross and Type,
+-- in that order; Unit price goes before Fee because Gross, Fee and Net then still read as a sum.
+-- With the first three gone, a compact section cuts Type to its widest first word to keep Gross
+-- (`fitKindColumn`).
 local COLUMNS = {
     { key = "when", titleId = "WHEN", width = 96, cell = "text", priority = 1 },
     { key = "kind", titleId = "KIND", width = 80, cell = "text", priority = 2,
@@ -360,10 +246,8 @@ local COLUMNS = {
       width = 76, cell = "text", dropOrder = 1, lead = true },
 }
 
--- The Character column kept whenever `rows` are more than one character's, at its declared
--- drop rank otherwise; the list reads it at the next hand-over of the provider. Answers
--- whether they are, and then the set of names, which the column is measured from (a WoW
--- Forever name is a first and a last name).
+-- Never drops the Character column while `rows` belong to more than one character. Returns whether
+-- they do, and the set of names the column is measured from.
 local function keepWho(rows)
     local first, mixed = rows[1] and rows[1].character, false
     for i = 2, #rows do
@@ -388,17 +272,12 @@ local function keepWho(rows)
     return true, names
 end
 
--- The money columns, as a set: `bind` writes these through the trusted money
--- formatter and every other column through the sanitized route.
 local MONEY_COLUMNS = { unit = true, gross = true, fee = true, net = true }
 
--- The columns the search box narrows on, hoisted to file scope: a table built
--- inside the filter loop would be one allocation per row per keystroke, over a set
--- the store bounds at a thousand.
+-- At file scope, so the filter loop builds no table per row and keystroke.
 local SEARCH_KEYS = { "item", "who", "kind" }
 
--- The three money classes a tile accounts for, in the sentence its hover says when
--- no row has ever carried the class (rule 3), and the one class nothing records.
+-- What a tile's hover says when no row ever carried its class. Returns are never recorded.
 local CLASS_TEXT = {
     sales = function()
         return label("UI_LEDGER_MISSING_SALES",
@@ -431,13 +310,11 @@ function TEXT.breakdownHintText()
     return label("UI_LEDGER_BREAKDOWN_HINT", "Click a row to see that item on its own.")
 end
 
--- Over the tiles while one item is drilled: they still total every item in the range,
--- which the item's own panel under the list does not.
+-- The tiles still total every item while one item is drilled.
 function TEXT.drilledScopeText()
     return label("UI_LEDGER_SCOPE_DRILLED", "The totals below still count every item in this range.")
 end
 
--- The drill-in's filter chip: the item's name and a close mark, and its hover.
 function TEXT.filterChipText(name)
     return BBB.FormatLabel("UI_LEDGER_FILTER_CHIP", "%s ×", name)
 end
@@ -466,7 +343,7 @@ function TEXT.noSalesText()
     return label("UI_LEDGER_ITEM_NO_SALES", "No sales in this range")
 end
 
--- An item a vendor bought in the range and nobody at auction: no auction average.
+-- Sold to a vendor in the range and never at auction, so there is no auction average.
 function TEXT.vendorOnlyText()
     return label("UI_LEDGER_ITEM_VENDOR_ONLY", "Sold to vendors only")
 end
@@ -478,10 +355,8 @@ function TEXT.charOverflowText(count)
     return BBB.FormatLabel("UI_LEDGER_WHO_MORE_MANY", "and %d more characters", count)
 end
 
--- The count reads in its own number ("1 row kept (limit 500)", "6 rows kept (limit 500)").
--- Only a row the desktop app has collected ages out; the rest stay until the cap. So the
--- age clause is said only while the app collects them (the lane granted): with the lane
--- off or unknown nothing is collected, and the line is the count alone.
+-- Only rows the desktop app has collected age out; the rest stay until the cap. So the age is named
+-- only while the app collects them.
 function TEXT.keptText(rows, capacity)
     if rows == 1 then
         return BBB.FormatLabel("UI_LEDGER_FOOTER_KEPT_ONE", "%d row kept (limit %d).", rows,
@@ -511,8 +386,8 @@ function TEXT.droppedText(count)
         "%d old rows were removed to make room.", count)
 end
 
--- The one consent line the footer keeps: a lane the desktop app never named reads as one
--- it refused (nothing leaves the computer either way).
+-- Consent the app never stated reads the same as consent refused: nothing leaves the computer
+-- either way.
 function TEXT.consentOffText()
     return label("UI_LEDGER_FOOTER_CONSENT_OFF", "Entries stay on this computer.")
 end
@@ -522,10 +397,9 @@ function TEXT.laneOffText()
         "Recording is switched off in the addon, so nothing new is written.")
 end
 
--- STANDALONE MODE's footer (Ledger.lua): no desktop app ever wrote this install, so the
--- rows live in a local store nothing uploads, every row leaves after the retention
--- window, nothing is dropped to make room (a full store refuses until the player clears
--- it), and there is no lane to turn on. Shared with `/bbb ledger` (Core.lua).
+-- Without a desktop app the rows live in a local store nothing uploads. Every row leaves after the
+-- retention window, and a full store refuses new rows instead of dropping old ones. `/bbb ledger`
+-- uses these texts too.
 function TEXT.localKeptText(rows, capacity, days)
     if rows == 1 then
         return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_ONE",
@@ -540,20 +414,17 @@ end
 function TEXT.localFullText(count)
     if count == 1 then
         return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_ONE",
-            "%d more row could not be recorded because the ledger on this computer is"
-            .. " full.", count)
+            "The Ledger is full: %d entry was not recorded.", count)
     end
     return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_MANY",
-        "%d more rows could not be recorded because the ledger on this computer is"
-        .. " full.", count)
+        "The Ledger is full: %d entries were not recorded.", count)
 end
 
 function TEXT.standaloneText()
     return label("UI_LEDGER_FOOTER_STANDALONE", "Running without the desktop app: nothing is shared.")
 end
 
--- Once a desktop app connects, what standalone mode recorded stays as history beside
--- the store the app drains, and the retention line says how much of it there is.
+-- Rows recorded before a desktop app connected stay as history beside the store the app reads.
 function TEXT.localHistoryText(rows)
     if rows == 1 then
         return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_HISTORY_ONE",
@@ -565,14 +436,13 @@ function TEXT.localHistoryText(rows)
         rows)
 end
 
--- With no generation in force, the rows the generation's store holds, which the list shows too.
+-- Used while no desktop app is connected: the rows its store still holds, which the list shows too.
 function TEXT.appHistoryText(rows)
     return BBB.FormatLabel("UI_LEDGER_FOOTER_APP_HISTORY",
         "Rows recorded while the desktop app was connected also stay on this computer: %d.", rows)
 end
 
--- The banner's warning before the local store fills: how full, and that a full store never
--- removes a row to make room, only by age, as the footer's retention line says.
+-- Shown before the local store fills, because a full one records nothing new.
 function TEXT.nearlyFullText(percent, rows, capacity, days)
     return BBB.FormatLabel("UI_LEDGER_LOCAL_NEARLY_FULL",
         "The ledger on this computer is %d%% full (%d of %d rows). Once full, it records no new"
@@ -580,11 +450,9 @@ function TEXT.nearlyFullText(percent, rows, capacity, days)
         capacity, days)
 end
 
--- The local store's one action (Ledger.lua `BBB:LedgerLocalClear`), on the Vendor
--- history's clear press: it forgets the rows from before the range on screen and keeps
--- the ones listed, or every row under "All" chosen from the chips, and its caption names
--- that date and the count. "Show them" turns the range to All so the rows it would clear
--- are listed, and the press keeps the date it offered.
+-- Clears the rows from before the range on screen and keeps the listed ones, or clears every row
+-- when the player chose "All". "Show them" turns the range to All to list what would go, and the
+-- press keeps the date it offered.
 function TEXT.clearBeforeOneText(date)
     return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_BEFORE_ONE", "Clear 1 row from before %s",
         date)
@@ -602,8 +470,6 @@ end
 function TEXT.clearAllText(count)
     return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_ALL", "Clear all %d rows", count)
 end
--- The armed press names what the next press clears: the count, and the date while the
--- scope has one.
 function TEXT.clearAgainText(count, date)
     if date ~= nil then
         if count == 1 then
@@ -633,8 +499,6 @@ function TEXT.clearTipText()
         .. " With All chosen, it clears them all.")
 end
 
--- The three capability faults spec 06 §9.11 names, each with its own sentence, in
--- its own number.
 local FAULT_TEXT = {
     ledger_unkeyable_no_server_clock = function(count)
         if count == 1 then
@@ -664,8 +528,7 @@ local FAULT_TEXT = {
             "Sale Pending mails were skipped %d times. Sales are recorded when the gold arrives.",
             count)
     end,
-    -- A sale invoice the store refused, whatever refused it: a sale these figures leave
-    -- out. A refused invoice is read again on every later pass, so the count is attempts.
+    -- A refused invoice is read again on every later pass, so this counts attempts, not sales.
     ledger_invoice_refused = function(count)
         if count == 1 then
             return BBB.FormatLabel("UI_LEDGER_FAULT_REFUSED_ONE",
@@ -688,15 +551,11 @@ function TEXT.storeUnreadableText()
         "This character's ledger could not be read.")
 end
 
--- The list's empty view names WHICH emptiness it is. One sentence for all three
--- told a player with a full store and a narrow range that they had never traded.
 function TEXT.emptyRangeText()
     return label("UI_LEDGER_EMPTY_RANGE",
         "Nothing was recorded in this range. A longer range reaches older rows.")
 end
 
--- An empty range's own title and press: the record holds rows, and the press shows the
--- longer range that reaches them.
 function TEXT.emptyRangeTitleText()
     return label("UI_LEDGER_EMPTY_RANGE_TITLE", "Nothing to show")
 end
@@ -705,17 +564,18 @@ function TEXT.emptyRangeActionText()
     return label("UI_LEDGER_EMPTY_RANGE_ACTION", "Show all")
 end
 
+-- The press that hands the trades on screen out as text, and the box's line under how it is copied.
+function TEXT.copyText() return label("UI_LEDGER_COPY", "Copy") end
+function TEXT.copyTipText()
+    return label("UI_LEDGER_COPY_TIP", "The trades in the list as text, for a sheet or a support ticket.")
+end
+function TEXT.copyLeftOutText(n)
+    return BBB.FormatLabel("UI_LEDGER_COPY_LEFT_OUT", "Older trades left out: %d", n)
+end
+
 function TEXT.emptyFilterText()
     return label("UI_LEDGER_EMPTY_FILTER", "No row in this range matches the search.")
 end
-
--- ── Where the money arithmetic lives ────────────────────────────────────────
---
--- On the store (spec 06 section 9.3): `BBB:LedgerSummary(filter)` returns the summary
--- figures, the classified rows with `signedNet`, the per-item rollup, the per-character
--- fold and the daily net series in integer copper, so every surface renders one answer.
--- This file does DISPLAY, plus one count of its own: how many rows in the range carried
--- each class, for a tile's sub-line.
 
 -- ── The view's state ────────────────────────────────────────────────────────
 
@@ -754,7 +614,6 @@ local function themeColor(token)
     return r, g, b, a
 end
 
--- A state's colour (Theme.state, colour-vision aware), as an escape prefix for a sign.
 local function stateEscape(id)
     local t = UI.Theme
     if type(t) ~= "table" or type(t.state) ~= "function" then return nil end
@@ -764,7 +623,6 @@ local function stateEscape(id)
         math.floor(d.g * 255 + 0.5), math.floor(d.b * 255 + 0.5))
 end
 
--- The size a number face is drawn at.
 local function faceSize(token)
     local t = UI.Theme
     if type(t) == "table" and type(t.font) == "function" then
@@ -774,10 +632,9 @@ local function faceSize(token)
     return nil
 end
 
--- ── The persisted choice ────────────────────────────────────────────────────
+-- ── The stored choice ────────────────────────────────────────────────────────
 --
--- `db.profile.ledger` is created on the first PLAYER change, never on open (UI/Window.lua's
--- rule for `db.profile.ui`); a corrupt scalar in it closes this section's memory alone.
+-- `db.profile.ledger` is created on the player's first change, never on open.
 local function storedTable()
     if type(BBB.ProfileTable) ~= "function" then return nil end
     local ok, section = pcall(BBB.ProfileTable, BBB, "ledger")
@@ -793,16 +650,18 @@ local function storedRange()
     return id
 end
 
-local function storeRange(id)
+-- The player's choice of `key` ("range", or "view", nil for the trades).
+local function storeChoice(key, value)
     local section = storedTable()
     if section == nil then
+        if value == nil then return true end
         local db = BBB.db
         if type(db) ~= "table" then return false end
         if not pcall(function() db.profile.ledger = {} end) then return false end
         section = storedTable()
         if section == nil then return false end
     end
-    section.range = id
+    section[key] = value
     return true
 end
 
@@ -819,8 +678,6 @@ local function ledgerState()
     return nil
 end
 
---- The store's own arithmetic over the range on screen (`BBB:LedgerSummary`),
---- feature-detected and pcall'd.
 local function ledgerSummary(filter)
     if type(BBB.LedgerSummary) ~= "function" then return nil end
     local ok, summary = pcall(BBB.LedgerSummary, BBB, filter)
@@ -828,8 +685,7 @@ local function ledgerSummary(filter)
     return nil
 end
 
---- Has the desktop told the addon anything about the lane? Feature-detected and FAILING
---- CLOSED: an addon whose Bridge lacks the accessor says the entries stay here.
+--- A Bridge without the accessor answers nil, which reads as not allowed: the entries stay here.
 local function syncAllowed()
     if type(BBB.LedgerSyncAllowed) ~= "function" then return nil end
     local ok, allowed = pcall(BBB.LedgerSyncAllowed, BBB)
@@ -837,9 +693,7 @@ local function syncAllowed()
     return allowed == true
 end
 
--- The two mail faults, from `BBB:MailInvoiceState()` (Mail.lua, the sole invoice
--- observer), feature-detected and pcall'd at call time. A fault whose producer is absent
--- or whose pass never LOOKED (`api` reads `unread`) is no line at all, never 0.
+-- A mail pass that never looked (`api` is `unread`) gives no fault line, never a 0.
 local function mailInvoiceState()
     if type(BBB.MailInvoiceState) ~= "function" then return nil end
     local ok, state = pcall(BBB.MailInvoiceState, BBB)
@@ -870,12 +724,9 @@ local function faultCount(word, state)
     return n
 end
 
--- ── The date cell, and its degradation ──────────────────────────────────────
+-- ── The date cell ────────────────────────────────────────────────────────────
 --
--- An INSTANT in the player's local time through the kit's one short stamp (`UI.WhenText`):
--- the clock for today, short date and clock for older, short date and year for another
--- year. Where the client has no `date()` the kit answers nil, and the cell falls back to
--- the shared relative-age ladder (`BBB:ScanAgeText`), which needs no client call.
+-- Where the client has no `date()`, `UI.WhenText` answers nil and the cell shows the age instead.
 local function whenText(at, now)
     if type(UI.WhenText) == "function" then
         local stamps = view.stamps
@@ -894,8 +745,6 @@ local function whenText(at, now)
     return nil
 end
 
---- The Type column's word. The BUYER bit is resolved by the store — `row.buyer` off
---- `BBB:LedgerSummary` — rather than transcribed here.
 local function kindText(row)
     local recovered = row.kind == "sale_invoice_recovered"
     local text
@@ -912,9 +761,8 @@ local function kindText(row)
     return text
 end
 
---- The words for an item: the name the store kept, else the client's for its id, else
---- "Item <id>". A row can carry an id and no name; while the client loads the item
---- the section repaints on its data, through the section's own notice debounce.
+--- The stored name, else the client's, else "Item <id>". An item the client is still loading
+--- repaints the section when it arrives.
 local function itemText(itemId, itemName)
     if type(itemName) == "string" and itemName ~= "" then return itemName end
     local id = tonumber(itemId)
@@ -927,12 +775,8 @@ local function itemText(itemId, itemName)
     return BBB.FormatLabel("UI_LEDGER_ITEM_FALLBACK", "Item %d", id)
 end
 
---- The display row one CLASSIFIED row becomes: a copy of the store's record, which every
---- summary shares and nothing writes on, plus what only a surface knows — the word for a
---- kind, the words for its item and the unit price a column divides out. The copy is
---- made once per record and kept while the record stands (`view.shown`, weak); the date
---- is spelled when a bind first asks (`whenText`), the Net at the fill
---- (`provider:SpellNets`).
+--- A copy of the store's record, which every summary shares, so nothing may write on the original.
+--- Kept while the record lives (`view.shown` is weak).
 local function displayRow(record)
     local shown = view.shown
     if shown == nil then
@@ -954,8 +798,10 @@ local function displayRow(record)
             row.dashes = row.gross > 0 and DASHES.mail or DASHES.mailNoGold
         elseif row.kind == "sale_invoice_recovered" then
             row.dashes = DASHES.recovered
-            -- A rebuilt purchase has no price: its Net is a dash, never a zero.
             row.unpriced = row.buyer or nil
+        end
+        if type(BBB.LedgerVersion) == "function" then
+            row.versionName, row.versionLink, row.versionTail = BBB:LedgerVersion(row.itemId, row.itemName)
         end
         shown[record] = row
     end
@@ -965,9 +811,8 @@ local function displayRow(record)
     return row
 end
 
--- The item's quality as the client holds it (its item cell's ink and frame), read once
--- an item for the section's life; one the client has not cached yet is waited for as a
--- name is (`itemText`), and read again at the fill after.
+-- Read once per item. One the client has not cached answers nil and is read again on the refill its
+-- arrival causes.
 function view.itemQuality(itemId)
     local id = tonumber(itemId)
     if id == nil then return nil end
@@ -1004,15 +849,14 @@ function view.readQuality(id)
     return nil
 end
 
--- The widest name the range's item cells draw (the client's for an id it holds, else the
--- kept words): the Item column's `want`, so its names keep their room from the decoration.
+-- The Item column's `want`: the widest name in the range, so the names keep their room.
 function view.widestItem(measure)
     local best, widest, seen = nil, -1, {}
     local rows = view.rangeRows or {}
     for i = 1, #rows do
         local row = rows[i]
-        local id = tonumber(row.itemId)
-        local name = id ~= nil and type(UI.ItemName) == "function" and UI.ItemName(id) or nil
+        local id, name = tonumber(row.itemId), row.versionName
+        if name == nil and id ~= nil and type(UI.ItemName) == "function" then name = UI.ItemName(id) end
         name = name or row.itemText
         if type(name) == "string" and not seen[name] then
             seen[name] = true
@@ -1022,8 +866,7 @@ function view.widestItem(measure)
     end
     return best
 end
--- The widest kind the range's rows say: the Type column's `want`, so the coins' spaces
--- never cut a kind the compact form would leave whole.
+-- The Type column's `want`: the widest kind in the range, so coin spacing never cuts it.
 function view.widestKindSaid(measure)
     local best, widest, seen = nil, -1, {}
     local rows = view.rangeRows or {}
@@ -1043,7 +886,7 @@ for i = 1, #COLUMNS do
     if key == "kind" then COLUMNS[i].want = view.widestKindSaid end
 end
 
--- A name's last " - " part (" - Page 26"), which tells it from its siblings, or nil.
+-- The last " - " part of a name (" - Page 26"), which tells it from its siblings, or nil.
 function view.nameTail(name)
     if type(name) ~= "string" then return nil end
     local at = nil
@@ -1055,10 +898,14 @@ end
 -- The row's item cell: by its id where it has one (the client's name, icon, quality and
 -- link; the kept words until the client has the item), else the kept words alone, never
 -- looked up by name. On Retail and WoW Forever a client's name too wide for the column keeps
--- its last " - " part whole and is cut before it, as a version's name keeps its suffix; the
--- kept words are off disk, so they never take BindItem's trusted draw.
+-- its last " - " part whole and is cut before it, as a version's name keeps its suffix. A version the
+-- kept words name (BBB:LedgerVersion) is drawn by those, made safe, and hovers as itself; any other
+-- kept words are off disk and never take BindItem's trusted draw.
 function view.bindItem(cell, record, text)
     local id = tonumber(record.itemId)
+    if record.versionName ~= nil and type(cell.BindItem) == "function" then
+        return cell:BindItem(id, record.versionName, record.quality, record.versionLink, record.versionTail)
+    end
     if id ~= nil and BBB.FIRST_OPEN == true and type(cell.BindItem) == "function" then
         local name = type(UI.ItemName) == "function" and UI.ItemName(id) or nil
         local tail = view.nameTail(name)
@@ -1071,8 +918,7 @@ function view.bindItem(cell, record, text)
     end
 end
 
--- The largest figure a money column draws over the range (a dash draws none), for the
--- column's own room on Retail and WoW Forever (`view.fitFigures`).
+-- The largest figure a money column draws over the range, which sizes the column.
 function view.mostFigure(key)
     local most = nil
     local rows = view.rangeRows or {}
@@ -1090,8 +936,7 @@ function view.mostFigure(key)
     return most
 end
 
--- The Net column's widest words: its largest figure with the sign it leads with, in the
--- spaced form (the wider one), coins at their named size.
+-- The widest Net: the largest figure with its sign, in the spaced form, which is the wider one.
 function view.signedSample()
     local most = view.mostFigure("net")
     if most == nil or most == 0 or type(BBB.FormatMoneyIcons) ~= "function"
@@ -1104,10 +949,8 @@ function view.signedSample()
     return "+" .. UI.CompactMoney(text, coin and math.ceil(coin) or nil, nil, false)
 end
 
--- THE MONEY COLUMNS TAKE THEIR OWN FIGURES' ROOM on Retail and WoW Forever, not the worst
--- case of any amount, so the Item column keeps the room the figures do not use (as the
--- vendor panel's lists, VendorHistory.lua provider:Fit). Coins at their named size, the size
--- a table draws them at; each refill hands the list its columns again, which re-measures.
+-- On Retail and WoW Forever the money columns are sized to the figures they hold, not to the widest
+-- possible amount, so the Item column gets the rest.
 function view.fitFigures()
     if BBB.FIRST_OPEN ~= true then return end
     for i = 1, #COLUMNS do
@@ -1123,11 +966,9 @@ end
 
 -- ── Money writers ───────────────────────────────────────────────────────────
 --
--- ONE WRITE PER CELL: a signed or large figure is composed here and written through the
--- region's own trusted resolver, held ONCE per region (`_ledgerFn`), so a rebind
--- allocates no closure.
+-- Each region keeps one resolver (`_ledgerFn`), so a rebind allocates no closure.
 
--- `tight`: the compact form, for a figure that stands in a list drawing its money so.
+-- `tight` asks for the compact form.
 local function moneyString(copper, size, tight)
     if type(copper) ~= "number" or type(BBB.FormatMoneyIcons) ~= "function" then return nil end
     local magnitude = copper < 0 and -copper or copper
@@ -1149,8 +990,7 @@ local function writeText(region, text)
     return (pcall(region.SetResolver, region, region._ledgerFn))
 end
 
--- The sign a figure leads with: "+" or "-" in the ok or danger hue. Built once per
--- colour-vision choice, not per bound cell (the theme broadcast drops them).
+-- Built once per colour-vision choice; the theme broadcast drops them.
 local function signPrefix(copper)
     local key = copper > 0 and "ok" or "danger"
     local prefixes = view.signPrefixes
@@ -1168,18 +1008,15 @@ local function signPrefix(copper)
     return prefix
 end
 
--- Whether the list on screen draws its money compact (`list:MoneyTight`).
 function view.listTight()
-    local list = view.holdShown and view.holdList or view.list
+    local list = view.list
     if list == nil or type(list.MoneyTight) ~= "function" then return false end
     local ok, tight = pcall(list.MoneyTight, list)
     return ok and tight == true
 end
 
--- ONE PANE, ONE MONEY FORM: the Net column is the provider's own string, which no cell
--- redraws when the list takes its other money form, so it is spelled again in that form
--- and the rows drawn again; the tiles and the item's breakdown over the list
--- (`view.paintFigures`) are painted again in it too.
+-- The Net cells, tiles and breakdown hold composed strings, which no cell redraws when the list
+-- changes its money form. They are spelled again here, so the pane shows one form.
 function view.followNetForm()
     local provider = view.provider
     local tight = view.listTight()
@@ -1196,11 +1033,7 @@ function view.followNetForm()
     return moved
 end
 
--- A money figure, one write: `size` is its face's (nil for the table's), and a signed
--- figure leads with "+" or "-" in the ok or danger hue (rule 2). The form is the list's
--- (`view.listTight`), the one pane's one form, and the Dashboard's where both draw one,
--- so one trade reads the same in a row of either page and under the Net tile its rows
--- sum to.
+-- `size` is the face's, or nil for the table's. A signed figure leads with "+" or "-".
 local function writeMoney(region, copper, size, signed)
     local text = moneyString(copper, size, view.listTight())
     if text == nil then
@@ -1213,7 +1046,7 @@ local function writeMoney(region, copper, size, signed)
     return writeText(region, text)
 end
 
--- One text colour on a region, latched so a rebind that keeps it costs no call.
+-- Remembers the colour, so a rebind that keeps it makes no client call.
 local function tint(region, token)
     if type(region) ~= "table" or region._ledgerTint == token then return end
     local r, g, b, a = themeColor(token)
@@ -1222,7 +1055,6 @@ local function tint(region, token)
     pcall(region.SetTextColor, region, r, g, b, a)
 end
 
--- An item's name in its quality's ink, as the kit's item cells draw it, else text.hi.
 function view.inkName(region, quality)
     if type(region) ~= "table" then return end
     local ok, r, g, b = false, nil, nil, nil
@@ -1239,10 +1071,8 @@ end
 
 -- ── The provider ────────────────────────────────────────────────────────────
 --
--- Rows are addressed by ORDINAL, their position in the unsorted, unfiltered set
--- (`UI.RowCache:Set` takes `tonumber(index)`). The ordinal is stable across sort and
--- filter, so a selection survives either, and NOT across a refill, which reconciles the
--- highlight (`reconcileSelection`).
+-- A row's id is its position in the unsorted, unfiltered set. It survives a sort or a filter but
+-- not a refill, after which `reconcileSelection` moves the highlight.
 local function memo(cache, index, key, value)
     if value == nil then return false end
     return cache:Set(index, key,
@@ -1276,8 +1106,8 @@ local function makeProvider()
             local cell = cells[key]
             if cell ~= nil then
                 if key == "net" then
-                    -- The signed figure the fill spelled (`provider:SpellNets`); a client
-                    -- whose formatter answered nothing draws it through the cell's setter.
+                    -- The formatter may have answered nothing; then the cell's own setter draws the
+                    -- figure.
                     local text = cache:Get(id, "net")
                     if text ~= nil then
                         writeText(cell, text)
@@ -1289,13 +1119,10 @@ local function makeProvider()
                 elseif key == "item" then
                     view.bindItem(cell, record, cache:Get(id, "item"))
                 elseif dashes ~= nil and dashes[key] then
-                    -- A figure nothing reported (`DASHES`): a dash here; a listing's
-                    -- price is on the row's hover.
                     writeText(cell, "—")
                     tint(cell, "text.low")
                 elseif MONEY_COLUMNS[key] then
-                    -- The kit's binder draws SetCopper's figure from a constant format,
-                    -- so a scroll spells no string.
+                    -- `BindCopper` draws from a constant format, so a scroll builds no string.
                     if type(cell.BindCopper) == "function" then
                         cell:BindCopper(record[key])
                     else
@@ -1311,9 +1138,7 @@ local function makeProvider()
         end
     end
 
-    -- Money and quantity columns sort on the NUMBER the row holds; everything else
-    -- on the memoized display string. Sorting money as text would put 9c above 1g,
-    -- and Net sorts on the signed figure it shows.
+    -- Numbers, because money sorted as text would put 9c above 1g.
     local function sortValue(i, key)
         local row = provider.rows[i]
         if key == "when" then return row.at end
@@ -1328,15 +1153,12 @@ local function makeProvider()
             numeric and sortValue or nil)
     end
 
-    -- The search box and the per-item drill-down are two axes over the same index
-    -- rebuild: a player who typed a word and then clicked a row expects both to
-    -- hold, and rebuilding on one axis alone would silently drop the other.
+    -- The search and the drill-down hold together, so either change rebuilds the index from both.
     function provider:setFilter(text)
         self.filter = text
         local answer = self:Reindex()
-        -- The view's line under the list follows whether a row is on screen
-        -- (`view.onSearched`). Guarded: the list reads a raise from here as a
-        -- provider that cannot filter, and puts its search box away.
+        -- Guarded, because the list takes a raise here for a provider that cannot filter and hides
+        -- its search box.
         if view.onSearched ~= nil then pcall(view.onSearched) end
         return answer
     end
@@ -1346,7 +1168,6 @@ local function makeProvider()
         return self:Reindex()
     end
 
-    -- The search over every row, then the drill-down over what it kept.
     function provider:Reindex()
         local index, rows, item = self.index, self.rows, self.item
         self.cache:FilterIndex(index, #rows, SEARCH_KEYS, self.filter)
@@ -1362,8 +1183,7 @@ local function makeProvider()
         return true
     end
 
-    --- Refill from a fresh row set, NEWEST FIRST. Every string a bind will read is
-    --- built here, once per data change.
+    --- Builds every string a bind reads, once per data change.
     function provider:Fill(rows)
         self.rows = rows or {}
         local cache = self.cache
@@ -1378,8 +1198,8 @@ local function makeProvider()
         self:SpellNets()
         self.index = {}
         for i = 1, #self.rows do self.index[i] = i end
-        -- A drill-down that no longer matches any row is dropped rather than left
-        -- filtering everything away: the player's range moved, not their intent.
+        -- A drill-down that matches no row in the new range is dropped, or the list would look
+        -- empty.
         if self.item ~= nil then
             local present = false
             for i = 1, #self.rows do
@@ -1394,11 +1214,8 @@ local function makeProvider()
         return #self.rows
     end
 
-    --- Every row's signed Net, spelled as `writeMoney` spells it, in the money form the
-    --- list draws its other figures in, and memoized with the other columns, so a bind
-    --- composes no string. A display row keeps its spelling while the sign's hue, the
-    --- number face, the digit separator and that form stand, so a refill spells only the
-    --- rows it has not drawn under them.
+    --- Spells every row's signed Net ahead of the binds. `key` holds all that changes the spelling,
+    --- so a refill spells only the rows it has not drawn that way.
     function provider:SpellNets()
         local cache, size = self.cache, faceSize("num")
         local okSep, separator = false, nil
@@ -1429,8 +1246,7 @@ local function makeProvider()
         return self.rows[tonumber(ordinal) or 0]
     end
 
-    -- The title every row's hover leads with (UI/List.lua `hoverHead`): the kind and
-    -- the date, whole even where their columns cut them.
+    -- The hover's title says these whole, even where their columns cut them.
     provider.hoverHeadKeys = { kind = true, when = true }
 
     function provider:hoverHead(id)
@@ -1441,19 +1257,14 @@ local function makeProvider()
         return kind or when
     end
 
-    -- THE ROW'S OWN LINES ON ITS HOVER (UI/List.lua `hoverLines`): what no column holds,
-    -- or a column the width dropped held (a sale's cut and returned deposit, a post's
-    -- deposit, a cancel's refund and fee), closed by the row's Net so the lines add up.
-    -- A post's or a cancel's listing total only as the price it was listed at (nobody
-    -- paid it), never a figure the client did not report. Built on the hover, never on
-    -- a scroll.
+    -- What no column on screen holds, closed by the Net so the lines add up. A listing's total is
+    -- said only as the price it was listed at, because nobody paid it.
     function provider:hoverLines(id, _, write)
         local record = self.rows[id]
         if record == nil then return end
         local list = view.list
-        -- A row that names its item by id shows the item's own tooltip (UI/List.lua) and
-        -- no head of the list's: the kind and the date head the row's lines under it, and
-        -- a name its Character column cut is said whole.
+        -- Here the list shows the item's own tooltip and no title of its own, so the kind and date
+        -- head these lines.
         if tonumber(record.itemId) ~= nil then
             write:Head(self:hoverHead(id))
             view.sayCutWho(record, write)
@@ -1468,9 +1279,8 @@ local function makeProvider()
             local ok, shown = pcall(list.ColumnShown, list, key)
             return ok and shown == false
         end
-        -- A line that carries no money is not written. A deposit, refund or cut the
-        -- client never reported is ABSENT in the store and reads as 0 off the summary,
-        -- and "0" under its label is a claim no column made. Answers whether it wrote.
+        -- An amount the client never reported is absent in the store and reads 0 here, so a 0 is
+        -- not written. Returns whether it wrote.
         local function money(resolver, copper, signed)
             if type(copper) ~= "number" or (copper == 0 and not signed) then return false end
             local text = moneyString(copper, nil)
@@ -1482,7 +1292,6 @@ local function makeProvider()
         local gross, fee, said = record.gross or 0, record.fee or 0, false
         local dashes = record.dashes
         if record.listing then
-            -- The asking total its Gross cell leaves out, said as an asking price.
             if gross > 0 then money(TEXT.hoverListedText, gross) end
         else
             if dropped("unit") and not (dashes and dashes.unit) then
@@ -1492,8 +1301,8 @@ local function makeProvider()
         end
         if record.kind == "sale_invoice_observed" and not record.buyer then
             said = money(TEXT.hoverCutText, fee)
-            -- What the mail carried past the bid less the cut: the deposit coming back
-            -- (Ledger.lua `rowMoney`), which is in the Net and in no other column.
+            -- What the mail carried past the bid less the cut is the returned deposit, which only
+            -- the Net includes.
             local returned = (record.signedNet or 0) - (gross - fee)
             if returned > 0 then said = money(TEXT.hoverDepositBackText, returned) or said end
         elseif record.kind == "post_observed" then
@@ -1504,136 +1313,15 @@ local function makeProvider()
         elseif dropped("fee") and fee > 0 then
             money(TEXT.colFeeText, fee)
         end
-        -- The Net closes the lines that add up to it, and only those: alone it would
-        -- repeat its own column.
+        -- Alone, the Net would only repeat its own column.
         if said then money(TEXT.colNetText, record.signedNet, true) end
     end
 
     return provider
 end
 
--- A Holdings row's figure for a money column, or nil where the row has none.
-function view.holdFigure(record, key)
-    if key == "now" then return record.now and record.now.copper or nil end
-    return record[key]
-end
-
--- The Holdings list's provider: LedgerHoldings.lua's rows, in its order (what they cost, most
--- first), each money cell the model's figure or the dash where it has none, never a zero.
-function view.makeHoldProvider()
-    local provider = { columns = HOLD.COLUMNS, cache = UI.RowCache(HOLD.COLUMNS), rows = {},
-        index = {} }
-
-    function provider:count() return #self.index end
-    function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
-
-    function provider:Fill(rows)
-        self.rows = rows or {}
-        self.cache:InvalidateAll()
-        self.index = {}
-        for i = 1, #self.rows do
-            memo(self.cache, i, "item", self.rows[i].itemText)
-            memo(self.cache, i, "held", self.rows[i].held)
-            self.index[i] = i
-        end
-        return #self.rows
-    end
-
-    function provider:bind(row, i)
-        local id, cells = self.index[i], row.cells
-        local record = id ~= nil and self.rows[id] or nil
-        if cells == nil or record == nil then return end
-        for c = 1, #HOLD.COLUMNS do
-            local key = HOLD.COLUMNS[c].key
-            local cell = cells[key]
-            if cell ~= nil then
-                local copper = view.holdFigure(record, key)
-                if key == "item" then
-                    view.bindItem(cell, record, self.cache:Get(id, "item"))
-                elseif key == "held" then
-                    cell:SetNumber(self.cache:Get(id, "held"))
-                elseif copper == nil then
-                    writeText(cell, "—")
-                    tint(cell, "text.low")
-                elseif key == "gain" then
-                    writeMoney(cell, copper, nil, true)
-                    tint(cell, "text.hi")
-                else
-                    if type(cell.BindCopper) == "function" then
-                        cell:BindCopper(copper)
-                    else
-                        cell:SetCopper(copper)
-                    end
-                    tint(cell, "text.hi")
-                end
-            end
-        end
-    end
-
-    -- Held and the money columns on their numbers; a row with no figure sorts last.
-    function provider:sort(key, dir)
-        local rows = self.rows
-        return self.cache:SortIndex(self.index, key, dir ~= "desc", key ~= "item" and function(i)
-            if key == "held" then return rows[i].held end
-            return view.holdFigure(rows[i], key)
-        end or nil)
-    end
-
-    function provider:RowAtOrdinal(ordinal)
-        return self.rows[tonumber(ordinal) or 0]
-    end
-
-    -- Under the item's own tooltip: what one brings now with its source and age, a column the
-    -- width dropped, the units held with no cost on record and what the item's sales booked.
-    function provider:hoverLines(id, _, write)
-        local record = self.rows[id]
-        if record == nil then return end
-        local list = view.holdList
-        local function money(resolver, copper, signed)
-            if type(copper) ~= "number" then return false end
-            local text = moneyString(copper, nil)
-            if text == nil then return false end
-            if signed and copper ~= 0 then text = signPrefix(copper) .. text end
-            return write:Pair(resolver(), text)
-        end
-        for _, pair in ipairs({ { "average", TEXT.colAvgCostText },
-            { "invested", TEXT.colInvestedText } }) do
-            local ok, shown = false, nil
-            if list ~= nil and type(list.ColumnShown) == "function" then
-                ok, shown = pcall(list.ColumnShown, list, pair[1])
-            end
-            if ok and shown == false then money(pair[2], record[pair[1]]) end
-        end
-        if record.now ~= nil then
-            if money(TEXT.colNowText, record.now.copper) then
-                if record.now.basis == "vendor" then
-                    write:Text(label("BAG_HOVER_VENDOR", "Vendor"))
-                elseif record.now.basis == "disenchant" then
-                    write:Text(label("BAG_HOVER_DISENCHANT", "Disenchant"))
-                end
-                if record.now.age then write:Age(record.now.age) end
-            end
-        elseif record.why == "versions" then
-            write:Text(TEXT.holdVersionsText())
-        end
-        if (record.uncosted or 0) > 0 then write:Text(TEXT.holdUncostedText(record.uncosted)) end
-        if (record.unrecorded or 0) > 0 then
-            write:Text(TEXT.holdUnrecordedText(record.units or 0, record.unrecorded))
-        end
-        if (record.realised or 0) ~= 0 then money(TEXT.sumRealisedText, record.realised, true) end
-    end
-
-    return provider
-end
-
--- ── The one figure this file still computes ─────────────────────────────────
-
--- A drilled item with no row in the range: zeroes and an ABSENT average (what
--- `BBB:LedgerSummary` returns for an item with none), one shared table. FROZEN, so a line
--- treating its `figures` as scratch cannot redefine "empty" for the session: Lua 5.1's
--- `__newindex` fires only for keys a table lacks, so the values live on the metatable's
--- `__index` and the table stays empty; `__metatable = false` stops the freeze being lifted.
+-- Shared by every drilled item with no row in the range, so it is frozen. Lua 5.1 calls
+-- `__newindex` only for keys the table lacks, which is why the values live on `__index`.
 local EMPTY_ITEM_FIGURES = setmetatable({}, {
     __index = { inQty = 0, outQty = 0, grossIn = 0, grossOut = 0, net = 0 },
     __newindex = function(_, key)
@@ -1645,15 +1333,11 @@ local EMPTY_ITEM_FIGURES = setmetatable({}, {
 
 -- ── Small client-call helpers ───────────────────────────────────────────────
 
--- A bounded pool (frames cannot be destroyed): four rows plus an overflow line covers a
--- per-character file.
+-- Frames cannot be destroyed, so the pool is fixed: four rows and an overflow line.
 local CHARACTER_ROWS = 4
 
--- One optional write into a widget the catalog built. The nil check is not
--- defensive habit: `UI.Label` and `UI.MoneyText` answer nil on a client whose
--- `CreateFontString` refused, and a section that assumed a region would raise
--- inside the shell's own pcall and cost the player the whole tab rather than one
--- line of it.
+-- `UI.Label` and `UI.MoneyText` answer nil where `CreateFontString` refused. A raise here would
+-- cost the player the whole tab.
 local function put(region, method, value)
     if type(region) ~= "table" then return false end
     local fn = region[method]
@@ -1662,14 +1346,11 @@ local function put(region, method, value)
 end
 
 local function clear(region)
-    -- CLEARED, not merely hidden. The frame walk every price fence runs reads a
-    -- region's text whether it is shown or not, so a hidden region still holding a
-    -- figure is a figure this surface is still rendering.
+    -- Cleared, not only hidden: a hidden region still holds its figure, and the tests that fence
+    -- prices read it.
     return put(region, "SetUntrusted", nil)
 end
 
--- One optional client call, callability-checked and pcall'd. Nothing here builds a
--- table, so the layout pass below can call it freely.
 local function call(object, method, ...)
     if type(object) ~= "table" then return false end
     local fn = object[method]
@@ -1679,7 +1360,7 @@ local function call(object, method, ...)
     return true, result
 end
 
--- A frame's own measured size, or nil where the client has not laid it out yet.
+-- Nil where the client has not laid the frame out yet.
 local function measured(value)
     if type(value) ~= "number" or value ~= value or value <= 0 then return nil end
     return value
@@ -1690,8 +1371,7 @@ local function measuredHeight(frame)
     return ok and measured(value) or nil
 end
 
--- What a region's text occupies, through the toolkit's ONE measured metric: 0 for a
--- cleared region, never less than `minimum` for one that carries text.
+-- 0 for a cleared region, never less than `minimum` for one with text.
 local function textHeight(region, minimum)
     if type(UI.TextHeight) ~= "function" then
         if type(region) ~= "table" then return 0 end
@@ -1709,8 +1389,7 @@ local function textWidth(region)
     return value
 end
 
--- LATCHED placement: a layout pass that lands a region where it already is
--- re-anchors nothing, so the steady state of a repaint costs no anchor call.
+-- Remembers the anchor, so a repaint that moves nothing makes no client call.
 local function place(region, point, parent, x, y)
     if type(region) ~= "table" then return false end
     if region._ledgerPoint == point and region._ledgerX == x and region._ledgerY == y
@@ -1723,8 +1402,7 @@ local function place(region, point, parent, x, y)
     return (call(region, "SetPoint", point, parent, point, x, -y))
 end
 
--- Pinned on BOTH horizontal edges at a vertical offset, so the region's width is its
--- parent's and follows it.
+-- Pinned on both sides, so the region's width follows its parent.
 local function placeSpan(region, parent, y, left, right)
     if type(region) ~= "table" then return false end
     left, right = left or 0, right or 0
@@ -1756,23 +1434,19 @@ end
 
 -- ── Measured columns ────────────────────────────────────────────────────────
 --
--- Each text column is as wide as the widest string it holds in the list's face, plus its
--- head's room; measured on build, on a scale broadcast, and (Type) on a refill whose
--- kinds moved. A width-only change re-lays the heads and rebuilds nothing. The samples
--- are the WORST strings: a date in each month and digit, a quantity in each digit, a
--- full-length character name, and a typical item name for the flex floor.
+-- Each text column fits the widest string it holds in the list's face, plus its head. The samples
+-- are the widest strings to expect.
 local COLUMN_PAD = 4
--- The head's sort arrow (UI/List.lua's, 9 wide and 2 clear of the caption) sits at the
--- head's right edge whichever side the caption is on.
+-- The sort arrow of `UI/List.lua`, 9 wide and 2 clear of the caption, sits at the head's right
+-- edge.
 local HEAD_ARROW_ROOM = 11
 local CLOCK_SAMPLE = " 00:00"
 local QTY_SAMPLE = "00000"
 local CHARACTER_SAMPLE = "Bartholomewx"
--- The widest the Character column is measured to from the names it holds; a longer name
--- is cut, whole on the row's hover.
+-- A longer name is cut, and whole on the row's hover.
 local CHARACTER_MAX = 160
--- Retail and WoW Forever: the Character column over one character's rows, wider than any
--- list, so it drops before every other column and never takes the Item column's room.
+-- Wider than any list, so on Retail and WoW Forever the column drops first when every row is one
+-- character's.
 local CHARACTER_ONE = 2 ^ 20
 local ITEM_SAMPLE = "Netherweave Cloth"
 
@@ -1782,8 +1456,7 @@ local function measure(probe, text)
     return textWidth(probe)
 end
 
--- The row's character on its hover where the Character column shows it cut: wider in the
--- list's face than the column holds.
+-- Says the character's name where its column shows it cut.
 function view.sayCutWho(record, write)
     local list, name = view.list, record.character
     if list == nil or type(name) ~= "string" or name == "" then return end
@@ -1807,8 +1480,6 @@ local function widestDigits(probe, sample)
     return widest
 end
 
--- The widest date the column can show, through the kit's own stamp (`UI.WidestStamp`:
--- every month, a two-digit day, the player's clock, each digit).
 local function clockForm()
     if type(UI.ClockMilitary) ~= "function" then return nil end
     local ok, military = pcall(UI.ClockMilitary)
@@ -1826,9 +1497,8 @@ local function widestDate(probe)
     return widest
 end
 
--- The widest kind word among `kinds` (a set of words the range holds), or among
--- every word the store can carry when no set is given; and the widest FIRST word of
--- them, the narrowest the column is cut to.
+-- The widest kind word among `kinds`, or among all of them without a set, and the widest first
+-- word, which is the narrowest the column is cut to.
 local function widestKind(probe, kinds)
     local widest, first = 0, 0
     local function take(text)
@@ -1864,14 +1534,12 @@ local function headText(column)
     return nil
 end
 
--- Answers true when a width moved, which is the caller's cue to hand the list its
--- provider again so it re-lays the heads. `kinds` narrows the Type column to the
--- words the range holds; nil measures every word (the build, before any refill).
+-- Returns true when a width moved: the caller must then hand the list its provider again. `kinds`
+-- are the words the range holds; nil measures every word.
 local function measureColumns(kinds)
     local body, num = view.probeBody, view.probeNum
     if body == nil or num == nil then return false end
-    -- A client that measures nothing (a face not loaded yet) keeps the declared
-    -- widths rather than collapsing every column to its pad.
+    -- A face not loaded yet measures nothing. The declared widths then stay.
     if measure(body, CLOCK_SAMPLE) <= 0 then
         clear(body)
         return false
@@ -1897,8 +1565,8 @@ local function measureColumns(kinds)
                     if content > CHARACTER_MAX then content = CHARACTER_MAX end
                 end
             else
-                -- The floor takes no room for the icon: no column drops for it, and a
-                -- name cut at the floor is whole on the item's own tooltip.
+                -- The icon is not counted: no column drops for it, and the item's tooltip has the
+                -- whole name.
                 content = measure(body, ITEM_SAMPLE)
             end
             local head = measure(body, headText(column)) + HEAD_ARROW_ROOM
@@ -1923,8 +1591,7 @@ local function measureColumns(kinds)
     end
     view.measuredKinds = kinds
     view.measuredClock = clockForm()
-    -- Cleared AND hidden again: the sanitized route shows a region it writes, and a
-    -- probe is never something the player sees.
+    -- `SetUntrusted` shows the region it writes, so the probes are hidden again.
     clear(body)
     clear(num)
     call(body, "Hide")
@@ -1932,46 +1599,6 @@ local function measureColumns(kinds)
     return changed
 end
 
--- The Holdings list's head words, and its text columns measured as the trade list's are:
--- Held from its widest digits, Item from the sample name, each at least its head. Answers
--- whether a width moved.
-function view.holdHead(column)
-    if column.titleId ~= nil and type(UI.ColumnLabel) == "function" then
-        local ok, text = pcall(UI.ColumnLabel, column.titleId)
-        if ok and type(text) == "string" then return text end
-    end
-    return TEXT.colHeldText()
-end
-
-function view.measureHold()
-    local body, num = view.probeBody, view.probeNum
-    if body == nil or num == nil then return false end
-    local changed = false
-    if measure(body, CLOCK_SAMPLE) > 0 then
-        for i = 1, #HOLD.COLUMNS do
-            local column = HOLD.COLUMNS[i]
-            if column.cell ~= "money" then
-                local content = column.key == "held" and widestDigits(num, QTY_SAMPLE)
-                    or measure(body, ITEM_SAMPLE)
-                local head = measure(body, view.holdHead(column)) + HEAD_ARROW_ROOM
-                local width = math.ceil(math.max(head, content + COLUMN_PAD))
-                if column.flex and column.min ~= width then
-                    column.min, column.width, changed = width, width, true
-                elseif not column.flex and column.width ~= width then
-                    column.width, changed = width, true
-                end
-            end
-        end
-    end
-    clear(body)
-    clear(num)
-    call(body, "Hide")
-    call(num, "Hide")
-    return changed
-end
-
--- The kinds a row set holds, as a set of words, and whether it differs from the set
--- the columns were last measured from.
 local function kindsOf(rows)
     local kinds, count = {}, 0
     for i = 1, #rows do
@@ -1994,20 +1621,19 @@ end
 
 -- ── Painting ────────────────────────────────────────────────────────────────
 
--- The mark a tile carries for a class no row has ever carried (rule 3).
+-- For a class no row has ever carried.
 function TEXT.unrecordedText() return "—" end
 
 local function drilledItem()
     return view.provider and view.provider.item or nil
 end
 
--- How many rows in the range carried each class, for the tiles' sub-lines.
 local function classCounts(rows)
     local counts = { sales = 0, purchases = 0, fees = 0 }
     for i = 1, #rows do
         local row = rows[i]
         if (row.sale or 0) > 0 then counts.sales = counts.sales + 1 end
-        -- A purchase rebuilt from the mail history is a purchase with no price.
+        -- A purchase rebuilt from the mail history has no price but still counts.
         if (row.purchase or 0) > 0 or (row.kind == "sale_invoice_recovered" and row.buyer) then
             counts.purchases = counts.purchases + 1
         end
@@ -2016,62 +1642,18 @@ local function classCounts(rows)
     return counts
 end
 
--- The Holdings strip: what the held units on record cost, what they bring now and what the
--- recorded sales booked, from LedgerHoldings.lua's model. Invested and Worth now total the same
--- rows, those that show a gain. Each is the dash where it has nothing to total; Worth now's
--- sub-line is the oldest price behind it, Invested's the rows the two leave out, else how many
--- held units have no cost on record.
-function view.paintHoldStrip()
-    local band, model = view.summary, view.holdings
-    if band == nil then return false end
-    view.figuresTight = view.listTight()
-    local size = faceSize(view.tileFace or "numLarge")
-    if type(UI.CoinSize) == "function" then size = UI.CoinSize(size) end
-    for i = 1, #HOLD.ORDER do
-        local key = HOLD.ORDER[i]
-        local cell = band.cells[key]
-        if cell ~= nil then
-            cell.unrecorded, cell.backCount, cell.backMoney = false, nil, nil
-            local copper, sub = nil, nil
-            if model ~= nil and key == "invested" then
-                if model.counted > 0 then copper = model.invested end
-                if model.leftOut > 0 then
-                    sub = TEXT.holdLeftOutText(model)
-                elseif model.uncosted > 0 then
-                    sub = TEXT.holdUncostedText(model.uncosted)
-                end
-            elseif model ~= nil and key == "worth" then
-                if model.counted > 0 then copper = model.worth end
-                if model.oldest ~= nil then sub = TEXT.holdOldestText(model.oldest) end
-            elseif model ~= nil and model.sales > 0 then
-                -- No sale booked against a purchase on record: the dash, never a zero.
-                copper, sub = model.realised, SUB_TEXT.sales(model.sales)
-            end
-            if copper == nil then
-                put(cell.value, "SetResolver", TEXT.unrecordedText)
-            else
-                writeMoney(cell.value, copper, size, key == "realised")
-            end
-            if sub ~= nil then put(cell.sub, "SetUntrusted", sub) else clear(cell.sub) end
-        end
-    end
-    return true
-end
-
 local function paintSummary()
     local band = view.summary
     if band == nil then return false end
-    if view.holdShown then return view.paintHoldStrip() end
     view.figuresTight = view.listTight()
     local figures = view.figures or {}
     local seen = view.classesSeen or {}
-    -- A figure the rows moved is never the dash: a cancel that cost nothing books the deposit
-    -- it gave back with no fee beside it.
+    -- A cancel that cost nothing books its returned deposit with no fee, so a moved figure counts
+    -- as seen.
     local feesSeen = seen.fees or (tonumber(figures.fees) or 0) ~= 0
     local anySeen = seen.sales or seen.purchases or feesSeen or seen.mailed
     local stored = (view.storedRows or 0) > 0
     local counts = classCounts(view.rangeRows or {})
-    -- The table's own coin at either face (UI.CoinSize).
     local size = faceSize(view.tileFace or "numLarge")
     if type(UI.CoinSize) == "function" then size = UI.CoinSize(size) end
     for i = 1, #SUMMARY_ORDER do
@@ -2079,8 +1661,7 @@ local function paintSummary()
         local cell = band.cells[key]
         if cell ~= nil then
             local copper = figures[key]
-            -- Net is recorded once any class it is made of is, gold mailed away
-            -- included, which has no tile of its own.
+            -- Gold mailed away has no tile but is part of the Net.
             local unrecorded = not view.unreadable
                 and ((key == "net" and not anySeen)
                     or (key ~= "net" and not (key == "fees" and feesSeen or seen[key])))
@@ -2088,17 +1669,15 @@ local function paintSummary()
             cell.backCount, cell.backMoney = nil, nil
             if unrecorded then
                 put(cell.value, "SetResolver", TEXT.unrecordedText)
-                -- The store holds rows and none of this class: the tile says so, and
-                -- its hover names what records it. An empty store's list says that
-                -- once for every class.
+                -- In an empty store the list says this once for every class.
                 if stored and key ~= "net" then
                     put(cell.sub, "SetResolver", TEXT.notRecordedText)
                 else
                     clear(cell.sub)
                 end
             elseif type(copper) == "number" then
-                -- Fees net of refunds can come out ahead: that figure is money in, signed
-                -- as the Dashboard signs it, while a cost stays the bare figure.
+                -- Fees less returned deposits can come out ahead. That is money in, so it gets a
+                -- sign.
                 if key == "fees" and copper < 0 then
                     writeMoney(cell.value, -copper, size, true)
                 else
@@ -2109,8 +1688,7 @@ local function paintSummary()
                 local backText = back ~= nil and back > 0
                     and moneyString(back, nil, view.listTight()) or nil
                 if sub ~= nil and backText ~= nil then
-                    -- Our own count and our own coin text: the trusted write, folded
-                    -- at the tile's width by the layout (`fitFeesBack`).
+                    -- Kept in parts, because `fitFeesBack` folds the line at the tile's width.
                     cell.backCount, cell.backMoney = sub(counts[key] or 0), backText
                     writeText(cell.sub, TEXT.feesBackText(cell.backCount, backText))
                 elseif sub ~= nil then
@@ -2133,8 +1711,7 @@ local function paintItemPanel()
     view.figuresTight = view.listTight()
     local itemKey = drilledItem()
     if itemKey == nil then
-        -- The panel collapses with the drill-down, and it is CLEARED on the way
-        -- down so it can never come back up still naming the last item.
+        -- Cleared, so the panel never comes back naming the last item.
         clear(panel.name)
         clear(panel.noSales)
         call(panel.icon, "Hide")
@@ -2148,12 +1725,11 @@ local function paintItemPanel()
     end
     local rollup = view.totals and view.totals.itemsByKey or nil
     local figures = (rollup and rollup[itemKey]) or EMPTY_ITEM_FIGURES
-    -- Named, never the store's own key: an item filed by id is keyed "i:<id>".
+    -- An item filed by id is keyed "i:<id>", which is never shown.
     local id = type(itemKey) == "string" and tonumber(itemKey:match("^i:(%d+)$")) or nil
     put(panel.name, "SetUntrusted", id and itemText(id, nil) or itemKey)
-    -- The item's own icon beside its name: an icon, not a price. Shown only where the
-    -- client drew one: an item it cannot load yet leaves no empty slot before its
-    -- name, which then starts on the panel's own edge like the lines under it.
+    -- Shown only where the client drew one, so an item still loading leaves no empty slot before
+    -- its name.
     local iconId = id or tonumber(figures.itemId)
     local quality = iconId and view.itemQuality(iconId) or nil
     local drawn = false
@@ -2176,8 +1752,7 @@ local function paintItemPanel()
             if key == "moved" then
                 put(row.value, "SetUntrusted", TEXT.movedText(figures.inQty, figures.outQty))
             elseif key == "average" and type(figures.average) ~= "number" then
-                -- No auction sale in the range: said in words, in the panel's prose
-                -- face and the low register, never a blank and never in the number face.
+                -- Words belong in the prose face, so they have their own region.
                 clear(row.value)
                 put(panel.noSales, "SetResolver",
                     figures.vendorSold and TEXT.vendorOnlyText or TEXT.noSalesText)
@@ -2208,9 +1783,8 @@ local function paintCharacterPanel()
             clear(row.value)
         else
             put(row.name, "SetUntrusted", entry.character)
-            -- SIGNED, the shape the tiles use: `LedgerSummary` orders this panel by
-            -- |net|, so the biggest loss-maker sits at the top, and its minus is what
-            -- tells it from the biggest earner.
+            -- Signed, because the panel is ordered by the size of the net: a big loss stands beside
+            -- a big gain.
             writeMoney(row.value, entry.net, size, true)
         end
     end
@@ -2222,30 +1796,16 @@ local function paintCharacterPanel()
     return true
 end
 
--- The figures over the list, painted again in its money form (`view.followNetForm`).
 function view.paintFigures()
     paintSummary()
     paintItemPanel()
     paintCharacterPanel()
 end
 
--- The line under the list: how to open the breakdown, while a row is on screen to click.
--- Drilled, it says nothing: the filter chip above is the way out. Counted over the rows
--- the list SHOWS (a search may have narrowed them to none).
+-- How to open the breakdown, while the list shows a row to click.
 local function paintHint()
     local hint = view.hint
     if hint == nil then return false end
-    if view.holdShown then
-        -- Held counts stand on the last bank reading: before any, the bank counts nothing.
-        local model = view.holdings
-        view.hintRows = nil
-        if model ~= nil and not model.bankRead then
-            put(hint, "SetResolver", TEXT.holdBankText)
-        else
-            clear(hint)
-        end
-        return true
-    end
     local rows = view.provider ~= nil and view.provider:count() or 0
     view.hintRows = rows > 0
     if drilledItem() == nil and rows > 0 then
@@ -2253,36 +1813,133 @@ local function paintHint()
     else
         clear(hint)
     end
+    call(view.copy, rows > 0 and "Show" or "Hide")
     return true
 end
 
--- The line over the tiles: whose record, or, while one item is drilled, that the tiles
--- still total every item. A file holding another character's rows says so drilled too:
--- the tiles' totals take those rows in.
+-- ── The trades on screen as text ────────────────────────────────────────────
+
+-- The most trades one text holds: past them the game's own box stutters.
+view.COPY_ROWS = 1000
+
+-- An amount to the copper in letters, which a sheet and a ticket take where a coin's picture is lost.
+function view.plainMoney(copper)
+    local size = copper < 0 and -copper or copper
+    local gold, silver, rest = math.floor(size / 10000), math.floor(size / 100) % 100, size % 100
+    local text = ("%dc"):format(rest)
+    if gold > 0 then
+        text = ("%.0fg %02ds %02dc"):format(gold, silver, rest)
+    elseif silver > 0 then
+        text = ("%ds %02dc"):format(silver, rest)
+    end
+    return copper < 0 and "-" .. text or text
+end
+
+-- The trades the range, the search and a picked item leave in the list, newest first: the columns' own
+-- heads, then a line each with tabs between, and how many past COPY_ROWS were left out. A cell the list
+-- draws a dash in is empty, and no buyer is in it, since the Ledger keeps none.
+function view.tradesAsText()
+    local provider, ids = view.provider, {}
+    for i = 1, provider and #provider.index or 0 do ids[i] = provider.index[i] end
+    -- The rows were filled newest first, whatever the list is sorted by now.
+    table.sort(ids)
+    local function words(value) return (tostring(value or ""):gsub("[%c|]", " ")) end
+    local function line(cell)
+        local cells = {}
+        for i = 1, #COLUMNS do
+            if COLUMNS[i].key ~= "who" then cells[#cells + 1] = words(cell(COLUMNS[i])) end
+        end
+        return table.concat(cells, "\t")
+    end
+    local lines = { line(headText) }
+    for i = 1, math.min(#ids, view.COPY_ROWS) do
+        local row = provider.rows[ids[i]]
+        lines[#lines + 1] = line(function(column)
+            local key = column.key
+            if key == "when" then
+                local ok, text = pcall(_G.date, "%Y-%m-%d %H:%M", row.at)
+                return ok and text or whenText(row.at, view.fillNow)
+            end
+            if key == "kind" then return row.kindText end
+            if key == "item" then return row.itemText end
+            if key == "qty" then return row.qty end
+            if row.dashes ~= nil and row.dashes[key] or (key == "net" and row.unpriced) then return nil end
+            local copper = row[key == "net" and "signedNet" or key]
+            return type(copper) == "number" and view.plainMoney(copper) or nil
+        end)
+    end
+    return table.concat(lines, "\n"), math.max(0, #ids - view.COPY_ROWS)
+end
+
+function view.showCopy()
+    local provider = view.provider
+    if provider == nil or provider:count() == 0 or type(UI.ShowCopyText) ~= "function" then return false end
+    local text, left = view.tradesAsText()
+    return UI.ShowCopyText({ title = TEXT.titleText, text = text, hint = function()
+        if left == 0 then return UI.CopyTextHint() end
+        return UI.CopyTextHint() .. "\n" .. TEXT.copyLeftOutText(left)
+    end })
+end
+
+-- The foot of the trade list: its line, and at the right end the press that hands the trades out as text.
+-- With no trade listed there is nothing to hand out, and no row.
+function view.buildHintRow(host)
+    local height = tonumber(UI.WINDOW_HIT_TARGET) or 22
+    local row = UI.Frame(host, { height = height, point = { "TOPLEFT", host, "TOPLEFT", 0, 0 } })
+    if row == nil then return nil end
+    -- Underscored, since the container publishes it: a frame walk names a control by one handle.
+    row._copy = UI.Button(row, { kind = "secondary", fit = true, height = height,
+        key = "UI_LEDGER_COPY", fallback = TEXT.copyText(),
+        tooltipKey = "UI_LEDGER_COPY_TIP", tooltipFallback = TEXT.copyTipText(),
+        point = { "RIGHT", row, "RIGHT", 0, 0 },
+        onClick = function() view.showCopy() end })
+    function row:SetTextWidth(width)
+        local ok, press = call(self._copy, "FitWidth")
+        put(view.hint, "SetTextWidth", width - (ok and tonumber(press) or 0) - themeSpace("md", 8))
+    end
+    function row:ContentHeight()
+        if not view.hintRows then return 0 end
+        local ok, words = call(view.hint, "ContentHeight")
+        return math.max(ok and tonumber(words) or 0, height)
+    end
+    return row
+end
+
+-- The Copy press is taller than the line beside it: the gaps around their row give the difference, so the
+-- list keeps its height.
+function view.spaceHint()
+    local _, words = call(view.hint, "ContentHeight")
+    local _, press = call(view.copy, "GetHeight")
+    words, press = tonumber(words) or 0, tonumber(press) or 0
+    local close = words > 0 and words < press
+    view.hintSpec.gap, view.footSpec.gap = close and "xs" or "sm", close and "xs" or "md"
+end
+
+-- Another character's rows are named even while an item is drilled, because the tiles total them.
 function view.paintScope()
     local header = view.header
     if header == nil then return end
     local resolver = view.mixed and TEXT.scopeSharedText
         or (drilledItem() ~= nil and TEXT.drilledScopeText or TEXT.scopeText)
+    -- Holdings lists every character's goods, and its own pick says whose; Profit counts this one's.
+    if view.holdShown == "holdings" then resolver = false end
+    if view.profitShown then resolver = TEXT.scopeText end
     if view.scopeResolver == resolver then return end
     view.scopeResolver = resolver
-    call(header, "SetHint", resolver)
+    call(header, "SetHint", resolver or nil)
 end
 
--- ── The full local store's clear press ──────────────────────────────────────
+-- ── The local store's clear press ───────────────────────────────────────────
 --
--- Offered only in the full-store banner. Two presses (Vendor history's rule): the first
--- arms with the count on screen, the second clears exactly the rows that count named; a
--- range change or the section hiding stands it down. The second press counts only after
--- "Press again" has stood a moment and not for long (a double-click is one intent).
--- Armed, it is the DANGER press in the same place (`clearRow.confirm`).
+-- Two presses: the first arms and names the count, the second clears exactly those rows. The second
+-- counts only after a short wait, so a double-click cannot clear, and not after a long one. A range
+-- change or hiding the section disarms it.
 local CLEAR_CONFIRM_MIN_SECONDS = 0.4
 local CLEAR_CONFIRM_MAX_SECONDS = 10
 local CLEAR_MIN_WIDTH = 150
 local CLEAR_MAX_WIDTH = 340
 local CLEAR_PAD = 12
 
--- The client's frame clock, or nil where it has none.
 local function frameNow()
     local fn = _G.GetTime
     if type(fn) ~= "function" then return nil end
@@ -2291,14 +1948,13 @@ local function frameNow()
     return nil
 end
 
--- The local midnight that starts the day `at` falls on, by the client's own date(); `at`
--- itself where the client cannot say.
+-- The local midnight that starts the day of `at`, or `at` itself where the client cannot say.
 local function dayStart(at)
     local fn = _G.date
     if type(at) ~= "number" or type(fn) ~= "function" then return at end
     local start, day = at, nil
-    -- A second pass lands on midnight on the day the clocks fall back, where the time of
-    -- day runs an hour behind the time elapsed.
+    -- On the day the clocks fall back the first pass misses midnight by an hour; the second lands
+    -- on it.
     for _ = 1, 2 do
         local ok, wall = pcall(fn, "*t", start)
         if not ok or type(wall) ~= "table" then return start end
@@ -2319,9 +1975,8 @@ local function localClearCount(before)
     return 0
 end
 
--- The press's words, which may carry a count: a resolver through the button's own
--- `SetWords` (UI/Widgets.lua), so they reach the screen through the one text sink and
--- are resolved again on every Refresh, and the press sized to them.
+-- Through the button's `SetWords`, which resolves the words again on every Refresh. The press is
+-- sized to them.
 local function countedCaption(button, words)
     if type(button) ~= "table" then return end
     call(button, "SetWords", words)
@@ -2333,8 +1988,7 @@ local function countedCaption(button, words)
     if region ~= nil then call(region, "SetWidth", width - 4) end
 end
 
--- Whether the press is offered: the local store in use, a store that has refused a row or is
--- past its warning share, and a row to clear.
+-- Only once the store has refused a row or is nearly full, and holds a row to clear.
 local function clearOffered(state)
     if type(state) ~= "table" or not state.localOnly then return false end
     if (tonumber(state.localRefused) or 0) <= 0 and state.localNearFull ~= true then
@@ -2343,8 +1997,6 @@ local function clearOffered(state)
     return localClearCount(nil) > 0
 end
 
--- Which of the two presses stands: the offer, or the armed danger press. "Show them"
--- stands beside the offer while it has rows from before a range to show.
 local function showArmed(row, armed)
     if row == nil then return end
     call(row.clear, armed and "Hide" or "Show")
@@ -2367,14 +2019,12 @@ local function paintClear()
         return wasShown
     end
     call(row, "Show")
-    -- From the start of the range's first day, the day the caption names: every row dated
-    -- on it is kept, a few unlisted hours included, which is the safe side of a delete.
-    -- While "Show them" lists every row, the scope is still the day it offered.
+    -- From the start of the range's first day, which the caption names. This keeps a few unlisted
+    -- hours, the safe side of a delete. While "Show them" lists every row, the day it offered
+    -- stands.
     local before = view.showBefore
     if before == nil and view.since ~= nil then before = dayStart(view.since) end
     local count = localClearCount(before)
-    -- The range's first day, in the player's language: the rows the press clears are
-    -- the ones from before it.
     local date = before ~= nil and type(UI.ShortDate) == "function" and UI.ShortDate(before)
         or nil
     view.clearScope = { before = before, date = date }
@@ -2399,8 +2049,7 @@ local function paintClear()
     return not wasShown
 end
 
--- The press, stood down: an armed clear that outlived its moment would wipe the history on
--- a stray press later.
+-- An armed clear left standing would wipe the history on a stray press later.
 local function disarmClear()
     if not view.clearArmed then return end
     view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
@@ -2415,8 +2064,7 @@ local function pressClear()
     local now = frameNow()
     local armedAt = view.clearArmed and view.clearArmedAt or nil
     local age = (armedAt and now) and (now - armedAt) or nil
-    -- Every press counts the scope's rows afresh: the press clears exactly the rows
-    -- its caption counted, or it clears nothing.
+    -- Counted afresh on every press: it clears exactly the rows its caption counted, or nothing.
     local count = localClearCount(scope.before)
     if count == 0 then
         view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
@@ -2429,13 +2077,13 @@ local function pressClear()
         if type(BBB.LedgerLocalClear) == "function" then
             pcall(BBB.LedgerLocalClear, BBB, scope.before)
         end
-        -- The rows are renumbered, so the drill and its highlight are let go rather
-        -- than followed to whichever row takes their place.
+        -- The clear renumbers the rows, so the highlight, which is a row position, could mark
+        -- another item's row. The drill-down is dropped with it.
         if view.provider ~= nil then view.provider:SetItem(nil) end
         BBB:RefreshLedgerView()
     else
-        -- The first press, a press long after the arming, or a count that moved since
-        -- the arming (the new count is said, and a further press is needed).
+        -- The first press, one long after the arming, or a changed count: arm again with the new
+        -- count.
         view.clearArmed, view.clearArmedAt, view.clearArmedCount = true, now, count
         UI.ExpireConfirmation(view, CLEAR_CONFIRM_MAX_SECONDS, disarmClear)
         local row = view.clearRow
@@ -2446,9 +2094,7 @@ local function pressClear()
     end
 end
 
--- The banner over the summary while a full local store refuses rows (rule 4), or once it
--- is past its warning share: the warning glyph, the sentence, and the press that makes
--- room. A full store never removes a row to make room.
+-- Shown while a full local store refuses rows, or once it is nearly full.
 local function paintBanner()
     local banner = view.banner
     if banner == nil then return false end
@@ -2471,16 +2117,17 @@ local function paintBanner()
     return true
 end
 
--- A count the footer prints through `%d`: nil, NaN, a negative, a non-finite or one past
--- the client's 32-bit cast is refused as 0 (the cast of those is ISA-dependent).
+-- `%d` casts to 32 bits, and what NaN, a negative or a larger number becomes depends on the
+-- processor, so those count as 0.
 local function counted(value)
     local n = tonumber(value)
     if n == nil or n ~= n or n < 0 or n >= 2 ^ 31 then return 0 end
     return math.floor(n)
 end
 
-local function paintFooter()
-    local footer = view.footer
+-- `footer`: the Bought view's own, else the section's.
+local function paintFooter(footer)
+    footer = footer or view.footer
     if footer == nil then return false end
     local state = view.state
     if state == nil then
@@ -2506,7 +2153,7 @@ local function paintFooter()
         else
             clear(footer.retention)
         end
-        -- A full local store is the banner's news, not a footer line.
+        -- The banner says it when a local store is full.
         clear(footer.overflow)
     else
         local history = counted(state.localRows)
@@ -2536,7 +2183,7 @@ local function paintFooter()
     elseif state.standalone then
         put(footer.consent, "SetResolver", TEXT.standaloneText)
     elseif state.localOnly then
-        -- Kept on this computer, as the line above says, with no lane to name.
+        -- The line above already says the rows stay on this computer.
         clear(footer.consent)
     elseif syncAllowed() == true then
         clear(footer.consent)
@@ -2561,18 +2208,15 @@ local function paintFooter()
     return true
 end
 
--- The range chips: the group's own selection, quietly.
+-- The chips: the view on screen, and the range where that view reads one.
 local function paintChips()
-    local chips = view.chips
-    if chips == nil then return false end
-    -- The Holdings and Profit chips and the ranges read as one choice: one stands chosen.
-    call(chips, "Select", (not view.holdShown and not view.profitShown) and view.range or nil, true)
-    call(view.holdChips, "Select", view.holdShown and HOLD.ID or nil, true)
-    call(view.profitChips, "Select", view.profitShown and "profit" or nil, true)
+    if view.chips == nil then return false end
+    call(view.chips, "Select", not view.holdShown and view.range or nil, true)
+    call(view.viewChips, "Select", view.current(), true)
     return true
 end
 
--- The name a drilled item reads by, sanitized for a caption it is composed into.
+-- Cleaned, because it is composed into a caption.
 local function drilledName()
     local itemKey = drilledItem()
     if itemKey == nil then return nil end
@@ -2587,15 +2231,11 @@ end
 local function paintMeta()
     local header = view.header
     if header == nil then return false end
-    if view.profitShown then
-        local ok, said = call(view.profitPane, "MetaText")
+    if view.profitShown or view.holdShown then
+        local ok, said = call(view.profitShown and view.profitPane or view.holdPanes[view.holdShown],
+            "MetaText")
         said = ok and type(said) == "string" and said or nil
         header:SetMeta(said and function() return said end or nil)
-        return true
-    end
-    if view.holdShown then
-        local held = view.holdRows and #view.holdRows or 0
-        header:SetMeta(function() return TEXT.metaText(TEXT.holdingsText(), held) end)
         return true
     end
     local range = RANGE_BY_ID[view.range] or RANGE_BY_ID[DEFAULT_RANGE]
@@ -2611,7 +2251,6 @@ local function paintMeta()
     if name ~= nil then
         header:SetMeta(function() return TEXT.metaDrilledText(name, shown, total) end)
     elseif type(filter) == "string" and filter ~= "" then
-        -- A search counts the rows it leaves of the range's, the drilled meta's form.
         header:SetMeta(function() return TEXT.metaDrilledText(rangeLabel, shown, total) end)
     else
         header:SetMeta(function() return TEXT.metaText(rangeLabel, total) end)
@@ -2619,45 +2258,39 @@ local function paintMeta()
     return true
 end
 
--- The drill-in's filter chip, on the header's second row while one item is drilled.
 local function paintFilter()
     local header, chip = view.header, view.filterChip
     if header == nil or chip == nil then return false end
     local name = drilledName()
+    view.filterName, view.filterShown = name, name
     if name == nil then
         call(chip, "Hide")
         call(header, "Mount", "actions", nil)
         return true
     end
-    call(chip, "SetWords", function() return TEXT.filterChipText(name) end)
+    call(chip, "SetWords", function() return TEXT.filterChipText(view.filterShown) end)
     call(chip, "Show")
     return true
 end
 
--- ── The layout (spec 2026-09-22 section 3.11) ───────────────────────────────
+-- ── The layout ───────────────────────────────────────────────────────────────
 --
--- One pass after every paint and on every size change: set the widths the measurement
--- depends on, measure, and let the stack place the bands. No widget and no table built in
--- a loop; a region already in place is not re-anchored.
+-- One pass after every paint and size change: set the widths, measure, then let the stack place the
+-- bands. It builds no table in a loop.
 
--- Under this many units of content the section is compact: the search box shrinks and
--- the breakdown's two panels stack (spec section 3's mode rule).
+-- Below this content width the search box shrinks and the breakdown's two panels stack.
 local COMPACT_BELOW = 600
 local SEARCH_WIDTH, SEARCH_WIDTH_COMPACT, SEARCH_WIDTH_MIN = 160, 120, 90
 local CHARACTER_PANEL_MIN = 220
--- The narrowest the filter chip is drawn before it gives way: a close mark and a few
--- letters of the name.
+-- The narrowest the filter chip is drawn before it gives way: a few letters of the name and
+-- the close mark.
 local FILTER_CHIP_MIN = 72
--- The breakdown's side-by-side fallback where the client has not said how wide the
--- section is: the default well less the scrollbar band the stack takes while it
--- scrolls, the narrower of the two widths it can have.
+-- The content width until the client has laid the section out: the default window's, less the
+-- scrollbar.
 local FALLBACK_WIDTH = 676
--- The list's floor: its head and five rows, or the rows the range holds where it holds
--- fewer (a floor of empty rows would push the footer out of a short window), and never
--- less than its own empty view needs to say which emptiness it is while it shows no row
--- (UI.StateView: a title row, two sentences and, for a search or a range that holds
--- nothing, the press that answers it — 116 units with its insets at the shipped face, in
--- a list whose head row the view replaces).
+-- The list's floor: its head and five rows, or fewer when the range holds fewer, since empty rows
+-- would push the footer out of a short window. With no row on screen it leaves room for the empty
+-- view's title, text and press.
 local LIST_FLOOR_ROWS = 5
 local LIST_FLOOR_BODY = 96
 
@@ -2665,10 +2298,6 @@ local function listFloor()
     local rowH = themeRow(nil, 20)
     local held = view.rangeRows ~= nil and #view.rangeRows or 0
     local shown = view.provider ~= nil and view.provider:count() or 0
-    if view.holdShown then
-        held = view.holdRows ~= nil and #view.holdRows or 0
-        shown = view.holdProvider ~= nil and view.holdProvider:count() or 0
-    end
     local rows
     if shown > 0 and held < LIST_FLOOR_ROWS then
         rows = rowH * held
@@ -2679,9 +2308,8 @@ local function listFloor()
     return themeRow("header", 22) + rows
 end
 
--- A compact section cuts the Type column to its widest first word before Gross drops for
--- it; a wider one keeps every word whole. Answers whether the floor moved, the cue to
--- hand the list its provider again.
+-- A compact section cuts Type to its widest first word before it drops Gross. Returns true when the
+-- floor moved: the caller must then hand the list its provider again.
 local function fitKindColumn(width)
     local column = view.kindColumn
     if column == nil then return false end
@@ -2692,10 +2320,8 @@ local function fitKindColumn(width)
     return true
 end
 
--- The heads' hovers, attached once the first provider has built the heads (the set never
--- changes, so neither do the pooled buttons): the Gross head says why a listing's Gross
--- reads low (rule 2), and the Net head, while the width has no room for Gross, that each
--- row's hover carries it.
+-- Attached once the first provider has built the heads; the list reuses the same buttons
+-- afterwards.
 local function attachHeadTips(list)
     if view.headTips or type(list.HeaderAt) ~= "function"
         or type(UI.AttachTooltip) ~= "function" then
@@ -2713,8 +2339,8 @@ local function attachHeadTips(list)
         end })
 end
 
--- The list handed its provider again (the columns' geometry moved), with the provider's
--- search hook stood down: the list re-applies the search to a provider it is handed.
+-- Hands the list its provider again after a width moved. The list then applies its search again, so
+-- `view.refreshing` keeps the search hook quiet.
 local function handProvider()
     if view.list == nil or view.provider == nil then return true, nil end
     local was = view.refreshing
@@ -2729,9 +2355,7 @@ local function scrollbarWidth()
     return tonumber(UI.SCROLLBAR_WIDTH) or 12
 end
 
--- The band the stack holds beside its canvas this pass: the scrollbar's width while the
--- section scrolls, nothing while it fits (`scrollBand = "auto"`). A kit too old to say
--- keeps the band always.
+-- The room the stack holds for its scrollbar now: none while the section fits.
 local function bandInHand()
     local stack = view.stack
     if stack ~= nil and type(stack.ScrollBand) == "function" then
@@ -2741,8 +2365,7 @@ local function bandInHand()
     return scrollbarWidth()
 end
 
--- The width the bands are laid out at: the stack's own width less the band in hand.
--- nil where the client has not laid the section out yet.
+-- Nil where the client has not laid the section out yet.
 local function contentWidth()
     local stack = view.stack
     if stack == nil or type(stack.Width) ~= "function" then return nil end
@@ -2752,8 +2375,8 @@ local function contentWidth()
     return width - bandInHand()
 end
 
--- The header's right edge is the bands' right edge: it stands outside the scroll, so
--- it is told where the canvas ends, and moves with the band.
+-- The header stands outside the scroll, so its right edge must follow the scrollbar's band to stay
+-- in line with the content.
 local function placeHeaderEdge(band)
     local header, container = view.header, view.container
     if header == nil or container == nil or header._ledgerBand == band then return end
@@ -2763,20 +2386,83 @@ local function placeHeaderEdge(band)
     call(header, "SetPoint", "TOPRIGHT", container, "TOPRIGHT", -band, 0)
 end
 
--- The header's second row as the chips take it: the ranges, and the Holdings chip beside
--- them where it is offered.
+-- The header's second row as the chips take it: the ranges, and the views' chips beside them where
+-- another view is offered.
 function view.tabsWidth()
     local width = view.chips and view.chips:Width() or 0
-    if view.holdChips ~= nil then width = width + themeSpace("md", 8) + view.holdChips:Width() end
-    if view.profitChips ~= nil then
-        width = width + themeSpace("md", 8) + view.profitChips:Width()
-    end
-    return width
+    if view.tabsAlone or view.viewChips == nil then return width end
+    return width + view.tabsGap + view.viewChips:Width()
 end
 
--- The header: the search box's width for the well, the scope line folded at the
--- band's width, and the filter chip on row 2 as wide as its words and what the range
--- chips leave it.
+-- The views' chips `gap` right of the ranges.
+function view.seatViews(gap)
+    if view.tabsGap == gap then return end
+    view.tabsGap = gap
+    call(view.viewChips, "ClearAllPoints")
+    call(view.viewChips, "SetPoint", "LEFT", view.chips, "RIGHT", gap, 0)
+end
+
+-- What the filter chip asks for in the words it has now, and the least that holds them whole: its sides
+-- close to the caption's own insets before a letter goes.
+function view.filterNeed()
+    local ok, fit = call(view.filterChip, "FitWidth")
+    fit = ok and tonumber(fit) or 120
+    return fit, math.max(FILTER_CHIP_MIN, fit - 2 * (themeSpace("lg", 12) - themeSpace("md", 8)))
+end
+
+-- The same with the drilled name whole; 0 with nothing drilled.
+function view.wholeFilter()
+    local chip = view.filterChip
+    if chip == nil or view.filterName == nil then return 0, 0 end
+    view.filterShown, chip._wholeWords = view.filterName, nil
+    call(chip, "Refresh")
+    return view.filterNeed()
+end
+
+-- The chip in `room`: the name gives up its end, never the close mark after it, and the hover has it whole.
+function view.cutFilter(room)
+    local chip, name = view.filterChip, view.filterName
+    local at, _, least = #name
+    chip._wholeWords = TEXT.filterChipText(name)
+    repeat
+        at = at - 1
+        -- Never inside a character of several bytes.
+        while at > 0 and name:byte(at + 1) >= 0x80 and name:byte(at + 1) <= 0xBF do at = at - 1 end
+        view.filterShown = name:sub(1, at):gsub("%s+$", "") .. "…"
+        call(chip, "Refresh")
+        _, least = view.filterNeed()
+    until least <= room or at <= 1
+end
+
+-- On a row that would not hold them the chips stand closer, then the ranges shorten to their days'
+-- letter: as far as a drilled item's filter chip needs beside them for its whole name (`filter`), else as
+-- far as it must have to be drawn. Where even the last leaves it no room, the ranges stand alone until
+-- the drill ends, since it is the way out.
+function view.fitTabs(width, filter)
+    if view.tabsFitted == width and view.tabsFilter == filter then return end
+    view.tabsFitted, view.tabsFilter = width, filter
+    local beside = filter > 0 and themeSpace("md", 8) or 0
+    local function stand(tight, short, alone, least)
+        view.tabsAlone = alone
+        if view.shortRanges ~= short then
+            view.shortRanges = short
+            call(view.chips, "Refresh")
+        end
+        call(view.chips, "SetTight", tight)
+        call(view.viewChips, "SetTight", tight)
+        view.seatViews(tight and themeSpace("sm", 4) or themeSpace("md", 8))
+        call(view.viewChips, alone and "Hide" or "Show")
+        return width == nil or view.tabsWidth() + beside + least <= width
+    end
+    local function fits(least)
+        return stand(false, false, false, least) or stand(true, false, false, least)
+            or stand(true, true, false, least)
+    end
+    if not fits(filter) and filter > 0 and not fits(FILTER_CHIP_MIN) then
+        stand(false, false, true, 0)
+    end
+end
+
 local function layoutHeader(width)
     local header = view.header
     if header == nil then return end
@@ -2785,42 +2471,50 @@ local function layoutHeader(width)
         local wanted = (width ~= nil and width < COMPACT_BELOW) and SEARCH_WIDTH_COMPACT
             or SEARCH_WIDTH
         if wanted < SEARCH_WIDTH_MIN then wanted = SEARCH_WIDTH_MIN end
-        if header._ledgerSearchWidth ~= wanted then
-            header._ledgerSearchWidth = wanted
-            call(header, "Mount", "search", search, wanted)
+        -- The box is the trade list's: Holdings and Bought leave its room to the meta, and Profit's
+        -- Share stands there.
+        local widget = search
+        if view.holdShown then
+            wanted = nil
+        elseif view.profitShown and view.profitPane ~= nil then
+            widget = view.profitPane.share
+            local ok, fit = call(widget, "FitWidth")
+            wanted = ok and tonumber(fit) or 60
+        end
+        if header._ledgerSearchWidth ~= wanted or header._ledgerSearch ~= widget then
+            header._ledgerSearchWidth, header._ledgerSearch = wanted, widget
+            call(header, "Mount", "search", wanted and widget or nil, wanted)
         end
     end
     if width ~= nil then call(header, "SetTextWidth", width) end
+    local filter, least = view.wholeFilter()
+    view.fitTabs(width, least)
     local tabs = view.tabsWidth()
-    if (view.holdChips ~= nil or view.profitChips ~= nil) and header._ledgerTabsWidth ~= tabs then
+    if view.viewChips ~= nil and header._ledgerTabsWidth ~= tabs then
         header._ledgerTabsWidth = tabs
         call(header, "Mount", "tabs", view.chips, tabs)
     end
-    local chip = view.filterChip
-    if chip ~= nil and drilledItem() ~= nil then
-        local ok, fit = call(chip, "FitWidth")
-        fit = ok and tonumber(fit) or 120
-        local room = (width or FALLBACK_WIDTH) - tabs - themeSpace("md", 8)
-        if fit > room then fit = math.floor(room) end
-        if fit < FILTER_CHIP_MIN then
+    if filter > 0 then
+        local chip = view.filterChip
+        local room = math.floor((width or FALLBACK_WIDTH) - tabs - themeSpace("md", 8))
+        if room < FILTER_CHIP_MIN then
             call(chip, "Hide")
             call(header, "Mount", "actions", nil)
         else
-            call(chip, "SetWidth", fit)
-            call(header, "Mount", "actions", chip, fit)
+            if least > room then view.cutFilter(room) end
+            filter = math.min(filter, room)
+            call(chip, "SetWidth", filter)
+            call(header, "Mount", "actions", chip, filter)
         end
     end
     call(header, "Layout")
 end
 
--- The summary band: four tiles across where every figure fits its tile at the large
--- face, two by two where one would not (full precision, never shortened: decision 4).
--- Each tile is a caption, the figure and a sub-line, and the band is as tall as its
--- rows of tiles.
+-- Tiles stand in one row where every figure fits, else two by two. A figure is never shortened.
 local TILE_PAD = 8
 
--- The Fees tile's deposits line, on one line where the tile holds it and folded BEFORE
--- its amount where it does not: a fold the client chose could fall between the coins.
+-- Folded before the amount where one line is too narrow; a fold the client chose could fall between
+-- the coins.
 local function fitFeesBack(cell, inner)
     if cell.backMoney == nil then return end
     writeText(cell.sub, TEXT.feesBackText(cell.backCount, cell.backMoney))
@@ -2829,9 +2523,8 @@ local function fitFeesBack(cell, inner)
     end
 end
 
--- One tile at `w`, its figure under a caption row `captionH` tall: every tile in a
--- row shares that row's tallest caption, so the figures stand on one line even where
--- a translation folds one caption to two.
+-- `captionH` is the tallest caption in the row, so the figures line up even where a translation
+-- folds one caption.
 local function layoutTile(cell, x, y, w, captionH)
     local tile = cell.tile
     local pad = TILE_PAD
@@ -2841,8 +2534,8 @@ local function layoutTile(cell, x, y, w, captionH)
     setWidth(cell.name, inner)
     place(cell.name, "TOPLEFT", tile, pad, pad)
     local yy = pad + captionH + themeSpace("xs", 2)
-    -- Half the right padding too: the room the scrollbar's band takes from a tile
-    -- whose figure was fitted without it (layoutSummary).
+    -- May use half the right padding: `layoutSummary` fits the figure without the scrollbar, which
+    -- then narrows the tile.
     setWidth(cell.value, inner + math.floor(pad / 2))
     place(cell.value, "TOPLEFT", tile, pad, yy)
     local figureH = (faceSize(view.tileFace or "numLarge") or 18) + 2
@@ -2853,9 +2546,7 @@ local function layoutTile(cell, x, y, w, captionH)
     return yy, inner
 end
 
--- The face the tiles' figures wear: the large number face where four fit across, the
--- table's own face where only that keeps them on one row. The figures' coins are one
--- size at both, so a switch re-dresses the figures and writes nothing.
+-- The coins are one size in both faces, so a switch changes the font and rewrites nothing.
 local function setTileFace(face)
     if view.tileFace == face then return false end
     view.tileFace = face
@@ -2867,16 +2558,10 @@ local function setTileFace(face)
     return true
 end
 
--- The tiles the band shows: the trade figures, or the Holdings strip while it shows.
-function view.tileKeys()
-    return view.holdShown and HOLD.ORDER or SUMMARY_ORDER
-end
-
 local function widestFigure(band)
     local need = 0
-    local keys = view.tileKeys()
-    for i = 1, #keys do
-        local cell = band.cells[keys[i]]
+    for i = 1, #SUMMARY_ORDER do
+        local cell = band.cells[SUMMARY_ORDER[i]]
         if cell ~= nil then
             local v = math.ceil(textWidth(cell.value))
             if v > need then need = v end
@@ -2885,9 +2570,8 @@ local function widestFigure(band)
     return need
 end
 
--- The widest figure dressed in `face`, measured in it and kept until a figure or a
--- face's size changes: the coins do not shrink with the digits, so one face's width
--- never scales to the other's.
+-- Measured in each face and kept until a figure or a face's size changes. Coins do not shrink with
+-- the digits, so one face's width cannot be scaled to the other's.
 local function figureNeed(band, face)
     local needs = view.tileNeeds
     if needs == nil then
@@ -2895,10 +2579,9 @@ local function figureNeed(band, face)
         view.tileNeeds = needs
     end
     local large, small = faceSize("numLarge") or 18, faceSize("num") or 12
-    local same = needs.large == large and needs.small == small and needs.keys == view.tileKeys()
-    needs.keys = view.tileKeys()
-    for i = 1, #needs.keys do
-        local cell = band.cells[needs.keys[i]]
+    local same = needs.large == large and needs.small == small
+    for i = 1, #SUMMARY_ORDER do
+        local cell = band.cells[SUMMARY_ORDER[i]]
         local ok, text = false, nil
         if cell ~= nil then ok, text = call(cell.value, "GetText") end
         text = ok and text or false
@@ -2923,19 +2606,10 @@ local function layoutSummary(width)
     if band == nil then return end
     local gap = themeSpace("md", 8)
     local w = width or FALLBACK_WIDTH
-    local keys = view.tileKeys()
-    -- The tiles of the other view stand down (cleared where they held a figure, view.showHold).
-    if band.cells.invested ~= nil then
-        for key, cell in pairs(band.cells) do
-            call(cell.tile, (HOLD.SET[key] == true) == (view.holdShown == true) and "Show" or "Hide")
-        end
-    end
-    -- Four across at the large face; four across at the table face where only that
-    -- fits; two by two where neither does. Never a figure cut or shortened. Asked at
-    -- the section's width without the scrollbar's band, so the band coming or going
-    -- never re-flows the tiles (two rows of them would keep a page scrolling that four
-    -- across lets fit); beside the band a figure stands into its tile's padding
-    -- (layoutTile).
+    local keys = SUMMARY_ORDER
+    -- One row in the large face, else one row in the table face, else two by two in the large face.
+    -- Fitted without the scrollbar's band: if the band could re-flow the tiles, two rows of them
+    -- would keep a page scrolling that one row lets fit.
     local full = width ~= nil and (width + bandInHand()) or w
     local quarterInner = math.floor((full - (#keys - 1) * gap) / #keys) - 2 * TILE_PAD
     local across = #keys
@@ -2948,11 +2622,10 @@ local function layoutSummary(width)
         across = 2
     end
     local cellW = math.floor((w - (across - 1) * gap) / across)
-    -- The last column takes the division's remainder, so the band reaches the edge.
+    -- The last column takes the remainder, so the band reaches the edge.
     local lastW = w - (across - 1) * (cellW + gap)
     local function widthAt(i) return ((i - 1) % across == across - 1) and lastW or cellW end
-    -- Every tile in a row is as tall as the row's tallest: the captions and the
-    -- sub-lines differ. The captions fold at the tile's width before they measure.
+    -- Captions fold at the tile's width, so the width is set before they are measured.
     local captionH = 14
     for i = 1, #keys do
         local cell = band.cells[keys[i]]
@@ -2973,7 +2646,6 @@ local function layoutSummary(width)
             placed = placed + 1
         end
     end
-    -- Placed again once the row's height is known; the pass builds no table.
     local tileH = math.max(subRoom, 0) + TILE_PAD
     for i = 1, #keys do
         local cell = band.cells[keys[i]]
@@ -2987,8 +2659,6 @@ local function layoutSummary(width)
     band._height = rows * tileH + (rows - 1) * gap
 end
 
--- The full-store banner: the glyph, the sentence and the presses beside it, or under
--- it where the band is too narrow for both.
 local function layoutBanner(width)
     local banner = view.banner
     if banner == nil then return end
@@ -3018,9 +2688,8 @@ local function layoutBanner(width)
             pressW = clearW + gap + showW
         end
     end
-    -- The sentence's height with `right` units of the banner beside it. The block is
-    -- anchored there first: its text spans the block's edges, so it folds at the block's
-    -- anchored width, and a height read before the block moved is the last width's.
+    -- The sentence's height, and whether it is cut, with `right` units of the banner beside it. The
+    -- block is anchored first, because it folds at its anchored width.
     local function textHeightAt(right)
         placeSpan(banner.text, banner, banner.text._ledgerY or pad, textLeft, right)
         put(banner.text, "SetTextWidth", w - textLeft - right)
@@ -3028,9 +2697,9 @@ local function layoutBanner(width)
         local okT, cut = call(banner.text, "IsTruncated")
         return (okH and tonumber(contentH)) or textHeight(banner.text, 16), okT and cut == true
     end
-    -- The presses beside the sentence on one line, stacked beside it, or under it: the
-    -- arrangement that keeps the sentence whole in the least height, the first of equals.
-    -- Every arrangement reads "Show them" first and the clear press, which deletes, last.
+    -- The presses go beside the sentence on one line, stacked beside it, or under it: the lowest
+    -- banner that shows the whole sentence, the first of equals. "Show them" comes first and the
+    -- clear press, which deletes, last.
     local side, stacked = false, false
     if pressW > 0 then
         local colW = math.max(clearW, showW or 0)
@@ -3071,8 +2740,6 @@ local function layoutBanner(width)
     local textRight = pad + (side and (pressW + gap) or 0)
     local textH = textHeightAt(textRight)
     if stacked then rowH = 2 * rowH + themeSpace("sm", 4) end
-    -- Side by side, the shorter of the sentence and the press is centred on the
-    -- taller, so a one-line sentence reads level with the press beside it.
     local textTop, rowTop = pad, pad
     if pressW > 0 and side then
         if textH < rowH then
@@ -3081,7 +2748,7 @@ local function layoutBanner(width)
             rowTop = pad + math.floor((textH - rowH) / 2)
         end
     end
-    -- The glyph rides the sentence's first line, centred on it.
+    -- Centred on the sentence's first line.
     local lineH = math.min(textH, faceSize("body") or 12)
     local okG, glyphH = call(banner.glyph, "GetHeight")
     glyphH = (okG and tonumber(glyphH)) or lineH
@@ -3102,23 +2769,21 @@ local function layoutBanner(width)
     banner._height = h
 end
 
--- One money value column inside a panel: the measured worst case, never more than
--- half the panel, so the field names always keep the other half.
+-- Never more than half the panel, so the field names keep the other half.
 local function valueColumn(inner)
     local width = UI.MONEY_COLUMN_FLOOR or 96
     if type(UI.MoneyColumnWidth) == "function" then
         local ok, value = pcall(UI.MoneyColumnWidth)
         if ok and type(value) == "number" and value > 0 then width = value end
     end
-    -- A signed figure carries one more glyph than the column's worst case.
+    -- Room for the sign, which the column's worst case does not count.
     width = width + 8
     local half = math.floor(inner / 2)
     if width > half then width = half end
     return width
 end
 
--- The per-item panel, laid out from what it is showing: the item's icon with its name and
--- the range beside it on two lines, then its fields. Returns its height.
+-- Returns the panel's height.
 local ITEM_ICON = tonumber(UI.ITEM_CELL_LARGE) or 32
 
 local function layoutItemPanel(panel, width)
@@ -3128,20 +2793,19 @@ local function layoutItemPanel(panel, width)
     local iconShown = okIcon and iconVisible == true
     local headX = pad + (iconShown and (ITEM_ICON + sm) or 0)
     local room = inner - (headX - pad)
-    -- The name's box is its words, up to the room a long one wraps in: what answers for
-    -- the name (nameHover) stands over them and never over the blank beside them.
-    -- A client with no unbounded measure answers a string's width cut to its box.
+    -- The name's box is no wider than its words, so its hover does not answer over the blank beside
+    -- them. A client without `GetUnboundedStringWidth` cuts a measured width to the box, so the box
+    -- is opened first.
     if type(panel.name) == "table" and type(panel.name.GetUnboundedStringWidth) ~= "function" then
         setWidth(panel.name, room)
     end
     local nameW = math.max(1, math.min(math.ceil(textWidth(panel.name)) + 2, room))
     setWidth(panel.name, nameW)
     setWidth(panel.title, room)
-    -- The range line a hair under the name, so its ascenders never meet the name's
-    -- descenders.
+    -- A gap, so the two lines' letters never touch.
     local nameH = textHeight(panel.name, 0) + themeSpace("xs", 2)
     local headH = nameH + textHeight(panel.title, 14)
-    -- The two lines stand on the icon's middle.
+    -- Centred on the icon.
     local top = pad
     if iconShown and headH < ITEM_ICON then
         top = pad + math.floor((ITEM_ICON - headH) / 2)
@@ -3158,12 +2822,9 @@ local function layoutItemPanel(panel, width)
         valueColumn(inner)) + pad
 end
 
--- The fields as two grids at the Market band's pitch: the money the item moved, each
--- figure right after the widest of the grid's names (the no-sales words where its average
--- would be), and its counts, beside the money where the panel holds both across, else
--- under it. Answers the foot of the lower grid.
+-- Two grids: the money the item moved, and its counts beside it, or above it where the two do not
+-- fit across. Returns the foot of the lower grid.
 function view.layItemGrids(panel, width, top, valueW)
-    -- Rows at the pitch alone: the pitch already stands the words in air.
     local pad, gap, xs = themeSpace("md", 8), themeSpace("md", 8), 0
     local pitch = themeRow("regular", 20)
     local inner = width - 2 * pad
@@ -3190,8 +2851,7 @@ function view.layItemGrids(panel, width, top, valueW)
     if moneyLabel > inner - figureW - gap then moneyLabel = inner - figureW - gap end
     local moneyW = moneyLabel + gap + figureW
     local countsW = countLabel + gap + countW
-    -- Beside: from the panel's middle where both halves hold their grid, else right after
-    -- the money; under it where the two do not fit across.
+    -- The counts start at the panel's middle where both halves fit, else right after the money.
     local split = 2 * gap
     local half = math.floor((inner - split) / 2)
     local countX, countY = nil, top
@@ -3204,8 +2864,7 @@ function view.layItemGrids(panel, width, top, valueW)
         countLabel = math.max(0, inner - countW - gap)
     end
     local moneyY = top
-    -- The money's rows first and the counts' beside them; where the two do not fit across,
-    -- the counts lead and the money follows under them, so the fields read in their order.
+    -- When stacked, the counts are placed first and the money under them.
     local stacked = countX == nil
     for pass = 1, 2 do
         local counts = (pass == 2) ~= stacked
@@ -3244,7 +2903,7 @@ function view.layItemGrids(panel, width, top, valueW)
     return math.max(moneyY, countY) - xs
 end
 
--- The per-character panel, the same way: name, the signed figure.
+-- Returns the panel's height.
 local function layoutCharacterPanel(panel, width)
     local pad = themeSpace("md", 8)
     local gap = themeSpace("sm", 4)
@@ -3278,8 +2937,7 @@ local function layoutCharacterPanel(panel, width)
     return y + pad
 end
 
--- The breakdown: DOWN unless an item is drilled, side by side where the section is
--- wide enough and stacked where it is not.
+-- Hidden unless an item is drilled.
 local function layoutBreakdown(width)
     local frame = view.breakdown
     if frame == nil then return "hidden" end
@@ -3292,9 +2950,8 @@ local function layoutBreakdown(width)
     local w = width or FALLBACK_WIDTH
     local gap = themeSpace("md", 8)
     local item, who = view.itemPanel, view.charPanel
-    -- The store is this character's own, so the per-character panel only ever has
-    -- something to add where rotation leftovers name a second character: with one
-    -- name it repeats the Net tile, and the item's panel takes the whole width.
+    -- With one character this panel would only repeat the Net tile, so the item's panel takes the
+    -- whole width.
     local characters = view.totals and view.totals.characters or nil
     if type(characters) ~= "table" or #characters <= 1 then
         call(who, "Hide")
@@ -3334,10 +2991,8 @@ local function layoutBreakdown(width)
     return "stacked"
 end
 
--- A stack of text blocks (the footer): every block that carries text, top to bottom,
--- each as wide as the section, with a hairline of leading between two sentences — a
--- block is exactly as tall as its own text, so blocks stacked edge to edge read as
--- one run-on paragraph.
+-- Each block is exactly as tall as its text, so a small gap keeps two sentences from reading as one
+-- paragraph.
 local function layoutLines(frame, width)
     if frame == nil then return end
     local gap = themeSpace("xs", 2)
@@ -3358,8 +3013,9 @@ local function layoutLines(frame, width)
     frame._height = y
 end
 
--- One layout per frame however many size notices arrive, through a closure hoisted
--- once for the file. A client with no timer lays out in the call.
+view.layoutLines = layoutLines
+
+-- One layout per frame, however many size notices arrive.
 local layoutPending = false
 local function runPendingLayout()
     layoutPending = false
@@ -3380,11 +3036,8 @@ local function scheduleLayout()
     return true
 end
 
--- A search moves the meta (it counts the rows the list shows) and the line under the list
--- when it empties the list or brings a row back (paintHint), whose height the list's
--- slot gives or takes: one layout on the next frame, since a layout hands the list its
--- size and this runs inside the list's own filter call. A refresh paints all of it
--- itself, so it is left alone while one runs.
+-- A search changes the count in the header and may show or hide the hint. The layout waits a frame,
+-- because it resizes the list and this runs inside the list's own filter call.
 view.onSearched = function()
     if view.refreshing or view.hint == nil or view.provider == nil then return end
     paintMeta()
@@ -3395,18 +3048,24 @@ end
 layoutSection = function()
     local stack = view.stack
     if view.container == nil or stack == nil then return false end
-    -- The Profit view lays itself out; the header's edge follows its scrollbar's band.
-    if view.profitShown and view.profitPane ~= nil then
-        local pane = view.profitPane
-        local ok, band = call(pane.stack, "ScrollBand")
-        placeHeaderEdge(ok and tonumber(band) or 0)
-        local okW, width = call(pane, "GetWidth")
-        width = okW and measured(width) or nil
-        layoutHeader(width and width - ((ok and tonumber(band)) or 0) or nil)
-        pane:Layout()
+    -- Another view lays itself out; the header's edge follows its scrollbar's band, which that
+    -- layout may take or give back.
+    local pane = view.profitShown and view.profitPane or view.holdPanes[view.holdShown]
+    if pane ~= nil then
+        for _ = 1, 2 do
+            local ok, band = call(pane.stack, "ScrollBand")
+            band = ok and tonumber(band) or 0
+            placeHeaderEdge(band)
+            local okW, width = call(pane, "GetWidth")
+            width = okW and measured(width) or nil
+            layoutHeader(width and width - band or nil)
+            pane:Layout()
+            local _, after = call(pane.stack, "ScrollBand")
+            if (tonumber(after) or 0) == band then break end
+        end
         return true
     end
-    local list = view.holdShown and view.holdList or view.list
+    local list = view.list
     local held = view.compactWell
     if held then
         local _, full = call(stack, "Width")
@@ -3415,11 +3074,9 @@ layoutSection = function()
             call(held.list, "HoldMoneyTight", false)
         end
     end
-    -- TWICE AT MOST. The bands are laid out at the width beside the band in hand, and
-    -- the reflow is what takes the band or gives it back (`scrollBand = "auto"`): a
-    -- pass whose reflow moved it lays the header and every band out again at the new
-    -- width. The band's own hysteresis (UI.Stack) keeps the second reflow from moving
-    -- it back, and the stack's notice for that move is this pass's own (`layingOut`).
+    -- Twice at most: a reflow can take or give back the scrollbar's band, and then everything is
+    -- laid out again at the new width. `UI.Stack` keeps the second reflow from moving the band
+    -- back.
     local width = nil
     view.layingOut = true
     for _ = 1, 2 do
@@ -3427,30 +3084,27 @@ layoutSection = function()
         placeHeaderEdge(band)
         width = contentWidth()
         layoutHeader(width)
-        if width ~= nil then put(view.hint, "SetTextWidth", width) end
+        if width ~= nil then put(view.hintRow or view.hint, "SetTextWidth", width) end
         layoutBanner(width)
         layoutSummary(width)
         layoutLines(view.footer, width)
         layoutBreakdown(width)
         view.listSpec.min = listFloor()
+        view.spaceHint()
         pcall(stack.Reflow, stack)
         if bandInHand() == band then break end
     end
     view.layingOut = nil
     if fitKindColumn(width) then handProvider() end
 
-    -- THE LIST TAKES ITS SLOT'S SIZE NOW, rather than on the turn its own size
-    -- script gets to: a paint that reads its rows straight after this pass sees
-    -- them at the size they are drawn at.
+    -- Sized now, not when its own size script runs, so a caller reading the rows right after this
+    -- pass sees them at their final size.
     local slotH = measuredHeight(view.listSlot)
     if view.list ~= nil and slotH ~= nil then
         pcall(view.list.SetListSize, view.list, width, slotH)
     end
-    if view.holdList ~= nil and slotH ~= nil then
-        pcall(view.holdList.SetListSize, view.holdList, width, slotH)
-    end
-    -- A second form change means the scrollbar and the tile height disagree.
-    -- Hold the whole pane compact at this size and fit it once in that form.
+    -- A second change of money form means the scrollbar and the tiles' height keep undoing each
+    -- other. Hold the pane compact at this size.
     local pass = view.refitting or 0
     if pass == 1 and view.figuresTight ~= nil and view.figuresTight ~= view.listTight() then
         local _, full = call(stack, "Width")
@@ -3466,8 +3120,8 @@ layoutSection = function()
     return true
 end
 
--- The highlight marks a row by ORDINAL, so after a refill a highlight whose row no
--- longer belongs to the drilled item goes; the drill (keyed by the item) stays.
+-- The highlight marks a position, so after a refill it may stand on another item's row. The
+-- drill-down is keyed by the item and stays.
 local function reconcileSelection()
     local list, provider = view.list, view.provider
     if list == nil or provider == nil then return end
@@ -3480,7 +3134,6 @@ local function reconcileSelection()
     view.reconciling = false
 end
 
--- The drill's own paints, after the item or its rows moved.
 local function paintDrill()
     paintItemPanel()
     paintHint()
@@ -3489,11 +3142,8 @@ local function paintDrill()
     paintFilter()
 end
 
--- THE SIDEBAR'S MARK beside the section's name (`entry.badge`, at the foot of this
--- file), read again. It reads the store, not this section's last paint, so a repaint
--- moves it and so does a notice that finds the section out of sight. Only while the
--- window is on screen: its OnShow reads every mark again, and a mark costs a read of
--- the store's state.
+-- The sidebar's mark beside the section's name. Read only while the window shows, because each mark
+-- reads the store's state and the window's OnShow reads them all again.
 local function refreshNavMark()
     if type(UI.RefreshSectionBadge) ~= "function" or type(UI.WindowFrame) ~= "function" then
         return false
@@ -3503,9 +3153,8 @@ local function refreshNavMark()
     return (pcall(UI.RefreshSectionBadge, SECTION_ID))
 end
 
--- The clock a paint reads: the server's now, the range's start against it, and the key a
--- date's spelling stands on (today's date and the clock form), with whether the client
--- could date at all.
+-- Returns the server's now, the range's start, a key that changes with today's date or the clock
+-- form, and whether the client can date at all.
 function view.clock(rangeId)
     local window = RANGE_BY_ID[rangeId] or RANGE_BY_ID[DEFAULT_RANGE]
     local since, now = nil, nil
@@ -3520,7 +3169,7 @@ function view.clock(rangeId)
     return now, since, (dated and today or "-") .. "|" .. tostring(clockForm()), dated
 end
 
--- The store's change mark (Ledger.lua `BBB:LedgerRevision`), or nil where it cannot say.
+-- Changes with every change to the store, or nil where it cannot say.
 function view.revision()
     if type(BBB.LedgerRevision) ~= "function" then return nil end
     local ok, mark = pcall(BBB.LedgerRevision, BBB)
@@ -3528,9 +3177,8 @@ function view.revision()
     return nil
 end
 
--- The rows newest first. The store hands them back in arrival order, which is time order
--- save for a row booked late at its own moment (a mail rebuilt from the history, a held
--- invoice): only then are they ordered, by time, arrival breaking a tie.
+-- The store keeps arrival order, which is time order except for a row booked late at its own
+-- moment. Only then is a sort needed; arrival breaks a tie.
 function view.newestFirst(rows)
     local ordered = true
     for i = 2, #rows do
@@ -3549,10 +3197,8 @@ function view.newestFirst(rows)
     end)
 end
 
---- Repaint the whole section from the store as it reads now: ONE walk per paint,
---- `BBB:LedgerSummary`'s (the store keeps each row's record), serving the summary, the
---- breakdowns, the tiles and the provider. The RANGE is the store's to apply; `classes`
---- is not ranged: "has this client ever recorded a purchase" is about the client.
+--- Repaints the section from one `BBB:LedgerSummary` call. `classes` ignores the range: it says
+--- what this client has ever recorded.
 function BBB:RefreshLedgerView()
     if view.container == nil then return false end
     view.state = ledgerState()
@@ -3562,35 +3208,29 @@ function BBB:RefreshLedgerView()
     end
     view.showProfit(false)
     if view.holdShown then
-        if view.buildHold() ~= nil then return view.refreshHold() end
+        if view.buildHold(view.holdShown) ~= nil then return view.refreshHold() end
         view.holdShown = false
     end
-    view.showHold(false)
+    view.showHold(nil)
 
     view.painted = nil
     local now, since, stampKey, dated = view.clock(view.range)
 
     view.since = since
     local summary = ledgerSummary({ since = since })
-    -- A summary of nil is a record the addon could not read, and the list's empty view
-    -- and the tiles must say that rather than "nothing has been recorded" — the rule
-    -- the Dashboard's blocks follow over the same store.
+    -- Nil means the record could not be read, which must not look like an empty one.
     view.unreadable = summary == nil
     view.totals = summary
     view.figures = summary
     view.classesSeen = (summary and summary.classes) or {}
     view.storedRows = (summary and summary.storedRows) or 0
 
-    -- The kit's stamp for an instant moves only with today's date and the clock form, so
-    -- the last paint's stamps (`whenText`) stand while both do. A date is spelled when a
-    -- bind or a hover first asks for it, against this fill's clock (`view.fillNow`), so a
-    -- repaint formats only the instants it shows that it has not drawn before.
+    -- Date stamps stay valid while today's date and the clock form do, so a repaint formats only
+    -- the ones it has not drawn.
     if view.stampKey ~= stampKey then view.stamps, view.stampKey = {}, stampKey end
     view.fillNow = now
 
-    -- NEWEST FIRST, which is the column's own default order: the store hands rows
-    -- back oldest first, so the walk runs backwards and the provider inherits the
-    -- order rather than sorting for it.
+    -- The store returns the oldest first; the list shows the newest first.
     local rows = (summary and summary.rows) or {}
     local ranged = {}
     local oldest = nil
@@ -3605,9 +3245,7 @@ function BBB:RefreshLedgerView()
     local namesMoved = not sameKinds(names, view.whoNames)
     view.whoNames = names
 
-    -- The Type column follows the kinds the range holds, the Character column the names
-    -- it holds while it is kept, and the Date column the clock the player switched to
-    -- since it was measured.
+    -- Measured again when the kinds, the names or the player's clock setting changed.
     local kinds = kindsOf(ranged)
     local remeasured = false
     if kinds ~= nil and not sameKinds(kinds, view.measuredKinds) then
@@ -3617,8 +3255,8 @@ function BBB:RefreshLedgerView()
     end
 
     if view.provider ~= nil then
-        -- The provider's search hook stands down while the refresh paints (the list
-        -- re-applies the search to a provider it is handed); a raise still leaves.
+        -- The list applies its search again to a provider it is handed, so the search hook stays
+        -- quiet until the refresh is done.
         view.refreshing = true
         view.provider:Fill(ranged)
         reconcileSelection()
@@ -3635,24 +3273,21 @@ function BBB:RefreshLedgerView()
     paintFooter()
     paintClear()
     layoutSection()
-    -- What this paint stood on that no notice reaches, for the next showing (`view.fresh`).
+    -- What this paint stood on, for `view.fresh` at the next showing.
     local faults = {}
     for i = 1, #FAULT_ORDER do faults[i] = faultCount(FAULT_ORDER[i], view.state) end
     view.painted = { revision = view.revision(), range = view.range,
         showBefore = view.showBefore, item = view.provider and view.provider.item or nil,
         stampKey = stampKey, dated = dated, since = since, oldest = oldest, faults = faults }
     view.dirty = false
-    -- The sidebar's mark follows the reading just painted: a clear that made room,
-    -- or a row the full store refused while the player watched, moves it now rather
-    -- than on the next section switch.
+    -- A clear that made room, or a row just refused, moves the sidebar's mark now.
     refreshNavMark()
     return remeasured or true
 end
 
--- Whether the paint on screen still stands: no notice marked it, the store's mark has not
--- moved, the range and the day it was drawn under are the same, no row it lists has fallen
--- out of the range's start, and the store's state, the mail faults and the consent read the
--- same. A client that cannot date never reuses a paint: its dates are ages.
+-- Whether the last paint still stands. Everything it was drawn from is compared, including rows
+-- that have since left the range. A client that cannot date shows ages, so its paint is never
+-- reused.
 function view.fresh()
     local mark = view.painted
     if mark == nil or view.dirty or not mark.dated then return false end
@@ -3677,9 +3312,7 @@ function view.fresh()
     return true
 end
 
--- Drop the drill-down AND the highlight that opened it: the drill is keyed by the
--- item, the highlight by an ordinal, and one without the other is a panel naming an
--- item no row is marked for.
+-- Both go together: a drill-down without its highlight names an item no row is marked for.
 local function dropDrill()
     if view.provider ~= nil then view.provider:SetItem(nil) end
     local list = view.list
@@ -3690,13 +3323,84 @@ local function dropDrill()
     end
 end
 
--- Whether the Holdings view is offered here: LedgerHoldings.lua loaded and switched on.
-function view.holdingsOn()
-    return type(BBB.LedgerHoldings) == "function" and BBB.LEDGER_HOLDINGS_ENABLED ~= false
+-- ── Which view stands in the section's place ────────────────────────────────
+
+-- The view on screen, by its chip: "trades" (the Ledger's own list), "holdings", "bought" or "profit".
+function view.current()
+    return view.profitShown and "profit" or view.holdShown or "trades"
 end
 
--- An item's words in the Holdings list: the client's for its id (its rows may name one
--- version), else the kept words, else "Item <id>".
+-- Turn to view `id`, or to the trades where it is not offered.
+function view.turnTo(id)
+    if id == "profit" then
+        if not view.profitOn() then id = "trades" end
+    elseif id ~= "trades" and not view.holdOn(id) then
+        id = "trades"
+    end
+    view.profitShown = id == "profit"
+    view.holdShown = id ~= "profit" and id ~= "trades" and id or false
+end
+
+-- A PLAYER press on a view's chip, or on a card of the Dashboard's that opens one: the Ledger opens on it
+-- from then on. It ends a visit to the trades, so the range the player came from stands again.
+function view.choose(id)
+    if view.visitedFrom ~= nil then view.range, view.showBefore = view.visitedFrom, nil end
+    view.playerView, view.visitedFrom = nil, nil
+    view.turnTo(id)
+    local now = view.current()
+    storeChoice("view", now ~= "trades" and now or nil)
+end
+
+-- The trades for this visit, as a drill and "Show them" ask for: `entry.deactivate` brings the player's own
+-- view back.
+function view.visitTrades()
+    if view.current() == "trades" then return false end
+    view.playerView = view.playerView or view.current()
+    view.visitedFrom = view.range
+    view.turnTo("trades")
+    return true
+end
+
+-- The kit's parts of this section that the other views' panes draw with.
+function view.paneKit()
+    view.kit = view.kit or { paintMeta = paintMeta, faceSize = faceSize, moneyString = moneyString,
+        signPrefix = signPrefix, bindItem = view.bindItem, itemQuality = view.itemQuality,
+        itemWords = view.holdItemText, paintFooter = paintFooter, layoutLines = view.layoutLines,
+        buildFooter = view.buildFooter, buildBanner = view.buildBanner, layoutBanner = layoutBanner,
+        shareHost = view.header and view.header.slots and view.header.slots.search or nil,
+        openGood = function(key) BBB:DrillLedgerItem(key) end }
+    return view.kit
+end
+
+-- ── The Holdings and Bought views (Retail and WoW Forever) ──────────────────
+--
+-- UI/ViewHoldings.lua's two panes, each in the section's place under the header while its chip
+-- stands chosen (`view.holdShown`, that chip's id).
+view.holdPanes = {}
+
+function view.holdOn(id)
+    local held = UI.Holdings
+    return type(held) == "table" and type(held.offered) == "function" and held.offered(id) == true
+end
+
+function view.buildHold(id)
+    local pane = view.holdPanes[id]
+    if pane ~= nil then return pane end
+    local container = view.container
+    if container == nil or not view.holdOn(id) then return nil end
+    local ok, built = pcall(UI.Holdings.build[id], container, view.paneKit())
+    if not ok or type(built) ~= "table" then return nil end
+    local header = view.header
+    call(built, "ClearAllPoints")
+    call(built, "SetPoint", "TOPLEFT", header or container, header and "BOTTOMLEFT" or "TOPLEFT",
+        0, header and -themeSpace("md", 8) or 0)
+    call(built, "SetPoint", "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
+    view.holdPanes[id], container[id .. "Pane"] = built, built
+    return built
+end
+
+-- An item's words in the Bought list: the client's for its id (its rows may name one version),
+-- else the kept words, else "Item <id>".
 function view.holdItemText(itemId, stored)
     if type(UI.ItemName) == "function" then
         view.itemArrived = view.itemArrived or function() BBB:NotifyLedgerView() end
@@ -3706,80 +3410,65 @@ function view.holdItemText(itemId, stored)
     return itemText(itemId, stored)
 end
 
--- The Holdings view on screen, or put away. Put away, its rows and its strip are CLEARED,
--- not merely hidden: the price fence's frame walk reads a hidden region's text.
-function view.showHold(on)
-    local list = view.holdList
-    on = on == true
-    if list == nil or view.holdVisible == on then return end
-    view.holdVisible = on
-    local search = view.list and view.list.search or nil
-    if on then
-        call(view.list, "Hide")
-        call(search, "Hide")
-        call(list, "Show")
-        return
-    end
-    view.holdings, view.holdRows = nil, nil
-    if view.holdProvider ~= nil then
-        view.holdProvider:Fill({})
-        pcall(list.Refresh, list)
-    end
-    local band = view.summary
-    for i = 1, #HOLD.ORDER do
-        local cell = band and band.cells[HOLD.ORDER[i]] or nil
-        if cell ~= nil then
-            clear(cell.value)
-            clear(cell.sub)
-        end
-    end
-    call(list, "Hide")
-    call(view.list, "Show")
-    call(search, "Show")
+-- The full store's banner with its presses, which the trade list, Bought and Profit each have: the one
+-- on screen is the one painted and pressed. An armed press does not follow from one to the other.
+function view.takeBanner(banner)
+    if view.banner == banner then return end
+    view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
+    view.banner, view.clearRow = banner, banner and banner.clearRow or nil
 end
 
--- The Holdings view, read again from LedgerHoldings.lua's model. Never a paint that stands
--- (`view.fresh`): the bags and the prices move without the store's mark moving.
-function view.refreshHold()
-    view.painted = nil
-    local model = nil
-    if type(BBB.LedgerHoldings) == "function" then
-        local ok, answer = pcall(BBB.LedgerHoldings, BBB, view.holdList)
-        if ok and type(answer) == "table" then model = answer end
+-- One of the panes in the section's place, or with nil none. The one put away is CLEARED, not
+-- merely hidden: the price fence's frame walk reads a hidden region's text.
+function view.showHold(id)
+    id = id or nil
+    if view.holdVisible == id then return end
+    local was = view.holdPanes[view.holdVisible]
+    view.holdVisible = id
+    if was ~= nil then
+        call(was, "Hide")
+        pcall(was.Clear, was)
     end
-    dropDrill()
-    view.holdings = model
-    local rows = {}
-    for i, row in ipairs(model and model.rows or {}) do
-        local shown = {}
-        for key, value in pairs(row) do shown[key] = value end
-        shown.itemText = view.holdItemText(row.itemId, row.itemName)
-        shown.quality = view.itemQuality(row.itemId)
-        rows[i] = shown
-    end
-    view.holdRows = rows
-    view.showHold(true)
-    view.holdProvider:Fill(rows)
-    pcall(view.holdList.SetProvider, view.holdList, view.holdProvider)
-    paintChips()
+    local search = view.list and view.list.search or nil
+    call(view.stack, id and "Hide" or "Show")
+    call(search, id and "Hide" or "Show")
+    local pane = view.holdPanes[id]
+    view.takeBanner(pane == nil and view.container.fullBanner or pane ~= nil and pane.banner or nil)
+    call(pane, "Show")
+end
+
+-- What a pane's own paint does not reach: the full store's banner with its clear press, which spares the
+-- player's range, and the header's lines.
+function view.finishPane()
+    local _, since = view.clock(view.range)
+    view.since = since
     paintBanner()
-    view.paintHoldStrip()
-    paintHint()
+    paintClear()
     view.paintScope()
     paintMeta()
     paintFilter()
-    paintFooter()
-    paintClear()
     layoutSection()
     view.dirty = false
     refreshNavMark()
     return true
 end
 
+-- Never a paint that stands (`view.fresh`): the bags and the prices move without the store's mark
+-- moving.
+function view.refreshHold()
+    view.painted = nil
+    dropDrill()
+    view.showHold(view.holdShown)
+    local pane = view.holdPanes[view.holdShown]
+    paintChips()
+    pcall(pane.Refresh, pane)
+    return view.finishPane()
+end
+
 -- ── The Profit view (Retail and WoW Forever) ────────────────────────────────
 --
--- UI/ViewProfit.lua's pane, shown in the section's place under the header while the Profit
--- chip stands chosen; never stored, so a reload opens the range the player chose.
+-- UI/ViewProfit.lua's pane, in the section's place under the header while the Profit chip stands
+-- chosen, over the range the player chose.
 function view.profitOn()
     return type(BBB.ProfitBuildPane) == "function" and type(UI.Profit) == "table"
         and type(BBB.LedgerProfit) == "function"
@@ -3789,7 +3478,7 @@ function view.buildProfit()
     if view.profitPane ~= nil then return view.profitPane end
     local container = view.container
     if container == nil or not view.profitOn() then return nil end
-    local ok, pane = pcall(BBB.ProfitBuildPane, container)
+    local ok, pane = pcall(BBB.ProfitBuildPane, container, view.paneKit())
     if not ok or type(pane) ~= "table" then return nil end
     local header = view.header
     call(pane, "ClearAllPoints")
@@ -3800,13 +3489,16 @@ function view.buildProfit()
     return pane
 end
 
--- The Profit pane on screen in the section's place, or put away and CLEARED.
+-- Put away, the pane is cleared too, not only hidden.
 function view.showProfit(on)
     local pane = view.profitPane
     on = on == true
     if pane == nil or view.profitVisible == on then return end
     view.profitVisible = on
     local search = view.list and view.list.search or nil
+    view.takeBanner(on and pane.banner or view.container.fullBanner)
+    -- Share stands in the header, in the search box's place, so the pane does not take it along.
+    call(pane.share, on and "Show" or "Hide")
     if on then
         call(view.stack, "Hide")
         call(search, "Hide")
@@ -3822,67 +3514,88 @@ end
 function view.refreshProfit()
     view.painted = nil
     dropDrill()
-    view.showHold(false)
+    view.showHold(nil)
     view.showProfit(true)
-    pcall(view.profitPane.Refresh, view.profitPane)
+    pcall(view.profitPane.Refresh, view.profitPane, RANGE_BY_ID[view.range])
     paintChips()
-    paintMeta()
-    paintFilter()
-    layoutSection()
-    view.dirty = false
-    refreshNavMark()
+    return view.finishPane()
+end
+
+-- The choice on screen: painted now, or as the section next shows.
+function view.showChoice()
+    if view.shownNow() then BBB:RefreshLedgerView() else view.painted = nil end
     return true
 end
 
---- Show the Profit view where it is offered, or with false the range the player chose. A
---- PLAYER press (the chip's), never stored.
+--- Show the Profit view where it is offered, or with false the trades. A PLAYER press (its chip's), and
+--- the view the Ledger opens on from then on.
 function BBB:SetLedgerProfit(on)
-    on = on == true
-    if on and not view.profitOn() then return false end
-    view.profitShown = on
-    if on then view.holdShown = false end
-    self:RefreshLedgerView()
-    return true
+    if on == true and not view.profitOn() then return false end
+    view.choose(on == true and "profit" or "trades")
+    return view.showChoice()
 end
 
---- The Profit view's period moved (UI/ViewProfit.lua): the header's meta follows it.
-function BBB:NotifyLedgerProfitMeta()
-    if view.profitShown then paintMeta() end
-    return true
+--- The Profit view over the shortest range that reaches `span` seconds back (nil: everything kept), for the
+--- Dashboard's Net tile: its press is the player's choice of the view, and the range is this visit's. The
+--- caller selects the section. Answers whether the view is offered.
+function BBB:OpenLedgerProfit(span)
+    if not view.profitOn() then return false end
+    view.range = view.range or storedRange()
+    view.choose("profit")
+    view.reach(span, true)
+    return view.showChoice()
+end
+
+-- Turn the range, for this visit (`entry.deactivate` restores the player's), to the shortest one that reaches
+-- `span` seconds back (nil: everything kept); a longer one stands unless `exact`. Answers whether it moved.
+function view.reach(span, exact)
+    local reach = tonumber(span)
+    local current = RANGE_BY_ID[view.range] or RANGE_BY_ID[DEFAULT_RANGE]
+    if not exact and (current.seconds == nil or (reach ~= nil and current.seconds >= reach)) then return false end
+    for i = 1, #RANGES do
+        local seconds = RANGES[i].seconds
+        if seconds == nil or (reach ~= nil and seconds >= reach) then
+            if RANGES[i].id == view.range then return false end
+            view.playerRange = view.playerRange or view.range
+            view.range = RANGES[i].id
+            return true
+        end
+    end
+    return false
 end
 
 --- Switch the range chip. A PLAYER write, which is what makes the stored choice
---- worth keeping: nothing restores a range through here.
+--- worth keeping: nothing restores a range through here. Holdings and Bought read no range, so
+--- from them it turns to the trades.
 function BBB:SetLedgerRange(id)
     if RANGE_BY_ID[id] == nil then return false end
-    view.holdShown = false
-    view.profitShown = false
+    if view.holdShown then view.choose("trades") end
     view.range = id
-    view.playerRange = nil
-    storeRange(id)
+    view.playerRange, view.visitedFrom = nil, nil
+    storeChoice("range", id)
     dropDrill()
-    -- A new range is a new scope for the clear press, so an armed one stands down.
+    -- An armed clear named the old range's rows.
     view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
     view.showBefore = nil
     self:RefreshLedgerView()
     return true
 end
 
--- "Show them": every row listed for this visit (never stored; `entry.deactivate` restores
--- the player's range), the clear still scoped to the day it offered.
+-- Lists every row for this visit only (`entry.deactivate` restores the player's range), and the
+-- clear keeps the day it offered.
 local function showOlder()
     local scope = view.clearScope
     if scope == nil or scope.before == nil then return end
+    view.visitTrades()
     view.playerRange = view.playerRange or view.range
     view.range = ALL_RANGE
-    view.holdShown, view.profitShown = false, false
     dropDrill()
     view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
     view.showBefore = scope.before
     BBB:RefreshLedgerView()
 end
 
---- Drill into one item, or out of it with nil.
+--- Nil leaves the drill-down.
 function BBB:SetLedgerItem(itemKey)
     if view.provider == nil or ((view.holdShown or view.profitShown) and itemKey ~= nil) then
         return false
@@ -3894,45 +3607,27 @@ function BBB:SetLedgerItem(itemKey)
     return true
 end
 
---- A drill from a sibling surface (the Dashboard's trade rows): this section on one item,
---- reaching back at least `span` seconds (nil: everything kept). The range widens for this
---- visit only (never stored; `entry.deactivate` restores the player's) and the search the
+--- A drill from a sibling surface (the Dashboard's trade rows, a good in the Profit view): this section on
+--- one item, reaching back at least `span` seconds (nil: everything kept). The range widens and the trades
+--- show for this visit only (never stored; `entry.deactivate` restores the player's) and the search the
 --- drill overrides is cleared.
 function BBB:DrillLedgerItem(itemKey, span)
     if view.provider == nil then return false end
-    if view.holdShown or view.profitShown then
-        view.holdShown, view.profitShown = false, false
-        self:RefreshLedgerView()
-    end
-    local reach = tonumber(span)
-    local current = RANGE_BY_ID[view.range] or RANGE_BY_ID[DEFAULT_RANGE]
-    if current.seconds ~= nil and (reach == nil or current.seconds < reach) then
-        for i = 1, #RANGES do
-            local seconds = RANGES[i].seconds
-            if seconds == nil or (reach ~= nil and seconds >= reach) then
-                view.playerRange = view.playerRange or view.range
-                view.range = RANGES[i].id
-                break
-            end
-        end
-        self:RefreshLedgerView()
-    end
+    local turned = view.visitTrades()
+    if view.reach(span) or turned then self:RefreshLedgerView() end
     call(view.list, "ClearSearch")
     return self:SetLedgerItem(itemKey)
 end
 
---- Show the Holdings view where it is offered, or with false the range the player chose. A
---- PLAYER press (the chip's), never stored: a reload opens the range.
-function BBB:SetLedgerHoldings(on)
-    on = on == true
-    if on and not view.holdingsOn() then return false end
-    view.holdShown = on
-    if on then view.profitShown = false end
-    self:RefreshLedgerView()
-    return true
+--- Show the "holdings" or the "bought" view where it is offered, or with nil the trades. A PLAYER press
+--- (its chip's, the Dashboard's Item value), and the view the Ledger opens on from then on.
+function BBB:SetLedgerHoldings(id)
+    if id ~= nil and not view.holdOn(id) then return false end
+    view.choose(id or "trades")
+    return view.showChoice()
 end
 
--- A burst of admissions (a mailbox of invoices opened at once) is one repaint.
+-- Seconds. A mailbox of invoices opened at once is one repaint.
 local NOTIFY_DEBOUNCE = 1
 local notifyPending = false
 
@@ -3940,18 +3635,18 @@ local function shownNow()
     local ok, shown = call(view.container, "IsVisible")
     return ok and shown == true
 end
+view.shownNow = shownNow
 
---- The bags or the bank moved (LedgerHoldings.lua): a Holdings view is drawn again, through
---- the section's own notice.
+--- The bags or the bank moved (LedgerHoldings.lua): a Bought view is drawn again, through the
+--- section's own notice.
 function BBB:NotifyLedgerHoldings()
-    if not view.holdShown then return false end
+    if view.holdShown ~= "bought" then return false end
     return self:NotifyLedgerView()
 end
 
---- A ledger row was admitted, the player's clear made room (Ledger.lua) or an item's name
---- arrived. A section on screen repaints on a short debounce; a hidden one repaints nothing
---- and is marked, so its next showing reads the store again. The sidebar's mark moves now
---- regardless: the Dashboard's To do card reads that same mark.
+--- Called when a row was added, the player cleared some, or an item's name arrived. A hidden
+--- section is only marked, so its next showing reads the store. The sidebar's mark moves either
+--- way, because the Dashboard's To do card reads it too.
 function BBB:NotifyLedgerView()
     if view.container == nil or not shownNow() then
         view.dirty = true
@@ -3977,25 +3672,25 @@ end
 
 -- ── Building the section ────────────────────────────────────────────────────
 
--- The range chips: one segmented control (UI.ChipGroup), on the header's second row.
 local function buildChips(header)
     local specs = {}
     for i = 1, #RANGES do
-        specs[i] = { id = RANGES[i].id, text = RANGES[i].text }
+        local range = RANGES[i]
+        specs[i] = { id = range.id, text = function()
+            if view.shortRanges and range.seconds then return TEXT.rangeShortText(range.seconds / DAY) end
+            return range.text()
+        end }
     end
     local chips = UI.ChipGroup(header.slots and header.slots.tabs or header, {
         chips = specs, selected = view.range,
         onSelect = function(id) BBB:SetLedgerRange(id) end,
     })
     if chips == nil then return nil end
-    -- HANDLES on the group in the range order as well, so the derived frame walk and
-    -- the suite reach each chip by range: the group's own handles count its members.
+    -- Handles by range order, which the tests' frame walk uses to reach each chip.
     for i = 1, #RANGES do chips["range" .. i] = chips.buttons[RANGES[i].id] end
     return chips
 end
 
--- A tile: the caption, the figure in the large number face, the sub-line, on a
--- panel ground.
 local function buildTile(band, key, index)
     local cell = {}
     cell.tile = UI.Panel(band, { width = 160, height = 64,
@@ -4015,20 +3710,18 @@ local function buildTile(band, key, index)
         font = "small", color = "text.low", wrap = true, maxLines = 3, width = 120,
         point = { "TOPLEFT", tile, "TOPLEFT", TILE_PAD, -TILE_PAD },
     })
-    -- A folded sub-line keeps a hairline between its lines: the prose face's old-style
-    -- figures descend into the line under them.
+    -- The prose face's figures reach below the line, into the one under them.
     call(cell.sub, "SetSpacing", themeSpace("xs", 2))
-    -- HANDLES on the tile, so the frame walk names each region ("tile2.value").
+    -- Handles for the tests' frame walk, which names a region "tile2.value".
     tile.name, tile.value, tile.sub = cell.name, cell.value, cell.sub
-    -- The hover: the class's own sentence while no row has ever carried it (rule 3),
-    -- and on the Net tile the class nothing records.
     if type(UI.AttachTooltip) == "function" then
         call(tile, "EnableMouse", true)
         local resolver = key == "net" and CLASS_TEXT.returns or CLASS_TEXT[key]
         pcall(UI.AttachTooltip, tile, {
             captionFn = SUMMARY_TEXT[key],
             bodyFn = function()
-                if HOLD.SET[key] then return view.holdTileTip(key) end
+                -- Profit counts what came back, where it is offered.
+                if key == "net" and view.profitOn() then return nil end
                 if key == "net" or cell.unrecorded then return resolver() end
                 return nil
             end,
@@ -4046,52 +3739,13 @@ local function buildSummary(host)
     band._height = 0
     for i = 1, #SUMMARY_ORDER do buildTile(band, SUMMARY_ORDER[i], i) end
     function band:ContentHeight() return self._height or 0 end
-    -- The stack tells a block its width before it measures it, its trial without the
-    -- scrollbar's band included: laid out there, the tiles measure as they would stand, so
-    -- a sub-line that folds only beside the scrollbar does not keep the scrollbar.
+    -- The stack also tries the band without the scrollbar. Laying the tiles out at the width it
+    -- asks about keeps a sub-line that folds only beside the scrollbar from holding the scrollbar
+    -- there.
     function band:SetTextWidth(width) layoutSummary(width) end
     return band
 end
 
--- A Holdings tile's hover: what its figure leaves out, where its face does not already say it.
-function view.holdTileTip(key)
-    local model = view.holdings
-    if model == nil then return nil end
-    if key == "invested" and model.leftOut > 0 and model.uncosted > 0 then
-        return TEXT.holdUncostedText(model.uncosted)
-    end
-    if key == "realised" and model.unmatched > 0 then return TEXT.holdUnmatchedText() end
-    return nil
-end
-
--- The Holdings view's own list and strip, built the first time the view is chosen: in the
--- trade list's slot, which the two take turns in, and three tiles in the summary band.
-function view.buildHold()
-    if view.holdList ~= nil then return view.holdList end
-    local slot = view.listSlot
-    if slot == nil or not view.holdingsOn() then return nil end
-    view.measureHold()
-    view.holdProvider = view.makeHoldProvider()
-    local list = UI.List(slot, {
-        height = listFloor(), stateFill = true,
-        emptyState = { titleResolver = TEXT.holdEmptyTitle, becauseResolver = TEXT.holdEmptyText },
-        point = { { "TOPLEFT", slot, "TOPLEFT", 0, 0 },
-            { "BOTTOMRIGHT", slot, "BOTTOMRIGHT", 0, 0 } },
-    })
-    if list == nil then return nil end
-    view.holdList, view.container.holdList = list, list
-    view.holdVisible = nil
-    call(list, "Hide")
-    local band = view.summary
-    if band ~= nil then
-        for i = 1, #HOLD.ORDER do buildTile(band, HOLD.ORDER[i], #SUMMARY_ORDER + i) end
-        -- Built in the large face: the band dresses every tile again at its next pass.
-        view.tileFace, view.tileNeeds = nil, nil
-    end
-    return list
-end
-
--- A stack of text blocks, each one sentence the section may or may not be saying.
 local function buildLines(host, names, maxLines, color)
     local frame = UI.Frame(host, { point = { "TOPLEFT", host, "TOPLEFT", 0, 0 } })
     if frame == nil then return nil end
@@ -4112,8 +3766,8 @@ end
 
 local FOOTER_NAMES = { "retention", "overflow", "consent", "faults" }
 
--- The full-store banner (rule 4): a panel ground with a warn edge down its left, the
--- warning glyph, the sentence in the strong register, and the clear presses.
+function view.buildFooter(host) return buildLines(host, FOOTER_NAMES, 3, "text.low") end
+
 local function buildBanner(host)
     local banner = UI.Panel(host, { point = { "TOPLEFT", host, "TOPLEFT", 0, 0 } })
     if banner == nil then return nil end
@@ -4126,12 +3780,12 @@ local function buildBanner(host)
         if ok and type(d) == "table" then
             pcall(edge.SetColorTexture, edge, d.r, d.g, d.b, 1)
         end
-        -- Three physical pixels at any scale, the nav rail's own leading bar.
+        -- Three physical pixels at any scale, as wide as the nav rail's bar.
         if type(t) ~= "table" or type(t.SetPixelSize) ~= "function"
             or not pcall(t.SetPixelSize, edge, 3, "w") then
             pcall(edge.SetWidth, edge, 3)
         end
-        -- Between the card's round corners, which a square bar would stand proud of.
+        -- Stops short of the card's round corners, which a square bar would stick out of.
         local turn = 0
         if banner.surface ~= nil and not banner.surface.flat and type(t) == "table"
             and type(t.material) == "function" then
@@ -4161,8 +3815,8 @@ local function buildBanner(host)
             point = { "TOPRIGHT", row, "TOPRIGHT", 0, 0 },
             onClick = function() pressClear() end,
         })
-        -- The armed press: the same place, the danger kind, because the next press
-        -- deletes history.
+        -- In the same place as the offer, and of the danger kind, because the next press deletes
+        -- history.
         row.confirm = UI.Button(row, {
             kind = "danger", width = CLEAR_MIN_WIDTH, height = rowHeight,
             tooltipKey = "UI_LEDGER_LOCAL_CLEAR_TIP", tooltipFallback = TEXT.clearTipText(),
@@ -4170,8 +3824,6 @@ local function buildBanner(host)
             onClick = function() pressClear() end,
         })
         call(row.confirm, "Hide")
-        -- The rows the press would clear, listed: the range turns to All, and the press
-        -- keeps its date.
         row.show = UI.Button(row, {
             kind = "ghost", width = 80, height = rowHeight, fit = true, minWidth = 60,
             key = "UI_LEDGER_LOCAL_CLEAR_SHOW", fallback = TEXT.showThemText(),
@@ -4187,6 +3839,7 @@ local function buildBanner(host)
     call(banner, "Hide")
     return banner
 end
+view.buildBanner = buildBanner
 
 local function buildItemPanel(parent)
     local panel = UI.Panel(parent, {
@@ -4194,13 +3847,11 @@ local function buildItemPanel(parent)
     })
     if panel == nil then return nil end
     local pad = themeSpace("md", 8)
-    -- The item's tooltip over its art and its name; the art is the hover's child, so no
-    -- control stands beside it over one spot.
+    -- The icon is a child of its hover, so no second control stands over the same spot.
     if type(UI.ItemHover) == "function" then
         panel.itemHover = UI.ItemHover(panel, { width = ITEM_ICON, height = ITEM_ICON,
             point = { "TOPLEFT", panel, "TOPLEFT", pad, -pad } })
-        -- And over the name's own words: the range line under them stands beside the art,
-        -- so one box over both would answer over it too.
+        -- A second hover for the name alone: one box over both would cover the range line too.
         panel.nameHover = UI.ItemHover(panel, { width = 1, height = 1,
             point = { "TOPLEFT", panel, "TOPLEFT", pad, -pad } })
     end
@@ -4210,7 +3861,6 @@ local function buildItemPanel(parent)
             mouse = false, point = { "TOPLEFT", panel, "TOPLEFT", pad, -pad } })
         call(panel.icon, "Hide")
     end
-    -- The item IS the panel's title: its name in the heading face, the range under it.
     panel.name = UI.Label(panel, {
         font = "head", color = "text.hi", wrap = true, maxLines = 2, width = 200,
         point = { "TOPLEFT", panel, "TOPLEFT", pad, -pad },
@@ -4223,7 +3873,6 @@ local function buildItemPanel(parent)
     panel.rows = {}
     for i = 1, #ITEM_FIELD_ORDER do
         local row = {}
-        -- The Market band's faces: names in the body face beside their figures.
         row.name = UI.Label(panel, {
             font = "body", color = "text.mid", wrap = true, maxLines = 2, width = 120,
             point = { "TOPLEFT", panel, "TOPLEFT", pad, -pad },
@@ -4236,8 +3885,7 @@ local function buildItemPanel(parent)
         panel["fieldName" .. i] = row.name
         panel["fieldValue" .. i] = row.value
     end
-    -- The average row's words when nothing sold: prose, so the prose face, right
-    -- where the figure would stand.
+    -- Shown where the average would stand when nothing sold.
     panel.noSales = UI.Label(panel, {
         font = "small", color = "text.low", justify = "RIGHT", width = 120,
         point = { "TOPRIGHT", panel, "TOPRIGHT", -pad, -pad },
@@ -4281,9 +3929,8 @@ end
 local function buildBreakdown(host)
     local frame = UI.Frame(host, { point = { "TOPLEFT", host, "TOPLEFT", 0, 0 } })
     if frame == nil then return nil end
-    -- UNDERSCORED here, and published on the container instead: the derived frame
-    -- walk names a panel by the first handle `pairs` reaches it through, so a panel
-    -- reachable by two handles would be named by whichever one hashed first.
+    -- Underscored here and published on the container instead: the tests' frame walk names a panel
+    -- by the first handle `pairs` finds, so two handles would make its name random.
     frame._itemPanel = buildItemPanel(frame)
     frame._charPanel = buildCharacterPanel(frame)
     frame._height = 0
@@ -4292,21 +3939,12 @@ local function buildBreakdown(host)
     return frame
 end
 
--- THE EMPTY VIEW NAMES WHICH EMPTINESS IT IS, as a designed state (title, reason, next
--- step) with the press for the next step where there is one:
---
---   unreadable  the shell's ERROR title over a record the addon could not read
---   store       nothing has ever been recorded: the shell's own empty title and
---               sentence, read through the shell's model so the two cannot word it
---               differently, and what will fill the list
---   range       the record holds rows and this range holds none: a press shows them
---   search      the range holds rows and none matches the search: the list's own
---               "No matches" words and its Clear search press (UI/List.lua)
---   filter      the range holds rows and none is the drilled item's (no search
---               typed): the header's filter chip is the way out
---
--- One model of the Ledger's own: only this file can tell an empty range from an empty
--- record.
+-- Which emptiness the list shows, each with its own words:
+-- - unreadable: the record could not be read
+-- - store: nothing was ever recorded
+-- - range: rows exist, but none in this range
+-- - search: no row in the range matches the search
+-- - filter: none is the drilled item's, and nothing is typed
 local function emptyKind()
     if view.unreadable then return "unreadable" end
     if (view.storedRows or 0) == 0 then return "store" end
@@ -4329,9 +3967,7 @@ local function emptyModel()
     end
     local emptyTitle = shell and shell.titleResolver or nil
     local errorTitle = failed and failed.titleResolver or nil
-    -- The two presses, built once. Clearing the search empties the box the player
-    -- typed in as well as the filter, the way the list's own press does; the range
-    -- press is the "All" chip's own write, from the player's click.
+    -- "Show all" stores the range as the "All" chip does, so only a click may run it.
     local clearSearch = {
         captionResolver = UI.ListClearSearchCaption,
         onClick = function() call(view.list, "ClearSearch") end,
@@ -4374,56 +4010,46 @@ local function emptyModel()
             return ""
         end,
     }
-    -- THE PRESS FOLLOWS THE EMPTINESS: the state view reads `action` off this table on
-    -- every paint, so it is answered at that read, never stored at build.
+    -- The state view reads `action` on every paint, so it is answered at that read and never
+    -- stored.
     return setmetatable(model, { __index = function(_, key)
         if key ~= "action" then return nil end
         local kind = emptyKind()
         if kind == "search" and type(clearSearch.captionResolver) == "function" then
             return clearSearch
         end
-        -- Only while a longer range exists to turn to.
+        -- Only while a longer range exists.
         if kind == "range" and view.range ~= ALL_RANGE then return showAll end
         return nil
     end })
 end
 
--- The theme broadcast: a scale change re-measures the columns and re-flows; a density
--- change moves the list's floor. Held here: the registry holds listeners weakly.
+-- A file local, because the theme's registry holds its listeners weakly.
 local themeListener = {
     OnThemeChanged = function(_, kind)
-        -- A colour-vision change moves the signs' hue, and every Net a row keeps with it.
+        -- The signs' colour is part of every Net string.
         if kind == nil or kind == "colour" then
             view.signPrefixes = nil
             view.hues = (view.hues or 0) + 1
         end
-        -- A face may have moved under the tiles' measured widths.
         view.tileNeeds = nil
         if view.container == nil or view.list == nil then return end
-        -- Out of sight the repaint below is laid out on a later frame, so the next showing
-        -- paints again rather than showing it (`view.fresh`).
+        -- Out of sight the layout below runs on a later frame, so the next showing must paint
+        -- again.
         if not shownNow() then view.dirty = true end
         if (kind == nil or kind == "scale") and measureColumns(view.measuredKinds)
             and view.provider ~= nil then
             pcall(view.list.SetProvider, view.list, view.provider)
         end
         if kind == nil or kind == "scale" or kind == "colour" then
-            -- The tiles, the panels and the Net column carry their figures' face size
-            -- and sign hue.
+            -- These strings carry the face's size and the sign's colour.
             paintSummary()
             paintCharacterPanel()
             paintItemPanel()
             if view.provider ~= nil then view.provider:SpellNets() end
             pcall(view.list.Refresh, view.list)
         end
-        local held = view.holdList
-        if held ~= nil then
-            if (kind == nil or kind == "scale") and view.measureHold() then
-                pcall(held.SetProvider, held, view.holdProvider)
-            elseif kind == nil or kind == "scale" or kind == "colour" then
-                pcall(held.Refresh, held)
-            end
-        end
+        view.tabsFitted = false
         scheduleLayout()
     end,
 }
@@ -4432,9 +4058,8 @@ local function buildHeader(container)
     local header = UI.SectionHeader(container, {
         titleResolver = TEXT.titleText,
         hintResolver = TEXT.scopeText,
-        -- Its right edge is the scrolled bands' right edge: the stack below starts
-        -- with no band (`scrollBand = "auto"`), and the layout moves this edge with
-        -- the band whenever the stack takes it (placeHeaderEdge).
+        -- The scrollbar's band starts at none; `placeHeaderEdge` moves this edge when the stack
+        -- takes it.
         point = { { "TOPLEFT", container, "TOPLEFT", 0, 0 },
             { "TOPRIGHT", container, "TOPRIGHT", 0, 0 } },
     })
@@ -4445,40 +4070,32 @@ local function buildHeader(container)
     container.heading, container.meta, container.scope = header.title, header.meta, header.hint
     view.chips = buildChips(header)
     container.chips = view.chips
-    -- The Holdings chip beside the ranges, where the view is offered: a group of its own, so
-    -- the ranges stay four.
-    if view.chips ~= nil and view.holdingsOn() then
-        view.holdChips = UI.ChipGroup(header.slots and header.slots.tabs or header, {
-            chips = { { id = HOLD.ID, text = TEXT.holdingsText } },
-            onSelect = function(id) if id == HOLD.ID then BBB:SetLedgerHoldings(true) end end,
-        })
-        container.holdChips = view.holdChips
-        if view.holdChips ~= nil then
-            view.holdChips:Select(nil, true)
-            call(view.holdChips, "ClearAllPoints")
-            call(view.holdChips, "SetPoint", "LEFT", view.chips, "RIGHT", themeSpace("md", 8), 0)
-        end
+    -- The views beside the ranges, where one is offered beside the trades.
+    local offered = { { id = "trades", text = TEXT.tradesText } }
+    for _, spec in ipairs(type(UI.Holdings) == "table" and UI.Holdings.chips or {}) do
+        if view.holdOn(spec.id) then offered[#offered + 1] = spec end
     end
-    -- The Profit chip after them, where UI/ViewProfit.lua is loaded.
-    if view.chips ~= nil and view.profitOn() then
-        view.profitChips = UI.ChipGroup(header.slots and header.slots.tabs or header, {
-            chips = { { id = "profit", text = UI.Profit.chipText } },
-            onSelect = function(id) if id == "profit" then BBB:SetLedgerProfit(true) end end,
+    if view.profitOn() then offered[#offered + 1] = { id = "profit", text = UI.Profit.chipText } end
+    if view.chips ~= nil and #offered > 1 then
+        view.viewChips = UI.ChipGroup(header.slots and header.slots.tabs or header, {
+            chips = offered,
+            onSelect = function(id)
+                if id == nil then return end
+                view.choose(id)
+                view.showChoice()
+            end,
         })
-        container.profitChips = view.profitChips
-        if view.profitChips ~= nil then
-            view.profitChips:Select(nil, true)
-            call(view.profitChips, "ClearAllPoints")
-            call(view.profitChips, "SetPoint", "LEFT", view.holdChips or view.chips, "RIGHT",
-                themeSpace("md", 8), 0)
+        container.viewChips = view.viewChips
+        if view.viewChips ~= nil then
+            view.viewChips:Select(view.current(), true)
+            view.tabsGap = nil
+            view.seatViews(themeSpace("md", 8))
         end
     end
     if view.chips ~= nil then
         header._ledgerTabsWidth = view.tabsWidth()
         header:Mount("tabs", view.chips, header._ledgerTabsWidth)
     end
-    -- The drill-in's filter chip: the item's name and a close mark; a press shows
-    -- every row again. Hidden until an item is drilled.
     view.filterChip = UI.Button(header.slots and header.slots.actions or header, {
         kind = "secondary", justify = "LEFT", fit = true, minWidth = FILTER_CHIP_MIN,
         height = UI.SECTION_SUB_ROW or 22,
@@ -4495,10 +4112,13 @@ end
 
 local function buildSection(container, win)
     view.container, view.window = container, win
-    view.range = storedRange()
+    -- A press that opens the section may have chosen this visit's range already.
+    if view.playerRange == nil then view.range = storedRange() end
+    view.turnTo((storedTable() or {}).view or "trades")
     if not widgetsReady() then return true end
 
-    -- The measuring probes: hidden, one per face the list draws text in.
+    -- Hidden probes, one per face the list draws text in. Their width does not matter: the string
+    -- is measured, not the region.
     container.probeBody = UI.Label(container, {
         font = "body", width = 1, point = { "TOPLEFT", container, "TOPLEFT", 0, 0 },
     })
@@ -4506,19 +4126,15 @@ local function buildSection(container, win)
         font = "num", width = 1, point = { "TOPLEFT", container, "TOPLEFT", 0, 0 },
     })
     view.probeBody, view.probeNum = container.probeBody, container.probeNum
-    -- A width the probe cannot carry would cut what it measures; it measures the
-    -- string, not the region, so the region is unbounded while it measures.
     call(view.probeBody, "Hide")
     call(view.probeNum, "Hide")
     measureColumns(nil)
 
-    -- THE HEADER stands outside the scroll: the title, the meta, the search box, the
-    -- range chips and the scope line stay put while the bands scroll under them.
+    -- Outside the scroll, so it stays put while the bands move under it.
     local header = buildHeader(container)
 
-    -- THE SECTION SCROLLS rather than drawing its tail over the status bar; the
-    -- scrollbar's band is held only while it does (`scrollBand = "auto"`), and a reflow
-    -- that takes or gives back the band lays the section out again.
+    -- Scrolls, or its end would be drawn over the status bar. The scrollbar takes room only while
+    -- the section needs it.
     local md = themeSpace("md", 8)
     local stack = UI.Stack(container, {
         gap = "sm", scroll = true, scrollBand = "auto", gapsYield = true,
@@ -4531,8 +4147,7 @@ local function buildSection(container, win)
     })
     if stack == nil then return true end
     container.stack, view.stack = stack, stack
-    -- A ScrollFrame clips its scroll child on every client; saying so where the
-    -- client publishes the call is what lets the layout census see it.
+    -- Every client clips a scroll child anyway; the call lets the layout tests see it.
     call(stack.scrollFrame, "SetClipsChildren", true)
     local host = stack:Host()
 
@@ -4546,15 +4161,14 @@ local function buildSection(container, win)
 
     container.summary = buildSummary(host)
     view.summary = container.summary
-    -- The tiles are built in the large face; the band steps down from there.
+    -- The tiles are built in the large face.
     view.tileFace, view.tileNeeds = nil, nil
     if container.summary ~= nil then
         stack:Add(container.summary, { measure = true, gap = "md" })
     end
 
-    -- The list's SLOT is the stack's one fill child, and the list is pinned inside it
-    -- on all four corners, so it follows the slot the way it follows any frame it is
-    -- pinned in (UI/List.lua's "follow").
+    -- The slot is the stack's one fill child, and the list follows it by being pinned to its
+    -- corners.
     local slot = UI.Frame(host, { point = { "TOPLEFT", host, "TOPLEFT", 0, 0 } })
     container.listSlot, view.listSlot = slot, slot
     view.fitFigures()
@@ -4563,18 +4177,15 @@ local function buildSection(container, win)
     local searchSlot = header and header.slots and header.slots.search or nil
     local list = slot and UI.List(slot, {
         height = listFloor(), emptyState = view.emptyState,
-        -- The well is the section's, so its state stands where a section's does.
         stateFill = true,
-        -- Newest first is the provider's own order: the head is marked, nothing sorts.
+        -- The rows already come newest first, so the head is only marked and nothing is sorted.
         sort = { key = "when", dir = "desc", markOnly = true },
         search = searchSlot ~= nil, searchParent = searchSlot,
         searchWidth = SEARCH_WIDTH,
         searchPoint = searchSlot and { "LEFT", searchSlot, "LEFT", 0, 0 },
         point = { { "TOPLEFT", slot, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", slot, "BOTTOMRIGHT", 0, 0 } },
-        -- The list announces a selection by handing back ITSELF, so the ids are read
-        -- off it rather than expected as an argument — and they are ORDINALS, which
-        -- the provider maps back to the row's own item key.
+        -- The list hands back itself, and its selection holds row positions, not item keys.
         onSelectionChanged = function(owner)
             if view.reconciling then return end
             local ordinal
@@ -4589,9 +4200,8 @@ local function buildSection(container, win)
     }) or nil
     container.list, view.list = list, list
     if slot ~= nil then
-        -- THE WHOLE REMAINDER, never under the floor: the list's well runs down to the
-        -- hint, the breakdown and the footer, which hold the section's foot however few
-        -- rows the range has.
+        -- The list takes all the height left, so the hint, breakdown and footer stay at the
+        -- section's foot.
         view.listSpec = { fill = true, min = listFloor(), gap = "md" }
         stack:Add(slot, view.listSpec)
     else
@@ -4599,18 +4209,22 @@ local function buildSection(container, win)
     end
     local search = list and list.search or nil
     if search ~= nil then
-        -- The hint is the kit's (UI.SearchBox): the shared sentence where the box holds
-        -- it whole, else the one word with the sentence on the box's hover. The box
-        -- follows the slot's width, and re-fits its hint when that moves.
-        header._ledgerSearchWidth = SEARCH_WIDTH
+        header._ledgerSearchWidth, header._ledgerSearch = SEARCH_WIDTH, search
         header:Mount("search", search, SEARCH_WIDTH)
     end
-    container.hint = UI.TextBlock(host, {
+    view.hintRow = type(UI.ShowCopyText) == "function" and view.buildHintRow(host) or nil
+    view.copy = view.hintRow and view.hintRow._copy or nil
+    container.hintRow, container.copy = view.hintRow, view.copy
+    local foot = view.hintRow or host
+    container.hint = UI.TextBlock(foot, {
         font = "small", color = "text.mid", maxLines = 2,
-        point = { "TOPLEFT", host, "TOPLEFT", 0, 0 },
+        point = view.copy ~= nil and { { "LEFT", foot, "LEFT", 0, 0 },
+                { "RIGHT", view.copy, "LEFT", -md, 0 } }
+            or { "TOPLEFT", foot, "TOPLEFT", 0, 0 },
     })
     view.hint = container.hint
-    stack:Add(container.hint, { measure = true })
+    view.hintSpec, view.footSpec = { measure = true, gap = "sm" }, { measure = true, gap = "md" }
+    stack:Add(view.hintRow or container.hint, view.hintSpec)
 
     container.breakdown = buildBreakdown(host)
     view.breakdown = container.breakdown
@@ -4621,15 +4235,13 @@ local function buildSection(container, win)
     end
     view.itemPanel, view.charPanel = container.itemPanel, container.charPanel
 
-    container.footer = buildLines(host, FOOTER_NAMES, 3, "text.low")
+    container.footer = view.buildFooter(host)
     view.footer = container.footer
     if container.footer ~= nil then
-        stack:Add(container.footer, { measure = true, gap = "md" })
+        stack:Add(container.footer, view.footSpec)
     end
 
-    -- The resize edge: the container is the frame the shell pins in its content
-    -- well, so it is the one whose size follows the player's drag. One layout per
-    -- frame however many notices a drag sends.
+    -- The shell pins the container in its content area, so its size follows the player's drag.
     call(container, "SetScript", "OnSizeChanged", function()
         if view.container ~= container then return end
         scheduleLayout()
@@ -4640,11 +4252,9 @@ local function buildSection(container, win)
     return true
 end
 
--- ── The registration seam ───────────────────────────────────────────────────
+-- ── Registration ─────────────────────────────────────────────────────────────
 --
--- At file scope, as UI/ViewDashboard.lua registers: the seam holds a registration made
--- before the window ever opens. It answers nil under the kill switch and false on an
--- unusable entry; neither raises.
+-- At file scope: the shell holds a registration made before the window first opens.
 local entry = {}
 
 entry.build = function(container, win)
@@ -4662,27 +4272,22 @@ function TEXT.laneOffTitle()
     return label("UI_LEDGER_LANE_OFF_TITLE", "Recording switched off")
 end
 
--- The kill switch's own words: the shell's unsupported sentence says the feature is not
--- on this version of WoW, which a remote switch on a client that has it is not.
+-- The shell's own "unsupported" text says this version of WoW lacks the feature, which is wrong
+-- when it was only switched off.
 local LANE_OFF_MODEL = { titleResolver = TEXT.laneOffTitle, becauseResolver = TEXT.laneOffText }
 
 entry.activate = function()
-    -- The lane's kill switch severs capture, storage and — because there is nothing
-    -- to read — the view. `unsupported` rather than `empty`: the feature is off in
-    -- this addon, which is a different sentence from "you have not traded yet".
+    -- Not the empty state: recording is off, which is not the same as having no trades.
     if not ledgerEnabled() then
         pinState("unsupported", LANE_OFF_MODEL)
         return false
     end
-    -- A client whose widget catalog refused to build the list. An empty pane here
-    -- would read as "you have no transactions", which is the silent failure
-    -- invariant 9 forbids; the shell's own refusal state says what happened.
+    -- Without a list the pane would be blank and look like an empty record, so the error state is
+    -- shown.
     if view.list == nil then
         pinState("error")
         return false
     end
-    -- A paint that still stands (`view.fresh`) is shown as it is; anything else is read
-    -- again from the store.
     if view.fresh() then
         refreshNavMark()
         return true
@@ -4690,8 +4295,7 @@ entry.activate = function()
     return BBB:RefreshLedgerView()
 end
 
--- The shell's edge for data no section heard while the section is open: always read from
--- the store again.
+-- Always reads the store again, for data the section had no notice of.
 entry.refresh = function()
     if not ledgerEnabled() then
         pinState("unsupported", LANE_OFF_MODEL)
@@ -4705,38 +4309,37 @@ entry.refresh = function()
 end
 
 entry.deactivate = function()
-    -- What the way out undoes was painted, so the next showing paints again.
-    if drilledItem() ~= nil or view.playerRange ~= nil or view.showBefore ~= nil
-        or view.clearArmed then
+    -- Leaving undoes something that was painted, so the next showing paints again.
+    if drilledItem() ~= nil or view.playerRange ~= nil or view.playerView ~= nil
+        or view.showBefore ~= nil or view.clearArmed then
         view.dirty = true
     end
     -- The drill-down is dropped on the way out (and its highlight), so a later visit does
-    -- not show one item's figures under a changed range; a range a sibling's drill
-    -- widened is restored.
+    -- not show one item's figures under a changed range; a range or a view a drill turned
+    -- from is restored.
     dropDrill()
     if view.playerRange ~= nil then
         view.range, view.playerRange = view.playerRange, nil
     end
-    -- An armed clear press does not outlive the visit it was armed in, nor the scope
-    -- "Show them" carried.
+    if view.playerView ~= nil then
+        view.turnTo(view.playerView)
+        view.playerView, view.visitedFrom = nil, nil
+    end
+    -- An armed clear does not outlive the visit.
     view.showBefore = nil
     disarmClear()
     return true
 end
 
--- THE BADGE READS THE STORE, NOT THE SECTION'S LAST PAINT: it marks rows the game reported
--- that this computer could not keep, with the section's own sentence on its hover (the
--- banner's for a full standalone store, the footer's for rows dropped to make room). The
--- section's reading stands only while it is on screen; otherwise the store is read now,
--- through the same guarded accessor (a handful of counts).
+-- Off screen, the section's last reading may be old, so the store is read again.
 local function badgeReading()
     if not ledgerEnabled() then return nil end
     if view.state ~= nil and shownNow() then return view.state end
     return ledgerState()
 end
 
--- The sentence for the loss the badge marks, or nil: a full standalone store refuses every
--- later row; past the cap, the store the desktop app drains drops its oldest rows.
+-- The rows this computer could not keep, or nil. A full local store refuses new rows; the store the
+-- desktop app reads drops its oldest.
 local function lossSentence(state)
     if type(state) ~= "table" then return nil end
     local refused = tonumber(state.localRefused) or 0
@@ -4753,8 +4356,7 @@ entry.badge = function()
     return nil
 end
 
--- The row's hover says what the mark means in the section's own words, never the
--- shell's status word for a warn mark ("Blocked"), which a full store is not.
+-- Or the shell would say "Blocked", its word for a warning mark.
 entry.badgeText = function()
     return lossSentence(badgeReading())
 end
@@ -4763,9 +4365,7 @@ if type(UI.RegisterSection) == "function" then
     pcall(UI.RegisterSection, SECTION_ID, entry)
 end
 
--- The `/bbb verify` row for the read-only `ledger` family (Actions.lua), registered at load
--- so a client whose TOC lists this file reads the surface available; its switch is the
--- lane's own. pcall'd: the registry raises on a second registration.
+-- The `/bbb verify` row. Guarded, because the registry raises on a second registration.
 if type(BBB.RegisterReadOnlySurface) == "function" then
     pcall(BBB.RegisterReadOnlySurface, BBB, "ledger", { enabled = ledgerEnabled })
 end

@@ -1,41 +1,32 @@
--- Dashboard.lua — the dashboard's model: the one read both UI/ViewDashboard.lua and the
--- `/bbb dashboard` chat read-out render, so they never disagree. Gold and profit across
--- the account (never summed across economies: game version plus region token), the worth
--- of items held in bags, bank, own listings and mail (each character priced only at its
--- own house) and, on Retail and WoW Forever, its record by hour and day, and what waits in
--- each section. Local only; nothing crosses the wire.
--- It owns two re-creatable caches in `db.global.dashboard` (`rollup` and `items`, one
--- packed string per character, so the account file pays one constant each): other
--- characters' gold and ledger live in per-character files WoW loads for them alone. Which of
--- them stand on this character's side, and which the player forgot, is OwnCharacters.lua's.
--- Prices only at the quote tier (`BBB:ValueItemCounts`, `BBB:HeldCopyValue`), for held items.
+-- The dashboard's model, read by both UI/ViewDashboard.lua and `/bbb dashboard`: gold, profit and
+-- item value across the account's characters. Other characters are read from two caches in
+-- `db.global.dashboard`, `rollup` and `items`, because WoW loads each character's own file for that
+-- character alone.
 
 local _, BBB = ...
-
--- ── Shape constants ─────────────────────────────────────────────────────────
 
 local HOUR = 3600
 local DAY = 86400
 
--- The two windows the roll-up carries: GoldSeries.lua's own (168 hours, 90 days), so
--- a character read from its summary covers every range a character read live does.
+-- The same windows as GoldSeries.lua, so a character read from its summary covers every range one
+-- read live does.
 local ROLLUP_HOURS = 168
 local ROLLUP_DAYS = 90
--- How far back the roll-up's ledger rows reach: the widest range the page offers.
+-- The widest range the page offers.
 local ROLLUP_ROW_SECONDS = 30 * DAY
 
 local ROLLUP_VERSION = "1"
 local ITEMS_VERSION = "1"
 
--- The not-observed sentinel of the gold series, read from the module that owns it.
+-- The gold series' mark for a bucket nobody read.
 local function gapValue()
     local gap = BBB.GOLD_SERIES_GAP
     if type(gap) ~= "number" then return -1 end
     return gap
 end
 
--- A cap read through the shipped value and never above it: a desktop-written
--- AppData.lua may lower a cache, never lift it past what the budget was measured at.
+-- AppData.lua may lower a cap. It may never raise one past what the saved-file budget was measured
+-- at.
 local function capOf(name, shipped)
     local value = math.floor(BBB.StoredBound(BBB[name], shipped))
     if value < 1 or value > shipped then return shipped end
@@ -47,8 +38,7 @@ local function rollupChars() return capOf("DASHBOARD_ROLLUP_MAX_CHARS", 8192) en
 local function itemCharacters() return capOf("LOCAL_ITEMS_MAX_CHARACTERS", 50) end
 local function itemChars() return capOf("LOCAL_ITEMS_MAX_CHARS", 65536) end
 
--- The most rows one part of the item snapshot keeps, and the most listings and mails
--- one reading walks: each a bound on a client answer that feeds a loop.
+-- Each bounds a client answer that feeds a loop.
 local MAX_PART_ROWS = 3000
 local MAX_OWNED_ROWS = 500
 local MAX_MAILS = 100
@@ -57,9 +47,9 @@ local MAX_ITEM_ID = 2147483647
 local MAX_COUNT = 10000000
 
 -- ── Base-36 integers ────────────────────────────────────────────────────────
--- Every number in a packed string is base-36 (2^53 copper in eleven characters), decoded
--- by hand: `tonumber(s, 36)` uses a 32-bit strtoul on the Windows client and clamps a
--- balance past 429,496 gold.
+--
+-- Decoded by hand: on the Windows client `tonumber(s, 36)` is 32 bits wide and cuts a balance off
+-- at 429,496 gold.
 local DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 local DIGIT_VALUE = {}
 for i = 1, #DIGITS do DIGIT_VALUE[DIGITS:byte(i)] = i - 1 end
@@ -100,8 +90,7 @@ local function dec(text)
     return negative and -value or value
 end
 
--- Split on one separator character, keeping empty fields: `("a;;b"):gmatch` would
--- drop them, and a packed cell's position IS its bucket.
+-- Keeps empty fields, which `gmatch` would drop: a cell's position is its bucket.
 local function split(text, sep)
     local out = {}
     if type(text) ~= "string" then return out end
@@ -167,9 +156,15 @@ local function currentKey()
     return nil
 end
 
--- The auction house this client prices from: the data key the delivered prices and
--- the player's own sweep are filed under (Bridge.lua `dataKey`'s live arm, which
--- refuses a client that cannot name its upload region). nil where it cannot be named.
+-- The same for a reader that writes nothing under it: by the realm the character is known to be on
+-- while the game does not confirm one (IdentityRepair.lua).
+local function knownKey()
+    local key = answer("KnownCharacterKey")
+    if type(key) == "string" and key ~= "" then return key end
+    return currentKey()
+end
+
+-- The auction house this client's prices are for, or nil where it cannot be named.
 local function marketKey()
     if answer("GetUploadRegionKey") == nil then return nil end
     local key = answer("GetDataKey")
@@ -185,9 +180,7 @@ local function localDay(at)
     return math.floor(at / DAY)
 end
 
--- The account file's own sub-table, or nil where the database cannot be read. Never
--- CREATED here: a read that made the table would put a key in every account file
--- whether or not anything was ever recorded.
+-- Created only for a write, or every account file would gain an empty table.
 local function dashboardGlobal(create)
     local db = BBB.db
     if type(db) ~= "table" then return nil end
@@ -214,8 +207,7 @@ local function storeMap(name, create)
     return map
 end
 
--- The roster the consented collectors write (`db.global.characters`), guarded the
--- way every reader of it is: the read itself is pcall'd.
+-- The roster of characters, written only with the player's consent.
 local function rosterTable()
     local db = BBB.db
     if type(db) ~= "table" then return nil end
@@ -224,29 +216,24 @@ local function rosterTable()
     return chars
 end
 
--- The name and realm a character key spells: "<region>/<realm>/<name>".
 local function keyParts(key)
     if type(key) ~= "string" then return nil, nil end
     local realm, name = key:match("^[^/]+/([^/]+)/(.+)$")
     return name, realm
 end
 
--- The economy a character key belongs to: its region token, which carries the ruleset
--- prefix ("HC-", "SoD-") as well as US or EU. Era, SoD and Hardcore share one game
--- version, so the token is what keeps their gold apart.
+-- A key's region token carries the ruleset ("HC-", "SoD-"). Era, SoD and Hardcore share one game
+-- version, so only the token keeps their gold apart.
 local function economyOf(key)
     if type(key) ~= "string" then return nil end
     return key:match("^([^/]+)/[^/]+/")
 end
 
--- Whether another character's record belongs to the running economy: gold never moves
--- between game versions or region tokens.
+-- Gold never moves between game versions or region tokens.
 local function inEconomy(key, version, mine, economy)
     return mine ~= nil and version == mine and economy ~= nil and economyOf(key) == economy
 end
 
--- When a stored character was last seen: the newest of its summary's, its snapshot's and its
--- roster row's stamps.
 local function lastSeen(summaryAt, snapshotAt, entry)
     local at, snapshot = stampOf(summaryAt), stampOf(snapshotAt)
     local row = type(entry) == "table" and stampOf(entry.capturedAt) or nil
@@ -255,11 +242,10 @@ local function lastSeen(summaryAt, snapshotAt, entry)
     return at
 end
 
--- WHAT A CHARACTER KNEW OF ITSELF as it left the world (OwnCharacters.lua, so on Retail and
--- WoW Forever), a roll-up's last field: `F:<class>,<level>,<A or H>,<1 or 0>,<skills>`. The
--- fourth part is whether it knows Disenchant; the skills are `<line>.<rank>.<most>` joined by
--- "/", and "-" for no profession at all. A part nobody could read is empty, so unknown never
--- reads as none.
+-- What a character knew of itself at its last logout, the roll-up's last field:
+-- `F:<class>,<level>,<A or H>,<1 or 0>,<skills>`. The fourth part is whether it knows Disenchant;
+-- skills are `<line>.<rank>.<most>` joined by "/", or "-" for none. A part that could not be read
+-- is empty, so unknown never reads as none.
 local facts = { SKILLS = 16, LINE = 99999, RANK = 9999, LEVEL = 999, CLASS_BYTES = 20,
     LETTER = { Alliance = "A", Horde = "H" }, FACTION = { A = "Alliance", H = "Horde" } }
 
@@ -315,9 +301,8 @@ function facts.parse(text)
     return out
 end
 
--- The faction a stored character's records name: what it wrote of itself, the house its
--- snapshot was read beside (`<region>/<realm>-<Faction>`), then its roster row. nil where
--- none of them does.
+-- Looks at what the character wrote of itself, then its snapshot's auction house
+-- (`<region>/<realm>-<Faction>`), then its roster row.
 function facts.factionOf(own, market, entry)
     if type(own) == "table" and own.faction ~= nil then return own.faction end
     local house = type(market) == "string" and market:match("%-(%a+)$") or nil
@@ -330,10 +315,8 @@ end
 
 local RANGE_IDS = { ["1d"] = true, ["3d"] = true, ["7d"] = true, ["30d"] = true }
 local DEFAULT_RANGE = "7d"
--- What the chart plots: the gold, or the item value (Retail and WoW Forever).
 local CHART_IDS = { gold = true, value = true }
--- The two windows the graph offered before the ranges, as a stored choice may still
--- name them, and the range each now opens on.
+-- An old stored setting may still hold these names.
 local RETIRED_SCALE_RANGE = { hour = "1d", day = "30d" }
 
 local function profileSection()
@@ -343,8 +326,16 @@ local function profileSection()
     return nil
 end
 
---- The stored range, scope and chart, READ ONLY: an open never writes. A retired scale
---- choice maps to its range; anything unreadable is the week of gold, across the account.
+-- The player's own section, made where there is none; nil where the database holds no such table.
+local function ownSection()
+    local section = profileSection()
+    if section ~= nil then return section end
+    local db = BBB.db
+    if type(db) ~= "table" or not pcall(function() db.profile.dashboard = {} end) then return nil end
+    return profileSection()
+end
+
+--- Reads only: opening the page never writes a setting.
 function BBB:DashboardStoredView()
     local section = profileSection()
     local range, scope, chart = DEFAULT_RANGE, "all", "gold"
@@ -362,9 +353,8 @@ function BBB:DashboardStoredView()
     return { range = range, scope = scope, chart = chart }
 end
 
---- A PLAYER choice of range, scope or chart, which is the one thing that creates the
---- section: the rule `db.profile.ui` follows, so an open never rewrites a stored
---- choice. The retired scale key goes with the first range choice.
+--- The one place that creates the stored section, so it exists only once the player has chosen
+--- something.
 function BBB:StoreDashboardView(field, value)
     if field == "range" then
         if type(value) ~= "string" or not RANGE_IDS[value] then return false end
@@ -375,37 +365,35 @@ function BBB:StoreDashboardView(field, value)
     else
         return false
     end
-    local section = profileSection()
-    if section == nil then
-        local db = self.db
-        if type(db) ~= "table" then return false end
-        if not pcall(function() db.profile.dashboard = {} end) then return false end
-        section = profileSection()
-        if section == nil then return false end
-    end
+    local section = ownSection()
+    if section == nil then return false end
     section[field] = value
     if field == "range" then section.scale = nil end
     return true
 end
 
 -- ── The live session: this character's own readings ─────────────────────────
--- Keyed to the character playing, so a relog without a /reload never carries one
--- character's bank into the next; seeded from its stored snapshot at first use.
+--
+-- Keyed by character, because a relog without a /reload would otherwise carry one character's bank
+-- into the next.
 local session = { key = nil }
 
 local parseItems -- defined with the item snapshot below
 
 -- WHAT ANOTHER FILE KEEPS IN A CHARACTER'S SNAPSHOT, each a text of that file's own under its own
 -- letter, which a reader that does not know it skips: the letters on their way to the character
--- (MailOnWay.lua) and when its mail runs out (MailNotices.lua). `ORDER` as they are written.
-local notes = { LETTER = { onWay = "L", mailEnds = "X" }, ORDER = { "onWay", "mailEnds" } }
+-- (MailOnWay.lua), when its mail runs out (MailNotices.lua), what it is short of and what it needs
+-- (OwnNeeds.lua), and what it bought and has not collected (Bought.lua, packed here). `ORDER` as they
+-- are written.
+local notes = { LETTER = { onWay = "L", mailEnds = "X", short = "N", needs = "W", bought = "P" },
+    ORDER = { "onWay", "mailEnds", "short", "needs", "bought" } }
 
 function notes.read(packed, name)
     if type(packed) ~= "string" then return nil end
     return packed:match("|" .. notes.LETTER[name] .. ":([^|]+)")
 end
 
--- `packed` with `text` as that note, nil for none.
+-- A nil `text` removes the note.
 function notes.put(packed, name, text)
     local kept = packed:gsub("|" .. notes.LETTER[name] .. ":[^|]*", "")
     return text ~= nil and kept .. "|" .. notes.LETTER[name] .. ":" .. text or kept
@@ -422,7 +410,12 @@ local function claimSession()
     local stored = type(packed) == "string" and parseItems(packed) or nil
     if stored ~= nil then
         session.bank = stored.parts.bank
-        session.auctions = stored.parts.auctions
+        session.auctions, session.away = stored.parts.auctions, stored.parts.away
+        -- An older file has one list alone, of whichever house was read last: the goblins' ("n") is theirs.
+        local first = session.away == nil and session.auctions ~= nil and session.auctions.rows[1] or nil
+        if first ~= nil and (first[8] or ""):find("n", 1, true) then
+            session.auctions, session.away = nil, session.auctions
+        end
         session.mail = stored.parts.mail
         session.mailGold = stored.parts.mailGold
         session.sales = stored.sales
@@ -432,10 +425,8 @@ local function claimSession()
     return session
 end
 
--- Whether a character knows Disenchant, by its own answer. The character playing: the
--- spellbook's live answer, as the bag and bank lines read it; a "known" or "unlearned" one is
--- also kept on the session, which its snapshot records (writeItems). Another character: its
--- snapshot's.
+-- Whether the character knows Disenchant: the playing one by its spellbook, kept for its snapshot,
+-- another by the snapshot it left.
 local function disenchants(c)
     if not c.current then return c.items ~= nil and c.items.disenchant == "known" end
     local state = answer("DisenchantKnownState")
@@ -448,7 +439,7 @@ end
 
 -- ── Reading the four places an item can be ──────────────────────────────────
 
--- Keep only the numeric item string. A display name or a snapshot delimiter must not travel.
+-- Keeps only the numbers of the link: a name could hold one of the snapshot's separators.
 local function copyLink(id, link)
     if type(link) ~= "string" or #link > 1024 then return nil end
     local item = link:match("item:([^|]+)")
@@ -457,8 +448,19 @@ local function copyLink(id, link)
     end
 end
 
--- Inventory feeds this same counter while it owns the bank walk. Only the local
--- snapshot keeps copy details, never the roster's four-cell upload rows.
+-- The version an unbound copy's link names, of gear that comes in versions (ItemSuffixes.lua, so
+-- WoW Forever alone), or nil. A bound copy's stands in the link it keeps.
+local function copyVersion(id, link)
+    if answer("ItemRollsSuffixes", id) ~= true then return nil end
+    local _, suffix = answer("ItemVersionOfLink", BBB.PlainValue(link))
+    return countOf(suffix, MAX_ITEM_ID)
+end
+
+-- A link with a bonus list, the thirteenth field its count: what a vendor pays rests on it.
+local BONUS_LIST = "item:%d+" .. (":[^:|]*"):rep(11) .. ":[1-9]"
+
+-- Inventory.lua feeds this counter too while it reads the bank. Links and bound copies stay in the
+-- local snapshot and are never uploaded.
 local function countSlot(byId, order, rawId, rawCount, isBound, noValue, rawLink)
     local id = itemIdOf(BBB.PlainValue(rawId))
     local count = countOf(BBB.PlainValue(rawCount), 10000)
@@ -466,15 +468,19 @@ local function countSlot(byId, order, rawId, rawCount, isBound, noValue, rawLink
     if (not rawequal(isBound, nil) and BBB.PlainValue(isBound) == nil)
         or (not rawequal(noValue, nil) and BBB.PlainValue(noValue) == nil) then return end
     local bound = isBound == true
-    local keep = bound and type(BBB.HeldCopyRule) == "function" and BBB:HeldCopyRule()
-    local link = keep and copyLink(id, rawLink) or nil
+    local keep = type(BBB.HeldCopyRule) == "function" and BBB:HeldCopyRule()
+    local suffix = not bound and copyVersion(id, rawLink) or nil
+    -- An unbound copy's link stands for the session alone, where no version says what it is.
+    local link = keep and copyLink(id, BBB.PlainValue(rawLink)) or nil
+    if not bound and (suffix ~= nil or link == nil or not link:find(BONUS_LIST)) then link = nil end
     local unsold = keep and noValue == true or nil
     local key = id * 2 + (bound and 1 or 0)
     if link or unsold then key = key .. (unsold and "!" or ":") .. (link or "") end
+    if suffix then key = key .. "~" .. suffix end
     local row = byId[key]
     if row == nil then
         if #order >= MAX_PART_ROWS then return end
-        row = { id, 0, bound, link, unsold }
+        row = { id, 0, bound, link, unsold, suffix }
         byId[key] = row
         order[#order + 1] = row
     end
@@ -487,6 +493,7 @@ function BBB:DashboardBankCounter()
     return rows, function(...) countSlot(byId, rows, ...) end
 end
 
+--- Keep `rows` as what the bank of the character playing held `at`. Answers whether they say anything new.
 function BBB:DashboardStoreBank(rows, at)
     local s = claimSession()
     if not s then return false end
@@ -494,13 +501,14 @@ function BBB:DashboardStoreBank(rows, at)
     s.bank = { rows = rows, at = at }
     if not previous or #previous ~= #rows then return true end
     for i, row in ipairs(rows) do
-        for j = 1, 5 do
+        for j = 1, 6 do
             if previous[i][j] ~= row[j] then return true end
         end
     end
     return false
 end
 
+-- Answers how many slots answered beside the goods in them.
 local function walkContainers(list)
     local containers = BBB.Containers
     if type(containers) ~= "table" or type(containers.numSlots) ~= "function"
@@ -520,11 +528,9 @@ local function walkContainers(list)
         end
     end
     if seen == 0 then return nil end
-    return order
+    return order, seen
 end
 
--- The carried containers, through the same container map the bag line and Inventory.lua
--- read, resolved and contained as readBank's list is.
 local function readBags()
     local containers = BBB.Containers
     if type(containers) ~= "table" or type(containers.carriedBags) ~= "function" then
@@ -544,13 +550,12 @@ local function readBank()
     end
     local ok, list = pcall(containers.bankContainersToScan)
     if not ok or type(list) ~= "table" or #list == 0 then return nil end
-    local rows = walkContainers(list)
+    local rows, slots = walkContainers(list)
     if rows == nil then return nil end
-    return { at = serverNow(), rows = rows }
+    return { at = serverNow(), rows = rows }, slots
 end
 
--- The owned listings, on whichever house this client runs. Active rows only: a SOLD
--- row is money on its way to the mailbox, not an item.
+-- Sold listings are left out: that is money on its way, not an item.
 local function auctionHouseMember(name)
     local ns = _G.C_AuctionHouse
     if type(ns) ~= "table" then return nil end
@@ -568,10 +573,8 @@ local function ownedApi()
     return nil
 end
 
--- Blizzard's own auction frame, per house. The owner-list getters answer only while
--- it is up (OwnedAuctions.lua `auctionHouseVisible`, the same probe): true open, false
--- shut, nil where this client publishes no frame this file recognises, which is
--- "cannot tell" and never "shut".
+-- The owner list answers only while this frame is open. Nil means it cannot be told, never that it
+-- is shut.
 local AUCTION_FRAMES = { "AuctionHouseFrame", "AuctionFrame" }
 
 local function auctionHouseVisible()
@@ -579,15 +582,14 @@ local function auctionHouseVisible()
         local frame = _G[name]
         if type(frame) == "table" and type(frame.IsShown) == "function" then
             local ok, shown = pcall(frame.IsShown, frame)
-            -- A secret answer reads as shut, so an empty reading is refused, not kept.
+            -- A secret answer reads as shut, so an empty list is refused rather than kept.
             if ok then return BBB.PlainValue(shown) and true or false end
         end
     end
     return nil
 end
 
--- Has the modern client finished assembling the owned list? An absent or raising
--- probe is "cannot tell", which reads as ready (OwnedAuctions.lua `ownedResultsReady`).
+-- Whether the client has finished building the list. Where it cannot say, assume it has.
 local function ownedResultsReady()
     local probe = auctionHouseMember("HasFullOwnedAuctionResults")
     if not probe then return true end
@@ -600,8 +602,9 @@ end
 -- has not resolved (`hasAllInfo` false: "we could read 40 of them" and not "you have
 -- 40"), or a batch short of the server's total. The modern list comes through the reader
 -- every modern owned-list reader shares (OwnedAuctions.lua ReadModernOwnedList).
--- On Retail and WoW Forever a row also keeps when it ends, the version its item key names, its
--- auction number and its flags: "b" a bid on it, "n" read at a neutral house.
+-- On Retail and WoW Forever a row also keeps when it ends, the version its item key names, its auction
+-- number and its flags: "b" a bid on it, "n" not at the faction's house, "u" at one the addon cannot name.
+-- Either reader answers second whether the client's list held any row, a sold one included.
 local ownRow = { FIELDS = 8 }
 
 function ownRow.cells(row, a, at, neutral)
@@ -614,8 +617,7 @@ function ownRow.cells(row, a, at, neutral)
     row[8] = ((copperOf(BBB.PlainValue(a.bidAmount)) or 0) > 0 and "b" or "") .. (neutral and "n" or "")
 end
 
--- Whether a listing's row is over at `now`, by its own end where the read kept one, else by its
--- band and when the list was read (Locations.lua OwnedAuctionEnded).
+-- By the row's own end where one was kept, else by its time-left band and when the list was read.
 function ownRow.over(row, readAt, now)
     if row[5] ~= nil then return now ~= nil and row[5] <= now end
     if type(BBB.OwnedAuctionEnded) ~= "function" then return false end
@@ -623,19 +625,106 @@ function ownRow.over(row, readAt, now)
     return ok and over == true
 end
 
--- Of the character playing's `rows`, the ones that left since they were read, by what the addon
--- heard (SaleNotices.lua SaleNoticesStanding): `{ [row] = "sold", "ended" or "cancelled" }`.
-function ownRow.gone(rows)
-    if BBB.FIRST_OPEN ~= true then return {} end
+-- Of a character's `rows`, the ones that left since they were read, by what the addon heard while it
+-- played (SaleNotices.lua SaleNoticesStanding): `{ [row] = "sold", "ended" or "cancelled" }`.
+-- `packed`: the record another character left ("" for none), nil for the one playing.
+function ownRow.gone(rows, packed)
+    if BBB.FIRST_OPEN ~= true or packed == "" then return {} end
     local asked, back, out = {}, {}, {}
     for i, row in ipairs(rows) do
         asked[i] = { auctionId = row[7], endsAt = row[5] }
         back[asked[i]] = row
     end
-    for asking, what in pairs(answer("SaleNoticesStanding", asked) or {}) do
+    for asking, what in pairs(answer("SaleNoticesStanding", asked, packed) or {}) do
         if what ~= "some" then out[back[asking]] = what end
     end
     return out
+end
+
+-- ON WOW FOREVER THE PLAYER'S AUCTIONS ARE TWO LISTS, each with its own time: `auctions`, his faction's
+-- house, and `away`, the goblins', since the game sends the open house's alone. Every other client has the
+-- first. Every reader of them goes through ownRow.both, every reading through ownRow.file.
+
+-- Which of the two the open house's auctions are in, or those of the one that shut last; nil for a house the
+-- addon cannot name, until a list of that visit shows whose it is (`ownRow.shown`, by ownRow.file).
+function ownRow.listNow()
+    local elsewhere, goblins = answer("OwnListElsewhere")
+    if BBB.FIRST_OPEN ~= true or elsewhere ~= true then return "auctions" end
+    return goblins == true and "away" or ownRow.shown
+end
+
+--- Whether the player's auctions as the game listed them last are up at his faction's house, as they always are but on
+--- WoW Forever. There a house the addon cannot name is his once a list of the visit held an auction he had at his own.
+function BBB:OwnListAtHome()
+    return ownRow.listNow() == "auctions"
+end
+
+-- Both as one reading, each row with when it was read (`at`), and the list each is of (`of`): dated as the newer
+-- list, until ownRow.date has seen which of the rows are still up.
+function ownRow.both(home, away)
+    if home == nil or away == nil then return home or away end
+    local rows, of = {}, {}
+    for _, list in ipairs({ home, away }) do
+        for _, row in ipairs(list.rows) do rows[#rows + 1], row.at, of[row] = row, list.at, list end
+    end
+    local newer = (home.at or 0) >= (away.at or 0) and home or away
+    return { at = newer.at, rows = rows, partial = newer.partial, of = of }
+end
+
+-- The two together are as old as the older, and may be as short of the whole as either, of the lists with one of
+-- `up`, the auctions still up: a house with nothing up ages nothing.
+function ownRow.date(both, up)
+    if both.of == nil or #up == 0 then return end
+    both.at, both.partial = nil, nil
+    for _, row in ipairs(up) do
+        local list = both.of[row]
+        both.at, both.partial = math.min(both.at or list.at or 0, list.at or 0), both.partial or list.partial
+    end
+end
+
+-- Keep `reading` in the place of the list of the house it came from; an auction it holds stands in no other. A
+-- house with no name is the one whose list holds one of its auctions. Where neither does, its own join the
+-- goblins' list, marked "u", and leave it only by their number.
+function ownRow.file(s, reading)
+    local into, sent = ownRow.listNow(), {}
+    for _, row in ipairs(reading.rows) do
+        if row[7] ~= nil then sent[row[7]] = true end
+    end
+    -- What a list holds beside the reading's auctions, or of that what a house with no name sent; nothing that
+    -- ended a letter's life ago.
+    local oldest = (reading.at or 0) - 30 * DAY
+    local function beside(list, unnamed)
+        local rows = {}
+        for _, row in ipairs(list and list.rows or {}) do
+            if not (row[7] ~= nil and sent[row[7]]) and (row[5] or oldest) >= oldest
+                and (not unnamed or (row[8] or ""):find("u", 1, true)) then
+                rows[#rows + 1] = row
+            end
+        end
+        return rows
+    end
+    local home, held = s.auctions, s.away
+    for part, list in pairs(into == nil and { auctions = home, away = held } or {}) do
+        for _, row in ipairs(list.rows) do
+            if row[7] ~= nil and sent[row[7]] and not (row[8] or ""):find("u", 1, true) then into = part end
+        end
+    end
+    ownRow.shown = into
+    local homeRows, rows, at = beside(home), beside(held, into == "away"), held and held.at
+    if into == "auctions" then
+        for _, row in ipairs(reading.rows) do row[8] = row[8] and row[8]:gsub("n", "") end
+        s.auctions = reading
+        if held ~= nil then s.away = { at = at, rows = rows, partial = held.partial } end
+        return
+    end
+    if home ~= nil then s.auctions = { at = home.at, rows = homeRows, partial = home.partial } end
+    if into == nil and next(sent) == nil then return end
+    if into == "away" or #rows == 0 then at = reading.at end
+    for _, row in ipairs(reading.rows) do
+        if into == nil then row[8] = (row[8] or "") .. "u" end
+        if into ~= nil or row[7] ~= nil then rows[#rows + 1] = row end
+    end
+    s.away = { at = at, rows = rows, partial = into == nil and held ~= nil and held.partial or reading.partial }
 end
 
 local function readOwnedModern()
@@ -644,7 +733,7 @@ local function readOwnedModern()
     local ok, list, held, complete = pcall(BBB.ReadModernOwnedList, MAX_OWNED_ROWS)
     if not ok or type(list) ~= "table" then return nil end
     local rows, at = {}, serverNow()
-    local neutral = BBB.FIRST_OPEN == true and answer("IsNeutralAuctionHouse") == true
+    local neutral = BBB.FIRST_OPEN == true and answer("OwnListElsewhere") == true
     for i = 1, math.min(#list, MAX_OWNED_ROWS) do
         local a = list[i]
         if type(a) == "table" and tonumber(a.status) ~= 1 then
@@ -656,9 +745,7 @@ local function readOwnedModern()
                     local fine, value = pcall(BBB.OwnedAuctionTimeLeftBand, a)
                     if fine then band = tonumber(value) end
                 end
-                -- The listing's STACK TOTAL from the client's per-unit figure, the
-                -- derivation every modern owned reader shares
-                -- (`OwnedAuctions.lua` OwnedAuctionStackTotal).
+                -- The client's figure is per unit; this is the stack total.
                 local total = 0
                 if type(BBB.OwnedAuctionStackTotal) == "function" then
                     local fine, value = pcall(BBB.OwnedAuctionStackTotal, a, qty)
@@ -672,7 +759,7 @@ local function readOwnedModern()
     end
     local partial = (not ready) or complete ~= true or (tonumber(held) or 0) > MAX_OWNED_ROWS
         or #list > MAX_OWNED_ROWS
-    return { at = at, rows = rows, partial = partial or nil }
+    return { at = at, rows = rows, partial = partial or nil }, #list > 0
 end
 
 local function readOwnedLegacy()
@@ -702,7 +789,7 @@ local function readOwnedLegacy()
             end
         end
     end
-    return { at = serverNow(), rows = rows, partial = partial or nil }
+    return { at = serverNow(), rows = rows, partial = partial or nil }, num > 0
 end
 
 local function readOwned()
@@ -712,10 +799,9 @@ local function readOwned()
     return nil
 end
 
--- The mailbox: the items waiting in it and the money attached to it, read the way
--- Mail.lua reads them (a mail carrying a COD is not the player's until it is paid, so
--- neither its items nor its money count). Only on MAIL_INBOX_UPDATE: between the
--- mailbox opening and the server's answer the client reports no mail at all.
+-- A mail with a COD charge is not the player's until paid, so neither its items nor its money
+-- count. Read only on `MAIL_INBOX_UPDATE`: before the server answers, the client reports no mail at
+-- all.
 local function inboxItemId(index, slot, rawId)
     local id = itemIdOf(rawId)
     if id then return id end
@@ -729,7 +815,7 @@ local function readMailbox()
     num = ok and tonumber(BBB.PlainValue(num)) or nil
     if num == nil or num ~= num or num < 0 then return nil end
     num = math.floor(num)
-    -- A total handed back as a secret is no total, as Mail.lua's sweep reads it.
+    -- A secret total counts as none.
     local truncated = (tonumber(BBB.PlainValue(total)) or num) > num or num > MAX_MAILS
     num = math.min(num, MAX_MAILS)
     local slots = tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or MAX_ATTACHMENT_SLOTS
@@ -743,8 +829,7 @@ local function readMailbox()
             truncated = true
         elseif (tonumber(cod) or 0) <= 0 then
             money = money + (copperOf(rawMoney) or 0)
-            -- A header that answered with no count is a mail with nothing attached, as
-            -- Mail.lua's observeAttachments reads it: no slot is probed.
+            -- A header with no item count is a mail with nothing attached.
             local spoke = sender ~= nil or subject ~= nil or rawMoney ~= nil or cod ~= nil
                 or daysLeft ~= nil
             local want = tonumber(BBB.PlainValue(itemCount))
@@ -777,15 +862,15 @@ end
 
 -- ── The item snapshot, packed ───────────────────────────────────────────────
 
--- The part letters, in the order they are written.
-local PART_LETTERS = { bags = "B", bank = "K", auctions = "A", mail = "M", mailGold = "G" }
-local PART_BY_LETTER = { B = "bags", K = "bank", A = "auctions", M = "mail", G = "mailGold" }
-local PART_ORDER = { "bags", "bank", "auctions", "mail", "mailGold" }
+-- The part letters, in the order they are written. A reader that predates `away` skips it.
+local PART_LETTERS = { bags = "B", bank = "K", auctions = "A", away = "O", mail = "M", mailGold = "G" }
+local PART_BY_LETTER = { B = "bags", K = "bank", A = "auctions", O = "away", M = "mail", G = "mailGold" }
+local PART_ORDER = { "bags", "bank", "auctions", "away", "mail", "mailGold" }
 
 local function packRow(part, row)
-    if part == "auctions" then
+    if part == "auctions" or part == "away" then
         local cell = enc(row[1]) .. "," .. enc(row[2]) .. "," .. enc(row[3]) .. "," .. enc(row[4] or 0)
-        -- A reader that predates these takes the first four and leaves them.
+        -- Older builds read only the first four fields, so new ones go after them.
         if row[7] == nil then return cell end
         return cell .. "," .. enc(row[5]) .. "," .. enc(row[6]) .. "," .. enc(row[7]) .. ","
             .. (row[8] or "")
@@ -795,6 +880,10 @@ local function packRow(part, row)
     local cell = enc(row[1]) .. "," .. enc(row[2]) .. (row[3] and ",1" or "")
     if row[3] and (row[4] or row[5]) then
         return cell .. "," .. (copyLink(row[1], row[4]) or "") .. (row[5] and ",1" or "")
+    end
+    -- In the link's place, which a reader that predates it leaves on an unbound copy.
+    if not row[3] and (row[5] or row[6]) then
+        return cell .. ",," .. (row[6] and enc(row[6]) or "") .. (row[5] and ",1" or "")
     end
     return cell
 end
@@ -818,14 +907,12 @@ local function packPart(part, reading, budget)
     return head .. (cut and "~" or "") .. ":" .. table.concat(cells, ";")
 end
 
--- The auction house a snapshot was read beside, as one field: "D:<data key>". Its
--- letter is no part's, so a reader that predates it skips it.
+-- The auction house the snapshot was priced at: "D:<data key>". An older reader skips a letter it
+-- does not know.
 local MARKET_LETTER = "D"
--- SaleNotices.lua's own record and the sale gold on its way, packed by that file, last and
--- only where it fits: "S:<payload>".
+-- SaleNotices.lua's own record, "S:<payload>". Written last, and only where it fits.
 local SALES_LETTER = "S"
--- Whether the character knows Disenchant, where a bound copy counts at vendor or disenchant
--- value: "E:1" known, "E:0" unlearned, absent where unknown.
+-- Whether the character knows Disenchant: "E:1", "E:0", or absent where unknown.
 local DISENCHANT_LETTER = "E"
 
 local function packItems(parts, at)
@@ -877,7 +964,7 @@ local function unpackPart(part, head, payload)
             local f = split(cell, ",")
             local id, count = itemIdOf(dec(f[1])), countOf(dec(f[2]))
             if id and count then
-                if part == "auctions" then
+                if part == "auctions" or part == "away" then
                     rows[#rows + 1] = { id, count, copperOf(dec(f[3])) or 0, dec(f[4]) or 0,
                         dec(f[5]), dec(f[6]), dec(f[7]), f[8] }
                 elseif part == "mail" then
@@ -885,7 +972,7 @@ local function unpackPart(part, head, payload)
                 else
                     local bound = f[3] == "1"
                     rows[#rows + 1] = { id, count, bound, bound and copyLink(id, f[4]) or nil,
-                        bound and f[5] == "1" or nil }
+                        f[5] == "1" or nil, not bound and countOf(dec(f[4]), MAX_ITEM_ID) or nil }
                 end
             end
         end
@@ -910,6 +997,8 @@ parseItems = function(packed)
             elseif payload == "0" then
                 out.disenchant = "unlearned"
             end
+        elseif head == notes.LETTER.bought then
+            out.bought = notes.unpackBought(payload)
         else
             local part = head and PART_BY_LETTER[head:sub(1, 1)] or nil
             if part then out.parts[part] = unpackPart(part, head, payload) end
@@ -918,8 +1007,25 @@ parseItems = function(packed)
     return out
 end
 
--- Bound a per-character map to its cap, dropping the least recently written first and
--- never `keep` (the character playing). The stamp is the packed string's own.
+-- What a character bought and has not collected, `{ itemId, units, at }` each, `at` its oldest purchase's:
+-- "<item>,<units>,<at>;...", nil for nothing.
+function notes.packBought(list)
+    local cells = {}
+    for i, row in ipairs(list) do cells[i] = enc(row[1]) .. "," .. enc(row[2]) .. "," .. enc(row[3]) end
+    return #cells > 0 and table.concat(cells, ";") or nil
+end
+
+function notes.unpackBought(text)
+    local out = {}
+    for _, cell in ipairs(split(text, ";")) do
+        local f = split(cell, ",")
+        local id, units, at = itemIdOf(dec(f[1])), countOf(dec(f[2])), stampOf(dec(f[3]))
+        if id and units and at then out[#out + 1] = { id, units, at } end
+    end
+    return out
+end
+
+-- Drops the characters written longest ago, never `keep`.
 local function pruneMap(map, cap, keep, stampOf2)
     local n = 0
     for _ in pairs(map) do n = n + 1 end
@@ -944,14 +1050,15 @@ local function itemsStamp(packed)
     return dec(packed:match("^[^|]*|([^|]*)"))
 end
 
--- The generation the view reads to know the items moved since it last drew.
+-- Moves whenever the items do, so the view knows to redraw.
 local itemsGeneration = 0
 
 -- The item value sampler's state: a sample armed by an item reading that moved, and prices
 -- that moved since the last one (its arm and its sample are set with the events below).
--- `unread` the ids whose vendor figure the last model met uncached, `told` those an item-data
--- arrival repainted for this session, `listen` set by the event frame below.
-local valueWatch = { armed = false, items = false, repriced = false, unread = {}, told = {} }
+-- `owed` the ids the last model asked the client to load and has not heard of, `came` whether one of them
+-- came since the page was told, `told` those an item-data arrival repainted for this session, `waited` how
+-- many samples in a row were put off for a vendor figure still unread, `listen` set by the event frame below.
+local valueWatch = { armed = false, items = false, repriced = false, owed = {}, came = false, told = {}, waited = 0 }
 
 local function notifyItems()
     itemsGeneration = itemsGeneration + 1
@@ -961,7 +1068,7 @@ local function notifyItems()
     end
 end
 
--- When the mailbox of a character was last read, by this file or by the consented collector.
+-- By this file or by the consented collector, whichever was later.
 local function mailReadAt(c)
     local own = c.current and claimSession() or (c.items and c.items.parts) or {}
     local entry = type(c.roster) == "table" and c.roster or {}
@@ -974,7 +1081,7 @@ local function mailReadAt(c)
     return at
 end
 
--- The mailbox was read: the letters it answers for are on their way no longer.
+-- Letters that the last mailbox reading covers are no longer on their way.
 local function settleLetters(s)
     if s.notes.onWay == nil then return end
     local roster = rosterTable()
@@ -982,7 +1089,9 @@ local function settleLetters(s)
         mailReadAt({ key = s.key, current = true, roster = roster and roster[s.key] }), serverNow())
 end
 
---- What another file keeps with the character stored under `key` (`notes`), or nil.
+-- And where its gold came from and went (GoldSources.lua).
+notes.LETTER.gold, notes.ORDER[#notes.ORDER + 1] = "C", "gold"
+
 function BBB:DashboardNote(key, name)
     if notes.LETTER[name] == nil then return nil end
     if key == currentKey() then
@@ -993,9 +1102,8 @@ function BBB:DashboardNote(key, name)
     return notes.read(map and map[key], name)
 end
 
---- Keep `text` there, nil for none. Nothing else on record of the character moves, when it was last
---- seen included; of the one playing it is written with the rest as the world is left. Answers
---- whether it changed.
+--- A nil `text` removes the note. When the character was last seen does not change. Answers whether
+--- anything did.
 function BBB:DashboardKeepNote(key, name, text)
     if notes.LETTER[name] == nil or type(key) ~= "string" then return false end
     if type(text) ~= "string" or text == "" or text:find("|", 1, true) then text = nil end
@@ -1020,7 +1128,6 @@ function BBB:DashboardKeepNote(key, name, text)
     return true
 end
 
---- When the mailbox of the character stored under `key` was last read, or nil.
 function BBB:DashboardMailReadAt(key)
     if type(key) ~= "string" then return nil end
     local items, roster = storeMap("items", false), rosterTable()
@@ -1029,37 +1136,43 @@ function BBB:DashboardMailReadAt(key)
         items = not current and items and parseItems(items[key]) or nil })
 end
 
--- Write this character's snapshot to the account file.
 local function writeItems()
     local s = claimSession()
     if s == nil then return false end
+    if type(BBB.GoldSourcesNote) == "function" then s.notes.gold = answer("GoldSourcesNote") end
     local bags = readBags()
     if bags ~= nil then s.bags = bags end
     settleLetters(s)
-    local parts = { bags = s.bags, bank = s.bank, auctions = s.auctions, mail = s.mail,
+    if type(BBB.OwnShortNote) == "function" then s.notes.short, s.notes.needs = answer("OwnShortNote") end
+    s.notes.bought = notes.packBought(notes.boughtBy({ current = true }))
+    local parts = { bags = s.bags, bank = s.bank, auctions = s.auctions, away = s.away, mail = s.mail,
         mailGold = s.mailGold, notes = s.notes }
     local sales = answer("SaleNoticesPacked")
     if type(sales) == "string" then
         parts.sales = sales
         s.sales = sales
     end
-    local any = parts.sales ~= nil or next(s.notes) ~= nil
+    -- The gold's sources stand beside a reading, never in its place.
+    local any = parts.sales ~= nil
+    for name in pairs(s.notes) do
+        if name ~= "gold" then any = true end
+    end
     for _, part in ipairs(PART_ORDER) do
         if parts[part] ~= nil then any = true end
     end
     if not any then
-        -- What an earlier session read stays, but no note this one let go of.
+        -- Nothing was read this session, so keep the earlier snapshot, but drop the notes this
+        -- session let go of.
         local map = storeMap("items", false)
         local packed = map and map[s.key]
         if type(packed) ~= "string" or packed:match("^([^|]*)|") ~= ITEMS_VERSION then return false end
-        for _, name in ipairs(notes.ORDER) do packed = notes.put(packed, name, nil) end
+        for _, name in ipairs(notes.ORDER) do packed = notes.put(packed, name, s.notes[name]) end
         map[s.key] = packed
         return true
     end
-    -- Which auction house these items are priced at, so another character's page
-    -- values them only against that house's prices (itemsBlock).
+    -- Another character's page may price these items only at the same auction house.
     parts.market = marketKey()
-    -- An unreadable spellbook at logout keeps the session's last answer.
+    -- If the spellbook cannot be read at logout, the session's last answer stands.
     if answer("HeldCopyRule") == true then
         disenchants({ current = true })
         parts.disenchant = s.disenchant
@@ -1073,8 +1186,7 @@ end
 
 -- ── The roll-up, packed ─────────────────────────────────────────────────────
 
--- The row kinds, one letter each. A seller invoice and a buyer invoice are the same
--- store kind with opposite money, so they take two letters.
+-- A seller's and a buyer's invoice are the same kind with opposite money, hence two letters.
 local KIND_CODE = {
     sale_invoice_observed = "s", purchase_observed = "p", post_observed = "P",
     cancel_observed = "c", vendor_sale_observed = "v", vendor_purchase_observed = "w",
@@ -1097,10 +1209,8 @@ local function ledgerRows(filter)
     return summary
 end
 
--- Why this character's ledger records nothing here, or nil where it does: the store is
--- scoped to the app's collection generation (or its standalone store) and closed by
--- `BBB.LEDGER_ENABLED`, and a zero must not read as "nothing was sold". "unreadable" (no
--- reader), "off" (the switch) or "unrecorded" (no generation and not standalone).
+-- Why the ledger records nothing here, or nil where it does. Without a reason, a zero would read as
+-- "nothing was sold".
 local function ledgerNotRecording()
     if type(BBB.LedgerSummary) ~= "function" then return "unreadable" end
     if BBB.LEDGER_ENABLED == false then return "off" end
@@ -1110,14 +1220,11 @@ local function ledgerNotRecording()
     return nil
 end
 
--- The one-letter form a roll-up carries, so another character's page can say the
--- same about the summary it left.
 local LEDGER_CODE = { unreadable = "x", off = "o", unrecorded = "u" }
 local CODE_LEDGER = { x = "unreadable", o = "off", u = "unrecorded" }
 
--- This character's gold series on one scale, as absolute index -> value, and index ->
--- true where the reading is the purse alone (GoldSeries' mail-unknown flag) and false
--- where it counts the whole mailbox.
+-- Absolute bucket index to balance, then index to whether that balance is the purse alone, with the
+-- mailbox unknown.
 local function ownSeries(key, scale)
     local series = answer("GoldSeries", key, scale)
     if type(series) ~= "table" or type(series.values) ~= "table" then return nil end
@@ -1138,7 +1245,6 @@ local function ownSeries(key, scale)
     return cells, alone
 end
 
--- This character's item value series on one scale, as absolute index -> value.
 local function ownValueCells(key, scale)
     local series = answer("ItemValueSeries", key, scale)
     if type(series) ~= "table" or type(series.values) ~= "table" then return {} end
@@ -1153,9 +1259,8 @@ local function ownValueCells(key, scale)
     return cells
 end
 
--- The mailbox gold this character is known to hold: this file's own reading, else
--- the consented roster's, whichever is newer; nil where neither exists. The second
--- answer says the reading does not cover the whole mailbox.
+-- The newer of this file's reading and the roster's. The second answer says that part of the
+-- mailbox is missing.
 local function knownMailGold(key)
     local s = session.key == key and session or nil
     local own = s and s.mailGold or nil
@@ -1172,21 +1277,18 @@ local function knownMailGold(key)
     return nil, nil
 end
 
---- SaleNotices.lua's packed record as this character's snapshot last held it, or nil.
 function BBB:DashboardStoredSales()
     local s = claimSession()
     return s and s.sales or nil
 end
 
---- The live mailbox gold this file read, for Gold.lua's local sampler.
 function BBB:DashboardMailGold()
     local key = currentKey()
     if key == nil then return nil, nil end
     return knownMailGold(key)
 end
 
--- The mailbox gold a balance may count: only a whole read. Gold plus part of the mail
--- is a wrong balance, which the gold history never files (GoldSeries.lua).
+-- Only a whole mailbox counts: gold plus part of the mail is a wrong balance.
 local function countedMail(key)
     local copper, partial = knownMailGold(key)
     if partial then return nil end
@@ -1219,8 +1321,7 @@ local function cellAt(cells, index)
     return c
 end
 
--- The live balance of the character playing and when it was read, through Gold.lua's
--- own vouched read; `teardown` as Gold.lua's LocalGoldNow.
+-- `teardown`: the world is being left, when the client can answer 0 for the gold.
 local function liveGold(teardown)
     local copper, at = answer("LocalGoldNow", teardown)
     return copperOf(copper), stampOf(at)
@@ -1231,13 +1332,10 @@ local function textField(value)
     return (value:gsub("[|;]", ""))
 end
 
--- One roll-up as its packed string: `r.hours` / `r.days` map a bucket index to
--- `{ g, s, b, f, m, v }` (close gold, sold, bought, fees, `m` where that gold is the
--- purse alone, and the closing item value, a sixth field a 0.85 reader skips) ending at
--- `r.lastHour` / `r.lastDay`; `r.alone` says the same of `r.gold`, and its presence
--- that every cell's `m` was stated; `r.rows` are ledger rows newest first. The closing
--- `v` says the balance is a vouched read (`teardownZero`), and `r.facts` follow it (facts.pack).
--- nil when the buckets alone overfill the cap.
+-- A roll-up as one string. Each bucket is `{ g, s, b, f, m, v }`: closing gold, sold, bought, fees,
+-- whether that gold is the purse alone, closing item value. `r.alone` says the same of `r.gold`,
+-- and is nil for a summary that does not say. The field "v" marks the balance as a checked read
+-- (`teardownZero`). Nil when the buckets alone overfill the cap.
 local function packRollupFields(r)
     local fields = {
         ROLLUP_VERSION, r.gv or "", enc(r.at or 0), r.gold and enc(r.gold) or "",
@@ -1251,9 +1349,8 @@ local function packRollupFields(r)
         .. "|" .. (LEDGER_CODE[r.ledger] or "")
         .. "|" .. (r.alone == true and "u" or r.alone == false and "w" or "") .. "|v"
         .. facts.pack(r.facts)
-    -- THE ROWS FILL WHAT IS LEFT, newest first, and say when they stopped short: the
-    -- buckets above are complete by construction, the rows are the part of a busy
-    -- character's month the cap can cut, and a reader summing them has to know.
+    -- The buckets are always complete, so only the rows are cut to fit, oldest first. The "1" field
+    -- tells a reader that sums them.
     local budget = rollupChars() - #head - #tail - 8
     local cells, used, cut = {}, 0, false
     for _, row in ipairs(r.rows or {}) do
@@ -1261,8 +1358,8 @@ local function packRollupFields(r)
         if code then
             local cell = enc(row.at) .. "," .. code .. "," .. enc(row.itemId or 0) .. ","
                 .. enc(row.qty or 0) .. "," .. enc(row.signedNet or 0)
-            -- A row with no id (a sale from its mailbox invoice) carries its name as a
-            -- trailing sixth field; everything after the fifth comma is the name.
+            -- A row with no item id carries its name last; everything after the fifth comma is the
+            -- name.
             local name = row.itemId == nil and textField(row.itemName) or ""
             if name ~= "" then cell = cell .. "," .. name end
             if used + #cell + 1 > budget then
@@ -1275,8 +1372,7 @@ local function packRollupFields(r)
     end
     local packed = head .. "|" .. table.concat(cells, ";") .. "|" .. (cut and "1" or "") .. tail
     if #packed > rollupChars() then
-        -- A summary the buckets alone overfill (a balance of absurd digits in every
-        -- cell) keeps the hours and drops the days rather than being refused whole.
+        -- Too long even with no rows: drop the days and keep the hours.
         fields[10] = ""
         packed = table.concat(fields, "|") .. "||1" .. tail
         if #packed > rollupChars() then return nil end
@@ -1284,7 +1380,6 @@ local function packRollupFields(r)
     return packed
 end
 
--- This character's roll-up, from its own stores.
 local function packRollup(key, now, teardown)
     local hourLast = math.floor(now / HOUR)
     local hourFirst = hourLast - ROLLUP_HOURS + 1
@@ -1317,7 +1412,7 @@ local function packRollup(key, now, teardown)
     goldAt = goldAt or now
     local alone = nil
     if gold == nil then
-        -- The newest recorded balance, where the live read cannot vouch for one.
+        -- No trusted live balance: use the newest recorded one.
         local newest = nil
         for index in pairs(hourly) do
             if newest == nil or index > newest then newest = index end
@@ -1395,12 +1490,12 @@ local function parseRollup(packed)
         goldAt = dec(f[6]), lastHour = dec(f[7]), lastDay = dec(f[8]),
         truncated = f[12] == "1",
         name = f[13] ~= "" and f[13] or nil, realm = f[14] ~= "" and f[14] or nil,
-        -- Absent on a summary packed before the field existed: that one recorded.
+        -- Absent on an older summary, whose ledger did record.
         ledger = CODE_LEDGER[f[15] or ""],
         vouched = f[17] == "v",
         facts = facts.parse(f[18]),
     }
-    -- Absent on a summary packed before the field existed: its cells state no basis.
+    -- Absent on an older summary: whether mail was counted is unknown.
     if f[16] == "u" then out.alone = true elseif f[16] == "w" then out.alone = false end
     out.hours = parseCells(f[9], out.lastHour)
     out.days = parseCells(f[10], out.lastDay)
@@ -1429,8 +1524,7 @@ local function rollupStamp(packed)
     return dec(f[3])
 end
 
---- Pack this character's roll-up and item snapshot into the account file now.
---- `teardown` when the world is being left. Answers true when the roll-up was written.
+--- `teardown` when the world is being left. Answers whether the roll-up was written.
 function BBB:DashboardRefreshRollup(teardown)
     local key = currentKey()
     local now = serverNow()
@@ -1451,8 +1545,7 @@ end
 
 -- ── The characters on this game version ─────────────────────────────────────
 
--- Parsed summaries, kept while their packed string is unchanged (re-parsing every
--- summary on each range press would dominate a repaint). Shared read-only.
+-- Parsed again only when the stored string changes. Shared: read only.
 local rollupCache, itemsCache = {}, {}
 
 local function cachedParse(cache, key, packed, parse)
@@ -1463,10 +1556,8 @@ local function cachedParse(cache, key, packed, parse)
     return parsed
 end
 
--- Withdraw this character's roll-up and item snapshot under the NORMAL WoW Forever key
--- once the client positively reports Hardcore, as Collectors.lua RetractRulesetCharacter
--- withdraws its record: kept, they would count this character's gold and items in the
--- normal economy on every other character's page. For Core's ResetRulesetIdentity.
+-- Once WoW Forever says the realm is Hardcore, removes what this character stored under its normal
+-- key, or its gold and items would count in the normal economy on the other characters' pages.
 function BBB:RetractRulesetDashboard()
     if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
         return
@@ -1477,15 +1568,12 @@ function BBB:RetractRulesetDashboard()
     local key = self:GetCharacterKey(base)
     if not key then return end
     self:DropDashboardCharacter(key)
-    -- What else it wrote of itself in the account file under that key.
     answer("DropCooldowns", key)
     answer("ForgetGearRecord", key)
 end
 
--- Defined with the gold below.
 local characterGold
 
--- The newest bucket holding a balance other than `closing`, or nil.
 local function newestOtherReading(cells, closing)
     local newest = nil
     for index, cell in pairs(cells) do
@@ -1496,10 +1584,9 @@ local function newestOtherReading(cells, closing)
     return newest
 end
 
--- Whether an alt's summary closes on a 0 GetMoney answered as the world was torn down.
--- A summary not marked vouched took the live read as it was packed, into its balance and
--- its closing hour and day. Its roster row refutes that 0 where it holds a positive
--- balance read no earlier than every other reading the summary holds.
+-- As the world is left `GetMoney` can answer 0, and older summaries stored that 0 unchecked. It is
+-- taken as false where the roster holds a positive balance at least as new as every other reading
+-- in the summary.
 local function teardownZero(c)
     local parsed, entry = c.rollup, c.roster
     if parsed == nil or parsed.vouched or parsed.gold ~= 0 then return false end
@@ -1513,10 +1600,9 @@ local function teardownZero(c)
         and (day == nil or localDay(rosterAt) >= day)
 end
 
--- Every character this computer knows in the running economy (`inEconomy`), less those the
--- player forgot (OwnCharacters.lua). A client that cannot name its own character reads no other.
--- `place` is what one character's side shares and another's does not, `placeText` its words: on
--- WoW Forever the ruleset and faction, never the inner realm name (`ruled`), else the realm.
+-- Every character of the running economy that the player has not forgotten. `place` is what the
+-- characters of one side share: on WoW Forever ruleset and faction, because its inner realm names
+-- mean nothing to a player, elsewhere the realm.
 local function collectCharacters()
     local mine = gameVersion()
     local me = currentKey()
@@ -1564,9 +1650,7 @@ local function collectCharacters()
             end
         end
     end
-    -- One realm, one name: a realm only a key spells (squashed, as the client's normalized
-    -- call answers it) takes the client's spelling where any record of that realm carries it,
-    -- the character playing's first.
+    -- A key spells a realm without spaces. Show the client's own spelling where any record has it.
     local spelled = {}
     local function spell(realm)
         local same = BBB.PlausibleRealmName(realm)
@@ -1582,8 +1666,8 @@ local function collectCharacters()
     end
     local items = storeMap("items", false)
     for key, packed in pairs(items or {}) do
-        -- An item snapshot carries no game version of its own, so it joins only a
-        -- character another store already placed on this one.
+        -- A snapshot does not say its game version, so it joins only a character another store has
+        -- placed here.
         local c = byKey[key]
         if c ~= nil and key ~= me then c.items = cachedParse(itemsCache, key, packed, parseItems) end
     end
@@ -1604,9 +1688,7 @@ local function collectCharacters()
         end
     end
     list = kept
-    -- The character playing first, then the richest: a long roster's table and picker
-    -- show the characters that carry the account before the ones that do not, ordered
-    -- by the balance they show (the newer of the summary and the roster row).
+    -- The playing character first, then the richest by the balance shown.
     for _, c in ipairs(list) do
         c.teardownZero = teardownZero(c)
         local ok, gold = pcall(characterGold, c)
@@ -1621,10 +1703,8 @@ local function collectCharacters()
     return list, byKey
 end
 
---- The characters on this game version, the one playing first and then the richest:
---- `{ key, name, realm, current, gold, place, placeText }` each, for the scope picker, `gold`
---- the balance the Characters table shows (nil where none is known), the last two as
---- collectCharacters answers them.
+--- For the scope picker, in the order of the Characters table. `gold` is nil where no balance is
+--- known.
 function BBB:DashboardCharacters()
     local list = collectCharacters()
     local out = {}
@@ -1637,9 +1717,10 @@ end
 
 -- ── The stored characters, read by their first and last fields ──────────────
 
--- A summary's first and last fields and a snapshot's first, kept while the string is unchanged:
--- one question can ask after every character, and reading each whole would cost a frame.
-local heads = { rollup = {}, items = {}, FRONT = 256, BACK = 400 }
+-- A summary's first and last fields, a snapshot's first, and of a snapshot what became of its
+-- auctions, kept while the string is unchanged: one question can ask after every character, and
+-- reading each whole would cost a frame.
+local heads = { rollup = {}, items = {}, auctions = {}, FRONT = 256, BACK = 400 }
 
 function heads.readRollup(packed)
     local version, gv, at = packed:match("^([^|]*)|([^|]*)|([^|]*)|")
@@ -1655,25 +1736,41 @@ function heads.readItems(packed)
         knows = front:match("|" .. DISENCHANT_LETTER .. ":([01])") }
 end
 
+-- `{ parts = { auctions, away, mail, mailGold }, sales }`: the mailbox's two parts by their times alone.
+function heads.readAuctions(packed)
+    if packed:match("^([^|]*)|") ~= ITEMS_VERSION then return nil end
+    local function listed(part)
+        local head, payload = packed:match("|(" .. PART_LETTERS[part] .. "[^:|]*):([^|]*)")
+        return head and unpackPart(part, head, payload) or nil
+    end
+    local function readAt(part)
+        local at = packed:match("|" .. PART_LETTERS[part] .. "([^:|~]*)")
+        return at and { at = dec(at) } or nil
+    end
+    return { parts = { auctions = listed("auctions"), away = listed("away"),
+        mail = readAt("mail"), mailGold = readAt("mailGold") },
+        sales = packed:match("|" .. SALES_LETTER .. ":([^|]+)") }
+end
+
 function heads.of(cache, key, packed, read)
     if type(packed) ~= "string" then return nil end
     return cachedParse(cache, key, packed, read)
 end
 
---- Take one character's summary and item snapshot off the account file, and what was read of
---- them: the withdrawal above, and a character the player forgot (OwnCharacters.lua).
 function BBB:DropDashboardCharacter(key)
     for _, name in ipairs({ "rollup", "items" }) do
         local map = storeMap(name, false)
         if map ~= nil then map[key] = nil end
     end
-    for _, cache in ipairs({ rollupCache, itemsCache, heads.rollup, heads.items }) do cache[key] = nil end
+    for _, cache in ipairs({ rollupCache, itemsCache, heads.rollup, heads.items, heads.auctions }) do
+        cache[key] = nil
+    end
 end
 
 --- What the account's stores say of one character of the running economy (`me`, the key of the
 --- character playing), none of them read whole: `{ key, name, at, class, level, faction,
---- disenchant, skills }`, each nil where nothing on record says it, or nil for a character no
---- store places here.
+--- disenchant, skills, market, roster }`, each nil where nothing on record says it, or nil for a
+--- character no store places here.
 function BBB:DashboardKnownCharacter(key, me)
     if type(key) ~= "string" then return nil end
     local mine, economy = gameVersion(), economyOf(me)
@@ -1691,10 +1788,10 @@ function BBB:DashboardKnownCharacter(key, me)
         at = lastSeen(summary and summary.at, snapshot.at, entry),
         class = own.class or (entry and facts.class(entry.class)),
         level = own.level or (entry and facts.whole(entry.level, facts.LEVEL)),
-        faction = facts.factionOf(own, snapshot.market, entry), disenchant = knows, skills = own.skills }
+        faction = facts.factionOf(own, snapshot.market, entry), disenchant = knows, skills = own.skills,
+        market = snapshot.market, roster = entry }
 end
 
---- Every other character of the running economy, as DashboardKnownCharacter answers each.
 function BBB:DashboardKnownCharacters(me)
     local out, seen = {}, {}
     for _, map in pairs({ storeMap("rollup", false) or false, rosterTable() or false }) do
@@ -1710,9 +1807,8 @@ end
 
 -- ── Gold ────────────────────────────────────────────────────────────────────
 
--- One character's readings on one scale as absolute index -> balance, and index -> true
--- where that balance is the purse alone (false where it counts the whole mailbox); the
--- second is nil for a summary packed before it stated either.
+-- Absolute bucket index to balance, then index to whether it is the purse alone. The second is nil
+-- for an older summary that does not say.
 local function characterCells(c, scale)
     if c.current then
         local own, alone = ownSeries(c.key, scale)
@@ -1723,7 +1819,7 @@ local function characterCells(c, scale)
     if parsed ~= nil then
         if parsed.alone ~= nil then alone = {} end
         local source = scale == "hour" and parsed.hours or parsed.days
-        -- A teardown's 0 was written into the closing hour and day too.
+        -- The false 0 was also written into the closing hour and day.
         local closing = c.teardownZero and parsed[scale == "hour" and "lastHour" or "lastDay"]
         for index, cell in pairs(source) do
             if cell.g ~= nil and index ~= closing then
@@ -1735,9 +1831,7 @@ local function characterCells(c, scale)
     return out, alone
 end
 
--- A character's newest recorded balance, roughly when, and whether it is the purse
--- alone: the newest hour, else the newest day (dated at its start). nil where it has
--- recorded none.
+-- Answers the balance, roughly when, and whether it is the purse alone.
 local function newestReading(c)
     for _, scale in ipairs({ "hour", "day" }) do
         local cells, alone = characterCells(c, scale)
@@ -1753,9 +1847,8 @@ local function newestReading(c)
     return nil, nil, nil
 end
 
--- What one character holds now, and since when: the live read for the character
--- playing; otherwise the newer of its own summary and the consented roster row. The
--- fourth answer is whether that balance is the purse alone, nil where unstated.
+-- Gold, mail, when, and whether the balance is the purse alone (nil where unknown). For another
+-- character, the newer of its summary and its roster row.
 characterGold = function(c)
     if c.current then
         local gold = liveGold()
@@ -1778,10 +1871,7 @@ characterGold = function(c)
         end
     end
     if gold == nil then
-        -- No balance read or left behind (the character playing, on a client whose
-        -- live read has not vouched yet; an alt whose summary carries readings and no
-        -- closing balance): its own newest recorded one, which already counts the
-        -- mailbox the recorder counted.
+        -- The newest recorded balance, which already includes any mail that was counted.
         gold, at, alone = newestReading(c)
         mail = nil
     end
@@ -1808,7 +1898,7 @@ local function rangeSpec(rangeId, now)
     return {
         id = RANGE_IDS[rangeId] and rangeId or DEFAULT_RANGE, scale = scale,
         seconds = seconds, buckets = size, first = first, last = last,
-        -- Every row since this instant is a candidate; the bucket index then decides.
+        -- A day too early on purpose; the bucket index decides.
         since = now - size * seconds - DAY,
         labelUtc = scale == "day" or nil,
     }
@@ -1819,22 +1909,31 @@ local function bucketOf(range, at)
     return math.floor(at / HOUR)
 end
 
--- How long the account's gold chart carries a character's last balance, the website's
--- ECONOMY_GOLD_CARRY_DAYS: past it the character leaves that bucket's total.
+-- How many days the chart carries a character's last balance before leaving it out. The website's
+-- `ECONOMY_GOLD_CARRY_DAYS` must match.
 BBB.GOLD_CARRY_DAYS = 14
 
 -- When a reading was filed: an hour cell at its hour's start, a day cell as its local
--- day (its time inside the day is unknown), a balance at its own instant.
-local function cellMark(scale, index)
-    if scale == "day" then return { day = index } end
-    return { at = index * HOUR }
+-- day (its time inside the day is unknown), a balance at its own instant. One table a cell
+-- for the session, read only: an open page asks for the same week at every repaint.
+local cellMark
+do
+    local made = { hour = {}, day = {} }
+    cellMark = function(scale, index)
+        local mark = made[scale][index]
+        if mark == nil then
+            mark = scale == "day" and { day = index } or { at = index * HOUR }
+            made[scale][index] = mark
+        end
+        return mark
+    end
 end
 
 local function markDay(mark)
     return mark.day or localDay(mark.at)
 end
 
--- Whether reading `a` is newer than `b`; an instant beats a day cell of its own day.
+-- On the same day, a reading with a time counts as newer than a day cell.
 local function newerMark(a, b)
     if b == nil then return true end
     if a.at ~= nil and b.at ~= nil then return a.at > b.at end
@@ -1843,9 +1942,8 @@ local function newerMark(a, b)
     return a.at ~= nil
 end
 
--- Whether a reading is past the carry horizon at absolute bucket `index`: in local days
--- where either side is a day (the 30-day range, a day cell standing before a range of
--- hours), else in seconds from the bucket's start, the website's measure.
+-- Counted in local days where either side is only a day, else in seconds from the bucket's start,
+-- as the website does.
 local function pastHorizon(mark, index, range, days)
     if days == nil then return false end
     if range.scale == "day" then return index - markDay(mark) > days end
@@ -1853,11 +1951,9 @@ local function pastHorizon(mark, index, range, days)
     return index * HOUR - mark.at > days * DAY
 end
 
--- One character's readings across the range: `lane[i]` its balance in bucket i, carried
--- forward from the newest reading before the window (nil before its first); `observed[i]`
--- where bucket i holds a reading of its own; `marks[i]` when the newest reading at or
--- before bucket i was filed; `alone[i]` whether that reading is the purse alone. `cellsOf`
--- reads the cells (characterCells, or the item value's).
+-- One character across the range, by bucket: `lane` its balance, carried forward from its last
+-- reading; `observed` whether the bucket has a reading of its own; `marks` when the newest reading
+-- was taken; `alone` whether that one is the purse alone.
 local function readingLane(c, range, cellsOf)
     local cells, cellsAlone = cellsOf(c, range.scale)
     local seed, seedIndex, seedMark, seedAlone = nil, nil, nil, nil
@@ -1896,9 +1992,8 @@ local function readingLane(c, range, cellsOf)
     return lane, observed, marks, alone
 end
 
--- The letters mailed to `c` by the player's other characters that a chart or a total may count
--- (MailOnWay.lua), read once a character. `NONE` stands for no letters, and for what no letter
--- adds: read it only.
+-- Letters from the player's other characters, read once per character. `NONE` is shared: never
+-- write to it.
 local NONE = {}
 
 local function lettersTo(c)
@@ -1909,10 +2004,9 @@ local function lettersTo(c)
     return c.letters
 end
 
--- What was mailed to `c` as the range sees it, each letter at what `worth` says: `extra[i]` what was
--- on its way in bucket i, `sent[i]` the newest of those letters as a mark, what is on its way now, and
--- `brought[i]` what the letters held that a reading of the mailbox in bucket i answered for: that
--- reading holds them, and no money was made by it.
+-- What was mailed to `c`, by bucket: `extra` what was on its way, `sent` when the newest of it was
+-- sent, `brought` what a mailbox reading there took in, which is no money made. The third answer is
+-- what is on its way now.
 local function lettersLane(c, range, worth)
     local letters = lettersTo(c)
     if #letters == 0 then return NONE, NONE, 0, NONE end
@@ -1935,7 +2029,27 @@ end
 
 local function letterGold(letter) return letter.copper end
 
--- What `brought` holds in the buckets after `from` up to `to`.
+-- Where a character's change starts.
+local starts = {}
+
+-- The bucket it is counted from: the one its start stands in, or the last hour of the day whose close
+-- that is, where no hour before the range's own is kept.
+function starts.bucket(range, mark, index)
+    local hour = index
+    if range.scale == "hour" and mark ~= nil and mark.day ~= nil then
+        while hour > index - 26 and localDay(hour * HOUR) > mark.day do hour = hour - 1 end
+    end
+    return hour
+end
+
+-- Whether that start, filed at `mark`, is from before the mailbox was first read whole, at `at`: from an
+-- earlier day where the day is all that is known of it, else from no later than the same hour.
+function starts.beforeMail(mark, at)
+    if mark.day ~= nil then return mark.day < localDay(at) end
+    return mark.at <= at
+end
+
+-- The sum over the buckets after `from`, up to `to`.
 local function broughtIn(brought, from, to)
     local sum = 0
     for i, value in pairs(brought) do
@@ -1944,15 +2058,11 @@ local function broughtIn(brought, from, to)
     return sum
 end
 
--- A state a bucket's total counts the character in.
 local COUNTED = { contributing = true, carried = true }
 
--- The step at the first change of mail basis inside a day-scale flip, read from the
--- hours: a day cell closes on its day's last reading, so the step between an alone day
--- and a whole one holds a whole day of trading besides the mailbox coming into view,
--- and the hours say which hour the mailbox did, less the letters it was read to hold since
--- the day `since` closed. nil where the hours do not reach back to `dayBefore`'s close or
--- state no basis.
+-- How much the mailbox alone moved the balance on the day it came into view or left it. A day
+-- cell's step holds a whole day's trading as well, so the hours are asked. Nil where they do not
+-- reach back far enough or do not say whether mail was counted.
 local function hourlyFlipStep(c, dayBefore, dayAfter, fromAlone, since)
     local cells, alone = characterCells(c, "hour")
     if alone == nil then return nil end
@@ -1981,16 +2091,12 @@ local function hourlyFlipStep(c, dayBefore, dayAfter, fromAlone, since)
     return nil
 end
 
--- One counted lane's balance at bucket `since`, stated on the basis of its reading at
--- `to`. A purse-alone reading is no smaller balance than a whole one, only a narrower
--- view of it, so where the two ends differ the first change of basis after `since`
--- bridges them: the step there is the mailbox coming into view (or going out of it), less
--- the letters read into it since (lettersLane), never money made or spent. A mailbox is
--- never negative, so a step against the grain (a purchase in the same hour as the mailbox
--- read) bridges nothing. Every whole reading is exact, so a range ending on one never
--- changes by more than it ends on. A range ending on the purse alone can start below zero
--- on that basis: mail gold that arrived in the range and stayed in the mailbox left view
--- with the rest of it.
+-- The balance at bucket `since`, stated the way the one at `to` was read: with the mailbox or
+-- without. Mail coming into view is not money made, so the step at the first such change is taken
+-- out, less any letters read into it. Where that is the mailbox's very first reading, what it found
+-- is on record (GoldSources.lua) and only that is taken out. A step in the wrong direction is
+-- ignored, since a mailbox is never negative. The start can fall below zero where a range ends on
+-- the purse alone.
 local function laneStart(l, range, since, to)
     local first, last = l.alone[since], l.alone[to]
     if first == nil or last == nil or first == last then return l.lane[since] end
@@ -1999,7 +2105,12 @@ local function laneStart(l, range, since, to)
         if COUNTED[l.state[i]] then
             if l.alone[i] ~= nil and l.alone[i] ~= first then
                 local step = l.lane[i] - l.lane[prev] - (first and broughtIn(l.brought, since, i) or 0)
-                if range.scale == "day" and l.c ~= nil then
+                local found, at = nil, nil
+                if first and l.c ~= nil then found, at = answer("GoldSourcesFound", l.c.key) end
+                local read = found ~= nil and bucketOf(range, at) - range.first + 1 or nil
+                if read ~= nil and read <= i and starts.beforeMail(l.marks[since], at) then
+                    step = found - broughtIn(l.brought, since, read)
+                elseif range.scale == "day" and l.c ~= nil then
                     step = hourlyFlipStep(l.c, range.first + prev - 1, range.first + i - 1,
                         first, range.first + since - 1) or step
                 end
@@ -2012,16 +2123,11 @@ local function laneStart(l, range, since, to)
     return l.lane[since]
 end
 
--- The account's (or one character's) balance per bucket over the range, the website's
--- fold: a bucket counts each character at its reading there ("contributing"), at its
--- last reading while that is no older than BBB.GOLD_CARRY_DAYS ("carried"), not at all
--- past it ("dropped"), and not at all before its first reading ("unobserved"). A bucket
--- no character counts in is a gap, never a zero; with no reading, no chart. The headline
--- is every character's newest balance whatever its age, as the site's purses are.
--- What one of the player's characters mailed another counts from the hour it was sent
--- (lettersLane): it left one balance and has not been read into the other yet.
--- `source` (the item value's) names other cells, each character's figure now (its letters
--- counted), what a letter is worth and the carry days (nil: no horizon); nil folds the gold.
+-- The balance per bucket, by the website's rules. A character counts at its reading
+-- ("contributing"), then at its last one ("carried") until `GOLD_CARRY_DAYS` have passed
+-- ("dropped"); before its first it is "unobserved". A bucket nobody counts in is a gap, never zero.
+-- Letters between the player's characters count from the hour they were sent, or the money would
+-- vanish on the way. `source` folds the item value the same way.
 local function goldBlock(range, chars, source)
     local gap = gapValue()
     local days = BBB.GOLD_CARRY_DAYS
@@ -2061,8 +2167,8 @@ local function goldBlock(range, chars, source)
                 historyFrom = first
             end
             if gold == nil then balanceAlone = alone[n] end
-            -- Before its first reading a character stands at what that said, less the letters it
-            -- answered for, which count on their way until then.
+            -- Before its first reading a character stands at that reading, less the letters it took
+            -- in, which count as on their way until then.
             local earliest, earliestAlone, readAt = balance, balanceAlone, n
             if first ~= nil then
                 earliest, earliestAlone, readAt = lane[first], alone[first], first
@@ -2074,10 +2180,10 @@ local function goldBlock(range, chars, source)
                 alone[i] = earliestAlone
             end
             lane[n], alone[n] = balance, balanceAlone
-            -- The character playing is READ in its last bucket, not carried into it.
+            -- The playing character is read now, not carried.
             if c.current and gold ~= nil then observed[n] = true end
-            -- The balance is a reading too: read in its own bucket, and standing from it
-            -- on wherever it is the newest. A roster balance has no cell to be dated by.
+            -- The balance is a reading too: a roster balance has no bucket of its own to be dated
+            -- by.
             if at ~= nil then
                 local own = { at = at }
                 local k = bucketOf(range, at) - range.first + 1
@@ -2105,12 +2211,12 @@ local function goldBlock(range, chars, source)
                 end
             end
             lanes[#lanes + 1] = { lane = lane, extra = extra, brought = brought, state = state,
-                alone = alone, name = c.name or c.key, c = c }
+                alone = alone, marks = marks, name = c.name or c.key, c = c }
         end
     end
     for i = 1, n do
         if historyFrom == nil or i < historyFrom then
-            -- Before any recorded reading the chart has no history: nobody is counted.
+            -- Before the first recorded reading the chart shows nothing.
             counts.unobserved[i] = #lanes
         else
             local sum, counted = 0, false
@@ -2125,9 +2231,8 @@ local function goldBlock(range, chars, source)
             if counted then values[i] = sum end
         end
     end
-    -- WHO JOINS OR LEAVES THE TOTAL, by name, where a character is counted in a bucket and
-    -- not in the one before (a first reading, or one after a gap past the horizon) or the
-    -- reverse: the chart steps there though no money moved, and its hover says whose step.
+    -- Who joins or leaves the total, by name: the chart steps there though no money moved, and its
+    -- hover says whose step it is.
     local events = {}
     for i = (historyFrom or n) + 1, n do
         for _, l in ipairs(lanes) do
@@ -2140,8 +2245,8 @@ local function goldBlock(range, chars, source)
             end
         end
     end
-    -- Whose balance the headline counts and the newest bucket does not: one past the
-    -- horizon, or one known with no date to stand in any bucket.
+    -- Characters in the headline but not in the newest bucket: their balance is too old or has no
+    -- date.
     local leftOut = {}
     if historyFrom ~= nil then
         for _, l in ipairs(lanes) do
@@ -2153,16 +2258,16 @@ local function goldBlock(range, chars, source)
             firstBucket = range.first, lastBucket = range.last, seconds = range.seconds,
             labelUtc = range.labelUtc },
         characters = #lanes,
-        -- How the chart's newest bucket stands, the site's `coverage`, and who it leaves out.
+        -- How the newest bucket stands.
         coverage = { days = days, contributing = counts.contributing[n],
             carried = counts.carried[n], dropped = counts.dropped[n], leftOut = leftOut },
     }
     if #lanes > 0 then block.now = now end
-    -- The part of "gold now" waiting in mailboxes, so the headline can say so.
+    -- The part of the gold that waits in mailboxes.
     if mailNow > 0 then block.mail = mailNow end
     block.nowAt = nowAt
-    -- A HISTORY THAT BEGAN IN THE RANGE AND HAS NOT MOVED: one character's balance, the
-    -- same in every bucket since. There is no line to draw and no change to state yet.
+    -- One character whose balance has not moved since its history began: no line to draw and no
+    -- change to state.
     local unmoved = #lanes == 1 and historyFrom ~= nil and historyFrom > 1 and next(events) == nil
     local first = nil
     for i = historyFrom or (n + 1), n do
@@ -2175,11 +2280,8 @@ local function goldBlock(range, chars, source)
         block.unmoved = true
         return block
     end
-    -- THE CHANGE IS WHAT MOVED: each character counted in the chart's last drawn bucket,
-    -- from the first drawn bucket it is counted in, so a character coming into view or
-    -- leaving it past the horizon is neither a gain nor a loss. Each is its last balance
-    -- less its first, both on the basis of the last (laneStart), so the change and the
-    -- start always add up to where the range ends.
+    -- The change counts each character from the first bucket it stands in, so joining or leaving
+    -- the total is no gain or loss. Start plus change always gives the end.
     local from, to = nil, nil
     for i = historyFrom or (n + 1), n do
         if values[i] ~= gap then
@@ -2188,34 +2290,123 @@ local function goldBlock(range, chars, source)
         end
     end
     if from ~= nil then
-        local start, ends, belowZero = 0, 0, false
+        local start, ends, belowZero, moved = 0, 0, false, {}
         for _, l in ipairs(lanes) do
             if COUNTED[l.state[to]] then
                 local since = from
                 while not COUNTED[l.state[since]] do since = since + 1 end
-                -- A letter in the bucket that brought the character into view came in the range, read
-                -- there already or still on its way.
-                local own = laneStart(l, range, since, to)
-                    + (l.extra[since > from and since - 1 or since] or 0)
-                if since > from then own = own - math.max(0, math.min(own, l.brought[since] or 0)) end
+                -- A letter in the bucket that brought the character into view arrived within the
+                -- range.
+                local waiting, brought = l.extra[since > from and since - 1 or since] or 0, 0
+                local own = laneStart(l, range, since, to) + waiting
+                if since > from then brought = math.max(0, math.min(own, l.brought[since] or 0)) end
+                own = own - brought
                 if own < 0 then belowZero = true end
                 start = start + own
                 ends = ends + l.lane[to] + (l.extra[to] or 0)
+                moved[#moved + 1] = { key = l.c and l.c.key,
+                    since = starts.bucket(range, l.marks[since], range.first + since - 1),
+                    change = l.lane[to] + (l.extra[to] or 0) - own,
+                    letters = (l.extra[to] or 0) - waiting + brought }
             end
         end
+        -- Each counted character's own part of the change, the bucket it is counted from, and what of it
+        -- is letters mailed to it that no reading of its mailbox after that bucket holds.
+        block.moved = moved
         block.start = start
         block.startBucket = range.first + from - 1
         block.change = ends - start
-        -- A percentage of a start under one gold is no proportion a player can use, nor is
-        -- one of a sum that holds a character's start below zero: no balance it ever had.
+        -- No percentage from a start under one gold, nor from one that counts a character below
+        -- zero, a balance it never had.
         if start >= 10000 and not belowZero then block.pct = block.change / start * 100 end
     end
     return block
 end
 
+-- ── The gold goal ───────────────────────────────────────────────────────────
+
+-- The player's own choice beside the range, on Retail and WoW Forever: copper, one for each region
+-- and game version, since gold never moves between two of them, and below zero once it was reached:
+-- the next login takes that one away. PACE: the shortest span whose change says how fast the rest
+-- comes; FAR: the longest wait named.
+local goals = { MOST = 9999999 * 10000, PACE = 20 * HOUR, FAR = 365 * DAY }
+
+function goals.key()
+    local version, economy = gameVersion(), economyOf(currentKey())
+    if BBB.FIRST_OPEN ~= true or version == nil or economy == nil then return nil end
+    return version .. ":" .. economy
+end
+
+-- The goal for this client's gold and whether it was reached since the login, or nil for none.
+function goals.read()
+    local key, section = goals.key(), profileSection()
+    local kept = key ~= nil and section ~= nil and section.goals or nil
+    kept = type(kept) == "table" and tonumber(kept[key]) or nil
+    local copper = kept ~= nil and copperOf(math.abs(kept)) or nil
+    if copper == nil or copper < 1 or copper > goals.MOST then return nil end
+    return copper, kept < 0
+end
+
+function goals.write(key, copper)
+    local section = ownSection()
+    if section == nil then return false end
+    if type(section.goals) ~= "table" then section.goals = {} end
+    section.goals[key] = copper
+    if next(section.goals) == nil then section.goals = nil end
+    return true
+end
+
+--- The gold goal for this region and game version in copper, or nil for none.
+function BBB:DashboardGoal()
+    return (goals.read())
+end
+
+--- Set it, or with nil or nothing over zero clear it. False for an amount that is none, and on the
+--- Classic manifests.
+function BBB:SetDashboardGoal(copper)
+    local key = goals.key()
+    if key == nil then return false end
+    if copper ~= nil then
+        copper = copperOf(copper)
+        if copper == nil or copper > goals.MOST then return false end
+    end
+    return goals.write(key, copper ~= nil and copper > 0 and copper or nil)
+end
+
+-- What is missing of the goal and how long it takes at the range's own pace: `{ want, have, left,
+-- seconds }`, `left` 0 once reached, `seconds` nil where the change is not up or covers too short a
+-- span to go by. Only the gold on the side being played counts (WoW Forever's; every character's
+-- on Retail), since gold on another buys nothing here. `shown` are the model's characters.
+local function goalBlock(gold, range, chars, shown, now)
+    local want, reached = goals.read()
+    if want == nil then return nil end
+    local side, moved, have, change = nil, {}, 0, 0
+    for _, lane in ipairs(gold.moved or NONE) do moved[lane.key or ""] = lane.change end
+    for _, c in ipairs(chars) do
+        if c.current then side = c.side end
+    end
+    for i, c in ipairs(chars) do
+        if side == nil or c.side == side then
+            have = have + (shown[i].gold or 0) + (shown[i].mail or 0)
+            change = change + (moved[c.key] or 0)
+        end
+    end
+    local left = math.max(0, want - have)
+    if reached or left == 0 then
+        if not reached then goals.write(goals.key(), -want) end
+        return { want = want, have = have, left = 0 }
+    end
+    local span = 0
+    if gold.startBucket ~= nil then
+        span = range.scale == "day" and (range.last - gold.startBucket) * DAY or now - gold.startBucket * HOUR
+    end
+    local seconds = change > 0 and span >= goals.PACE and left / change * span or nil
+    if seconds ~= nil and seconds > goals.FAR then seconds = nil end
+    return { want = want, have = have, left = left, seconds = seconds }
+end
+
 -- ── The ledger ──────────────────────────────────────────────────────────────
 
--- The row kinds a "sales and purchases" list shows: money for goods, in or out.
 local TRADE_KIND = {
     sale_invoice_observed = true, purchase_observed = true,
     vendor_sale_observed = true, vendor_purchase_observed = true,
@@ -2234,12 +2425,15 @@ local function isPurchase(row)
         or row.kind == "purchase_observed" or row.kind == "vendor_purchase_observed"
 end
 
--- How many of a range's buckets one bar of the sales-and-purchases chart stands for.
+-- How many buckets one bar of the sales chart covers.
 local FLOW_GROUP = { ["1d"] = 1, ["3d"] = 6, ["7d"] = 24, ["30d"] = 1 }
 
-local function ledgerBlock(range, chars)
+-- `moved`: the gold block's, for what of these rows its change holds (GoldSources.lua).
+local function ledgerBlock(range, chars, moved)
+    local tally = answer("GoldSourcesTally", range, moved)
     local block = {
         sales = 0, purchases = 0, fees = 0, net = 0, soldCount = 0, boughtCount = 0,
+        sources = tally and tally.parts,
         buckets = { sales = {}, spent = {} }, top = {}, recent = {}, rowsSeen = 0,
     }
     for i = 1, range.buckets do
@@ -2252,30 +2446,26 @@ local function ledgerBlock(range, chars)
         block.purchases = block.purchases + purchase
         block.fees = block.fees + cost
         block.buckets.sales[i] = block.buckets.sales[i] + sale
-        -- Spent is what left the player's pocket: purchases and the house's cut, net of
-        -- a deposit that came back (a cancel's refund can make one bucket's fee
-        -- negative, and the bar then stands shorter rather than below zero).
+        -- Purchases plus the house's cut, less deposits that came back. A refund can make one
+        -- bucket negative; its bar stops at zero.
         local spent = purchase + cost
         if spent < 0 then spent = 0 end
         block.buckets.spent[i] = block.buckets.spent[i] + spent
         return true
     end
-    -- THE ROWS IN SCOPE ARE READ WHERE THEY LIE. The ledger's records and an alt's summary
-    -- rows are shared and read-only, so the block holds each by reference, with its
-    -- instant and its character's key beside it, and never writes one; it builds a row
-    -- of its own only for the few it hands the page (`recent`).
+    -- The ledger's rows are shared and read only, so they are held by reference and never written
+    -- to.
     local rows, ats, who, inScope = {}, {}, {}, 0
-    -- The character playing, once their own ledger is in the figures: the Ledger holds
-    -- only their rows, so only theirs can be drilled into.
+    -- The Ledger page holds only the playing character's rows, so only those can be opened there.
     local playing = nil
-    -- Which characters' ledgers are in the figures, and why the others are not: a
-    -- ledger that records nothing here answers zeros, and the block says so rather
-    -- than drawing them as the player's trading.
+    -- A ledger that records nothing answers zeros, so the block says why instead of showing them as
+    -- trading.
     local recorded, reasons, mine, mineRecorded = 0, {}, nil, false
     for _, c in ipairs(chars) do
         if c.current then
             local why = ledgerNotRecording()
-            local summary = why == nil and ledgerRows({ since = range.since }) or nil
+            local from = tally and tally.from or range.since
+            local summary = why == nil and ledgerRows({ since = math.min(from, range.since) }) or nil
             if why == nil and summary == nil then why = "unreadable" end
             if why ~= nil then
                 reasons[why] = (reasons[why] or 0) + 1
@@ -2284,9 +2474,13 @@ local function ledgerBlock(range, chars)
                 recorded = recorded + 1
                 mineRecorded = true
                 playing = c.key
+                -- Whether a trade is on record at all, whatever the range (firstOpen).
+                block.traded = type(summary.classes) == "table" and summary.classes.trades or nil
                 for _, row in ipairs(summary.rows) do
                     local at = stampOf(row.at)
-                    if at ~= nil and addBucket(bucketOf(range, at), tonumber(row.sale) or 0,
+                    local index = at ~= nil and bucketOf(range, at) or nil
+                    if index ~= nil and tally then tally.row(c.key, index, row) end
+                    if index ~= nil and addBucket(index, tonumber(row.sale) or 0,
                         tonumber(row.purchase) or 0, tonumber(row.cost) or 0) then
                         inScope = inScope + 1
                         rows[inScope], ats[inScope], who[inScope] = row, at, c.key
@@ -2300,18 +2494,20 @@ local function ledgerBlock(range, chars)
             local source = range.scale == "hour" and c.rollup.hours or c.rollup.days
             for index, cell in pairs(source) do
                 addBucket(index, cell.s or 0, cell.b or 0, cell.f or 0)
+                if tally then tally.cell(c.key, index, cell) end
             end
             local oldest = nil
             for _, row in ipairs(c.rollup.rows) do
                 local index = bucketOf(range, row.at)
+                if tally then tally.kept(c.key, index, row) end
                 if index >= range.first and index <= range.last then
                     inScope = inScope + 1
                     rows[inScope], ats[inScope], who[inScope] = row, row.at, c.key
                 end
                 if oldest == nil or row.at < oldest then oldest = row.at end
             end
-            -- A summary whose rows stopped short of the range's start: its totals above
-            -- are whole, its item lines are not.
+            -- The summary's rows were cut before the range starts: totals are whole, item lines are
+            -- not.
             if c.rollup.truncated and (oldest == nil or oldest > range.since + DAY) then
                 block.partial = true
             end
@@ -2319,10 +2515,9 @@ local function ledgerBlock(range, chars)
     end
     block.net = block.sales - block.purchases - block.fees
     block.rowsSeen = inScope
-    -- The block's status: the playing character's reason first (it is the install's), an
-    -- unreadable store stated rather than folded; else "ok" once any character in scope
-    -- records (`notRecorded` counts the rest), else the strongest summary reason, else
-    -- "unplayed". "full" is "ok" with a warning: a standalone store refused `refused` rows.
+    -- The playing character's reason comes first. "ok" once any character's ledger records, with
+    -- `notRecorded` counting the others; "full" is "ok" where the store had to refuse rows;
+    -- "unplayed" where there is nothing to go by.
     local notRecorded = 0
     for _, count in pairs(reasons) do notRecorded = notRecorded + count end
     local refused, nearFull = 0, nil
@@ -2333,8 +2528,8 @@ local function ledgerBlock(range, chars)
             if count ~= nil and count == count and count > 0 and count < 2 ^ 53 then
                 refused = math.floor(count)
             end
-            -- The store is the playing character's, so its share is said only where
-            -- their own ledger is in the figures.
+            -- The store is the playing character's, so say how full it is only where that ledger
+            -- counts here.
             local cap, held = tonumber(state.localCapacity), tonumber(state.localRows)
             if state.localNearFull == true and cap ~= nil and cap > 0 and held ~= nil then
                 nearFull = math.floor(100 * held / cap)
@@ -2362,10 +2557,8 @@ local function ledgerBlock(range, chars)
     end
     block.unreadable = block.status == "unreadable" or nil
 
-    -- The flow bars partition the range (hours, six-hour quarters, local days) from the
-    -- same buckets the totals sum, so the bars add up to Sold and Spent. A grouped bar is a
-    -- block of the player's own clock (BBB.LocalBlockIndex), so the range's ends are
-    -- part-blocks and `spans` says how many buckets each bar holds.
+    -- Bars sum the same buckets as the totals. A grouped bar follows the player's own clock, so the
+    -- first and last can be short: `spans` says how many buckets each holds.
     local per = FLOW_GROUP[range.id] or 1
     local flow = { sales = {}, spent = {}, starts = {}, spans = {}, seconds = range.seconds,
         labelUtc = range.labelUtc, per = per, buckets = range.buckets }
@@ -2394,9 +2587,8 @@ local function ledgerBlock(range, chars)
     end
     block.flow = flow
 
-    -- A mailbox sale names its item and carries no id, so an id-less row takes the one id
-    -- another row in scope files under that name, else is keyed by name. A name two ids
-    -- share (Retail's quality tiers) yields none (`false`); a craft's name is the recipe's.
+    -- A mailbox sale names its item without an id, so it takes the id another row gives that name.
+    -- A name with two ids (Retail's quality tiers) gives none, and a craft's name is the recipe's.
     local idByName = {}
     for i = 1, inScope do
         local row = rows[i]
@@ -2440,8 +2632,10 @@ local function ledgerBlock(range, chars)
             item.net = item.net + (tonumber(row.signedNet) or 0)
             if sale then item.soldQty = item.soldQty + qty end
             if purchase then item.boughtQty = item.boughtQty + qty end
+            -- What these rows show only bought from a merchant (food, arrows, thread) is no trade: it
+            -- counts in the sums and stands on neither the Top items nor the Recent card.
+            if row.kind ~= "vendor_purchase_observed" then item.traded = true end
             if item.itemName == nil then item.itemName = row.itemName end
-            -- The character playing traded it: the Ledger has something to drill into.
             if who[i] == playing then item.played = true end
         end
     end
@@ -2450,12 +2644,20 @@ local function ledgerBlock(range, chars)
         if (a.itemId or 0) ~= (b.itemId or 0) then return (a.itemId or 0) < (b.itemId or 0) end
         return tostring(a.itemName) < tostring(b.itemName)
     end)
-    for i = 1, math.min(#order, 8) do block.top[i] = order[i] end
+    for i = 1, #order do
+        if order[i].traded and #block.top < 8 then block.top[#block.top + 1] = order[i] end
+    end
 
-    -- The trades, newest first, as places in `rows`.
+    -- Positions in `rows`.
     local trades = {}
     for i = 1, inScope do
-        if TRADE_KIND[rows[i].kind] then trades[#trades + 1] = i end
+        local row = rows[i]
+        local listed = TRADE_KIND[row.kind]
+        if row.kind == "vendor_purchase_observed" then
+            local item = byItem[idOf(row) or row.itemName]
+            listed = item ~= nil and item.traded
+        end
+        if listed then trades[#trades + 1] = i end
     end
     table.sort(trades, function(a, b)
         if ats[a] ~= ats[b] then return ats[a] > ats[b] end
@@ -2477,19 +2679,44 @@ end
 
 -- ── The items the player holds ──────────────────────────────────────────────
 
--- The mail part with the goods on their way to the character (MailOnWay.lua) beside what its last
--- mailbox reading holds, each such row with its letter's time (`at`). Where no mailbox was ever read,
--- the part is theirs, dated by the last of them, and says it is not the whole mailbox.
-local function withLetters(c, held)
-    local letters = lettersTo(c)
-    if #letters == 0 then return held end
-    local rows, at = {}, nil
-    for _, row in ipairs(held and held.rows or {}) do rows[#rows + 1] = row end
+-- What a character bought at the auction house and has not collected, `{ itemId, units, at }` each, by item:
+-- the one playing's as Bought.lua has it, another's as it left the world, less what the game keeps no longer.
+function notes.boughtBy(c)
+    local out = {}
+    if c.current then
+        local units, since = answer("BoughtComingItems")
+        for id, n in pairs(units or NONE) do out[#out + 1] = { id, n, since[id] } end
+        table.sort(out, function(a, b) return a[1] < b[1] end)
+        return out
+    end
+    local oldest = (serverNow() or 0) - 30 * DAY
+    for _, row in ipairs(c.items and c.items.bought or NONE) do
+        if row[3] > oldest then out[#out + 1] = row end
+    end
+    return out
+end
+
+-- The mail part with what waits in the mailbox beside what its last reading holds, each such row with
+-- when it was sent (`at`): what the character bought, as far as that is more than the reading holds of the
+-- item, since the two tell of one mail; and the letters on their way to it (MailOnWay.lua), which come on
+-- top. Where no mailbox was ever read, the part is theirs, dated by the last of them, and says it is not
+-- the whole mailbox.
+local function withWaiting(c, held)
+    local bought, letters = c.boughtApart and NONE or notes.boughtBy(c), c.recorded and NONE or lettersTo(c)
+    if #bought == 0 and #letters == 0 then return held end
+    local rows, read, at = {}, {}, nil
+    local function waits(id, units, sent)
+        rows[#rows + 1], at = { id, units, at = sent }, math.max(at or 0, sent)
+    end
+    for i, row in ipairs(held and held.rows or NONE) do
+        rows[i], read[row[1]] = row, (read[row[1]] or 0) + row[2]
+    end
+    for _, row in ipairs(bought) do
+        local more = row[2] - (read[row[1]] or 0)
+        if more > 0 then waits(row[1], more, row[3]) end
+    end
     for _, letter in ipairs(letters) do
-        if letter.read == nil and #letter.rows > 0 then
-            at = letter.at
-            for _, row in ipairs(letter.rows) do rows[#rows + 1] = { row[1], row[2], at = at } end
-        end
+        for _, row in ipairs(letter.read == nil and letter.rows or NONE) do waits(row[1], row[2], letter.at) end
     end
     if at == nil then return held end
     if held == nil then return { at = at, rows = rows, partial = true } end
@@ -2497,40 +2724,37 @@ local function withLetters(c, held)
 end
 
 -- One character's item parts, each `{ at, rows }` or nil: this file's own reading,
--- else the consented collectors' where theirs is the newer. What is on its way to the character
--- counts as in its mail, but for `c.recorded`: a figure put on record holds readings alone.
+-- else the consented collectors' where theirs is the newer. What waits in the character's mailbox since
+-- counts as in its mail (withWaiting), but for two askers: a figure put on record holds no letter
+-- (`c.recorded`), which the charts add at its own hours, and one that counts the purchases itself gets
+-- none of them (`c.boughtApart`).
 local function characterParts(c)
     if c.parts ~= nil then return c.parts end
     local parts = {}
     c.parts = parts
+    -- A realm the game does not confirm claims no session: the character playing then stands by the
+    -- one it had, else by what it last wrote, with its bags as they lie.
+    local s = c.current and (claimSession() or session.key == c.key and session) or nil
+    local from = s or c.items and c.items.parts or NONE
+    parts.bags, parts.bank, parts.mail = from.bags, from.bank, from.mail
+    parts.auctions = ownRow.both(from.auctions, from.away)
     if c.current then
-        local s = claimSession()
-        if s ~= nil then
-            local bags = readBags()
-            if bags ~= nil then s.bags = bags end
-            parts.bags, parts.bank, parts.auctions, parts.mail =
-                s.bags, s.bank, s.auctions, s.mail
-        end
-    elseif c.items ~= nil then
-        parts.bags, parts.bank = c.items.parts.bags, c.items.parts.bank
-        parts.auctions, parts.mail = c.items.parts.auctions, c.items.parts.mail
+        parts.bags = readBags() or parts.bags
+        if s ~= nil then s.bags = parts.bags end
     end
     local entry = c.roster
     if type(entry) == "table" then
         local inventory = entry.inventory
         local capturedAt = stampOf(entry.capturedAt)
         if type(inventory) == "table" and type(inventory.items) == "table" then
-            -- The consented reading's two halves, each taken only where it is the newer:
-            -- the character playing always has its bags read live, and its bank only on
-            -- a visit this file made itself.
+            -- Bags and bank are taken separately, each only where the collector's is newer.
             local invAt = stampOf(inventory.at) or capturedAt
             local bankAt = stampOf(inventory.bankAt) or invAt
             local takeBags = parts.bags == nil or (invAt or 0) > (parts.bags.at or 0)
             local takeBank = inventory.includesBank == true
                 and (parts.bank == nil or (bankAt or 0) > (parts.bank.at or 0))
             if takeBags or takeBank then
-                -- Where only one half is the row's, the bound copies the other half's own
-                -- reading holds of an item are taken off the row's.
+                -- Take the bound copies already counted in the other half off this one.
                 local kept = nil
                 if takeBags ~= takeBank then
                     kept = {}
@@ -2547,8 +2771,8 @@ local function characterParts(c)
                         local unbound = tonumber(row[3]) or 0
                         if id and total then
                             local carried = total - bankCount
-                            -- The row records how many are unbound, not where: read whole, its
-                            -- bound copies go to the bags first and the rest to the bank.
+                            -- The row says how many copies are bound, not where: count them in the
+                            -- bags first, then in the bank.
                             if unbound ~= unbound or unbound < 0 then unbound = 0 end
                             local bound = total - math.min(math.floor(unbound), total)
                             if kept ~= nil then bound = math.max(0, bound - (kept[id] or 0)) end
@@ -2573,17 +2797,18 @@ local function characterParts(c)
                         end
                     end
                 end
-                if takeBags then parts.bags = { at = invAt, rows = bags } end
-                if takeBank then parts.bank = { at = bankAt, rows = bank } end
+                -- `app`: its rows keep no word on whether a merchant buys the copy (partCounts).
+                if takeBags then parts.bags = { at = invAt, rows = bags, app = true } end
+                if takeBank then parts.bank = { at = bankAt, rows = bank, app = true } end
             end
         end
         local auctions = entry.auctions
         if type(auctions) == "table" and type(auctions.entries) == "table" then
             local at = stampOf(auctions.at) or capturedAt
             -- This file's own reading of the same answer keeps more of each listing, so on Retail
-            -- and WoW Forever the row stands in only where it is newer by more than the moment
-            -- the collector files it later.
-            local lead = BBB.FIRST_OPEN == true and 60 or 0
+            -- the row stands in only where it is newer by more than the moment the collector files
+            -- it later, and on WoW Forever, where it names no house, only where this file has none.
+            local lead = BBB.FIRST_OPEN ~= true and 0 or gameVersion() == "forever" and math.huge or 60
             if parts.auctions == nil or (at or 0) > (parts.auctions.at or 0) + lead then
                 local rows = {}
                 for _, row in ipairs(auctions.entries) do
@@ -2613,37 +2838,35 @@ local function characterParts(c)
             end
         end
     end
-    -- A listing past its end of life, or one the character playing heard sold, expired or
-    -- cancelled, is not at the house: dropped from a copy, so the session's own reading
-    -- (`parts.listed`) stays what it was.
+    -- A listing past its end of life, or one its character heard sold, expired or cancelled, is not
+    -- at the house: dropped from a copy, so the reading itself (`parts.listed`) stays what it was.
     local listings = parts.auctions
     parts.listed = listings
     if listings ~= nil then
         local now, live, dropped = serverNow(), {}, false
-        local gone = c.current and ownRow.gone(listings.rows or {}) or {}
+        local gone = ownRow.gone(listings.rows or {}, not c.current and (c.items and c.items.sales or "") or nil)
         for _, row in ipairs(listings.rows or {}) do
-            if gone[row] ~= nil or ownRow.over(row, listings.at, now) then
+            if gone[row] ~= nil or ownRow.over(row, row.at or listings.at, now) then
                 dropped = true
             else
                 live[#live + 1] = row
             end
         end
+        ownRow.date(listings, live)
         if dropped then
             parts.auctions = { at = listings.at, rows = live, partial = listings.partial }
         end
     end
-    -- A letter lives thirty days at most: of a mailbox read longer ago than that, nothing is left.
+    -- A letter lives thirty days at most, so nothing is left of a mailbox read longer ago.
     local letters = parts.mail and stampOf(parts.mail.at)
     if letters ~= nil and (serverNow() or 0) - letters >= 30 * DAY then parts.mail = nil end
-    if not c.recorded then parts.mail = withLetters(c, parts.mail) end
+    parts.mail = withWaiting(c, parts.mail)
     return parts
 end
 
 local ITEM_PARTS = { "bags", "bank", "auctions", "mail" }
 
---- Another character's goods as the items block reads them (`characterParts`): `{ bags, bank,
---- auctions, mail }`, each `{ at, rows }` or nil. Read afresh and kept nowhere here, for
---- OwnCharacters.lua's index, which takes one character a frame.
+--- For OwnCharacters.lua's index: read afresh, and not kept here.
 function BBB:DashboardHeldParts(key)
     local items, roster = storeMap("items", false), rosterTable()
     local entry = roster and roster[key]
@@ -2651,11 +2874,49 @@ function BBB:DashboardHeldParts(key)
         roster = type(entry) == "table" and entry or nil })
 end
 
---- The character playing's last reading of its own listings, as the items block reads it
---- (`characterParts`), the ended ones left in on Retail and WoW Forever: `{ at, rows, partial }`,
---- each row `{ itemId, count, stackTotal, band, endsAt, suffix, auctionId, flags }`, or nil where
---- none was ever read. A row the read kept no end of is dropped once its band is over. A copy;
---- reads no price.
+--- What waits in the mailbox of the character playing, by item: its last reading with what was mailed to
+--- it since, and that alone; nil where neither is on record. What it bought and has not collected is the
+--- caller's to add. Kept until a reading or a letter moves, for a caller that asks an item at a time:
+--- shared, read only. Reads no price and walks no bag.
+function BBB:DashboardOwnMail()
+    local s, roster = claimSession(), rosterTable()
+    if s == nil then return nil end
+    local entry, kept = roster and roster[s.key], s.ownMail
+    if type(entry) ~= "table" then entry = NONE end
+    -- What a letter's life ends is looked for once an hour.
+    local hour = math.floor((serverNow() or 0) / HOUR)
+    if kept == nil or kept.mail ~= s.mail or kept.gold ~= s.mailGold or kept.row ~= entry.mail
+        or kept.rowGold ~= entry.mailGoldAt or kept.letters ~= s.notes.onWay or kept.hour ~= hour then
+        kept = { mail = s.mail, gold = s.mailGold, row = entry.mail, rowGold = entry.mailGoldAt,
+            letters = s.notes.onWay, hour = hour, sent = {} }
+        s.ownMail = kept
+        local mail = characterParts({ key = s.key, boughtApart = true,
+            items = { parts = { mail = s.mail, mailGold = s.mailGold } },
+            roster = { mail = entry.mail, mailGoldAt = entry.mailGoldAt } }).mail
+        kept.all = mail and {} or nil
+        for _, row in ipairs(mail and mail.rows or NONE) do
+            kept.all[row[1]] = math.min((kept.all[row[1]] or 0) + row[2], MAX_COUNT)
+            if row.at then kept.sent[row[1]] = math.min((kept.sent[row[1]] or 0) + row[2], MAX_COUNT) end
+        end
+    end
+    return kept.all, kept.sent
+end
+
+--- The same of the character playing as this session has read them, neither what is still on its way to its
+--- mailbox nor what it bought and has not collected in it; nil while the client cannot name it.
+function BBB:DashboardOwnParts()
+    local key, roster = currentKey(), rosterTable()
+    if key == nil then return nil end
+    local entry = roster and roster[key]
+    return characterParts({ key = key, current = true, recorded = true, boughtApart = true,
+        roster = type(entry) == "table" and entry or nil })
+end
+
+--- The character playing's last reading of its own listings, on WoW Forever at the faction's house and at
+--- the goblins' together, as the items block reads it (`characterParts`), the ended ones left in on Retail
+--- and WoW Forever: `{ at, rows, partial }`, each row `{ itemId, count, stackTotal, band, endsAt, suffix,
+--- auctionId, flags }` with `at` where the two were read at different times, or nil where none was ever
+--- read. A row the read kept no end of is dropped once its band is over. A copy; reads no price.
 function BBB:DashboardOwnListings()
     local key = currentKey()
     if key == nil then return nil end
@@ -2667,8 +2928,8 @@ function BBB:DashboardOwnListings()
     if type(listings) ~= "table" then return nil end
     local rows, now = {}, serverNow()
     for _, row in ipairs(listings.rows or {}) do
-        if row[5] ~= nil or not ownRow.over(row, listings.at, now) then
-            local copy = {}
+        if row[5] ~= nil or not ownRow.over(row, row.at or listings.at, now) then
+            local copy = { at = row.at }
             for field = 1, ownRow.FIELDS do copy[field] = row[field] end
             rows[#rows + 1] = copy
         end
@@ -2676,12 +2937,30 @@ function BBB:DashboardOwnListings()
     return { at = listings.at, rows = rows, partial = listings.partial }
 end
 
---- One of the character's own posts (SaleNotices.lua OwnAuctionCreated: `{ itemId, count, total,
---- endsAt, suffix, auctionId }`), written into its reading as it is made; the next read of the
---- list replaces it. Answers whether it was new.
+--- The last reading another character took of its own listings, the ended ones left in: `{ at, rows,
+--- partial }`, a row as DashboardOwnListings answers one, or nil for none; then SaleNotices.lua's
+--- record beside it, packed, and when that character's mailbox was last read. Its bags and bank are
+--- not read, nor a price. Shared: read only.
+function BBB:DashboardListingsOf(key)
+    local items, roster = storeMap("items", false), rosterTable()
+    local entry = roster and roster[key]
+    if type(entry) ~= "table" then entry = nil end
+    local held = heads.of(heads.auctions, key, items and items[key], heads.readAuctions) or { parts = {} }
+    local parts = characterParts({ key = key, recorded = true,
+        items = { parts = { auctions = held.parts.auctions, away = held.parts.away }, sales = held.sales },
+        roster = entry and { auctions = entry.auctions, capturedAt = entry.capturedAt } or nil })
+    return parts.listed, held.sales, mailReadAt({ key = key, items = held, roster = entry })
+end
+
+--- Adds a new post to the reading at once; the next read of the list replaces it. Answers whether
+--- it was new.
 function BBB:DashboardOwnPost(post)
-    local s = claimSession()
-    local reading = s ~= nil and s.auctions or nil
+    local s, into = claimSession(), ownRow.listNow()
+    -- A house whose list was never read has one from its first post on, short of whatever else is up there.
+    if s ~= nil and into ~= "auctions" and s.away == nil and s.auctions ~= nil then
+        s.away = { at = serverNow(), rows = {}, partial = true }
+    end
+    local reading = s ~= nil and s[into or "away"] or nil
     if type(reading) ~= "table" or type(reading.rows) ~= "table" or post.auctionId == nil
         or #reading.rows >= MAX_OWNED_ROWS then
         return false
@@ -2693,7 +2972,7 @@ function BBB:DashboardOwnPost(post)
     local left = post.endsAt and now and post.endsAt - now or nil
     reading.rows[#reading.rows + 1] = { post.itemId, post.count, post.total,
         left ~= nil and left <= 12 * HOUR and 3 or 4, post.endsAt, post.suffix or 0,
-        post.auctionId, answer("IsNeutralAuctionHouse") == true and "n" or "" }
+        post.auctionId, into == "auctions" and "" or into == nil and "nu" or "n" }
     notifyItems()
     return true
 end
@@ -2702,13 +2981,14 @@ end
 --- (`characterParts`): `{ [itemId] = count }` and whether a bank reading stands behind them,
 --- or nil where the client cannot name the character or read its bags; then what its last
 --- readings of its own auctions and its mailbox hold, `{ [itemId] = count }`, with what is on its
---- way there, and when the mailbox was last read (nil for never). Reads no price.
+--- way there but for what it bought since, which the caller has from the ledger, and when the mailbox was
+--- last read (nil for never). Reads no price.
 function BBB:DashboardHeldCounts()
     local key = currentKey()
     if key == nil then return nil end
     local roster = rosterTable()
     local entry = type(roster) == "table" and roster[key] or nil
-    local parts = characterParts({ key = key, current = true,
+    local parts = characterParts({ key = key, current = true, boughtApart = true,
         roster = type(entry) == "table" and entry or nil })
     if parts.bags == nil and parts.bank == nil then return nil end
     local counts, away, bound = {}, {}, {}
@@ -2730,25 +3010,44 @@ function BBB:DashboardHeldCounts()
     return counts, parts.bank ~= nil, away, mailReadAt({ key = key, current = true, roster = entry }), bound
 end
 
--- The rows one part contributes to a value: `{ itemId, count, isBound, disenchants, key }`,
--- `knows` whether the holder knows Disenchant and `key` one per item, bind state and that.
+-- The link that names version `suffix` of an item, made once each: a page asks at every read.
+local versionLinks = {}
+local function versionLink(id, suffix)
+    local key = id * 10000000 + suffix
+    if versionLinks[key] == nil then
+        versionLinks[key] = answer("ItemVersionString", id, suffix) or false
+    end
+    return versionLinks[key] or nil
+end
+
+-- The rows one part contributes to a value: `{ itemId, count, isBound, disenchants, key, link,
+-- noValue }`, `knows` whether the holder knows Disenchant and `key` one per figure: item, bind
+-- state, that, and the version or the link a copy is told apart by. `noValue` is the copy's own
+-- flag, true where no merchant buys it, and nil for one nothing says that of: a listing, a letter
+-- and the desktop app's record. The item's own answer stands there (VendorHistory.lua).
 local function partCounts(part, reading, into, knows)
+    -- A listing or a mailed item is tradeable by construction.
+    local carried = part == "bags" or part == "bank"
     for _, row in ipairs(reading.rows or {}) do
-        -- A listing or a mailed item is tradeable by construction.
-        local bound = (part == "bags" or part == "bank") and row[3] == true
-        local key = row[1] * 4 + (bound and (knows and 2 or 1) or 0)
-        if bound and (row[4] or row[5]) then
-            key = key .. (row[5] and "!" or ":") .. (row[4] or "")
+        local bound = carried and row[3] == true
+        local link, noValue = carried and row[4] or nil, nil
+        if carried and not reading.app then noValue = row[5] == true end
+        local key = row[1] * 8 + (bound and (knows and 2 or 1) or 0) + (noValue == nil and 4 or 0)
+        if link or noValue then key = key .. (noValue and "!" or ":") .. (link or "") end
+        local suffix = not bound and part ~= "mail" and countOf(row[6], MAX_ITEM_ID) or nil
+        if suffix and link == nil then
+            link = versionLink(row[1], suffix)
+            if link then key = key .. "~" .. suffix end
         end
         into[#into + 1] = {
             itemId = row[1], count = row[2], isBound = bound or nil,
-            disenchants = bound and knows or nil, key = key,
-            link = bound and row[4] or nil, noValue = bound and row[5] == true,
+            disenchants = bound and knows or nil, key = key, link = link, noValue = noValue,
         }
     end
 end
 
--- The entries are ValueItemCounts rows. Only the ranking sums by item id.
+-- `entries` keep bound and unbound copies apart, because they are valued differently; `items` sum
+-- both for the ranking.
 local function mergeHeld()
     local merge = { entries = {}, items = {}, byKey = {}, byId = {} }
     function merge.add(rows)
@@ -2773,16 +3072,15 @@ local function mergeHeld()
     return merge
 end
 
-local function valueOf(counts)
+-- `asks`: what this reading has asked the game about so far (BBB:ValueItemCounts).
+local function valueOf(counts, asks)
     if #counts == 0 then return 0, 0, 0 end
-    return answer("ValueItemCounts", counts)
+    return answer("ValueItemCounts", counts, asks)
 end
 
--- Whether one character's holdings are priced by this client's prices: "here",
--- "elsewhere" (another realm, faction house, region or ruleset) or "unknown"; every quote
--- answers for the playing character's house. On WoW Forever a house is a side's
--- (OwnCharacters.lua), whatever inner realm names its characters are filed under. A character
--- without its own snapshot is placed by its roster row; anything unplaceable is not priced here.
+-- Whether this client's prices hold for the character's goods: "here", "elsewhere" or "unknown".
+-- Every price is for the playing character's auction house, which on WoW Forever is its whole
+-- side's.
 local function marketOf(c, here, me, side)
     if c.current then return "here" end
     if here == nil then return "unknown" end
@@ -2806,9 +3104,84 @@ local function marketOf(c, here, me, side)
     return "here"
 end
 
--- The quote a valued item is sourced and dated by. Where the value is the market value
--- under a buyout the value rule refused, a copy led by the market value, so the figure's
--- sentence and the oldest-price pick name the figure that was used.
+-- Whether one character stands where this client's prices are for, whatever was ever read of its
+-- goods: by marketOf, else by its realm.
+local function standsHere(c, here, me, side)
+    local market = marketOf(c, here, me, side)
+    if market ~= "unknown" then return market == "here" end
+    if here == nil or me == nil or economyOf(c.key) ~= economyOf(me) then return false end
+    local _, realm = keyParts(c.key)
+    local _, myRealm = keyParts(me)
+    return realm ~= nil and realm == myRealm
+end
+
+--- The characters whose goods the Item value of All characters counts, for Holdings.lua: the one
+--- playing first, the others last seen first, `{ key, name, current, at, records }` each. `records`
+--- are the stored readings its goods come from, the same ones for as long as nothing wrote them
+--- anew; none is read whole here. Nil where the client names no character on a realm it is known to
+--- be on.
+function BBB:DashboardHeldCharacters()
+    local me = knownKey()
+    if me == nil then return nil end
+    local here, out = marketKey(), {}
+    local _, side = answer("CharacterSide", me, answer("GetUploadFaction"))
+    local items = storeMap("items", false) or NONE
+    for _, head in ipairs(self:DashboardKnownCharacters(me)) do
+        local _, theirs = answer("CharacterSide", head.key, head.faction)
+        if marketOf({ key = head.key, side = theirs, items = head, roster = head.roster }, here, me, side)
+            == "here" and answer("CharacterForgotten", head.key, head.at or 0) ~= true then
+            local row = head.roster or NONE
+            out[#out + 1] = { key = head.key, name = head.name, at = head.at, records = {
+                items[head.key] or false, row.inventory or false, row.auctions or false,
+                row.mail or false } }
+        end
+    end
+    table.sort(out, function(a, b)
+        if (a.at or 0) ~= (b.at or 0) then return (a.at or 0) > (b.at or 0) end
+        return a.key < b.key
+    end)
+    table.insert(out, 1, { key = me, name = answer("GetPlayerName") or keyParts(me), current = true,
+        at = serverNow(), records = NONE })
+    return out
+end
+
+--- One character's goods as the items block counts them, for Holdings.lua: `{ place, at, partial,
+--- rows }` for each of the four places a reading stands behind, a row what partCounts makes of the
+--- stored one, with the `suffix` a listing or an unbound copy names and, where it is not the place's own,
+--- when it was read, or sent for goods still in the mail (`at`).
+function BBB:DashboardHeldRows(key)
+    local me = knownKey()
+    local roster, items = rosterTable(), storeMap("items", false)
+    local c = { key = key, current = key ~= nil and key == me }
+    if c.current then
+        local entry = roster and roster[key]
+        c.roster = type(entry) == "table" and entry or nil
+    else
+        local head = self:DashboardKnownCharacter(key, me)
+        if head == nil then return {} end
+        c.roster = head.roster
+    end
+    if not c.current or currentKey() == nil then
+        c.items = items and items[key] and cachedParse(itemsCache, key, items[key], parseItems) or nil
+    end
+    local knows = answer("HeldCopyRule") == true and disenchants(c)
+    local parts, out = characterParts(c), {}
+    for _, part in ipairs(ITEM_PARTS) do
+        local reading = parts[part]
+        if reading ~= nil then
+            local rows = {}
+            partCounts(part, reading, rows, knows)
+            for i, row in ipairs(rows) do
+                row.at, row.suffix = reading.rows[i].at, reading.rows[i][6]
+            end
+            out[#out + 1] = { place = part, at = reading.at, partial = reading.partial, rows = rows }
+        end
+    end
+    return out
+end
+
+-- Where the market value was used because the min buyout was refused, a copy that names the market
+-- value's source and age, so the words match the figure.
 local function valuedQuote(quote, basis)
     if basis ~= "market" or type(quote) ~= "table" or quote.buyout == nil then return quote end
     local led = {}
@@ -2818,24 +3191,21 @@ local function valuedQuote(quote, basis)
     return led
 end
 
--- The quote among `quotes` whose figure is oldest, plus `spread` (not all read at one
--- instant) and `mixed` (more than one source): a total states an age no price in it is
--- older than.
+-- A total is dated by its oldest price. `spread`: the prices have different ages; `mixed`: they
+-- come from more than one source.
 local function oldestQuote(quotes)
     local oldest, oldestAt, sources, stamps = nil, nil, {}, {}
     local nSources, nStamps = 0, 0
     for _, quote in ipairs(quotes) do
         if type(quote) == "table" then
-            -- The player's own sweep is a source of its own even where it shares the
-            -- delivery's kind (WoW Forever's sweep and delivery are both continuous).
+            -- The player's own scan counts as a source of its own.
             local kind = quote.source ~= nil
                 and (tostring(quote.source) .. (quote.fromScan and ":scan" or "")) or nil
             if kind ~= nil and not sources[kind] then
                 sources[kind] = true
                 nSources = nSources + 1
             end
-            -- An undated delivery by its fetch (Bridge.lua QuoteFigureStamp), the latest
-            -- its rows can be from.
+            -- Prices with no date of their own are dated by when they were fetched.
             local at = answer("QuoteFigureStamp", quote)
             if at ~= nil then
                 if not stamps[at] then
@@ -2852,10 +3222,11 @@ local function oldestQuote(quotes)
 end
 
 --- The items block (`DashboardModel(...).items`): `{ state, total, unpriced, counted, quote,
---- spread, mixed, parts, top, byCharacter, perCharacter, elsewhere, pool, rule }`; `state` is
+--- spread, mixed, parts, top, byCharacter, perCharacter, elsewhere, pool, rule, read, stand }`; `read`
+--- of the `stand` characters these prices are for ever had their goods read; `state` is
 --- "off", "closed" (`pool` false where the realm has no source), "elsewhere", "empty" or
---- "ok"; `rule` true where a bound copy counts at vendor or disenchant value
---- (BBB:HeldCopyRule).
+--- "ok"; `rule` true where a copy counts as the bag line counts it (BBB:HeldCopyRule); `posts` true
+--- where the character playing carries something that counts at its auction figure.
 local function itemsBlock(chars)
     local block = { parts = {}, top = {}, byCharacter = {}, perCharacter = {},
         generation = itemsGeneration }
@@ -2863,8 +3234,6 @@ local function itemsBlock(chars)
     local _, side = answer("CharacterSide", me, answer("GetUploadFaction"))
     local rule = answer("HeldCopyRule") == true
     block.rule = rule or nil
-    -- Every part's rows, merged across the characters priced here, and each
-    -- character's own.
     local merge = mergeHeld()
     local partRows = {}
     local charRows, charParts = {}, {}
@@ -2916,14 +3285,23 @@ local function itemsBlock(chars)
             merge.add(mine)
         end
     end
+    block.read, block.stand = 0, 0
+    for _, c in ipairs(chars) do
+        if standsHere(c, here, me, side) then
+            block.stand = block.stand + 1
+            local detail = block.perCharacter[c.key]
+            if detail ~= nil and (detail.parts.bags ~= nil or detail.parts.bank ~= nil) then
+                block.read = block.read + 1
+            end
+        end
+    end
     block.items = #merge.items
     if elsewhere > 0 then block.elsewhere = elsewhere end
     if not anyReading then
         block.state = "empty"
         return block
     end
-    -- THE KILL SWITCH FIRST, at call time: switched off, this block makes no price
-    -- call at all rather than one that answers nothing.
+    -- Check the price switch before asking for any price.
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then
         block.state = "off"
         return block
@@ -2932,31 +3310,29 @@ local function itemsBlock(chars)
         block.state = "elsewhere"
         return block
     end
-    local total, unpriced, counted = valueOf(merge.entries)
+    local total, unpriced, counted, _, asks = valueOf(merge.entries)
     if type(total) ~= "number" then
         block.state = "closed"
-        -- A realm with no price source at all (Classic Era in China) is a different
-        -- sentence from a window that is shut right now: a scan there opens nothing. The
-        -- own-sweep markets (LocalSweepOnlyMarket) have no pool, but a scan prices them.
+        -- A realm with no price source at all (Classic Era in China) needs other words: a scan
+        -- there brings nothing.
         if answer("HasPricePool") == false and answer("LocalSweepOnlyMarket") ~= true then
             block.pool = false
         end
         return block
     end
     block.state = "ok"
-    block.total, block.unpriced, block.counted = total, unpriced, counted
+    block.total, block.unpriced, block.counted, block.asks = total, unpriced, counted, asks
 
-    -- The breakdowns: each entry's own value once, through the one value rule
-    -- (BBB:HeldCopyValue), then multiplied out per part, per character and for the five
-    -- largest holdings; an item's value is its entries' sum, led by its largest.
+    -- Each entry is valued once and then multiplied out by part and character. An item's value is
+    -- the sum of its entries.
     local unit, quotes, valued = {}, {}, {}
-    local unread = {}
-    valueWatch.unread = unread
+    local owed = {}
+    valueWatch.owed, valueWatch.came = owed, false
     for _, entry in ipairs(merge.entries) do
         local copper, basis, quote, notRead, figure, materials =
-            answer("HeldCopyValue", entry.itemId, entry.isBound, entry.disenchants, entry.link, entry.noValue)
-        entry.basis = basis
-        if notRead == true then unread[entry.itemId] = true end
+            answer("HeldCopyValue", entry.itemId, entry.isBound, entry.disenchants, entry.link, entry.noValue, asks)
+        entry.basis, entry.unread = basis, notRead == true
+        if notRead == true and (asks == nil or asks[entry.itemId]) then owed[entry.itemId] = true end
         if type(copper) == "number" and copper > 0 then
             unit[entry.key] = copper
             quote = quote ~= nil and valuedQuote(quote, figure or basis) or nil
@@ -2982,13 +3358,14 @@ local function itemsBlock(chars)
             end
         end
     end
-    if next(unread) ~= nil and valueWatch.listen ~= nil then valueWatch.listen() end
+    if next(owed) ~= nil and valueWatch.listen ~= nil then valueWatch.listen() end
     -- WHICH ITEMS THE VALUE LEAVES OUT, by the count's own rule (BBB:ValueItemCounts): an
-    -- item no price reaches, unless every stack of it is one no house would list. A bound
-    -- copy valued at vendor or disenchant value is not left out.
+    -- item of which nothing counts, unless every stack of it is one no house would list or its
+    -- vendor figure is still on its way.
     local unpricedRows, bindMemo, lacking = {}, {}, {}
     for _, entry in ipairs(merge.entries) do
-        if unit[entry.key] == nil and entry.basis ~= "vendor" and entry.basis ~= "disenchant" then
+        if unit[entry.key] == nil and entry.basis ~= "vendor" and entry.basis ~= "disenchant"
+            and not (rule and (entry.unread or merge.byId[entry.itemId].value)) then
             local miss = lacking[entry.itemId]
             if miss == nil then
                 miss = { itemId = entry.itemId, count = 0, lacks = false }
@@ -3035,6 +3412,10 @@ local function itemsBlock(chars)
         return out
     end
     for part, rows in pairs(partRows) do block.parts[part].value = sum(rows) end
+    for _, row in ipairs(charParts[me] and charParts[me].bags or NONE) do
+        local basis = merge.byKey[row.key].basis
+        if unit[row.key] ~= nil and basis ~= "vendor" and basis ~= "disenchant" then block.posts = true end
+    end
     for key, rows in pairs(charRows) do
         block.byCharacter[key] = sum(rows)
         local detail = block.perCharacter[key]
@@ -3054,21 +3435,22 @@ local function itemsBlock(chars)
         if a.value ~= b.value then return a.value > b.value end
         return a.itemId < b.itemId
     end)
-    for i = 1, math.min(#ranked, 5) do
+    -- As many as the page's Top items card has rows for; the hovers name the first five.
+    for i = 1, math.min(#ranked, BBB.FIRST_OPEN == true and 6 or 5) do
         local item = ranked[i]
         local lead = item.lead
         block.top[i] = { itemId = item.itemId, count = item.count, value = item.value,
             unit = unit[lead.key], basis = lead.basis, quote = quotes[lead.key] }
     end
-    -- The figure's source and age are its oldest price's (`oldestQuote`).
     block.quote, block.spread, block.mixed = oldestQuote(valued)
     return block
 end
 
 -- ── The item value by hour and day (Retail and WoW Forever) ─────────────────
 
--- One character's recorded item values on one scale, as absolute index -> value: the
--- character playing's own series, an alt's roll-up cells. No basis, so never bridged.
+-- Absolute bucket index to value. The second answer is always nil: item values carry no purse-alone
+-- mark as gold balances do, so a change in whether mail was read is never taken out of them.
+-- `valueFlags` says what a value left out.
 local function valueCells(c, scale)
     if c.current then return ownValueCells(c.key, scale), nil end
     local out = {}
@@ -3081,8 +3463,7 @@ local function valueCells(c, scale)
     return out, nil
 end
 
--- The flag word behind each bucket of the range: its newest own reading's at or before it,
--- as the lane carries that reading's value; the last bucket's said of the tile's own figure.
+-- What each bucket's value left out (no bank, no mail, unpriced items), carried forward with it.
 local function valueFlags(range, key, items)
     local own, seed = {}, nil
     local series = answer("ItemValueSeries", key, range.scale)
@@ -3097,7 +3478,7 @@ local function valueFlags(range, key, items)
             end
         end
     end
-    -- A carried bucket keeps what its reading left out, never that prices moved at it.
+    -- Prices moved only at the reading itself, so that flag is not carried.
     local repriced = BBB.VALUE_FLAG_REPRICED
     local flags, current = {}, seed and own[seed] or nil
     for i = 1, range.buckets do
@@ -3118,10 +3499,8 @@ local function valueFlags(range, key, items)
     return flags
 end
 
--- The item value per bucket over the range: the gold's fold over the characters the tile
--- prices here (so never across houses, editions or regions), each counted at its own
--- recorded values, carried with no horizon, and now at the tile's figure for it; the
--- newest point is the tile's own total. Only while the tile draws a figure.
+-- The item value per bucket, for the characters priced at this auction house. Carried without a
+-- limit, and the newest point is the tile's own total.
 local function valueBlock(range, chars, items, now)
     if type(items) ~= "table" or items.state ~= "ok" then
         return { state = type(items) == "table" and items.state or "error" }
@@ -3137,7 +3516,7 @@ local function valueBlock(range, chars, items, now)
         worth = function(letter)
             local rows = {}
             partCounts("mail", letter, rows)
-            return (valueOf(rows))
+            return (valueOf(rows, items.asks))
         end,
     })
     block.state = "ok"
@@ -3158,9 +3537,10 @@ local function valueBlock(range, chars, items, now)
     return block
 end
 
--- The character playing's item value now, as its own scope's tile values it, and its flag
--- word; nil where no price is open, where BootyBayBroker Data priced any of it (decision 113:
--- its prices are never written to a saved variable) or where nothing was ever read.
+-- The character playing's item value now, as its own scope's tile values it, its flag word and
+-- whether a vendor figure in it is still on its way; nil where no price is open, where
+-- BootyBayBroker Data priced any of it (decision 113: its prices are never written to a saved
+-- variable) or where nothing was ever read.
 local function ownValue()
     local key = currentKey()
     if key == nil then return nil end
@@ -3180,17 +3560,16 @@ local function ownValue()
     end
     if not any then return nil end
     local counts = merge.entries
-    local total, unpriced
+    local total, unpriced, unread, _
     if #counts == 0 then
         local _, _, open = answer("PriceSurfaceExpiresAt")
         if open ~= true then return nil end
         total, unpriced = 0, 0
     else
-        total, unpriced = valueOf(counts)
+        total, unpriced, _, unread = valueOf(counts)
         if type(total) ~= "number" then return nil end
     end
-    -- Each entry's own figure, as the tile values it: a disenchant material Data prices
-    -- refuses the sample, a bound copy's unused auction figure does not.
+    -- Check every price that was used, disenchant materials included.
     if answer("PackagedPricesOpen") == true then
         for _, held in ipairs(merge.entries) do
             local copper, basis, quote, _, figure, materials =
@@ -3210,23 +3589,29 @@ local function ownValue()
     if parts.bank == nil then flags = flags + BBB.VALUE_FLAG_NO_BANK end
     if parts.mail == nil or parts.mail.partial then flags = flags + BBB.VALUE_FLAG_NO_MAIL end
     if (tonumber(unpriced) or 0) > 0 then flags = flags + BBB.VALUE_FLAG_UNPRICED end
-    return total, flags
+    return total, flags, (tonumber(unread) or 0) > 0
 end
 
--- File one item value sample, under the kill switch before any price call.
+-- File one item value sample, under the kill switch before any price call. Answers false where it
+-- waits for the next one: a vendor figure still on its way would file a low sum. Three times at
+-- most, since the game never answers for some items.
 local function sampleValue(repriced)
     if BBB.FIRST_OPEN ~= true or not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
-    local ok, total, flags = pcall(ownValue)
+    local ok, total, flags, unread = pcall(ownValue)
     if not ok or total == nil then return nil end
+    if unread and valueWatch.waited < 3 then
+        valueWatch.waited = valueWatch.waited + 1
+        return false
+    end
+    valueWatch.waited = 0
     if repriced then flags = flags + BBB.VALUE_FLAG_REPRICED end
     return answer("RecordItemValueSample", total, serverNow(), flags)
 end
 
 -- ── Your auctions ───────────────────────────────────────────────────────────
 
--- The card is dated by the oldest reading among the characters whose listings it counts: a
--- character that lists nothing adds no figure, so its reading cannot age them. Where none
--- lists anything, the newest reading says the nothing.
+-- Dated by the oldest reading among characters that list something, or by the newest where nobody
+-- does.
 local function auctionsBlock(chars, ledger)
     local block = { count = 0, asked = 0, short = 0, characters = 0 }
     if type(ledger) == "table" then block.sold = ledger.soldAuctions end
@@ -3240,8 +3625,7 @@ local function auctionsBlock(chars, ledger)
             for _, row in ipairs(reading.rows or {}) do
                 block.count = block.count + 1
                 block.asked = block.asked + (row[3] or 0)
-                -- Two hours or less: by its own end where the read kept one, else by its band.
-                -- `turns` is when such an end next moves the card with nothing else changed.
+                -- Ending within two hours. `turns` is when the card next changes by itself.
                 local band, ends = tonumber(row[4]) or 0, row[5]
                 if ends ~= nil and now ~= nil then
                     band = ends - now <= 2 * HOUR and 2 or 4
@@ -3256,13 +3640,11 @@ local function auctionsBlock(chars, ledger)
                 block.at = reading.at
             end
             if reading.at ~= nil and (newest == nil or reading.at > newest) then newest = reading.at end
-            -- A reading that may be short of the whole list says so beside its count.
             if reading.partial then block.partial = true end
         end
     end
     if block.count == 0 then block.at = newest end
-    -- A listing the client's own events announced and no read has shown yet: the count
-    -- may be short while the asker is still chasing it, on every install.
+    -- The client announced a listing that no reading has shown yet, so the count may be short.
     if type(BBB.OwnedAuctionsState) == "function" then
         local fine, state = pcall(BBB.OwnedAuctionsState, BBB)
         if fine and type(state) == "table" and (tonumber(state.pendingCreated) or 0) > 0 then
@@ -3281,9 +3663,7 @@ end
 
 -- ── To do ───────────────────────────────────────────────────────────────────
 
--- The sections whose own nav badge feeds the card, in the sidebar's order. The card
--- reads each through the shell's read-only seam, so it can never disagree with the
--- badge the player sees beside the section's name.
+-- Reads the sidebar's own badges, so the card never disagrees with them.
 local function todoBlock()
     local block = { rows = {} }
     local UI = BBB.UI
@@ -3315,8 +3695,8 @@ end
 
 -- ── Status ──────────────────────────────────────────────────────────────────
 
--- The desktop's version, sanitized, and only once the app has written this install (a
--- placeholder preserved across updates can name one it never wrote). Fails closed.
+-- Only once the app has really written this install: a placeholder kept across updates can name a
+-- version that never did.
 local function appVersion()
     if answer("CollectionPolicyUnwritten") ~= false then return nil end
     local info = BBB.appInfo
@@ -3332,43 +3712,30 @@ end
 local function statusBlock()
     local block = { scanner = type(BBB.GetLastScanAt) == "function" }
     if block.scanner then
-        -- A Classic client whose realm has no market at all: no sweep can run, for the
-        -- upload or for the player's own prices (HasSweepLane), so no price source
-        -- either. Read off the lane matrix, not the price surface, since every
-        -- surface's model asks this.
+        -- A realm with no auction data at all: no scan can run, so there are no prices either.
         block.noMarket = answer("HasSweepLane") == false
-        -- Dated as /bbb status dates it (ScanStore.lua LastScanSavedAt): a scan the desktop
-        -- app has taken away keeps its age.
+        -- A scan the desktop app has already taken keeps its age.
         local at = answer("LastScanSavedAt")
         if type(at) == "number" then block.lastScanAt = at end
-        -- Whether a sweep can run here (Bridge.lua ScanSweepAllowed: a market with no
-        -- lane and a shut one run none): "Your own scan: never" and the first step's
-        -- promise that the house is scanned when it opens hold only then, as /bbb status
-        -- and the auction panel gate them. A scan that did run keeps its age.
+        -- Where no scan can run, the page must not say "Your own scan: never" or promise one.
         block.sweeps = answer("ScanSweepAllowed") == true
         if block.lastScanAt == nil and not block.sweeps then block.scanner = false end
-        -- The automatic sweep in force (Bridge.lua AutoscanEnabled), as Core's status line
-        -- reads it: the first step says the house is scanned on opening only while it is.
+        -- The page says that the house is scanned on opening only while this is on.
         block.autoscan = answer("AutoscanEnabled") == true
     end
     block.app = appVersion()
-    -- Whether the desktop app has written this install at all, which is a different
-    -- fact from the version it names: an older helper writes a policy with no version.
+    -- Not the same as knowing its version: an older app writes none.
     block.appWritten = answer("CollectionPolicyUnwritten") == false
-    -- Standalone (no app has ever written this install) differs from "not written now":
-    -- a hand-replaced install is unwritten and still the app's. `BBB:IsStandalone` decides.
+    -- Standalone means that no app ever wrote this install; one replaced by hand is still the
+    -- app's.
     block.standalone = answer("IsStandalone") == true
-    -- The price switch, whether or not anything is held to price.
     block.pricesOff = not BBB.IN_GAME_PRICE_DELIVERY_ENABLED
-    -- Whether the desktop app delivers this scanning realm's prices with no scan (Bridge.lua
-    -- PricesDeliveredWithoutScan), so no sentence sends the player to scan for them; under
-    -- an older app the scan still prices the realm. Read off the lane matrix (a scan lane
-    -- and a price pool share one region rule on every scanning edition), not the price
-    -- surface, and never under the price switch.
+    -- Whether the app brings this realm's prices without a scan, so the player is not told to scan
+    -- for them.
     block.delivered = not block.pricesOff and answer("PricesDeliveredWithoutScan") == true
         and (answer("IsScanUploadSupported") == true or answer("RetailOwnScanMarket") == true)
-    -- An identity that cannot key an upload (Notices.lua, Retail and WoW Forever): its
-    -- state, the parts the game does not name, and since when.
+    -- What the game does not say about this character, and since when. Without it nothing can be
+    -- uploaded.
     local health = answer("IdentityHealth")
     if type(health) == "table" and type(health.missing) == "table" then
         local missing = {}
@@ -3391,23 +3758,30 @@ local function guarded(fn, ...)
     return { state = "error" }
 end
 
--- An account's first visit to the page: one character, no trade, listing or scan on record,
--- and a ledger that reads. The page shows its first steps then (UI/ViewDashboard.lua).
+-- An account's first visit to the page: one character, no trade, listing, sale on its way or scan
+-- on record, whatever the range holds, and a ledger that reads. The page shows its first steps then
+-- (UI/ViewDashboard.lua), and the second answer, whether this character's gold ever moved on record,
+-- says whether its chart has something to draw on any range.
 local function firstOpen(model)
-    if (tonumber(model.allCharacters) or 1) > 1 then return false end
+    if (tonumber(model.allCharacters) or 1) > 1 or model.coming ~= nil then return false end
     local ledger = type(model.ledger) == "table" and model.ledger or { state = "error" }
     if ledger.state == "error" then return false end
     if ledger.status ~= nil and ledger.status ~= "ok" and ledger.status ~= "full" then return false end
-    if (tonumber(ledger.trades) or 0) > 0 or #(ledger.top or {}) > 0 then return false end
+    if ledger.traded or (tonumber(ledger.trades) or 0) > 0 or #(ledger.top or {}) > 0 then return false end
     if type(model.auctions) == "table" and model.auctions.state == "numbers" then return false end
-    return type(model.status) == "table" and model.status.lastScanAt == nil
+    if type(model.status) ~= "table" or model.status.lastScanAt ~= nil then return false end
+    local key, first = currentKey(), nil
+    for _, scale in ipairs(key ~= nil and { "hour", "day" } or NONE) do
+        for _, value in pairs((ownSeries(key, scale)) or NONE) do
+            first = first or value
+            if value ~= first then return true, true end
+        end
+    end
+    return true, false
 end
 
--- Whether any source prices this realm now, and its newest price (Core.lua NewestPriceQuote),
--- for the Price data line where nothing held dates a price. Asked only where the model already
--- asked the price surface for what is held, or on a first open, whose card must say whether any
--- price is in; never under the price switch. The page's own (`opts.prices`): a read-out prints
--- no such line. Retail and WoW Forever only: the Classic manifests keep the released dash.
+-- Whether any source prices this realm, for the page's Price data line. Asked only where prices
+-- were needed anyway or on a first open. Retail and WoW Forever only.
 local function priceState(model, opts)
     if BBB.FIRST_OPEN ~= true then return end
     if not (type(opts) == "table" and opts.prices == true) then return end
@@ -3419,10 +3793,9 @@ local function priceState(model, opts)
     if status.priced then status.newest = answer("NewestPriceQuote") end
 end
 
---- The dashboard for one range and scope. `scope` is "all" or a character key on
---- this game version; a key this computer does not hold reads as "all". `opts.value` adds
---- the item value by hour and day (`model.value`) on Retail and WoW Forever; `opts.prices` the
---- realm's own price state for the page's Price data line (`model.status.priced`, `.newest`).
+--- `scope` is "all" or a character key; an unknown key reads as "all". `opts.value` adds
+--- `model.value`, `opts.prices` adds `model.status.priced` and `.newest`; both on Retail and WoW
+--- Forever only.
 function BBB:DashboardModel(rangeId, scope, opts)
     local now = serverNow() or math.floor(tonumber(BBB.ClientCall(_G.time)) or 0)
     local range = rangeSpec(type(rangeId) == "string" and rangeId or DEFAULT_RANGE, now)
@@ -3439,7 +3812,7 @@ function BBB:DashboardModel(rangeId, scope, opts)
         range = range, scope = chosen, now = now, characters = {},
         allCharacters = #list,
     }
-    -- Whether the account's characters stand in more than one place, for a hover on one of them.
+    -- Whether the characters stand in more than one place, for the hover.
     local first = nil
     for _, c in ipairs(list) do
         if first ~= nil and c.place ~= nil and c.place ~= first then model.severalPlaces = true end
@@ -3449,53 +3822,53 @@ function BBB:DashboardModel(rangeId, scope, opts)
         local gold, mail, at = characterGold(c)
         local _, _, onWay = lettersLane(c, range, letterGold)
         if onWay > 0 then mail = (mail or 0) + onWay end
-        -- When the character was last seen, balance or not: a level-1 alt whose 0 was
-        -- never vouched still left its summary and its roster row behind.
+        -- Seen, balance or not: a new character whose 0 was never confirmed still left a summary.
         local seen = at
         local packed = c.rollup and stampOf(c.rollup.at)
         if packed ~= nil and (seen == nil or packed > seen) then seen = packed end
         local captured = type(c.roster) == "table" and stampOf(c.roster.capturedAt) or nil
         if captured ~= nil and (seen == nil or captured > seen) then seen = captured end
-        -- The character playing is seen now, and no stamp off disk is newer than now.
+        -- No stored time may be later than now.
         if c.current or (seen ~= nil and seen > now) then seen = now end
         model.characters[i] = { key = c.key, name = c.name, realm = c.realm,
             current = c.current, gold = gold, mail = mail, at = at, seen = seen,
             place = c.place, placeText = c.placeText, ruled = c.ruled }
     end
     model.gold = guarded(goldBlock, range, chars)
-    model.ledger = guarded(ledgerBlock, range, chars)
+    if chosen == "all" and model.gold.state ~= "error" then
+        local ok, block = pcall(goalBlock, model.gold, range, chars, model.characters, now)
+        model.goal = ok and block or nil
+    end
+    model.ledger = guarded(ledgerBlock, range, chars, model.gold.moved)
     model.items = guarded(itemsBlock, chars)
     if type(model.items) == "table" and type(model.items.byCharacter) == "table" then
         for _, c in ipairs(model.characters) do
             c.value = model.items.byCharacter[c.key]
         end
     end
-    -- The item value by hour and day, for a caller that draws it (`opts.value`).
     if type(opts) == "table" and opts.value == true and BBB.FIRST_OPEN == true then
         model.value = guarded(valueBlock, range, chars, model.items, now)
     end
     model.auctions = guarded(auctionsBlock, chars, model.ledger)
     model.todo = guarded(todoBlock)
     model.status = guarded(statusBlock)
-    model.firstOpen = firstOpen(model)
-    priceState(model, opts)
-    -- Sale gold on its way is the character playing's alone.
+    -- Sale gold on its way is known for the playing character alone.
     if chosen == "all" or chosen == currentKey() then model.coming = answer("SaleNoticesComing") end
+    model.firstOpen, model.goldMoved = firstOpen(model)
+    priceState(model, opts)
     model.itemsGeneration = itemsGeneration
     return model
 end
 
---- The model's To do block alone, read now: the sections' own badges and the task
---- list. The page reads it again when a sidebar badge moves under it, which changes
---- no other figure on the page.
+--- For a sidebar badge that changes while the page is open; it moves no other figure.
 function BBB:DashboardTodo()
     return guarded(todoBlock)
 end
 
 -- ── The events this file listens for ────────────────────────────────────────
--- One hidden frame, never AceEvent, which binds one handler per (addon, event) and would
--- replace Inventory.lua's, Mail.lua's, OwnedAuctions.lua's and Gold.lua's. Each
--- RegisterEvent is pcall'd. Nothing is read on a timer of its own accord.
+--
+-- A frame of its own, because AceEvent keeps one handler per event and addon and would replace
+-- those of Inventory.lua, Mail.lua, OwnedAuctions.lua and Gold.lua.
 
 local EVENTS = {
     "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD",
@@ -3504,18 +3877,23 @@ local EVENTS = {
     "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_SUCCESS", "CLOSE_INBOX_ITEM", "MAIL_CLOSED",
 }
 
-local BAG_DEBOUNCE = 1
--- At most one item value sample a minute while items move.
+-- Seconds: at most one item value sample a minute.
 local VALUE_DEBOUNCE = 60
 
-local bankOpen = false
+-- The bank, which answers only while its frame is open. `open` is a belief, `readAt` the leading-edge
+-- throttle's (the first change of a burst is read at once, the rest once it is over or the frame shuts),
+-- `slots` how many answered at this visit's last reading, `owed` whether a change is still unread, and
+-- `bare` whether the open bank held nothing at that one.
+local bank = { open = false }
 local pending = {}
 
 -- The mailbox, read as Mail.lua reads it: the inbox answers 0 for a mailbox it cannot
 -- read, indistinguishable from an emptied one. `open` is a belief (MAIL_SHOW until
 -- MAIL_CLOSED or PLAYER_ENTERING_WORLD), `vouched` an update since this visit's MAIL_SHOW,
 -- `readAt` / `armed` the leading-edge throttle. An empty read while not believed open, or
--- any zero at the close, is refused: a stale reading heals, a stored zero does not.
+-- any zero at the close, is refused: a stale reading heals, a stored zero does not. A zero at the
+-- close stands only where the open inbox said it at the last change whose read was put off
+-- (`emptied`), and once this visit read a letter (`listed`): it holds none before its list comes either.
 local mail = { open = false, vouched = false, readAt = nil, armed = false }
 
 local function later(slot, delay, fn)
@@ -3531,8 +3909,8 @@ local function later(slot, delay, fn)
     end
 end
 
--- Whether this file's own readings are needed: under the characters grant the consented
--- collectors read the same places into the roster, which the model reads instead.
+-- With consent to collect characters, the collectors read the same places into the roster, and the
+-- model uses that.
 local function ownReadsNeeded()
     local fn = BBB.CharacterCollectionAllowed
     if type(fn) ~= "function" then return true end
@@ -3541,35 +3919,27 @@ local function ownReadsNeeded()
 end
 
 -- A bag change reads no bag: the model and the teardown snapshot read the bags where they
--- use them. The bank answers only while its frame is open, so this file reads it then,
--- unless the consented collector does. Either way an open page repaints.
+-- use them. The bank is read while its frame is open (bank.read). Either way an open page repaints.
 local function refreshBags()
-    local s = claimSession()
-    if s == nil then return end
-    if bankOpen and ownReadsNeeded() then
-        local bank = readBank()
-        if bank ~= nil then s.bank = bank end
-    end
+    bank.read()
     notifyItems()
 end
 
--- Under the characters grant the bank the page values is the collector's, filed on its
--- own debounce: a page repainted while items move between the bags and the bank would
--- value the bags live against a bank that has not heard of them yet.
+-- While the bank is open the collector's bank reading comes a moment late, so a repaint would count
+-- moved items twice or not at all.
 local function bagsFollowable()
-    return ownReadsNeeded() or not bankOpen
+    return ownReadsNeeded() or not bank.open
 end
 
 local handlers = {}
 
 -- The sample a moved reading owes, taken once the minute is out, and the one prices that
 -- moved owe, taken with the next one or as the world is left (a delivery arms no timer of
--- its own); flagged repriced where no item reading moved since the last.
+-- its own); flagged repriced where no item reading moved since the last. One that waits stays owed.
 function valueWatch.sample()
     if not (valueWatch.armed or valueWatch.repriced) then return end
-    local repriced = valueWatch.repriced and not valueWatch.items
+    if sampleValue(valueWatch.repriced and not valueWatch.items) == false then return end
     valueWatch.armed, valueWatch.items, valueWatch.repriced = false, false, false
-    sampleValue(repriced)
 end
 
 function valueWatch.arm()
@@ -3584,96 +3954,114 @@ if type(BBB.RegisterPriceSourcesListener) == "function" then
     end)
 end
 
-handlers.PLAYER_ENTERING_WORLD = function()
-    bankOpen = false
-    -- A zone change, a portal, an instance or a login: no mailbox frame survives it.
+-- What was bought waits in the mailbox from then on.
+if type(BBB.BoughtWatch) == "function" then pcall(BBB.BoughtWatch, BBB, notifyItems) end
+
+-- On Retail and WoW Forever a login opens the page on all characters, and with no goal reached before
+-- it; a /reload keeps the character picked and that word.
+function goals.login()
+    local section = BBB.FIRST_OPEN == true and profileSection() or nil
+    if section == nil then return end
+    section.scope = nil
+    for key, copper in pairs(type(section.goals) == "table" and section.goals or NONE) do
+        if (tonumber(copper) or -1) < 0 then goals.write(key, nil) end
+    end
+end
+
+handlers.PLAYER_ENTERING_WORLD = function(login)
+    bank.open = false
+    -- No mailbox window survives a loading screen.
     mail.open, mail.vouched, mail.armed = false, false, false
+    if BBB.PlainValue(login) == true then goals.login() end
     claimSession()
 end
 
--- SavedVariables serialize after the character leaves the world, and this fires before
--- PLAYER_LOGOUT on every path; not on PLAYER_LOGOUT itself, where SavedVarsBudget.lua's
--- net measures the account file and a later write would be a literal it never saw.
--- GetMoney can answer 0 during the teardown with no money event, so this is a teardown
--- read: Gold.lua answers an unvouched one with the last balance it vouched for.
+-- Written here and not on `PLAYER_LOGOUT`, when SavedVarsBudget.lua measures the account file: a
+-- later write would escape its count. The client can answer 0 gold by now, so Gold.lua is told that
+-- this is a teardown.
 handlers.PLAYER_LEAVING_WORLD = function()
+    -- A frame still up shuts with no event of its own.
+    pcall(bank.shut)
+    pcall(mail.shut)
     pcall(valueWatch.sample)
     BBB:DashboardRefreshRollup(true)
 end
 
--- With nothing to read, a change only tells the page, whose own notice is debounced and
--- arms nothing while it is out of sight.
+-- Nothing to read, so only the page is told; it waits and does nothing while hidden.
 handlers.BAG_UPDATE_DELAYED = function()
-    if bankOpen and ownReadsNeeded() then
-        later("bags", BAG_DEBOUNCE, refreshBags)
+    if bank.open and ownReadsNeeded() then
+        bank.moved(true)
     elseif bagsFollowable() then
         notifyItems()
     end
 end
+-- A slot at a time, before the bags' own word that the move is whole.
 handlers.PLAYERBANKSLOTS_CHANGED = function()
-    if bankOpen and ownReadsNeeded() then later("bags", BAG_DEBOUNCE, refreshBags) end
+    if bank.open and ownReadsNeeded() then bank.moved(false) end
 end
 
 handlers.BANKFRAME_OPENED = function()
-    bankOpen = true
-    -- The collector files the bank at once as the frame opens.
-    if not ownReadsNeeded() then return notifyItems() end
-    local s = claimSession()
-    if s == nil then return end
-    local bank = readBank()
-    if bank ~= nil then s.bank = bank end
+    bank.open, bank.slots, bank.owed = true, nil, false
+    -- Under the grant the collector files the bank at once as the frame opens.
+    bank.read()
+    -- The visit's first change is read at once, however soon it comes.
+    bank.readAt = nil
     notifyItems()
 end
 
-handlers.BANKFRAME_CLOSED = function() bankOpen = false end
+handlers.BANKFRAME_CLOSED = function() bank.shut() end
 
--- A bound copy's vendor figure the model met unread has arrived: one repaint for the
--- arrivals of two seconds, and one re-read an item a session.
-handlers.GET_ITEM_INFO_RECEIVED = function(itemId, success)
-    local id = tonumber(itemId)
-    if id == nil or not valueWatch.unread[id] then return end
-    valueWatch.unread[id] = nil
-    if success == false or valueWatch.told[id] then return end
-    valueWatch.told[id] = true
-    later("itemdata", 2, notifyItems)
+-- What the model asked the client to load has come: one repaint for all of it, once the client has answered
+-- for each or, where it never does for one, ten seconds after the first; and one re-read an item a session.
+function valueWatch.arrived()
+    if not valueWatch.came then return end
+    valueWatch.came = false
+    notifyItems()
 end
 
--- Partial readings refused over a held one since the house opened or a whole reading
--- landed.
+handlers.GET_ITEM_INFO_RECEIVED = function(itemId, success)
+    local id = tonumber(itemId)
+    if id == nil or not valueWatch.owed[id] then return end
+    valueWatch.owed[id] = nil
+    if success ~= false and not valueWatch.told[id] then valueWatch.told[id], valueWatch.came = true, true end
+    if not valueWatch.came then return end
+    if next(valueWatch.owed) == nil then valueWatch.arrived() else later("itemdata", 10, valueWatch.arrived) end
+end
+
+-- Partial readings refused in a row since the auction house opened.
 local ownedRefusals = 0
 
--- A listings reading is kept only when it can be the player's list: an empty one with
--- the frame shut is a dropped list (`StoreOwnedAuctions` refuses the same), an empty
--- partial one is never kept, and a partial one replaces a held reading only past the
+-- A listings reading is kept only when it can be the player's list: a list without one
+-- row with the frame shut is a dropped list (`StoreOwnedAuctions` refuses the same), a
+-- partial one with nothing up is never kept, and any other partial one only past the
 -- collector's own refusal budget (OWNED_AUCTIONS_PENDING_SKIP_MAX): the client re-fires
 -- as it finishes, but a list that never finishes would keep the first reading all session.
 local function ownedChanged()
-    -- The collector's row keeps too little of a listing for My auctions, whose list this is on
-    -- Retail and WoW Forever.
+    -- On Retail and WoW Forever My auctions needs more of each listing than the collector keeps.
     if not ownReadsNeeded() and BBB.FIRST_OPEN ~= true then return end
     local s = claimSession()
     if s == nil then return end
-    local reading = readOwned()
+    local reading, held = readOwned()
     if reading == nil then return end
-    if #reading.rows == 0 and auctionHouseVisible() == false then return end
+    if not held and auctionHouseVisible() == false then return end
     if not reading.partial then
         ownedRefusals = 0
     elseif #reading.rows == 0 then
         return
-    elseif s.auctions ~= nil then
+    elseif s[ownRow.listNow() or "auctions"] ~= nil then
         ownedRefusals = ownedRefusals + 1
         if ownedRefusals <= BBB.StoredBudget(BBB.OWNED_AUCTIONS_PENDING_SKIP_MAX) then return end
     end
-    s.auctions = reading
-    -- Where the collector files the same answer, it tells the open page itself.
+    ownRow.file(s, reading)
+    -- The collector tells the open page itself.
     if ownReadsNeeded() then notifyItems() else itemsGeneration = itemsGeneration + 1 end
 end
 
 handlers.OWNED_AUCTIONS_UPDATED = ownedChanged
 handlers.AUCTION_OWNED_LIST_UPDATE = ownedChanged
-handlers.AUCTION_HOUSE_SHOW = function() ownedRefusals = 0 end
+handlers.AUCTION_HOUSE_SHOW = function() ownedRefusals, ownRow.shown = 0, nil end
 
--- The throttle's clock, in seconds: the client's frame clock where it has one.
+-- In seconds.
 local function clockSeconds()
     for _, name in ipairs({ "GetTime", "time" }) do
         local value = tonumber(BBB.ClientCall(_G[name]))
@@ -3682,18 +4070,56 @@ local function clockSeconds()
     return 0
 end
 
+-- Read the open bank into the session, unless the consented collector does. As its frame shuts (`atClose`)
+-- the bank may answer in part, or for every slot with nothing in it: nothing narrower than this visit's last
+-- reading stands then, nor an empty one the open bank did not say itself. Answers whether it says anything new.
+function bank.read(atClose)
+    if not bank.open or not ownReadsNeeded() then return false end
+    local reading, slots = readBank()
+    if reading == nil then return false end
+    if atClose and (slots < (bank.slots or 0) or #reading.rows == 0 and not bank.bare) then return false end
+    bank.readAt, bank.slots, bank.owed = clockSeconds(), slots, false
+    return BBB:DashboardStoreBank(reading.rows, reading.at)
+end
+
+-- Whether every slot of the open bank is empty; it stops at the first that is not, and raises at one the
+-- client hides.
+function bank.empty()
+    local containers = BBB.Containers
+    for _, bag in ipairs(containers.bankContainersToScan()) do
+        for slot = 1, containers.numSlots(bag) do
+            if containers.slotItem(bag, slot) ~= nil then return false end
+        end
+    end
+    return true
+end
+
+-- Goods moved at the open bank, `whole` once the bags have all of a move.
+function bank.moved(whole)
+    local throttle, since = math.max(0, BBB.StoredBound(BBB.BANK_RESCAN_THROTTLE, 0.5)), bank.readAt
+    if whole and (since == nil or clockSeconds() - since >= throttle) then return refreshBags() end
+    local ok, bare = pcall(bank.empty)
+    bank.owed, bank.bare = true, ok and bare
+    later("bags", throttle, refreshBags)
+end
+
+-- The bank's frame shuts: a change since its last reading is read now, and nothing where there was none.
+function bank.shut()
+    if bank.owed and bank.read(true) then notifyItems() end
+    bank.open = false
+end
+
 local function mailThrottle()
     return math.max(0, BBB.StoredBound(BBB.MAIL_RESCAN_THROTTLE, 0.5))
 end
 
--- Read the mailbox into the session, under the two refusals above. Answers whether
--- it wrote.
+-- Answers whether it wrote.
 local function readMailInto(s, atClose)
     local items, gold, count = readMailbox()
     if items == nil then return false end
-    if count == 0 and (atClose or not mail.open) then return false end
+    if count == 0 and (atClose and not mail.emptied or not mail.open) then return false end
     s.mail, s.mailGold = items, gold
-    mail.armed = false
+    mail.armed, mail.listed = false, mail.listed or count > 0
     notifyItems()
     return true
 end
@@ -3708,11 +4134,13 @@ local function readMailThrottled()
         readMailInto(s, false)
         return
     end
+    -- What the open inbox says now, for a close before the read that is owed.
+    mail.emptied = mail.listed
+        and tonumber((BBB.PlainValue((BBB.ClientCall(_G.GetInboxNumItems))))) == 0
     if mail.armed then return end
     mail.armed = true
-    -- The session this read is owed to: a character switch before it fires must not
-    -- file one character's mailbox under the next.
-    -- With no timer on this client the arm stays set, and MAIL_CLOSED's flush pays it.
+    -- Tied to the session, so that a character switch never files one character's mailbox under the
+    -- next. With no timer the read stays owed, and `MAIL_CLOSED` makes it.
     local owner = s
     BBB.ClientAfter(throttle, function()
         if not mail.armed or session ~= owner then return end
@@ -3726,23 +4154,21 @@ local function readMailThrottled()
 end
 
 handlers.MAIL_SHOW = function()
-    mail.open, mail.vouched, mail.armed = true, false, false
-    -- A new visit's first update reads at once, whatever the last visit's did.
+    mail.open, mail.vouched, mail.armed, mail.listed, mail.emptied = true, false, false, false, false
+    -- A new visit's first update reads at once.
     mail.readAt = nil
 end
 
 handlers.MAIL_INBOX_UPDATE = function()
-    -- Also fired for mail arriving far from any mailbox, where the inbox answers
-    -- nothing: only an update inside a visit is a reading.
+    -- Also fires for mail arriving far from any mailbox, when the inbox answers nothing.
     if not mail.open then return end
     mail.vouched = true
     if not ownReadsNeeded() then return end
     readMailThrottled()
 end
 
--- A take (MAIL_SUCCESS) or a mail returned or deleted (CLOSE_INBOX_ITEM) changed the
--- inbox under the open mailbox; each also rebuilds the list and fires the update,
--- and these only make sure a late echo still lands inside the visit.
+-- Taking, returning or deleting a mail changes the inbox. The client fires an update too; this
+-- catches a late one.
 local function mailChanged()
     if not (mail.open and mail.vouched) or not ownReadsNeeded() then return end
     readMailThrottled()
@@ -3750,21 +4176,23 @@ end
 handlers.MAIL_SUCCESS = mailChanged
 handlers.CLOSE_INBOX_ITEM = mailChanged
 
-handlers.MAIL_CLOSED = function()
+function mail.shut()
     if mail.armed and mail.open and ownReadsNeeded() then
         local s = claimSession()
         if s ~= nil then readMailInto(s, true) end
     end
     mail.open, mail.vouched, mail.armed = false, false, false
+end
+
+handlers.MAIL_CLOSED = function()
+    mail.shut()
     local s = claimSession()
     if s ~= nil then settleLetters(s) end
 end
 
--- What this file has read of the character playing: a copy of each part's row count and
--- stamp (Introspect.lua publishes it).
 BBB._seams.DashboardSessionState = function()
     local s = session
-    local out = { key = s.key, generation = itemsGeneration, bankOpen = bankOpen,
+    local out = { key = s.key, generation = itemsGeneration, bankOpen = bank.open,
         mailOpen = mail.open }
     for _, part in ipairs(PART_ORDER) do
         local reading = s[part]
@@ -3776,7 +4204,7 @@ BBB._seams.DashboardSessionState = function()
     return out
 end
 
--- The pure codecs, for the suites' round-trip cases and their store planters.
+-- For the tests.
 BBB._seams.DashboardCodec = function()
     return {
         enc = enc, dec = dec, parseRollup = parseRollup, parseItems = parseItems,
@@ -3786,8 +4214,7 @@ BBB._seams.DashboardCodec = function()
 end
 
 do
-    -- The event entry point; the frame below is its only caller. Scoped to this block,
-    -- so it costs the main chunk no local.
+    -- In a block of its own, because Lua allows a file 200 locals.
     local function onEvent(event, ...)
         local handler = handlers[event]
         if handler == nil then return false end
@@ -3799,7 +4226,7 @@ do
         local ok, frame = pcall(create, "Frame")
         if ok and type(frame) == "table" and type(frame.RegisterEvent) == "function" then
             for _, event in ipairs(EVENTS) do pcall(frame.RegisterEvent, frame, event) end
-            -- The item-data event only once the model meets a vendor figure unread.
+            -- Listen for item data only once a vendor price was found missing.
             valueWatch.listen = function()
                 valueWatch.listen = nil
                 pcall(frame.RegisterEvent, frame, "GET_ITEM_INFO_RECEIVED")

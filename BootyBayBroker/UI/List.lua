@@ -1,92 +1,67 @@
--- UI/List.lua — the virtualized list: a fixed row pool (`visible + 1` frames, sized only on
--- a geometry change, never during a scroll; no ScrollFrame and no OnUpdate), a provider
--- that owns the data and a `UI.RowCache` of display STRINGS (a provider without one is
--- refused), and a per-turn bind budget whose unreached rows are CLEARED, never left stale.
--- Nothing is allocated per tick (`list._structAlloc` counts this file's three degraded
--- sites). It writes no text (Widgets.lua holds the one SetText) and issues no query; a
--- refresh with the SAME provider keeps scroll, sort, filter and selection; the row owns
--- the mouse; the table is one recessed well (Theme.material "well") with one raised header
--- band, and the well fills whatever height the caller gives the list.
+-- The virtualized list: a fixed pool of row frames over a provider that owns the data and a
+-- `UI.RowCache` of display strings. A scroll or a bind allocates nothing.
 
 local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
 
--- Captured as a FUNCTION at load and resolved to a string at call time: UI files
--- load BEFORE Locales\enUS.lua in every TOC, so a label captured here would be
--- nil for the session.
+-- Kept as a function and called at draw time: UI files load before the locale files, so a word read
+-- here would be nil.
 local label = BBB.LocaleLabel
 
 local floor = math.floor
 
 -- ── The budget ──────────────────────────────────────────────────────────────
---
--- On the namespace and READ per turn, so a surface can tighten its own. 2 ms is the
--- shipped `SCAN_WORK_BUDGET_MS`; 48 rows is above the ~29 a 560 px window shows. THE
--- VISIBLE WINDOW IS NEVER BUDGETED: every whole row the player can see is bound in the
--- call that moved it, and the budget applies only to the rows past it, so a slow client
--- never shows a blank visible row.
+--   Read every turn, so a surface can tighten its own. Only rows past the visible window wait for
+--   it: every whole row on screen is bound in the call that moved it.
 UI.LIST_BIND_BUDGET_MS = 2
 UI.LIST_MAX_ROWS_PER_TURN = 48
 
--- One wheel notch, in rows. Shift is a whole page, which is the client's own
--- convention everywhere else in its UI.
+-- One wheel notch, in rows; with Shift it is a page.
 UI.LIST_WHEEL_ROWS = 3
 
--- The table metrics (spec 2026-09-22 section 1.3): a left gutter of md, a column
--- gap of sm, and a right gutter of 8 before the scrollbar's band (UI.SCROLLBAR_WIDTH).
--- The band is RESERVED whether or not the bar is shown, so the columns do not jump
--- sideways the moment a list grows past its window.
+-- The scrollbar's band (UI.SCROLLBAR_WIDTH) comes after the right gutter and is reserved even with
+-- no bar, so the columns do not jump when a list outgrows its window.
 UI.LIST_LEFT_GUTTER = 8
 UI.LIST_COLUMN_GAP = 4
 UI.LIST_RIGHT_GUTTER = 8
--- The room a column keeps in FRONT of it, on top of the gap, wherever the shown column
--- before it is a right-aligned figure and it is not one itself, so "- 2 – 12 h" never
--- reads as a range. EVERY COLUMN TAKES IT unless it declares `lead = false` or sets an
--- `inset` of its own (`lead = true` is still read); measured on the SHOWN neighbour, so a
--- dropped column cannot undo it.
+-- Extra room before a column that follows a right-aligned figure and is not one itself, so that "-
+-- 2 – 12 h" does not read as a range. `lead = false` or an `inset` of its own turns it off.
 UI.LIST_FIGURE_LEAD = 8
 
--- Whether a column's content ends at its right edge.
 function UI.ListColumnRightAligned(column)
     if type(column) ~= "table" then return false end
     return column.cell == "num" or column.cell == "money" or column.cell == "moneyMark"
         or column.justify == "RIGHT"
 end
 
--- The lead a column takes after `previous` (the shown column before it, or nil). A
--- column that sets itself off with an `inset` of its own takes none on top of it
--- unless it says `lead = true`: the inset already is the room its surface chose
--- (Shopping's status column), and adding the lead there cut its words at 1.4x.
+-- `previous` is the shown column before it, or nil. An `inset` already is the room its surface
+-- chose, so the lead is added to it only with `lead = true`.
 function UI.ListColumnLead(column, previous)
-    if type(column) ~= "table" or column.lead == false or previous == nil then return 0 end
-    if column.lead ~= true and (tonumber(column.inset) or 0) > 0 then return 0 end
+    if previous == nil or type(column) ~= "table" or column.lead == false then return 0 end
+    if column.inset ~= nil and column.lead ~= true and (tonumber(column.inset) or 0) > 0 then
+        return 0
+    end
     if UI.ListColumnRightAligned(column) or not UI.ListColumnRightAligned(previous) then
         return 0
     end
     return UI.LIST_FIGURE_LEAD
 end
 
--- THE SUBLINE (opt-in, `SetSubline`): a second line of small text under a row's cells, for
--- a list too narrow for the columns that say what a row IS (the auction dock's column).
--- Rows grow by this much; the provider writes the line in its own `bind` (rule 5).
+-- `SetSubline` adds a second line of small text under a row's cells, for a list too narrow for the
+-- columns that say what a row is. The provider writes it in `bind`.
 UI.LIST_SUBLINE_HEIGHT = 14
 
--- The flex column's floor when a caller states none, and a fixed column's width
--- when a caller states none.
+-- Least width of the flex column where the caller states none.
 local DEFAULT_FLEX_MIN = 60
 
--- How far above the list's own frame level the flat arm's edge is lifted: past the body
--- (+1), its rows (+2) and the frames a row carries (+3: an item cell, a badge), with
--- room for a row widget that nests one more.
+-- Lifts the flat edge past the body (+1), its rows (+2) and what a row carries (+3), with room for
+-- one more nested frame.
 local EDGE_LEVEL_LIFT = 6
 
--- How many turns a client with NO C_Timer may take to finish one window inside a
--- single call. The window is `visible + 1` rows and a turn binds at least one, so
--- this cannot be reached by correct code; it is here because an unbounded loop over
--- a state a provider can move is a spin, and a spin in the harness is a HUNG test
--- rather than a failing one.
+-- Turns a client without C_Timer may take in one call. Correct code never reaches it; without it a
+-- provider that keeps moving its data would hang the client.
 local SYNC_TURN_CAP = 256
 
 -- ── The vocabularies ────────────────────────────────────────────────────────
@@ -98,8 +73,6 @@ function UI.ListUnsortableText()
     return label("UI_LIST_UNSORTABLE", "this column cannot be sorted here.")
 end
 
--- The list's own states say what, why and what next: a title, one sentence, and a press
--- where the list itself can act.
 function UI.ListNoCacheTitle()
     return label("UI_LIST_NO_CACHE_TITLE", "This list cannot be drawn")
 end
@@ -108,8 +81,7 @@ function UI.ListNoCacheText()
     return label("UI_LIST_NO_CACHE", "The addon gave this list rows it cannot show.")
 end
 
--- Nothing the player presses mends a list the addon fed the wrong shape, so the next
--- step says where they can carry on rather than offering a press that would fail too.
+-- No press can mend rows of the wrong shape, so this says where the player can carry on.
 function UI.ListNoCacheNext()
     return label("UI_LIST_NO_CACHE_NEXT", "The rest of the window still works.")
 end
@@ -122,13 +94,10 @@ function UI.ListLoadingText()
     return label("UI_LIST_LOADING_ROWS", "The rows are still coming in.")
 end
 
--- A wait asks nothing of the player: the rows draw themselves the moment they come.
 function UI.ListLoadingNext()
     return label("UI_LIST_LOADING_NEXT", "They show here as soon as they arrive.")
 end
 
--- After the loading view's deadline: the list can ask its provider again, so the
--- timed-out view offers that press rather than "close this and open it again".
 function UI.ListReadAgainCaption()
     return label("UI_LIST_READ_AGAIN", "Read again")
 end
@@ -137,8 +106,7 @@ function UI.ListTimedOutNext()
     return label("UI_LIST_TIMED_OUT_NEXT", "Press Read again to ask for the rows once more.")
 end
 
--- A search that matched nothing is not an empty list: a list built with
--- `noMatchState = true` says this instead (UI.List).
+-- Shown in place of the empty state by a list built with `noMatchState = true`.
 function UI.ListNoMatchTitle()
     return label("UI_LIST_NO_MATCH_TITLE", "No matches")
 end
@@ -155,29 +123,20 @@ function UI.ListClearSearchCaption()
     return label("UI_LIST_CLEAR_SEARCH", "Clear search")
 end
 
--- The state-view models that hold no list, declared ONCE at file scope. A model
--- built per refresh would be a table allocated on a path the empty state reaches on
--- every rebind of an empty list. The loading model names its list (its timed-out
--- press re-reads it), so it is built once per LIST instead (loadingModelFor).
+-- Built once, because the empty state is reached on every rebind of an empty list.
 local NO_CACHE_MODEL = { titleResolver = UI.ListNoCacheTitle,
     becauseResolver = UI.ListNoCacheText, nextResolver = UI.ListNoCacheNext }
 
 -- ── UI.RowCache ─────────────────────────────────────────────────────────────
---
--- The memoized display strings, filled by the data owner when the data CHANGES and read by
--- `bind`: concatenation, `format`, SetText with a NUMBER and GetItemInfo all allocate and
--- belong to the fill path. STRINGS ONLY: a number would push its formatting back into
--- `bind` through SetText's coercion.
+--   Display strings, filled when the data changes and only read by `bind`, because concatenation,
+--   `format` and SetText with a number allocate. Strings only, for the same reason.
 local ROW_CACHE_MARKER = "BBB.UI.RowCache/1"
 
--- A row with no value for the sorted key, so the gathered values hold no hole.
+-- Stands for a missing sort value, so the gathered values hold no hole.
 local NO_VALUE = {}
 
 function UI.RowCache(columns)
-    -- The declared column keys, when the caller supplied columns: a typo net, not a
-    -- second schema. A cache built without them takes any key, because a surface may
-    -- legitimately memoize a string no column renders directly (a sort key, a
-    -- tooltip body).
+    -- The declared column keys catch a mistyped key. A cache built without columns takes any key.
     local keys = nil
     if type(columns) == "table" then
         keys = {}
@@ -193,8 +152,8 @@ function UI.RowCache(columns)
     end
 
     local rows = {}
-    -- The lower-cased words a filter reads, made on the first keystroke that reads a
-    -- row's key and dropped with the words: a keystroke over a long list makes no copy.
+    -- Folded words for the filter, made when a keystroke first reads them, so later keystrokes copy
+    -- nothing.
     local lowered = {}
     local sortValues = {}
     local cache = { __rowCache = ROW_CACHE_MARKER, _reindexed = 0 }
@@ -238,12 +197,10 @@ function UI.RowCache(columns)
         return true
     end
 
-    -- A provider's `sort`: orders `index` (row ordinals) by the column `key` holds, or by
-    -- `valueOf(i, key)` where a string would order it wrongly (copper, a count). A row
-    -- with no value sorts last either way, and equal values keep ordinal order, so the
-    -- result does not depend on the order the index was in. Each row's value is read
-    -- once, not twice per comparison, and an index already in that order is left as it
-    -- is: a repaint that re-issues the standing sort costs one pass, not a sort.
+    -- A provider's `sort`: orders `index` (row ordinals) by the column `key`, or by `valueOf(i,
+    -- key)` where a string would order wrongly (copper, a count). A row with no value sorts last
+    -- either way, and equal values keep ordinal order. An index already in order is left alone, so
+    -- repeating the standing sort costs one pass.
     function cache:SortIndex(index, key, ascending, valueOf)
         if type(index) ~= "table" then return false end
         local up = ascending ~= false
@@ -301,12 +258,9 @@ function UI.RowCache(columns)
         return low:find(wanted, 1, true) ~= nil
     end
 
-    -- A provider's `setFilter`: rebuilds `index` as the ordinals 1..n whose `column` (a
-    -- key, or a list of keys any one of which may match) holds `text`, ignoring case and
-    -- accents in every shipped language (UI.SearchFold) and
-    -- read as plain text, never a pattern. `valueOf(i, key)` reads a key whose words live
-    -- off the cache. No text keeps every row. The index comes back in ordinal order, so
-    -- the list puts a standing sort back on it (`_reindexed` tells it to).
+    -- A provider's `setFilter`: rebuilds `index` as the ordinals 1..n whose `column` (a key, or a
+    -- list of keys any of which may match) holds `text` as plain text, ignoring case and accents.
+    -- No text keeps every row. The order is lost; `_reindexed` tells the list to sort again.
     function cache:FilterIndex(index, n, column, text, valueOf)
         if type(index) ~= "table" then return false end
         local wanted = (type(text) == "string" and text ~= "") and UI.SearchFold(text) or nil
@@ -343,9 +297,8 @@ function UI.RowCache(columns)
     return cache
 end
 
--- The MARKER is what the predicate rests on, not the shape. A table carrying four
--- functions with the right names is exactly what a well-meaning surface would hand
--- over, and it would have none of the invalidation the list depends on.
+-- Goes by the marker: a table with the right method names need not have the invalidation the list
+-- relies on.
 function UI.IsRowCache(value)
     return type(value) == "table"
         and value.__rowCache == ROW_CACHE_MARKER
@@ -356,10 +309,7 @@ function UI.IsRowCache(value)
 end
 
 -- ── The design system, read at call time ────────────────────────────────────
---
--- Read rather than captured for the reason UI/Widgets.lua reads it: a file that
--- captured the table at load would hold a stale one on any build where Theme.lua
--- failed to load, and would index a nil instead of drawing an unpainted list.
+--   Not captured at load, so that a list still draws, unpainted, where Theme.lua failed to load.
 local function themeTable()
     local theme = UI.Theme
     if type(theme) ~= "table" then return nil end
@@ -382,7 +332,6 @@ local function themeSpace(token, fallback)
     return step
 end
 
--- The selection mark's thickness (Theme.mark), or `fallback` on a build without it.
 local function themeMark(fallback)
     local theme = themeTable()
     if not theme or type(theme.mark) ~= "function" then return fallback end
@@ -413,7 +362,6 @@ local function themeBorder(frame, token)
     return arm
 end
 
--- A line exactly `opts.pixels` physical pixels thick (Theme.hairline), or nil.
 local function themeHairline(parent, opts)
     local theme = themeTable()
     if not theme or type(theme.hairline) ~= "function" then return nil end
@@ -422,7 +370,6 @@ local function themeHairline(parent, opts)
     return texture
 end
 
--- `units` on `frame`'s pixel grid (Theme.snap), or `units` on a build without it.
 local function themeSnap(frame, units)
     local theme = themeTable()
     if not theme or type(theme.snap) ~= "function" then return units end
@@ -431,9 +378,8 @@ local function themeSnap(frame, units)
     return snapped
 end
 
--- `units` moved DOWN to a whole physical pixel of `frame`, never under one pixel, or
--- `units` on a build without the theme's pixel grid. The epsilon keeps a product that is
--- a whole pixel but for float noise from losing that pixel.
+-- Rounds `units` down to whole physical pixels, never under one. The epsilon keeps float noise from
+-- costing a pixel.
 local function themeSnapDown(frame, units)
     local theme = themeTable()
     if not theme or type(theme.pixelRatio) ~= "function" then return units end
@@ -446,7 +392,7 @@ local function themeSnapDown(frame, units)
     return snapped
 end
 
--- The units `frame` draws as `pixels` physical pixels (Theme.px), or `fallback`.
+-- The units `frame` draws as `pixels` physical pixels, or `fallback`.
 local function themePx(frame, pixels, fallback)
     local theme = themeTable()
     if not theme or type(theme.px) ~= "function" then return fallback end
@@ -463,7 +409,6 @@ local function themeGlyph(name, pixels)
     return glyph
 end
 
--- A named surface's recipe (Theme.material), or nil.
 local function themeMaterial(name)
     local theme = themeTable()
     if not theme or type(theme.material) ~= "function" then return nil end
@@ -472,14 +417,13 @@ local function themeMaterial(name)
     return recipe
 end
 
--- UI.Material, or nil on a build where it did not load: every caller then draws flat.
+-- nil where UI.Material did not load; every caller then draws flat.
 local function materials()
     local material = UI.Material
     if type(material) ~= "table" then return nil end
     return material
 end
 
--- One of UI.Material's builders, contained: nil where it is missing or raised.
 local function build(kind, frame, opts)
     local material = materials()
     local builder = material and material[kind]
@@ -489,7 +433,6 @@ local function build(kind, frame, opts)
     return handle
 end
 
--- A handle's one region, or nil where it drew none.
 local function regionOf(handle)
     local regions = handle and handle.regions
     if type(regions) ~= "table" then return nil end
@@ -514,9 +457,7 @@ local function createTexture(parent, layer)
     return texture
 end
 
--- One optional method call with the callability check and the pcall this file's
--- rule 2 demands. Nothing here builds a table, so it is safe on an update path.
--- Preserve arity: RegisterForClicks rejects trailing nil arguments.
+-- Passes the exact argument count: RegisterForClicks rejects trailing nils.
 local function call(object, method, ...)
     if type(object) ~= "table" then return false end
     local fn = object[method]
@@ -530,9 +471,8 @@ local function paintTexture(texture, token, alpha)
     local r, g, b, a = themeColor(token, texture)
     if r == nil then return false end
     local ok = call(texture, "SetColorTexture", r, g, b, alpha or a)
-    -- The kit's paint registry, so UI.RepaintAll reaches the rows under a live host
-    -- theme. An entry is made once per texture and rewritten in place after that, so a
-    -- paint on the bind path allocates nothing once the pool has painted once.
+    -- The registry lets UI.RepaintAll reach these textures when the theme changes. Its entry is
+    -- made once per texture and reused, so painting during a bind allocates nothing.
     local paints = ok and UI._paints or nil
     if paints ~= nil then
         local entry = paints[texture]
@@ -545,7 +485,7 @@ local function paintTexture(texture, token, alpha)
     return ok
 end
 
--- A glyph or art tinted in a token, in the same registry, marked as a tint.
+-- As `paintTexture`, for a glyph or art tinted in a token.
 local function tintTexture(texture, token)
     local r, g, b, a = themeColor(token, texture)
     if r == nil then return false end
@@ -563,27 +503,18 @@ local function tintTexture(texture, token)
 end
 
 -- ── The structural allocation counter ───────────────────────────────────────
---
--- THREE SITES, each a DEGRADED ARM, so correct code reads 0 and any other reading names
--- a defect (test_ui_list forces each):
---   "table"   — `Selection()` BUILDS a table; charged only while a bind is in flight (a
---               provider reading the selection inside `bind`).
---   "concat"  — an id neither string nor number is coerced to key the selection set
---               (only a malformed provider).
---   "closure" — the continuation and coalescing callbacks are hoisted once per list; a
---               list that lost one rebuilds it.
+-- - "table": a provider called `Selection()` inside `bind`
+-- - "concat": an id is neither string nor number
+-- - "closure": a list lost its hoisted callback and rebuilt it
+-- Working code counts 0; test_ui_list forces each.
 local function chargeAlloc(list, kind)
     list._structAlloc = list._structAlloc + 1
     list._structAllocKind = kind
 end
 
 -- ── The cell factory ────────────────────────────────────────────────────────
---
--- Seven kinds, each built of catalog widgets (a list drawing its own text would be a second
--- SetText site). A money cell is TABLE money; a badge cell paints its WORD in text.hi and
--- leaves the hue to the glyph (rule L2); an item cell does NOT take the mouse (the row owns
--- its click, double-click and tooltip). The two composites, a text cell with an atlas glyph
--- and a figure with words before it and a mark after it, are `composite`'s (below).
+--   Every cell is a catalog widget, since only Widgets.lua may write text. An item cell takes no
+--   mouse: the row owns the click, the double-click and the tooltip.
 local composite = { GLYPH = 14, GAP = 4, MARK = 10, LEAD_GAP = 3, CUT_MAX = 256,
     ELLIPSIS = "...", cuts = { n = 0 }, hues = {}, generation = 0, scale = 0 }
 
@@ -607,52 +538,45 @@ local function buildCell(row, kind, column, iconSize)
     elseif kind == "moneyMark" then
         return composite.moneyCell(row, iconSize)
     end
-    -- `font`: a count spelled with words ("24 of 40") wears the figures' face.
+    -- `font`: a count spelled with words ("24 of 40") takes the figures' face.
     local cell = UI.Label(row, { width = width, justify = column.justify or "LEFT",
         color = column.color, cell = true, font = column.font })
     if cell ~= nil then cell._cellFont = column.font or "body" end
     return cell
 end
 
--- A POOLED CELL IS DRESSED FOR THE COLUMN IT SERVES NOW: cells are pooled by kind, so the
--- justification and text colour are the column's, written every time a cell is handed to a
--- column (a column-set change, never a scroll), unconditionally.
+-- Cells are pooled by kind, so the face, justification and colour are written again each time a
+-- cell is handed to a column. A `fresh` one was built with them.
 local DEFAULT_JUSTIFY = { text = "LEFT", num = "RIGHT", money = "RIGHT" }
+-- The row's cells that still need their colour; `recellRow` inks them all at once.
+local inked = { n = 0 }
 
-local function dressCell(cell, kind, column)
-    if cell ~= nil and type(cell.Dress) == "function" then
+local function dressCell(cell, kind, column, fresh)
+    if type(cell.Dress) == "function" then
         cell:Dress(column)
         return
     end
     local justify = DEFAULT_JUSTIFY[kind]
-    if justify == nil or cell == nil then return end
-    call(cell, "SetJustifyH", column.justify or justify)
+    if justify == nil or fresh then return end
+    -- The face goes first, because a font object can bring its own justification.
     local font = column.font or "body"
     if cell._cellFont ~= nil and cell._cellFont ~= font then
         cell._cellFont = font
         UI.Theme.applyFont(cell, font)
     end
-    -- A figure cell keeps its colour itself, so the muted glyph it may be showing
-    -- stays in its own ink.
-    if type(cell.SetInk) == "function" then
-        cell:SetInk(column.color or "text.hi")
-        return
-    end
-    local r, g, b, a = themeColor(column.color or "text.hi")
-    if r ~= nil then call(cell, "SetTextColor", r, g, b, a) end
+    call(cell, "SetJustifyH", column.justify or justify)
+    -- A figure cell keeps its own colour, so a muted glyph it is showing keeps its ink.
+    cell._inkToken = column.color or "text.hi"
+    inked.n = inked.n + 1
+    inked[inked.n] = cell
 end
 
--- The empty display string, as a hoisted resolver rather than a value: a closure per
--- cleared cell would be an allocation on the blank path, and the blank path runs over
--- a whole window.
+-- Shared, so that clearing a cell allocates no closure.
 local BLANK_TEXT = function() return "" end
 
--- CLEARED THROUGH THE WIDGET'S OWN SETTER THAT CANNOT LATCH STALE. A provider binds a
--- cached string with the region's raw SetText (section 9.3), bypassing the widget's latch,
--- so a clear through `SetUntrusted("")` or `SetNumber(nil)` could see "no change" and
--- leave the provider's text under an unreached row. The text-bearing clear goes through
--- `SetResolver`, which re-resolves unconditionally; `blankRow`'s `_blank` latch keeps it
--- from costing twice.
+-- A provider may bind with the region's raw SetText, which the widget does not see, so
+-- `SetUntrusted("")` or `SetNumber(nil)` could find no change and leave the old text. SetResolver
+-- always writes.
 local function clearCell(kind, cell)
     if cell == nil then return end
     if kind == "item" then
@@ -667,11 +591,7 @@ local function clearCell(kind, cell)
 end
 
 -- ── Cut-short text on the row's hover ───────────────────────────────────────
---
--- A TRUNCATED text cell keeps its whole string on the region (GetText answers what was
--- set), so a row with no item can show the rest. Only shown text-bearing cells are read.
--- A variant's item cell answers for itself (`ItemCell:CutName`): its whole name where it
--- draws less than all of it, never its head joined to what it drew of the tail.
+--   GetText returns the whole string of a truncated region, so the hover can show the rest.
 local function cutText(region)
     if type(region) ~= "table" or type(region.IsTruncated) ~= "function" then return nil end
     if type(region.IsShown) == "function" then
@@ -685,8 +605,8 @@ local function cutText(region)
     return text
 end
 
--- An item cell's cut words: a variant's from the cell itself, any other name's from its
--- text region.
+-- An item name drawn in two parts answers for itself, so the hover never joins its head to a cut
+-- tail.
 local function cutItemText(cell)
     if cell._boundTail ~= nil and type(cell.CutName) == "function" then
         local ok, name = pcall(cell.CutName, cell)
@@ -695,9 +615,7 @@ local function cutItemText(cell)
     return cutText(cell.text)
 end
 
--- One line of ours on the shared tooltip, by role, through the kit's one writer
--- (UI.TooltipLine: the client's white title, gold line, a pair's label and figure, a
--- note); plain where a build has no kit.
+-- Plain text where a build has no `UI.TooltipLine`.
 local function tipLine(tip, role, text, figure, indent)
     if type(UI.TooltipLine) == "function" then
         return UI.TooltipLine(tip, role, text, figure, indent)
@@ -706,16 +624,14 @@ local function tipLine(tip, role, text, figure, indent)
     return (pcall(tip.AddLine, tip, (indent and "  " or "") .. text))
 end
 
--- The row takes the tooltip, its head (the tooltip's title) first.
 local function openCutText(row, tip, head)
     pcall(tip.SetOwner, tip, row, "ANCHOR_RIGHT")
     if head ~= nil then tipLine(tip, "title", head) end
     return true
 end
 
--- `head` (the provider's `hoverHead`, or nil) leads the first line written, and a column
--- in `headKeys` is not said again: the head carries its whole words. A head-key column
--- that was cut opens the tooltip with the head alone.
+-- `head` leads the first line written. A cut column in `headKeys` is not repeated, since the head
+-- carries its whole words; alone, it opens the tooltip with the head.
 local function showCutText(list, row, tip, head, headKeys)
     local columns, cells = list._columns, row.cells
     if columns == nil or cells == nil or type(tip.AddLine) ~= "function" then return false end
@@ -729,7 +645,6 @@ local function showCutText(list, row, tip, head, headKeys)
         elseif cell ~= nil and column.cell == "text" then
             region = cell
         elseif cell ~= nil and (column.cell == "badge" or column.cell == "glyph") then
-            -- A status word its badge cut at the cell's edge (UI.Badge bounds it).
             region = cell.text
         end
         local text
@@ -743,8 +658,7 @@ local function showCutText(list, row, tip, head, headKeys)
         if text ~= nil and head ~= nil and headKeys ~= nil and headKeys[column.key] then
             headCut = true
         elseif text ~= nil then
-            -- The words the row cut short: the title where no head opened the tooltip,
-            -- else a line under it.
+            -- The first cut text is the title where no head opened the tooltip.
             local first = not shown and head == nil
             if not shown then shown = openCutText(row, tip, head) end
             tipLine(tip, first and "title" or "line", text)
@@ -755,10 +669,8 @@ local function showCutText(list, row, tip, head, headKeys)
     return shown
 end
 
--- Under an item's own tooltip, the words the row's columns cut short, one line each and
--- each once: an item cell's only where they are not the item's own name, which titles the
--- tooltip already (a recipe's name drawn on the item it makes). Answers whether any was
--- written.
+-- Adds the words the row cut short under an item's own tooltip, each once. An item cell's are left
+-- out where they are the item's name, which titles the tooltip already.
 local function addCutText(list, row, tip)
     local columns, cells = list._columns, row.cells
     if columns == nil or cells == nil or type(tip.AddLine) ~= "function" then return false end
@@ -785,7 +697,7 @@ local function addCutText(list, row, tip)
         else
             text = cutText(region)
         end
-        -- A variant's whole name, head and tail, is the name its link titles the tooltip with.
+        -- A name with both head and tail is the one its link titles the tooltip with.
         if text ~= nil and column.cell == "item" and (cell._boundTail ~= nil
             and text == cell._boundName
             or type(UI.ItemName) == "function" and text == UI.ItemName(cell._itemId)) then
@@ -802,32 +714,12 @@ local function addCutText(list, row, tip)
 end
 
 -- ── The provider's own lines on the row's hover ─────────────────────────────
---
--- A row has more to say than its columns hold (a refunded deposit, a column dropped at
--- this width). A provider answering `hoverLines` is asked when the pointer comes to a row:
---
---   function provider:hoverLines(id, index, write)
---       write:Head(text)             the head of the lines, the tooltip's white title
---       write:Pair(label, figure)    a label (text.mid) and its figure (white),
---                                    the figure at the tooltip's right edge
---       write:Text(text)             a sentence, in the tooltip's gold line, wrapped
---       write:Age(text)              a note on the pair above it: text.low,
---                                    indented one step
---   end
---
--- An item-less row's provider may also answer `hoverHead(id, index)`: one title line
--- that leads every hover the row shows, so every row's tooltip is titled
--- the same way. The columns named in `provider.hoverHeadKeys` are not repeated as
--- cut-short text, and one of them cut short shows the head alone. A row with nothing
--- else to say shows no tooltip.
---
--- The item tooltip's own registers (Tooltip.lua), after the item's tooltip where the row
--- has an item, else after the cut-short text. The strings are the PROVIDER's, written as
--- given (off-disk ones through its sanitizer first); the list reads no price, and `write`
--- is one table per list.
+--   `provider:hoverLines(id, index, write)` adds lines through `write`: Head (title), Pair (label
+--   and figure), Text (a sentence), Age (a note on the pair above). `provider:hoverHead(id, index)`
+--   titles an item-less row's hover; columns in `hoverHeadKeys` are not repeated under it. Strings
+--   are written as given, so the provider cleans text read from saved data first.
 
--- The tooltip takes the row as its owner the first time a line is written to one the row
--- has not opened yet, and the row's head (`_head`, still unwritten) goes first.
+-- The first line written takes the tooltip for the row and puts the pending head before it.
 local function hoverOpen(write)
     if not write._opened then
         write._opened = true
@@ -868,9 +760,8 @@ function hoverWriter:Age(text)
     return tipLine(self._tip, "note", text, nil, true)
 end
 
--- Ask the row's provider for its lines. `opened` says the tooltip is already the
--- row's (its item's tooltip, or its cut-short text); `head` is a head not written yet,
--- which leads the provider's first line. Answers whether any line was written.
+-- `opened` says that the tooltip is already the row's; `head` is one not written yet. Returns
+-- whether any line was written.
 local function showHoverLines(list, row, tip, opened, head)
     local provider = list._provider
     if provider == nil or type(provider.hoverLines) ~= "function" then return false end
@@ -889,7 +780,6 @@ local function showHoverLines(list, row, tip, opened, head)
     return wrote
 end
 
--- The provider's head for an item-less row (`hoverHead`), or nil.
 local function rowHead(list, row)
     local provider = list._provider
     if provider == nil or type(provider.hoverHead) ~= "function" or row._id == nil then
@@ -918,18 +808,14 @@ local function hideRow(row)
     call(row, "Hide")
 end
 
--- RULE L1 (Theme.lua's palette): `text.low` is legible on the resting row grounds
--- and not on bg.hover or bg.active, so a hovered or selected row repaints its
--- low-toned cells to `text.mid` and puts them back when it rests. Latched per row. A
--- cell that draws a low ink of its own (an item cell's "Item N", a figure cell's muted
--- glyph) is told through its SetRaised and picks its ink itself; a text cell opts in by
--- its column declaring `color = "text.low"`.
+-- `text.low` cannot be read on a hovered or selected ground, so low-toned cells turn to `text.mid`
+-- there. A text cell takes part where its column says `color = "text.low"`; a cell with a low ink
+-- of its own picks it in SetRaised.
 local function paintLowCells(list, row)
     local raised = (row._hovered or row._selectedPaint) and true or false
     if row._lowRaised == raised then return end
     row._lowRaised = raised
-    -- The subline is low-toned too (ensureSubline builds it so), and carries a row's
-    -- source and age.
+    -- The subline is low-toned too.
     if row.subline ~= nil then
         local r, g, b, a = themeColor(raised and "text.mid" or row._sublineRest or "text.low")
         if r ~= nil then call(row.subline, "SetTextColor", r, g, b, a) end
@@ -964,9 +850,7 @@ local function paintSelection(list, row, id)
     paintLowCells(list, row)
 end
 
--- The zebra stripe, by DATA-INDEX parity so the bands move with the rows they
--- belong to. Shown or hidden rather than repainted: a scroll of one row flips every
--- slot's parity, and a Show costs nothing a paint would.
+-- By data index, so that the bands move with their rows on a scroll.
 local function paintStripe(row, index)
     local stripe = row.stripe
     if stripe == nil then return end
@@ -976,7 +860,6 @@ local function paintStripe(row, index)
     if odd then call(stripe, "Show") else call(stripe, "Hide") end
 end
 
--- An id the selection set can be keyed by. See the "concat" site above.
 local function identityKey(list, id)
     local kind = type(id)
     if id == nil or kind == "string" or kind == "number" then return id end
@@ -984,15 +867,11 @@ local function identityKey(list, id)
     return tostring(id)
 end
 
--- THE HOVER FOLLOWS THE ROW, NOT THE SLOT. A wheel or a refresh rebinds the slot
--- under a pointer that has not moved, and the client fires no OnEnter for that, so a
--- hovered row says its hover again from what it shows now (the item now under the
--- pointer, or the same item's new figures and ages), and a row that empties under it
--- takes its tooltip away. Nothing is built: both scripts are the list's hoisted ones.
--- Answers whether the row was hovered.
+-- A wheel or a refresh rebinds the row under a still pointer, and the client fires no OnEnter for
+-- that, so the hover is said again. Returns whether the row was hovered.
 local function rehover(list, row)
     if not row._hovered or list._resaying then return false end
-    -- A menu or another control can take the shared tooltip between two paints.
+    -- A menu or another control may have taken the shared tooltip since.
     local tip = _G.GameTooltip
     if row._visible ~= false and type(tip) == "table" and type(tip.IsShown) == "function"
         and type(tip.GetOwner) == "function" then
@@ -1002,8 +881,7 @@ local function rehover(list, row)
             if not read or BBB.PlainValue(owner) ~= row then return true end
         end
     end
-    -- Latched, so a provider that refreshes its own list from inside its hover cannot
-    -- say it again within it.
+    -- A provider may refresh its own list from inside its hover; this stops the loop.
     list._resaying = true
     pcall(list._onRowLeave, row)
     if row._visible ~= false then pcall(list._onRowEnter, row) end
@@ -1011,15 +889,13 @@ local function rehover(list, row)
     return true
 end
 
--- THE MODERN ENGINE REBUILDS A HOVERED ITEM'S TOOLTIP. When the item's data lands
--- (TOOLTIP_DATA_UPDATE) the client clears the tooltip and processes its info again, and
--- the lines a provider added after the row's SetHyperlink are not part of that info. One
--- Item post-call, registered at the first item hover where the client dispatches them,
--- writes them again for the hovered row that owns the tooltip; the row's own SetX runs
--- the post-calls too and writes its lines itself after, so the call stands aside then.
+-- When an item's data arrives (TOOLTIP_DATA_UPDATE), the modern client rebuilds its tooltip and
+-- drops the lines added after SetHyperlink. An Item post-call writes them again for the hovered
+-- row. It stands aside while the row itself sets the tooltip (`_settingTip`), which adds them
+-- afterwards.
 local rowTooltip = { armed = false }
 
--- The owner is read raw: any frame may own the shared tooltip.
+-- Any frame may own the shared tooltip, so its fields are read with `rawget`.
 function rowTooltip.onItem(tip, data)
     if type(tip) ~= "table" or tip ~= _G.GameTooltip or type(tip.GetOwner) ~= "function" then
         return
@@ -1037,7 +913,7 @@ function rowTooltip.onItem(tip, data)
         if type(cell) ~= "table" then return end
         shown = cell._itemId
     end
-    -- An item the client will not name is not known to be the row's: nothing is added.
+    -- A secret id may be another item's, so nothing is added.
     data = BBB.PlainValue(data)
     local id = nil
     if type(data) == "table" then
@@ -1050,8 +926,8 @@ function rowTooltip.onItem(tip, data)
     addCutText(list, row, tip)
 end
 
--- The item a row is about where it draws no item cell (a task's title names it): the
--- provider's `hoverItem(id, index)`, an item id, a link or an item string, read per hover.
+-- For a row that draws no item cell: `provider:hoverItem(id, index)` returns an item id, a link or
+-- an item string.
 function rowTooltip.providerItem(list, row)
     local provider = list._provider
     if provider == nil or type(provider.hoverItem) ~= "function" or row._id == nil then
@@ -1068,10 +944,9 @@ function rowTooltip.providerItem(list, row)
     return nil
 end
 
--- A client answer, or nil where the client hands it back as a secret.
 function rowTooltip.plain(value) return BBB.PlainValue(value) end
 
--- A bare list's rows are listed, weakly, where Tooltip.lua reads the tooltip's owner.
+-- Tooltip.lua adds nothing to an item tooltip whose owner is listed here. Weak keys.
 function rowTooltip.bare(row)
     local owners = BBB.TooltipBareOwners
     if owners == nil then
@@ -1081,15 +956,13 @@ function rowTooltip.bare(row)
     owners[row] = true
 end
 
--- The whole link of the item a row's provider names, for the chat box and the dressing
--- room, where the client answers one.
+-- The whole link, for the chat box and the dressing room, where the client has one.
 function rowTooltip.providerLink(list, row)
     local id, link = rowTooltip.providerItem(list, row)
     if id == nil then return nil end
     return rowTooltip.whole(link or id)
 end
 
--- A version's item string as the whole link the client's router takes (UI/Widgets.lua).
 function rowTooltip.whole(item)
     if type(UI.WholeItemLink) == "function" then return UI.WholeItemLink(item) end
     if type(item) == "string" and item:find("|H", 1, true) then return item end
@@ -1111,8 +984,6 @@ end
 local function blankRow(list, row)
     if row == nil then return end
     showRow(row)
-    -- LATCH. The blank state is a state, not an action: a window that stays blank
-    -- across several turns pays for it once.
     if row._blank then return end
     row._blank = true
     row._index, row._id = nil, nil
@@ -1127,18 +998,15 @@ local function blankRow(list, row)
         end
     end
     if row.subline ~= nil then row.subline:SetResolver(BLANK_TEXT) end
-    -- The row's own state cell, which is what tells a blank row apart from a row
-    -- whose data genuinely is empty: `Theme.state("muted").glyphText`, through the
-    -- badge that renders it.
+    -- Tells a row not yet bound from one whose data is empty.
     if row.blankMark ~= nil then
         row.blankMark:SetState("muted")
         call(row.blankMark, "Show")
     end
 end
 
--- A row with NO data under it (past the end, or every row of an empty list): cleared and
--- hidden, unlike a blank row a budgeted turn has not reached. Cleared as well as hidden
--- (a hidden region keeps its text, and fences walk the tree). LATCHED.
+-- For a slot with no data under it. Cleared as well as hidden, since a hidden region keeps its text
+-- and the tests walk the tree.
 local function emptyRow(list, row)
     if row == nil then return end
     hideRow(row)
@@ -1161,10 +1029,8 @@ local function emptyRow(list, row)
     if row.subline ~= nil then row.subline:SetResolver(BLANK_TEXT) end
 end
 
--- A DROPPED COLUMN'S CELL STAYS DOWN: a text cell's SetUntrusted SHOWS its region, so a
--- bind writing a dropped column's cell would stand it back up past the row's edge. The
--- provider still writes it (a returning column shows its text); this hides it again.
--- Runs inside every bind, only while a column is dropped, building nothing.
+-- SetUntrusted shows its region, so a bind that writes a dropped column's cell would put it back on
+-- screen past the row's edge. Runs after each bind.
 local function hideDroppedCells(list, row)
     local columns = list._columns
     local cells = row.cells
@@ -1199,11 +1065,9 @@ local function bindRow(list, row, index)
 
     local bind = provider.bind
     if type(bind) ~= "function" then return end
-    -- The bind window. Its only reader is `Selection()`, which charges the caller
-    -- for the table it builds while a row is being bound.
+    -- Read by `Selection()`, which counts a table built during a bind.
     list._binding = true
-    -- Contained per ROW rather than per turn: one provider row that raises must not
-    -- cost the other ten their paint. `pcall(f, a, b, c)` allocates nothing.
+    -- Contained per row, so one row that raises does not cost the others their paint.
     pcall(bind, provider, row, index)
     list._binding = false
     if (list._dropped or 0) > 0 then hideDroppedCells(list, row) end
@@ -1214,10 +1078,8 @@ end
 
 local SELECT_MARK_PIXELS = 3
 
--- THE ROW GROUNDS STAND IN FROM THE WELL'S SIDES by its corner, so no square ground
--- crosses a rounded corner at the well's foot: the band between the corners is inside
--- the rounded shape at every height. One pixel on the flat arm, inside its edge; none
--- where the caller framed the list itself. The cells keep the columns' grid.
+-- The row grounds stand in from the well's sides by its corner radius, so that no square ground
+-- crosses a rounded corner. The flat edge needs one pixel, a list with no well none.
 local function groundInset(list)
     local well = list.well
     if well == nil then return 0 end
@@ -1229,9 +1091,7 @@ local function groundInset(list)
     return themePx(list, 1, 1)
 end
 
--- Every ground at the inset, re-placed whenever the pixel grid or the well's corner
--- moves; the selection mark stands just outside the grounds' leading edge, in the margin
--- the inset leaves, so the words keep their room after it. Latched per row.
+-- The selection mark stands in the margin the inset leaves, clear of the words.
 local function placeGrounds(list, row)
     local inset = list._groundInset or 0
     if row._groundInset == inset then return end
@@ -1253,12 +1113,9 @@ local function placeGrounds(list, row)
     end
 end
 
--- THE SPARE ROOM: the well's floor past the last row is a surface, never rows that are
--- not there. A stripe is a row's own, so none stands where no row does; the room wears
--- the well's own grain, which the rows' floor leaves off under their words, and the
--- shade the rows over it throw on it. One frame at the list's own level, under every
--- child, with two regions, made with the list and only placed, shown or hidden after; it
--- takes no mouse. With no row at all it is the whole well, under the state.
+-- The empty floor under the last row gets the well's grain and shade, and no stripes, since a
+-- stripe would look like a row. One frame at the list's own level, under every child; it takes no
+-- mouse.
 local wellRoom = {}
 
 function wellRoom.build(list)
@@ -1276,9 +1133,7 @@ function wellRoom.build(list)
     list.room = frame
 end
 
--- The room `top` units under the list's top, in from the well's corner on each side and
--- at its foot, as the row grounds are; with no `top`, where it last stood, after the
--- corner moved. Latched.
+-- `top` units under the list's top, or where it last stood when `top` is nil.
 function wellRoom.place(list, top)
     local frame = list.room
     if frame == nil then return end
@@ -1291,8 +1146,8 @@ function wellRoom.place(list, top)
     call(frame, "SetPoint", "BOTTOMRIGHT", list, "BOTTOMRIGHT", -inset, inset)
 end
 
--- The room under the data, from slot `from` to the well's foot: none under a full window
--- of rows; the whole well where `from` is nil (no row stands). Latched.
+-- `from` is the first empty slot, nil for no rows at all. Under a full window there is no room to
+-- show.
 function wellRoom.show(list, from)
     local frame = list.room
     if frame == nil then return end
@@ -1310,8 +1165,7 @@ function wellRoom.show(list, from)
     end
 end
 
--- The inset read again (a scale step, a resize the corner is clamped by) and every pooled
--- row re-placed where it moved.
+-- Run after a scale step or a resize, which can move the corner.
 local function settleGroundInset(list)
     local inset = groundInset(list)
     if list._groundInset == inset then return false end
@@ -1321,20 +1175,22 @@ local function settleGroundInset(list)
     return true
 end
 
--- A row runs the body's whole width while the scrollbar is not needed, and stops at the
--- bar's band (`_rowInset`) while it is. The COLUMNS never move (their layout always
--- reserves the band); only the grounds reach across it.
+-- `_rowInset` is the scrollbar's band while the bar shows. Only the grounds use it; the columns
+-- always leave the band free.
 local function positionRow(list, row, slot)
-    local top = (slot - 1) * list._rowHeight + list._offsetPx
+    local top, inset, height = (slot - 1) * list._rowHeight + list._offsetPx, list._rowInset or 0,
+        list._rowHeight
+    local placed, at = list._placed, 3 * slot
+    if placed[at - 2] == top and placed[at - 1] == inset and placed[at] == height then return end
+    placed[at - 2], placed[at - 1], placed[at] = top, inset, height
     call(row, "ClearAllPoints")
     call(row, "SetPoint", "TOPLEFT", list.body, "TOPLEFT", 0, -top)
-    call(row, "SetPoint", "TOPRIGHT", list.body, "TOPRIGHT", -(list._rowInset or 0), -top)
-    call(row, "SetHeight", list._rowHeight)
+    call(row, "SetPoint", "TOPRIGHT", list.body, "TOPRIGHT", -inset, -top)
+    call(row, "SetHeight", height)
 end
 
--- Cells are pooled BY KIND inside the row, so a provider swap that keeps the same
--- column kinds reuses the regions the first provider built. WoW frames cannot be
--- destroyed, so a re-cell that built fresh ones would leak a full row set per swap.
+-- Cells are pooled by kind inside the row. WoW frames cannot be destroyed, so building new ones at
+-- each provider change would leak.
 local function iconSizeFor(list)
     local size = (list._baseRowHeight or list._rowHeight or 20) - 4
     if size < 8 then size = 8 end
@@ -1349,30 +1205,19 @@ local function acquireCell(list, row, kind, column)
     end
     pool.used = pool.used + 1
     local cell = pool[pool.used]
-    if cell == nil then
-        cell = buildCell(row, kind, column, iconSizeFor(list))
-        pool[pool.used] = cell
-        if cell ~= nil then
-            -- A numbered handle beside the by-key map, so a frame walk over a row
-            -- reaches a FRAME-shaped cell too: the harness records the regions a
-            -- frame created, and a Badge or an ItemCell is a frame the row keeps
-            -- only inside `cells`, which a walk cannot see.
-            row._cellCount = row._cellCount + 1
-            row["cell" .. row._cellCount] = cell
-        end
+    if cell ~= nil then return cell, false end
+    cell = buildCell(row, kind, column, iconSizeFor(list))
+    pool[pool.used] = cell
+    if cell ~= nil then
+        -- A numbered handle, so the test harness's frame walk also reaches cells that are frames.
+        row._cellCount = row._cellCount + 1
+        row["cell" .. row._cellCount] = cell
     end
-    return cell
+    return cell, true
 end
 
--- Place a row's cells at the columns' laid-out x and width, hiding dropped ones. LATCHED
--- per cell. The subline's region is built the first time a row needs one (a geometry
--- change, never a scroll).
---
--- THE SUBLINE BELONGS TO ITS OWN ROW'S NAME: its top hangs `xs` under the first cell's
--- text (an item cell's name, else the cell itself) and it runs to the row's right gutter
--- and down to the row's foot, its words at the top of that box. With the cells in the
--- row's top band (positionCells), the wider gap is the one under the line, to the next
--- row, so a line is never read as the row below's. Latched on what it hangs from.
+-- The line hangs close under the first cell's text and runs to the row's foot, so the wider gap is
+-- below it and it is not read as the next row's.
 local function positionSubline(list, row)
     local line = row.subline
     if line == nil then return end
@@ -1393,16 +1238,14 @@ local function positionSubline(list, row)
     call(line, "SetJustifyV", "TOP")
 end
 
--- `row.subline` exists only while the line is on, so a provider that writes it when
--- present writes nothing into a list that turned it off; the region itself is kept
--- (`_sublineSpare`) and handed back when the line returns — WoW frames cannot be
--- destroyed, so a line built twice would be a leak.
+-- `row.subline` exists only while the line is on, so a provider can test for it. The region is kept
+-- in `_sublineSpare`, since WoW frames cannot be destroyed.
 local function ensureSubline(list, row)
     if row.subline == nil then
         row.subline = row._sublineSpare
             or UI.Label(row, { font = "small", color = "text.low", justify = "LEFT" })
         row._sublineSpare = nil
-        -- Handed out under the row's current paint: the latch may already be raised.
+        -- The row may already be hovered or selected.
         if row.subline ~= nil then
             local r, g, b, a = themeColor(row._lowRaised and "text.mid"
                 or row._sublineRest or "text.low")
@@ -1416,8 +1259,7 @@ end
 local function positionCells(list, row)
     local columns = list._columns
     if columns == nil then return end
-    -- With a subline the cells keep the row's TOP band, half the line's height above
-    -- the row's centre; without one they sit on the centre as they always did.
+    -- With a subline the cells move up by half its height.
     local y = list._subline and (UI.LIST_SUBLINE_HEIGHT / 2) or 0
     for i = 1, #columns do
         local column = columns[i]
@@ -1430,9 +1272,9 @@ local function positionCells(list, row)
                 end
             else
                 local x, w = column.x or 0, column.w or column.width
-                if cell._columnX ~= x or cell._columnY ~= y or cell._columnShown ~= true then
+                if cell._columnX ~= x or cell._columnY ~= y then
+                    if cell._columnX ~= nil then call(cell, "ClearAllPoints") end
                     cell._columnX, cell._columnY = x, y
-                    call(cell, "ClearAllPoints")
                     call(cell, "SetPoint", "LEFT", row, "LEFT", x, y)
                 end
                 if cell._columnW ~= w then
@@ -1465,29 +1307,36 @@ local function recellRow(list, row)
     for _, pool in pairs(row._cellPool) do pool.used = 0 end
     for key in pairs(row.cells) do row.cells[key] = nil end
     row._itemCell = nil
+    inked.n = 0
 
     for i = 1, #columns do
         local column = columns[i]
-        local cell = acquireCell(list, row, column.cell, column)
+        local cell, fresh = acquireCell(list, row, column.cell, column)
         if cell ~= nil then
             row.cells[column.key] = cell
-            -- A reused cell carries the previous column set's placement: forget it,
-            -- so positionCells places it for THIS set.
-            cell._columnX, cell._columnY, cell._columnW, cell._columnShown = nil, nil, nil, nil
-            dressCell(cell, column.cell, column)
+            -- A refused string hides a cell, and one built of parts may set its own width: forget
+            -- both. The place still holds, because only the list sets it.
+            cell._columnShown = nil
+            if DEFAULT_JUSTIFY[column.cell] == nil then cell._columnW = nil end
+            dressCell(cell, column.cell, column, fresh)
             if column.cell == "item" and row._itemCell == nil then row._itemCell = cell end
         end
     end
+    UI.InkCells(inked, inked.n)
     positionCells(list, row)
     row._lowRaised = nil
     paintLowCells(list, row)
 
-    -- Anything the previous column set used and this one does not is taken off the
-    -- screen rather than left carrying the old provider's text.
+    -- Cells the previous columns used and these do not still hold the old text. The mark is set
+    -- last, so that a cell whose clearing raised is cleared next time.
     for kind, pool in pairs(row._cellPool) do
         for i = pool.used + 1, #pool do
-            clearCell(kind, pool[i])
-            call(pool[i], "Hide")
+            local spare = pool[i]
+            if spare._columnShown ~= "spare" then
+                clearCell(kind, spare)
+                call(spare, "Hide")
+                spare._columnShown = "spare"
+            end
         end
     end
 end
@@ -1503,16 +1352,12 @@ local function buildRow(list, slot)
     row._visible = true
     row._list = list
 
-    -- FOUR GROUNDS, BY DRAW LAYER, each painted once here and only ever shown or
-    -- hidden after: the resting row (BACKGROUND), the zebra band over it (BORDER), and
-    -- two washes of added light, the hover (ARTWORK) and the selection over it (a gold
-    -- one fading from the leading edge), so a selected row still reads selected under
-    -- the pointer. Light is added, so the hover lifts a selected row the way it lifts
-    -- any other. Cell text is OVERLAY and draws over all four.
+    -- Four grounds by draw layer: the resting row (BACKGROUND), the stripe (BORDER), the hover and
+    -- the selection (ARTWORK). The two washes add light, so a selected row still shows the hover.
     local grounds = row._grounds
     if list._zebra then
-        -- A list on its own floor (the well, whose ground is the odd row's) draws the
-        -- stripe alone, on the rows that had the bg.row ground.
+        -- The well's floor already has the `bg.rowAlt` colour, so only the `bg.row` rows draw a
+        -- stripe.
         if not list._floored then
             row.ground = createTexture(row, "BACKGROUND")
             if row.ground ~= nil then
@@ -1555,9 +1400,7 @@ local function buildRow(list, slot)
         call(row.selection, "Hide")
         grounds[#grounds + 1] = row.selection
     end
-    -- THE SELECTION MARK: the accent bar at the ground's leading edge (as a dropdown's
-    -- current row and the selected nav row wear), in the left gutter clear of every cell;
-    -- SELECT_MARK_PIXELS physical pixels wide.
+    -- The accent bar stands in the left gutter, clear of every cell.
     row.selectMark = themeHairline(row, { layer = "ARTWORK", sublevel = 2,
         token = "select.mark", pixels = SELECT_MARK_PIXELS, axis = "w" })
     if row.selectMark == nil then
@@ -1574,8 +1417,8 @@ local function buildRow(list, slot)
     function row:Index() return self._index end
     function row:Id() return self._id end
     function row:IsBlank() return self._blank == true end
-    -- The subline's ink while the row rests (`text.low` unless its binder says
-    -- otherwise); a raised row lifts it to `text.mid` either way.
+    -- The subline's ink while the row rests: `text.low`, or `text.mid`. A hovered or selected row
+    -- shows `text.mid` either way.
     function row:SetSublineInk(token)
         token = token == "text.mid" and "text.mid" or nil
         if self._sublineRest == token then return end
@@ -1586,26 +1429,23 @@ local function buildRow(list, slot)
         end
     end
 
-    -- HOISTED handlers, installed once at construction and reading `self`. A closure
-    -- per row per bind is the fourth way a list allocates while scrolling, and the
-    -- other three are covered by the counter.
+    -- Shared handlers that read `self`: a closure per row would allocate.
     call(row, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
     call(row, "SetScript", "OnClick", list._onRowClick)
     call(row, "SetScript", "OnDoubleClick", list._onRowActivate)
     call(row, "SetScript", "OnEnter", list._onRowEnter)
     call(row, "SetScript", "OnLeave", list._onRowLeave)
 
+    -- A build that the client cut off in combat may have left its place in this slot.
+    list._placed[3 * slot] = nil
     positionRow(list, row, slot)
     recellRow(list, row)
     if list._subline then ensureSubline(list, row) end
     return row
 end
 
--- The row's own state cell, carried only by a slot past the visible rows, the one place
--- a budgeted turn can leave a row blank (the visible ones are always bound). It is a BADGE
--- rather than a bare font string because the muted glyph is the theme's, and the badge is
--- the one widget that renders a state's glyph without this file naming a character. Made
--- on a geometry change, never a scroll.
+-- Only a slot past the visible rows can be left blank by a budgeted turn, so only it carries this
+-- mark.
 local function ensureBlankMark(row)
     if row.blankMark ~= nil or row._blankMarkTried then return end
     row._blankMarkTried = true
@@ -1616,10 +1456,8 @@ local function ensureBlankMark(row)
     call(row.blankMark, row._blank and row._visible ~= false and "Show" or "Hide")
 end
 
--- The row pitch on the list's pixel grid, so every zebra band is the same whole number of
--- pixels. Rounded DOWN: the surfaces size a body as N rows of the theme's pitch, and a
--- pitch rounded up would hold one row fewer there. The icon and the subline keep the
--- unsnapped row.
+-- Row pitch in whole pixels, so every stripe is the same height. Rounded down, because surfaces
+-- size a body as N rows of the theme's pitch and a larger one would hold one row fewer.
 local function rowPitch(list)
     local base = themeRow(list._density, 20)
     return base, themeSnapDown(list, base + (list._subline and UI.LIST_SUBLINE_HEIGHT or 0))
@@ -1631,7 +1469,7 @@ local function resizePool(list)
     list._rowHeight = rowHeight
     local body = list.body
     local height = list._bodyHeight or 0
-    -- A hair of tolerance: N snapped pitches summed and divided back land just under N.
+    -- N rounded pitches, summed and divided back, land just under N.
     local visible = floor(height / rowHeight + 1e-6)
     if visible < 0 then visible = 0 end
     list._visible = visible
@@ -1647,9 +1485,8 @@ local function resizePool(list)
             positionRow(list, row, slot)
         end
     end
-    -- The pool NEVER shrinks: frames cannot be destroyed, so a window that grew and
-    -- shrank again keeps the rows it built and simply stops using them. A spare still
-    -- takes the new pitch, as every other re-place in this file moves every pooled row.
+    -- The pool never shrinks, since frames cannot be destroyed. An unused row still takes the new
+    -- pitch, so it is right when it returns.
     list._pool = 0
     for slot = 1, wanted do
         if list._rows[slot] == nil then break end
@@ -1661,16 +1498,13 @@ local function resizePool(list)
         positionRow(list, spare, slot)
         hideRow(spare)
     end
-    -- THE CLIP AGREES WITH THE PITCH: the body (which clips) holds whole rows only, so at
-    -- rest no row is cut mid-glyph at the list's foot; what is left under the last whole
-    -- row is the well's own floor. The pool's spare row lies wholly under the clip until
-    -- a pixel offset brings it up. A body shorter than one row keeps its height.
+    -- The clipping body holds whole rows only, so no row is cut at the foot while the list rests.
+    -- The spare row stays under the clip until a pixel offset brings it up. A body shorter than one
+    -- row keeps its height.
     local clip = visible > 0 and visible * rowHeight or height
     list._clipHeight = clip
     call(body, "SetHeight", clip)
     if list.scrollBar ~= nil then list.scrollBar:SetTrackHeight(clip) end
-    -- An item icon is the row less four (16 regular, 12 compact), so a density change
-    -- re-sizes the icons the pool already carries.
     local icon = iconSizeFor(list)
     if list._iconSize ~= icon then
         list._iconSize = icon
@@ -1690,17 +1524,15 @@ end
 
 -- ── The state view ──────────────────────────────────────────────────────────
 
--- THE STATE STANDS IN FOR THE TABLE: while it shows, the column heads step aside and the
--- view is CENTRED across the card near its top (placeStateView), clear of the header bar
--- where the bar carries the list's search box (which must stay reachable).
+-- Whether the header bar stays while a state view stands in for the rows: only where it carries the
+-- search box, which must stay reachable.
 local function headerKept(list)
     return list.search ~= nil and list._searchInHeader == true
         and list._filterable ~= false
 end
 
--- The column heads and the band under them shown or hidden. A bar kept for its search
--- box keeps the box on the bare well, never an empty band. Latched, so a refresh that
--- keeps the state touches nothing.
+-- Without the column heads their band goes too, so a bar kept for its search box is not an empty
+-- strip.
 local function showHeaderRow(list, shown)
     local keepBar = headerKept(list)
     if list._headerRowShown == shown and list._headerBarKept == keepBar then return end
@@ -1729,10 +1561,8 @@ local function showHeaderRow(list, shown)
     end
 end
 
--- A list its stack fits (UI.Stack `fit`) tells the stack when what it needs moved; the
--- stack compares and reflows at most once a frame. A hidden list takes no room there, so
--- its stack never records its need and each telling would arm a reflow that moves
--- nothing: it keeps what it has to say until it is shown (the OnShow hook in UI.List).
+-- A stack that fits its lists is told when this one's need moves. A hidden list has no room there,
+-- so each telling would start a reflow that moves nothing; it waits for OnShow.
 local function tellStack(list)
     local owner = list._stackOwner
     if owner == nil or not list._stackFit or type(owner.NeedChanged) ~= "function" then
@@ -1749,22 +1579,16 @@ local function tellStack(list)
     owner:NeedChanged(list)
 end
 
--- A centred state's first line sits this far under the well's top; NeedHeight asks as
--- much again under its last, so a stack that fits the list to it holds a short well
--- round the sentence.
+-- Space over and under a centred state, for `placeStateView` and NeedHeight.
 UI.LIST_STATE_MARGIN = 48
 
--- Where the state stands, on the well that fills the list's frame. A centred one is sized
--- to what it says and placed UI.LIST_STATE_MARGIN down; in a well too short for both
--- margins it fills the well and centres itself there. A top-placed one stays at the top
--- (or under the kept bar). A list built with `stateFill` has the view fill the well, its
--- block about two fifths down: a surface whose rows and their panel share one room.
--- Pinned on BOTH sides: a view anchored at one corner has no width, and its wrapping
--- sentences would have nothing to wrap against. Latched.
+-- A centred state is sized to its words, UI.LIST_STATE_MARGIN down; where the well is too short for
+-- both margins, or with `stateFill`, it fills the well instead. Anchored on both sides, since its
+-- wrapping sentences need a width.
 local function placeStateView(list)
     local view = list.stateView
     if view == nil or list._stateVariant == nil then return end
-    -- The view's own inset is this step too (UI.StateView's default).
+    -- The same step as UI.StateView's own inset.
     local pad = themeSpace("md", 8)
     local floorTop = (headerKept(list) and list._headerHeight or 0) + pad
     local content = 0
@@ -1773,9 +1597,8 @@ local function placeStateView(list)
         if ok and type(h) == "number" and h > 0 then content = h end
     end
     local margin = UI.LIST_STATE_MARGIN - pad
-    -- A view that cannot say its height (a loading view with its bar) fills the card
-    -- and centres itself, as it always did: a card sized round an unknown is a void
-    -- with the sentence adrift below it.
+    -- A view that cannot say its height, such as a loading view with its bar, fills the well and
+    -- centres itself.
     local fixed = not list._stateFill and list._statePlacement ~= "top" and content > 0
         and margin >= floorTop
         and content + 2 * margin <= list._headerHeight + list._bodyHeight
@@ -1788,7 +1611,7 @@ local function placeStateView(list)
         if fixed then
             call(view, "SetPoint", "TOPRIGHT", list, "TOPRIGHT", -pad, -top)
         else
-            -- The list's own foot: the body ends at its last whole row.
+            -- The list's foot, not the body's: the body ends at its last whole row.
             call(view, "SetPoint", "BOTTOMRIGHT", list, "BOTTOMRIGHT", -pad, pad)
         end
     end
@@ -1799,9 +1622,7 @@ local function placeStateView(list)
     tellStack(list)
 end
 
--- The loading model, ONE per list: its timed-out press reads THIS list again. Its
--- deadline is the state view's own (UI.STATE_LOADING_TIMEOUT); past it the view is
--- titled "No answer in time" and offers Read again, which asks the provider afresh.
+-- One per list, because its Read again press refreshes this list.
 local function loadingModelFor(list)
     return {
         titleResolver = UI.ListLoadingTitle,
@@ -1810,7 +1631,7 @@ local function loadingModelFor(list)
         timeoutNextResolver = UI.ListTimedOutNext,
         timeoutAction = {
             captionResolver = UI.ListReadAgainCaption,
-            -- The one way back from "No answer in time" to the wait (paintState).
+            -- The only way from the timed-out view back to waiting; see `paintState`.
             onClick = function()
                 list._readAgain = true
                 list:Refresh()
@@ -1819,8 +1640,7 @@ local function loadingModelFor(list)
     }
 end
 
--- The no-match model, ONE per list; the Clear search press only where the list owns the
--- box the query was typed in.
+-- Clear search is offered only where the list owns the search box.
 local function noMatchModelFor(list)
     local model = {
         titleResolver = UI.ListNoMatchTitle,
@@ -1844,9 +1664,8 @@ local function showState(list, variant, model)
         local view = UI.StateView(list, { placement = list._statePlacement or "center" })
         if view == nil then return false end
         list.stateView = view
-        -- The view re-measures itself without the list (a wait that timed out grows a
-        -- press, a scale step folds its sentences anew), so its own layout re-places it
-        -- and the card that ends under it.
+        -- The view can change its height by itself (a wait that timed out adds a button, a scale
+        -- step wraps its text anew), so its layout also places it again.
         local layout = view.Layout
         if type(layout) == "function" then
             view.Layout = function(self, ...)
@@ -1881,11 +1700,9 @@ local function paintState(list, count)
     if provider ~= nil and type(provider.isLoading) == "function" then
         local ok, loading = pcall(provider.isLoading, provider)
         if ok and loading then
-            -- A wait that is already on screen keeps its view and its deadline: a
-            -- re-read that finds the provider still loading must not re-arm the
-            -- clock, or a list repainted every few seconds never gives up. Once the
-            -- deadline passed, the timed-out view stays too: only the player's Read
-            -- again starts a new wait, never an incidental repaint.
+            -- A loading view already on screen keeps its deadline: starting it again at each
+            -- repaint would let a list repainted every few seconds wait for ever. A timed-out view
+            -- stays until the player presses Read again.
             if not again and list.stateView ~= nil and list._stateVariant == "loading" then
                 local shown = list:StateVariant()
                 if shown == "loading" or shown == "error" then return true end
@@ -1906,26 +1723,21 @@ end
 
 -- ── Headers ─────────────────────────────────────────────────────────────────
 
--- THE SORT MARK is the atlas's sortUp / sortDown glyph in the accent, shown on the sorted
--- column alone, whose caption lifts to text.hi from the others' text.mid. A build
--- without the atlas draws Blizzard's own arrow instead: Blizzard_AuctionUITemplates.xml's
--- 9 x 8 at TexCoords (0, 0.5625, 0, 1), its vertical pair flipped for a reversed sort
--- (SortButton_UpdateArrow). Either way the caption leaves it the client arrow's room.
+-- The client's own arrow, for a build without the glyph atlas. Its drawing fills 0.5625 of the
+-- texture's width, and it is flipped for a descending sort.
 local SORT_ARROW = "Interface\\Buttons\\UI-SortArrow"
 local SORT_ARROW_WIDTH, SORT_ARROW_HEIGHT = 9, 8
 local SORT_ARROW_RIGHT = 0.5625
--- The two sort glyphs are drawn in the middle half of their cell
--- (scripts/make-glyph-atlas.mjs), so the mark samples that half and is the ink's size.
+-- scripts/make-glyph-atlas.mjs draws the two sort glyphs in the middle half of their cell, so the
+-- mark samples that half.
 local SORT_GLYPH_SIZE = 8
 local SORT_GLYPH_MARGIN = 0.25
 
--- Defined with the caption's placement below; paintHeader re-bounds the caption
--- whenever its arrow comes or goes.
 local boundCaption
--- The columns the player hides (Retail and WoW Forever), defined with the layout below.
+-- The columns the player hides (Retail and WoW Forever); filled in below.
 local away = {}
 
--- The middle of one atlas cell, as SetTexCoord's four numbers; nil for a malformed one.
+-- The middle of an atlas cell, as SetTexCoord's four numbers.
 local function glyphCrop(glyph)
     local l, r, t, b = glyph.left, glyph.right, glyph.top, glyph.bottom
     if type(l) ~= "number" or type(r) ~= "number" or type(t) ~= "number"
@@ -1936,9 +1748,8 @@ local function glyphCrop(glyph)
     return { l + w, r - w, t + h, b - h }
 end
 
--- The glyph's size on the header's pixel grid, and the sheet for the pixels its whole
--- cell spans (twice the mark's): at its build and on a scale broadcast. Answers whether
--- the glyph's file is on the mark.
+-- Snaps the glyph to the pixel grid and picks the sheet for its size. Run when it is built and when
+-- the scale changes. Returns whether the glyph's file is on the mark.
 local function sizeSortMark(header)
     local mark = header.sortMark
     if mark == nil or header._sortGlyphs == nil then return false end
@@ -1965,8 +1776,7 @@ local function sizeSortMark(header)
     return header._sortGlyphFile ~= nil
 end
 
--- Once per header, when its mark is made: the glyph pair where the atlas answers and
--- the texture takes its file, else the client arrow.
+-- The atlas glyphs where the texture takes their file, else the client's arrow.
 local function dressSortMark(header)
     local mark = header.sortMark
     local up, down = themeGlyph("sortUp"), themeGlyph("sortDown")
@@ -2003,8 +1813,8 @@ local function paintSortArrow(header, direction)
 end
 
 local function paintHeader(list, header)
-    -- A column DECLARED unsortable has no click and no reason, and a pooled header that
-    -- once served a sortable column must not show that column's arrow.
+    -- A header is reused, so a column declared unsortable must not show the arrow of the one before
+    -- it.
     local declared = header._column == nil or header._column.sortable ~= false
     local sortable = declared and list._sortable[header._columnKey] ~= false
     local arrow = false
@@ -2023,20 +1833,17 @@ local function paintHeader(list, header)
         if not sortable then
             header.unsortableReason = UI.ListUnsortableText
             header:SetReason("UI_LIST_UNSORTABLE", UI.ListUnsortableText())
-            -- The click goes with the affordance: a header that still answered a click
-            -- would be inert in a way the player cannot see.
+            -- Without this the greyed header would still take a click and do nothing.
             away.click(list, header, nil)
         elseif header.unsortableReason ~= nil then
-            -- A REFUSAL BELONGS TO THE PROVIDER THAT REFUSED IT: a same-shaped provider
-            -- reuses these header buttons, so the reason and the dead click are reset.
-            -- `_sortClick` goes back, never the shared handler (a declared-unsortable
-            -- column had none).
+            -- The refusal was the last provider's, and this header is reused. `_sortClick` goes
+            -- back and not the shared handler, since a column declared unsortable never had one.
             header.unsortableReason = nil
             header:SetReason(nil)
             away.click(list, header, header._sortClick)
         end
     end
-    -- The greyed ink of a refused column is the button's own.
+    -- A refused column's grey is the button's own.
     local caption = header.caption
     if caption ~= nil and (type(header.IsUIEnabled) ~= "function" or header:IsUIEnabled()) then
         local r, g, b, a = themeColor(arrow and "text.hi" or "text.mid")
@@ -2053,14 +1860,9 @@ local function markUnsortable(list, key)
     paintHeaders(list)
 end
 
--- THE DECLARED ORDER: a list built with `sort = { key, dir, markOnly }`, or a provider
--- carrying `defaultSort` (which wins), starts every NEW provider in that order with the
--- arrow on its column:
---   markOnly = true   the provider's order already IS this one: the list only marks it,
---                     and a refresh re-issues no sort until the player picks one.
---   otherwise         the list asks the provider, as a click would, and marks it only if
---                     taken; a refused DECLARED order marks no column unsortable.
--- Never on a declared-unsortable column, an unknown key, or a provider with no sort.
+-- The order a new provider starts in, from its `defaultSort` or the list's `sort = { key, dir,
+-- markOnly }`. With `markOnly` the rows are in that order already, so only the arrow is shown and
+-- no sort is asked for. A refused order leaves the column sortable.
 local function applyDeclaredSort(list, provider)
     local spec = provider.defaultSort
     if type(spec) ~= "table" then spec = list._declaredSort end
@@ -2084,14 +1886,11 @@ local function applyDeclaredSort(list, provider)
     return true
 end
 
--- The gap between a right-aligned caption's words and the arrow riding at their
--- left, and the room a caption leaves the arrow on its other side.
 local SORT_ARROW_GAP = 2
 local SORT_ARROW_ROOM = SORT_ARROW_WIDTH + SORT_ARROW_GAP
 
--- The arrow rides beside the caption's WORDS: just right of a left-aligned caption, just
--- left of a right-aligned one (whose words stay flush with the figures), MEASURED from the
--- caption and clamped inside the header.
+-- The arrow stands right after a left-aligned caption's words, or right before a right-aligned
+-- one's, whose words stay flush with the figures.
 local function placeSortMark(header)
     local mark = header.sortMark
     if mark == nil then return end
@@ -2111,7 +1910,7 @@ local function placeSortMark(header)
     end
     local ink = 0
     if type(UI.TextWidth) == "function" then ink = UI.TextWidth(header.caption, 0) end
-    -- The words of a face drawn wider than measured reach left by UI.FaceRoom.
+    -- The client may draw a face wider than it measures; UI.FaceRoom allows for that.
     if type(UI.FaceRoom) == "function" then ink = ink + UI.FaceRoom(ink) end
     local width = tonumber(header._columnW) or 0
     local room = width - SORT_ARROW_ROOM
@@ -2122,11 +1921,8 @@ local function placeSortMark(header)
     call(mark, "SetPoint", "RIGHT", header, "RIGHT", -offset, 0)
 end
 
--- How far a head's separator and hover reach into the gaps beside it: half of each gap
--- to a shown neighbour, the first head's hover on to the band's inset and the last
--- head's half a gap past its column. A head with no shown neighbour before it draws no
--- separator. Latched on what it reads.
--- A separator shows with its head and the band, and only where it has a gap to stand in.
+-- A separator shows only with its head and the header band, and only where there is a gap to stand
+-- in.
 local function showSeparator(list, header)
     local sep = header.separator
     if sep == nil then return end
@@ -2159,9 +1955,6 @@ local function placeHeadEdges(list, header, before, after)
     call(wash, "SetPoint", "BOTTOMRIGHT", header, "BOTTOMRIGHT", right, 0)
 end
 
--- Place each header at its column's x and width, hidden where dropped; latched. The
--- separators stand midway in the gaps between shown heads, short of the band's edges, in
--- the soft line: the captions keep the cells' grid.
 local function positionHeaders(list)
     for i = 1, #list._headers do
         local header = list._headers[i]
@@ -2188,18 +1981,15 @@ local function positionHeaders(list)
                 end
                 if header._columnShown ~= true then
                     header._columnShown = true
-                    -- A head stays aside while a state view stands in for the rows
-                    -- (showHeaderRow); one built while it shows is hidden here.
+                    -- A state view may be standing in for the rows, with the heads hidden.
                     call(header, list._headerRowShown ~= false and "Show" or "Hide")
                 end
             end
         end
     end
-    -- The gaps between the shown heads, in column order. A separator keeps clear of the
-    -- words that reach its gap: a left caption's words start at its column and a right
-    -- one's end at its column, so between two of a side it stands at the gap's far end
-    -- from them, and between a figure and a word (the figure lead's wider gap) midway.
-    -- A gap ends at the head's own left, which a `headAtInset` column moved.
+    -- A separator keeps clear of the words that reach its gap: at the far end between two columns
+    -- aligned to one side, midway between a figure and a word. A `headAtInset` head starts left of
+    -- its column, so the gap ends there.
     local previous, previousBefore = nil, nil
     for i = 1, #list._headers do
         local header = list._headers[i]
@@ -2228,11 +2018,8 @@ local function positionHeaders(list)
     if previous ~= nil then placeHeadEdges(list, previous, previousBefore, nil) end
 end
 
--- A header's caption sits on the side its column's values do (numbers and money right,
--- the rest left), BOUNDED on both edges so a long caption is cut at its column. A
--- right-aligned caption's words end at the column's edge with the arrow on its other side;
--- the arrow's room is given up only while it SHOWS, and a left-aligned caption carrying it
--- keeps the column less that room with the arrow after its measured words. Latched.
+-- Bounded on both edges, so that a long caption is cut at its column. The arrow's room is given up
+-- only while the arrow shows.
 boundCaption = function(header)
     local caption = header.caption
     if caption == nil then return end
@@ -2251,34 +2038,28 @@ boundCaption = function(header)
         and header._captionBound == bound and header._captionWidth == width then
         return
     end
-    header._captionRoom, header._captionSide = room, right
     header._captionBound, header._captionWidth = bound, width
-    call(caption, "ClearAllPoints")
-    if right then
-        call(caption, "SetPoint", "LEFT", header, "LEFT", room, 0)
-        call(caption, "SetPoint", "RIGHT", header, "RIGHT", 0, 0)
-        call(caption, "SetJustifyH", "RIGHT")
-    elseif bound ~= nil then
-        -- The caption keeps the whole column but the arrow's room; only the ARROW
-        -- follows the words (placeSortMark reads `bound`). Bounding the caption to
-        -- its own ink left it no slack for the client's pixel snapping or a larger
-        -- small step after a scale broadcast, and either cut the last letter.
-        call(caption, "SetPoint", "LEFT", header, "LEFT", 0, 0)
-        call(caption, "SetPoint", "RIGHT", header, "RIGHT", -room, 0)
-        call(caption, "SetJustifyH", "LEFT")
-    else
-        call(caption, "SetPoint", "LEFT", header, "LEFT", 0, 0)
-        call(caption, "SetPoint", "RIGHT", header, "RIGHT", 0, 0)
-        call(caption, "SetJustifyH", "LEFT")
+    if header._captionRoom ~= room or header._captionSide ~= right then
+        header._captionRoom, header._captionSide = room, right
+        call(caption, "ClearAllPoints")
+        if right then
+            call(caption, "SetPoint", "LEFT", header, "LEFT", room, 0)
+            call(caption, "SetPoint", "RIGHT", header, "RIGHT", 0, 0)
+            call(caption, "SetJustifyH", "RIGHT")
+        else
+            -- Only the arrow follows the measured words. A caption bounded to its measured width
+            -- loses its last letter to pixel snapping or a larger scale step.
+            call(caption, "SetPoint", "LEFT", header, "LEFT", 0, 0)
+            call(caption, "SetPoint", "RIGHT", header, "RIGHT", room > 0 and -room or 0, 0)
+            call(caption, "SetJustifyH", "LEFT")
+        end
+        call(caption, "SetWordWrap", false)
     end
-    call(caption, "SetWordWrap", false)
     placeSortMark(header)
 end
 
--- THE HEADER'S TYPE (spec 1.2: column headers are font.small in text.mid). The caption
--- region is the button's own, made on demand the first time it carries a word, so it
--- is dressed here, once per region: the theme's registry then re-dresses it at the
--- small step on every scale broadcast.
+-- The button makes its caption region only when it first carries a word, so the font is set here,
+-- once a region. The theme sets it again on a scale change.
 local function dressCaption(header, caption)
     if header._smallCaption == caption then return end
     header._smallCaption = caption
@@ -2293,27 +2074,21 @@ local function justifyCaption(header, column)
     if caption == nil then return end
     dressCaption(header, caption)
     header._captionRight = UI.ListColumnRightAligned(column)
-    -- Whatever this button's caption was bound for before, it is bound again here.
+    -- Forces `boundCaption` to place it again.
     header._captionRoom, header._captionSide = nil, nil
     boundCaption(header)
 end
 
--- THE HEADER POOL: pooled by column POSITION and re-dressed for whichever set they serve
--- (frames cannot be destroyed); a width-only change never reaches here.
+-- Headers are pooled by position and dressed for each column set, since frames cannot be destroyed.
 local function acquireHeader(list, index)
     local header = list._headerPool[index]
     if header ~= nil then return header end
-    -- The head's hover is added light across its column and half of each gap beside it,
-    -- at once: it stands in the button's hover ground's place, which the button shows
-    -- and hides as it always did, and the press keeps only its moving caption. Drawn on
-    -- the band, under every caption, and placed against the head. Where it draws, the
-    -- button is built with no square grounds of its own.
+    -- The hover is a wash on the band that reaches half of each gap beside the head. The button
+    -- shows and hides it as its own hover ground, so where it draws the button gets no grounds.
     local wash = build("wash", list.header, { token = "wash", shown = false })
     local region = regionOf(wash)
     local grounds = nil
     if region ~= nil then grounds = false end
-    -- BORDERLESS AND FLAT: a column head is a caption on the band, the band's full
-    -- height. Its click is the list's own (sortClick), and silent.
     header = UI.Button(list.header, {
         kind = "flat", border = false, height = list._headerHeight, textColor = "text.mid",
         sound = false, material = grounds,
@@ -2323,11 +2098,9 @@ local function acquireHeader(list, index)
     if region ~= nil then header.hoverWash, header.hoverTexture = wash, region end
     if header.pressTexture ~= nil then call(header.pressTexture, "Hide") end
     header.pressTexture, header._pressToken = nil, nil
-    -- The separator before this head, midway in the gap (placeHeadEdges).
     header.separator = themeHairline(list.header, { layer = "ARTWORK", token = "line.soft",
         axis = "w", pixels = 1 })
     if header.separator ~= nil then call(header.separator, "Hide") end
-    -- The click a sortable column gets back after a refusal.
     header._builtClick = list._onHeaderClick
     list._headerPool[index] = header
     return header
@@ -2336,21 +2109,20 @@ end
 local function configureHeader(list, header, column)
     header._columnKey = column.key
     header._column = column
-    -- The title's hover: what the column holds, where it declares a `hint` resolver.
+    -- `hint` returns what the column holds, for the title's hover.
     header._hintFn = type(column.hint) == "function" and column.hint or nil
-    -- Whatever column this button served last, it is placed again for this one.
-    header._columnX, header._columnW, header._columnShown = nil, nil, nil
+    -- Makes `positionHeaders` set the width and fit the caption again.
+    header._columnW = nil
     if column.titleId ~= nil then
         header:SetCaption(column.titleId)
     else
         header:SetKey(column.titleKey, column.titleFallback)
     end
-    -- The handler this header serves its column with, kept so a refusal can put back
-    -- exactly what was there (nil for a declared-unsortable column).
+    -- Kept so that a refused sort can be undone; nil for a column declared unsortable.
     local sortable = column.sortable ~= false
     header._sortClick = sortable and header._builtClick or nil
     away.click(list, header, header._sortClick)
-    -- A refusal belonged to the column this button served before.
+    -- A refusal belonged to the last column.
     if header.unsortableReason ~= nil then
         header.unsortableReason = nil
         header:SetReason(nil)
@@ -2371,7 +2143,7 @@ end
 local function buildHeaders(list)
     for i = 1, #list._headers do list._headers[i] = nil end
     local columns = list._columns
-    -- A list built with `headers = false` has no band to hold a caption.
+    -- `headers = false` leaves no band to hold a caption.
     local count = (columns ~= nil and not list._headless) and #columns or 0
     for i = 1, count do
         local header = acquireHeader(list, i)
@@ -2380,8 +2152,6 @@ local function buildHeaders(list)
             list._headers[#list._headers + 1] = header
         end
     end
-    -- A pooled header this set does not use comes off the screen and forgets the
-    -- column it served: hidden, never destroyed.
     for index, header in pairs(list._headerPool) do
         if index > count then
             header._column, header._columnKey = nil, nil
@@ -2402,17 +2172,14 @@ local function maxOffset(list, count)
     return room
 end
 
--- The scrollbar mirrors the position. UI.ScrollBar latches both calls and carries
--- its own writing latch — the client's SetValue DISPATCHES OnValueChanged, and
--- without the latch a scroll would write the bar, which would write the scroll — so
--- a refresh that moved nothing costs two comparisons.
+-- The client's SetValue fires OnValueChanged, so writing the bar would scroll the list and write
+-- the bar again; UI.ScrollBar's own latch stops that.
 local function updateSlider(list, count)
     local bar = list.scrollBar
     if bar == nil then return end
     local needed = bar:SetRange(count, list._visible) and true or false
     bar:SetOffset(list._offsetRow)
-    -- The rows give the band to the bar when it shows and take it back when it hides; a
-    -- flip re-anchors every pooled row once.
+    -- The rows' grounds take the bar's band while it is hidden.
     local inset = needed and (list._barWidth or 0) or 0
     if list._rowInset ~= inset then
         list._rowInset = inset
@@ -2432,9 +2199,8 @@ local function providerCount(list)
     return floor(n)
 end
 
--- A STANDING SORT OUTLIVES A REBUILT INDEX: a filter, or a drill a surface runs through
--- its provider, rebuilds the index in ordinal order under a header arrow that still names
--- the sort. Re-issued once per rebuild (the cache's `_reindexed`), never per repaint.
+-- A filter rebuilds the index in ordinal order while the header still shows the sort, so the sort
+-- is asked for again, once per rebuild.
 local function keepSort(list)
     local provider = list._provider
     if provider == nil or list._sortKey == nil or list._sortMarkOnly then return end
@@ -2466,8 +2232,7 @@ refresh = function(list)
     if list._probeOpen then list._probeTicks = list._probeTicks + 1 end
 
     local pool = list._pool
-    -- AN EMPTY LIST SHOWS NO ROW: the blank mark is for a row a budgeted turn has not
-    -- reached, never a column of dashes over the empty state.
+    -- The blank mark means a row not yet bound, so an empty list shows none.
     if list._provider == nil or count == 0 or pool == 0 then
         for slot = 1, #list._rows do emptyRow(list, list._rows[slot]) end
         wellRoom.show(list, nil)
@@ -2484,9 +2249,7 @@ refresh = function(list)
     local maxRows = tonumber(UI.LIST_MAX_ROWS_PER_TURN) or 48
     if maxRows < 1 then maxRows = 1 end
     local budgetMs = tonumber(UI.LIST_BIND_BUDGET_MS) or 0
-    -- The client's millisecond profiling clock, feature-detected: the deterministic
-    -- row ceiling is the fallback and is what makes the behaviour testable outside
-    -- WoW, exactly as Scanner.lua's work turns already are.
+    -- The client's millisecond clock. Without it only the row ceiling limits a turn.
     local clock = _G.debugprofilestop
     local startedAt = nil
     if budgetMs > 0 and type(clock) == "function" then
@@ -2497,17 +2260,15 @@ refresh = function(list)
     local index = list._resumeAt
     if index == nil or index < first or index > last then index = first end
 
-    -- THE ROWS THE PLAYER SEES are bound in this call whatever the clock says: every
-    -- whole row, and the partial one while a pixel offset shows it. The cap and the
-    -- millisecond budget (counting this turn's whole work) apply only past them.
+    -- Every row the player can see, the partial one included, is bound now whatever the clock says.
+    -- The budget applies only past them.
     local seen = list._offsetRow + list._visible
     if (list._offsetPx or 0) > 0 then seen = seen + 1 end
     local bound = 0
     while index <= last do
         if index > seen then
             if bound >= maxRows then break end
-            -- At least one row a turn, or a client slow enough to spend the budget
-            -- before its first row would reschedule for ever.
+            -- At least one row a turn, or a slow client would reschedule for ever.
             if startedAt ~= nil and bound > 0 then
                 local ok, nowMs = pcall(clock)
                 if ok and type(nowMs) == "number" and (nowMs - startedAt) > budgetMs then
@@ -2520,16 +2281,13 @@ refresh = function(list)
         index = index + 1
     end
 
-    -- Everything left inside the WINDOW is blanked; everything past the data is
-    -- taken off the screen.
     local dataSlots = last - list._offsetRow
     for slot = index - list._offsetRow, dataSlots do
         blankRow(list, list._rows[slot])
     end
     for slot = dataSlots + 1, #list._rows do emptyRow(list, list._rows[slot]) end
     wellRoom.show(list, dataSlots + 1)
-    -- A client whose body cannot clip its children would hang the partial row under the
-    -- list, so that row is hidden instead.
+    -- A client that cannot clip children would draw the partial row under the list.
     if not list._clips then
         local rowHeight = list._rowHeight or 20
         local bottom = (list._clipHeight or list._bodyHeight or 0) + 0.5
@@ -2549,9 +2307,7 @@ refresh = function(list)
     return true
 end
 
--- The containment, split from the SCHEDULING of it exactly as Scanner.lua's `runGuarded` is: a
--- raise inside the client's own frame loop propagates out of the addon entirely, and
--- a list is reached from a frame script on every one of its paths.
+-- A raise inside a frame script would leave the addon, so the refresh is contained here.
 refreshGuarded = function(list)
     local ok = pcall(refresh, list)
     if not ok then
@@ -2566,8 +2322,8 @@ local function buildContinuation(list)
     return function()
         list._continuationArmed = false
         if list._resumeAt == nil then return end
-        -- A continuation superseded by a newer position is DROPPED, so a fast scroll
-        -- never queues work for a place the player has left.
+        -- The list has moved since, so this work is dropped and a fast scroll queues none for rows
+        -- already passed.
         if list._resumeGeneration ~= list._generation then
             list._resumeAt = nil
             return
@@ -2586,9 +2342,7 @@ armContinuation = function(list)
     end
     local timer = _G.C_Timer
     if type(timer) ~= "table" or type(timer.After) ~= "function" then
-        -- No timer at all: finish the window inside this call rather than leaving
-        -- rows blank until the next event. Bounded, because an unbounded loop over
-        -- state a provider can move is a spin.
+        -- No timer, so the window is finished in this call, within SYNC_TURN_CAP.
         local turns = 0
         while list._resumeAt ~= nil and turns < SYNC_TURN_CAP do
             turns = turns + 1
@@ -2601,8 +2355,7 @@ armContinuation = function(list)
         list._resumeAt = nil
         return false
     end
-    -- SET ONLY AFTER `After` RETURNED, as AuctionTab.lua's scheduleRefresh does: a raise
-    -- out of the arm would latch the flag and freeze the surface.
+    -- Set only after `After` returned: a raise there would leave the flag set and freeze the list.
     list._continuationArmed = true
     return true
 end
@@ -2622,9 +2375,8 @@ local CELL_KINDS = { text = true, num = true, money = true, item = true, badge =
     glyph = true, moneyMark = true }
 local DEFAULT_COLUMN_WIDTH = 80
 
--- Two column sets have the same STRUCTURE when every field a header or cell is BUILT from
--- matches, in order (key, cell kind, justification, title, sort affordance, colour): it
--- decides whether a provider swap re-dresses the header pool and re-cells the rows.
+-- Whether the headers and cells built for one set serve the other. Compare every field a header or
+-- cell is built from.
 local function columnsStructureEqual(a, b)
     if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
     for i = 1, #a do
@@ -2642,8 +2394,8 @@ local function columnsStructureEqual(a, b)
     return true
 end
 
--- The SAME set: the same structure at the same GEOMETRY. A set differing only in geometry
--- (re-measured after a scale broadcast) is re-placed, not rebuilt.
+-- The same structure at the same geometry. A set that differs only in geometry is placed again, not
+-- rebuilt.
 local function columnsEqual(a, b)
     if not columnsStructureEqual(a, b) then return false end
     for i = 1, #a do
@@ -2663,12 +2415,10 @@ local function columnsEqual(a, b)
     return true
 end
 
--- The form the columns being settled measure their money in: the compact form while a
--- narrow list settles its own (normalizeColumns and followMeasuredWidths set it).
+-- Whether the columns being settled measure money in the compact form of a narrow list.
 local settlingTight = false
 
--- The width a money column takes when its caller states none, MEASURED from the worst
--- case it must hold (UI.MoneyColumnWidth) in one form.
+-- A money column's width where the caller states none: the worst case it must hold.
 local function moneyWidthIn(tight)
     if type(UI.MoneyColumnWidth) ~= "function" then return DEFAULT_COLUMN_WIDTH end
     local ok, width = pcall(UI.MoneyColumnWidth, tight == true)
@@ -2681,13 +2431,9 @@ local function measuredMoneyWidth()
 end
 
 -- ── Columns measured from their content (`sample`) ──────────────────────────
---
--- A column declaring `sample` (its widest value: a string, or a function answering one)
--- takes the width that value and its caption need in their faces; `width` is then a floor
--- and `maxWidth` a ceiling. Measured through probe widgets (one per face, written by a
--- resolver reading a file-level slot: no text of our own, no closure per measure), when a
--- set is handed over and on a scale broadcast, never in a bind. A badge's word is measured
--- in the SMALL face after UI.BADGE_GLYPH_SLOT and an xs gap, as UI.Badge draws it.
+--   `sample` is a column's widest value, a string or a function. The column takes the width that
+--   value and its caption need; `width` is then a floor and `maxWidth` a ceiling. Measured when a
+--   set is handed over and on a scale change, never in a bind.
 local MEASURE_FACE = { text = "body", item = "body", badge = "body", num = "num",
     money = "num", glyph = "body", moneyMark = "num" }
 local MEASURE_SLACK = 2
@@ -2696,11 +2442,9 @@ local measureHost = nil
 local measuring = ""
 local function measuringText() return measuring end
 
--- What each face measured, by text: every same-provider refresh re-normalizes its set,
--- and a sample like UI.WidestStamp measures a hundred candidates each time. A face's
--- widths are kept against the font its probe wears (Theme.Reapply re-dresses the probe
--- before any theme listener runs), so a scale change empties that face whoever measures
--- first; bounded, since a data-driven sample measures whatever its rows hold.
+-- Widths by face and text, since a sample may try a hundred candidates at each refresh. A face is
+-- emptied when its probe's font has changed, and the total is bounded because samples come from
+-- data.
 local measuredWidths = { n = 0 }
 local MEASURED_WIDTHS_MAX = 512
 
@@ -2766,8 +2510,8 @@ local function captionText(column)
     return nil
 end
 
--- A function sample is handed the column's own measure (`measure(text) -> width`), so it
--- can answer the widest of its candidates in the face the cell draws in.
+-- A function sample gets `measure(text) -> width` in the cell's face, to pick the widest of its
+-- candidates.
 local function sampleText(sample, face)
     if type(sample) == "function" then
         local ok, text = pcall(sample, function(candidate) return textWidthIn(face, candidate) end)
@@ -2788,15 +2532,13 @@ local function measureSample(column, iconSize)
     end
     if column.cell == "badge" and need > 0 then
         need = need + (tonumber(UI.BADGE_GLYPH_SLOT) or 12) + themeSpace("xs", 2)
-        -- A sample that carries a reason after its word (the badge's own middle-dot
-        -- separator, UI_STATUS_REASON "· %s", as Logistics' "Waiting · bank closed")
-        -- also gets the room the badge puts around one: the sm gap before the reason,
-        -- where the sample has only a space, and the xs inset after it.
+        -- A middle dot separates a badge's word from its reason. The badge puts more room around it
+        -- than the sample's space.
         if text:find("\194\183", 1, true) then
             need = need + themeSpace("sm", 4) + themeSpace("xs", 2)
         end
     end
-    -- The caption has to fit as well, with the arrow's room where it can be sorted.
+    -- The caption must fit too, with the arrow's room where the column can be sorted.
     local caption = textWidthIn("small", captionText(column))
     if caption > 0 and column.sortable then caption = caption + SORT_ARROW_ROOM end
     if caption > need then need = caption end
@@ -2804,8 +2546,7 @@ local function measureSample(column, iconSize)
     return math.ceil(need + MEASURE_SLACK)
 end
 
--- A column's `want` measured: the words' own width (no slack, no caption) into
--- `column.wantW`, and for an item cell the icon's room beside them into `column.wantIcon`.
+-- `want` is measured without slack or caption into `wantW`, and an item's icon into `wantIcon`.
 local function measureWant(column, iconSize)
     column.wantW, column.wantIcon = nil, nil
     if column.want == nil then return end
@@ -2816,15 +2557,13 @@ local function measureWant(column, iconSize)
     if column.cell == "item" then column.wantIcon = (iconSize or 16) + themeSpace("sm", 4) end
 end
 
--- What the column's words ask for across, with the item's icon, or 0 with no `want`.
 local function wantWidth(column)
     if column.wantW == nil then return 0 end
     return column.wantW + (column.wantIcon or 0)
 end
 
--- A column's measure under its caller's `hold`: never under the widest that measure has
--- taken while the caller keeps the same table. `kind` names the measure (a money form's
--- width, a sampled width, a floor).
+-- While the caller keeps the same `hold` table, a column never shrinks below the widest this
+-- measure has been. `kind` names the measure.
 local function heldMeasure(column, kind, value)
     local hold = column.hold
     if hold == nil or type(value) ~= "number" then return value end
@@ -2835,16 +2574,15 @@ local function heldMeasure(column, kind, value)
     return value
 end
 
--- The measured width within the column's floor (`width`) and ceiling (`maxWidth`). A money
--- column's sample can only widen it: the money measurement is its floor and wins over any
--- ceiling (a narrower money cell loses denominations).
+-- A money column's sample can only widen it: a narrower money cell would lose denominations, so its
+-- measure wins over `maxWidth`.
 local function sampledWidth(column, iconSize)
     local measured = measureSample(column, iconSize)
     local width = column.declared or DEFAULT_COLUMN_WIDTH
     if measured ~= nil and (column.declared == nil or measured > width) then width = measured end
     if column.ceiling ~= nil and width > column.ceiling then width = column.ceiling end
     if column.cell == "money" then
-        -- Kept for the other money form's measure (moneyNeed).
+        -- Kept for the other money form (`moneyNeed`).
         column.sampled = width
         local whole = measuredMoneyWidth()
         if width < whole then width = whole end
@@ -2852,12 +2590,9 @@ local function sampledWidth(column, iconSize)
     return heldMeasure(column, "sample", width)
 end
 
--- A money column declaring `figures`: the largest amount its rows draw in the money form
--- `tight`, as its cells spell it, beside its caption and any words its `sample` names. A
--- column of a few known figures never keeps the room the worst case of any amount would
--- need. Its coins are measured UI.LIST_FIGURES_COIN_ROOM times their named size, or its own
--- `coinRoom`: a client was seen drawing a coin that much larger than named, and a column
--- fitted to its figures has no other room to spare.
+-- For a money column that declares `figures`, the largest amount its rows draw, so that it does not
+-- keep room for the worst case of any amount. The client may draw a coin larger than its named
+-- size, hence the coin room; `coinRoom` replaces it for one column.
 UI.LIST_FIGURES_COIN_ROOM = 1.35
 
 local function figuresWidth(column, tight)
@@ -2891,23 +2626,11 @@ local function figuresWidth(column, tight)
 end
 
 -- ── The composite cells ─────────────────────────────────────────────────────
---
--- "glyph": a text cell with an atlas glyph at its leading edge, or at its trailing edge
--- where its column says `glyphAfter`. A column with `cut = "middle"` keeps a name too wide
--- for it whole at its end: it cuts the part before the name's last " · " (or its first half
--- where it has none), so what tells two rows apart survives; the provider says the whole
--- name on the row's hover.
--- "moneyMark": a figure (the one money formatter's coins, their empty lower coins dropped)
--- with words before it and a slot for one mark after it. Its gold coin stands at the
--- column's own x on every row (`goldAt`, from the cell's right edge), so a column of
--- figures of every shape lines up gold over gold, and its silver stands after it as a gold
--- figure's would. The column declares `figures` (its largest amount), `lower` (an amount
--- whose coins after its gold are the widest its gold figures draw; any silver and copper where
--- it declares none) and `leadSample` (the widest words before a figure).
+--   "glyph" is text with an atlas glyph before it, or after it with `glyphAfter`. With `cut =
+--   "middle"` a long name is cut before its last " · ", since its end is what tells two rows apart;
+--   the row's hover says it whole.
 
--- A cell's glyph in a palette token's ink, or in a state's hue ("warn", "info", "ok"),
--- painted again after a colour broadcast; after a scale broadcast every cut is made again and
--- every figure drawn again, at the new size.
+-- A new colour paints the glyphs again; a new scale cuts every name and draws every figure again.
 composite.listener = {
     OnThemeChanged = function(_, kind)
         if kind == nil or kind == "colour" then
@@ -2951,7 +2674,6 @@ function composite.tint(texture, token)
     end
 end
 
--- The glyph cell's parts laid at its width: the glyph's slot at one edge, the text in the rest.
 function composite.layGlyph(cell)
     local gap = cell._glyphGap or composite.GAP
     local room = (cell._w or 0) - composite.GLYPH - gap
@@ -2973,7 +2695,7 @@ end
 function composite.glyphCell(row, iconSize)
     local cell = createFrame("Frame", row)
     if cell == nil then return nil end
-    -- As a badge cell stands: a compact row's icon is lower than its words.
+    -- A compact row's icon is lower than its words, so the cell is as high as a badge.
     call(cell, "SetHeight", math.max(iconSize or composite.GLYPH, themeRow("compact", 16)))
     cell.text = UI.Label(cell, { justify = "LEFT", cell = true })
     if cell.text == nil then return nil end
@@ -2991,7 +2713,7 @@ function composite.glyphCell(row, iconSize)
     return cell
 end
 
--- cell:SetGlyph(name, token): the atlas glyph `name` in `token`'s ink; nil takes it away.
+-- The atlas glyph `name` in `token`'s ink; nil takes it away.
 function composite.setGlyph(self, name, token)
     local glyph = self.glyph
     if glyph == nil then return false end
@@ -3003,9 +2725,8 @@ function composite.setGlyph(self, name, token)
     return shown
 end
 
--- cell:SetIcon(icon, alpha): an item's own art (a file id or path) in the glyph's slot at
--- `alpha`, its bevel cropped; nil takes it away. A later SetGlyph points the slot at the atlas
--- again.
+-- An item's own art (a file id or path) in the glyph's slot, its bevel cropped; nil takes it away.
+-- A later SetGlyph brings the atlas back.
 function composite.setIcon(self, icon, alpha)
     local glyph = self.glyph
     if glyph == nil then return false end
@@ -3056,7 +2777,7 @@ function composite.setGlyphWidth(self, width)
     self._w = width
     call(self, "SetWidth", width)
     composite.layGlyph(self)
-    -- A name is laid whole again and cut at this width where it no longer fits.
+    -- Laid whole again first, then cut only where it does not fit the new width.
     if self._whole ~= nil then
         self.text:SetUntrusted(self._whole)
         composite.cut(self)
@@ -3081,7 +2802,7 @@ end
 function composite.wholeText(self) return self._whole end
 function composite.wasCut(self) return self._wasCut == true end
 
--- A string's characters, an escaped bar and a UTF-8 sequence each one.
+-- Characters of a string; an escaped bar (`||`) and a UTF-8 sequence count as one.
 function composite.units(s)
     local out, i, n = {}, 1, #s
     while i <= n do
@@ -3102,8 +2823,8 @@ function composite.units(s)
     return out
 end
 
--- The widest form of `whole` that `text` draws within `room`: its head cut short before
--- the tail, else the tail's own end; nil where not even the ellipsis fits.
+-- The widest cut of `whole` that fits `room`: its head shortened, or only the end of its tail; nil
+-- where not even the ellipsis fits.
 function composite.middle(text, whole, room)
     local at, from = nil, 1
     while true do
@@ -3142,8 +2863,8 @@ end
 
 function composite.ellipsis() return composite.ELLIPSIS end
 
--- A middle-cut cell's text cut where it does not fit its room, each cut kept for its text
--- and room until the text scale changes.
+-- Cuts are kept by text and room until the text scale changes, since finding one draws several
+-- candidates.
 function composite.cut(cell)
     cell._whole, cell._wasCut = nil, nil
     local text = cell.text
@@ -3173,9 +2894,8 @@ function composite.cut(cell)
     end
 end
 
---- The widest middle cut of `whole` that `region` (a UI.Label taking untrusted words) draws
---- within `room`, the cell's rule outside a list: set on the label and answered; nil, the
---- label left whole, where not even the ellipsis fits.
+--- The same middle cut for a label outside a list. Returns the cut text, or nil with the label left
+--- whole where nothing fits.
 function UI.MiddleCut(region, whole, room)
     if region == nil or type(region.SetUntrusted) ~= "function" or type(whole) ~= "string" or whole == ""
         or type(room) ~= "number" then
@@ -3187,8 +2907,8 @@ function UI.MiddleCut(region, whole, room)
     return cut
 end
 
--- A figure's coins as the money cells draw them, its empty lower coins dropped, and the part
--- of them up to and through the gold coin ("" where it has none); nil for no figure.
+-- The figure's coins without empty lower ones, and the part through its gold coin ("" with no
+-- gold). nil for no figure.
 function composite.figureText(copper)
     local n = tonumber(copper)
     if n == nil or n ~= n or n <= 0 or n > 1e12 or type(BBB.FormatMoneyIcons) ~= "function"
@@ -3206,8 +2926,8 @@ function composite.figureText(copper)
     return text, close and text:sub(1, close + 1) or ""
 end
 
---- A figure's coins as those cells draw them, its empty lower coins dropped, for a cell that
---- holds words on other rows; nil for no figure.
+--- The coins as a "moneyMark" cell draws them, for a cell that holds words on other rows; nil for
+--- no figure.
 function UI.FigureText(copper)
     local text = composite.figureText(copper)
     return text
@@ -3216,8 +2936,7 @@ end
 function composite.anyFigure() return 9999999 end
 function composite.anySilver() return 9999 end
 
--- The part of `copper`'s coins after its gold coin, or the whole of them after a space where
--- it has no gold: what a figure draws after the column's gold x.
+-- What a figure draws after the column's gold coin.
 function composite.lowerText(copper)
     local text, prefix = composite.figureText(copper)
     if text == nil then return "" end
@@ -3225,7 +2944,9 @@ function composite.lowerText(copper)
     return text:sub(#prefix + 1)
 end
 
--- A moneyMark column's width, and the x of its gold coin from the cell's right edge (goldAt).
+-- A "moneyMark" column's gold coins stand at one x on every row, `goldAt` from the cell's right
+-- edge. `figures` returns its largest amount, `lower` the one whose coins after the gold are
+-- widest, and `leadSample` the widest words before a figure.
 function composite.markedWidth(column)
     local function amount(fn)
         if type(fn) ~= "function" then return nil end
@@ -3237,7 +2958,7 @@ function composite.markedWidth(column)
     column.goldAt = composite.MARK + composite.GAP + math.ceil(lowerW)
     local _, prefix = composite.figureText(amount(column.figures) or composite.anyFigure())
     local need = ((prefix ~= nil and prefix ~= "") and textWidthIn("num", prefix) or 0) + column.goldAt
-    -- A figure with no gold ends where the lower coins do, so the widest of them stands too.
+    -- A figure with no gold may be wider than that.
     local under = composite.figureText(composite.anySilver())
     local small = (under and textWidthIn("num", under) or 0) + composite.MARK + composite.GAP
     if small > need then need = small end
@@ -3272,9 +2993,8 @@ function composite.moneyCell(row, iconSize)
     return cell
 end
 
--- The figure placed so its gold coin ends at the column's x (a figure with no gold coin ends
--- where the gold figures' lower coins do), the words before it ending just short of it and
--- the mark in its slot at the right edge.
+-- The gold coin ends at the column's x. A figure with no gold ends where the others' lower coins
+-- do.
 function composite.layMoney(cell)
     local w = cell._w or 0
     local goldAt = cell._goldAt or (composite.MARK + composite.GAP)
@@ -3290,8 +3010,8 @@ function composite.layMoney(cell)
     local figure, lead, mark = cell.figure, cell.lead, cell.mark
     call(figure, "ClearAllPoints")
     call(figure, "SetPoint", "LEFT", cell, "LEFT", x, 0)
-    -- To the cell's edge, past the mark's slot: a coin a client draws wider than it measured
-    -- runs on rather than cutting the figure.
+    -- Runs over the mark's slot, because the client may draw a coin wider than it measured, and a
+    -- narrower region would cut the figure.
     call(figure, "SetWidth", math.max(1, w - x))
     call(lead, "ClearAllPoints")
     call(lead, "SetPoint", "RIGHT", cell, "LEFT", x - composite.LEAD_GAP, 0)
@@ -3301,8 +3021,7 @@ function composite.layMoney(cell)
     call(mark, "SetWidth", composite.MARK)
 end
 
--- cell:BindFigure(copper, lead, mark): the figure (the em dash, muted, for none), the words
--- before it and the one mark after it, each nil for none.
+-- `copper` with no figure shows a muted dash; `lead` and `mark` are nil for none.
 function composite.bindFigure(self, copper, lead, mark)
     if self._bound and self._copper == copper and self._leadText == lead and self._markText == mark
         and self._scale == composite.scale then
@@ -3337,8 +3056,6 @@ function composite.setMoneyWidth(self, width)
     composite.layMoney(self)
 end
 
--- The figure in `token`'s ink (the muted ink with no figure), the words and the mark in the
--- middle ink, all three low with it.
 function composite.moneyInk(self, token)
     self._ink = token or "text.hi"
     local low = self._ink == "text.low"
@@ -3367,12 +3084,11 @@ function composite.clearMoney(self)
     self.mark:Refresh()
 end
 
--- The x of the figure's gold coin's right edge from the cell's left edge, as laid.
+-- The right edge of the gold coin, from the cell's left edge.
 function composite.goldX(self) return (self._w or 0) - (self._goldAt or (composite.MARK + composite.GAP)) end
 
--- A column's floor from what its rows hold now (`floorSample`, read as `sample` is): its
--- words and its caption, never under a `minWidth` it declares, so it shrinks to them
--- before another column drops. nil where nothing measures.
+-- A column's floor from the widest words its rows hold now (`floorSample`), never under its
+-- `minWidth`. nil where nothing measures.
 local function sampledFloor(column, iconSize)
     local wanted = column.sample
     column.sample = column.floorSample
@@ -3381,23 +3097,21 @@ local function sampledFloor(column, iconSize)
     if least ~= nil and column.minFloor ~= nil and least < column.minFloor then
         least = column.minFloor
     end
-    -- A flex column's own `min` caps it: the words shown lower that floor, never raise it.
+    -- On a flex column the words can only lower its own `min`.
     if least ~= nil and column.floorCap ~= nil and least > column.floorCap then
         least = column.floorCap
     end
     return heldMeasure(column, "floor", least)
 end
 
--- A MEASURED COLUMN FOLLOWS THE MEASUREMENT: on a scale broadcast (the legibility floor can
--- raise the number face) the list re-reads it for the columns that took it (a money column
--- with no width, every `sample` column) and re-lays through the geometry path. A stated
--- width is the caller's.
+-- A scale change can move the measurements, so the columns that took their width from one are
+-- measured again. A stated width is the caller's.
 local settleBounds
 
 local followMoneyForm
 
--- `formOnly`: a resize asks only whether the list's money form moved (followMoneyForm).
--- A set in its place is a provider's new one, its form decided before it is laid.
+-- With `formOnly` it asks only whether the money form moved; a column set in its place is a
+-- provider's new one, not laid yet.
 local function followMeasuredWidths(list, formOnly)
     if formOnly then return followMoneyForm(list, formOnly ~= true and formOnly or nil) end
     local columns = list._columns
@@ -3435,8 +3149,8 @@ local function followMeasuredWidths(list, formOnly)
                 changed = true
             end
         end
-        -- A money column's floor is the money measurement whatever it declared
-        -- (settleBounds), so every money column settles again when that moves.
+        -- A money column's floor is the money measurement whatever it declared, so it settles again
+        -- too.
         if changed or column.cell == "money" then
             local lo, hi = column.lo, column.hi
             settleBounds(column)
@@ -3448,86 +3162,18 @@ local function followMeasuredWidths(list, formOnly)
     return moved
 end
 
--- A positive number, or nil.
 local function positive(value)
+    if value == nil then return nil end
     local n = tonumber(value)
     if n == nil or n ~= n or n <= 0 then return nil end
     return n
 end
 
--- THE COLUMN DECLARATION: the provider contract's fields (key, title, cell, width,
--- justify, sortable) plus the table's geometry, every field optional:
---
---   flex       true, or a weight: the column takes a share of the width the others
---              leave, in proportion to its weight, between its floor and ceiling.
---              Every flex column shares; a set with none keeps its declared widths.
---   minWidth   the narrowest the column may become before another column drops
---              (`min` is its older name, read for a flex column). A flex column's
---              floor; a fixed column with one SHRINKS toward it when the width runs
---              out, before any column is dropped. Never below the money
---              measurement for a money column, which is never narrowed.
---   maxWidth   the widest the column may become: a flex column stops growing there,
---              a fixed column with one GROWS toward it once every flex column is full,
---              and a sampled column is never measured wider.
---   sample     the widest value the column holds (a string, or a function answering
---              one, handed the column's `measure(text) -> width` to choose it with):
---              the column is MEASURED from it and from its own caption. A
---              money column's sample only ever widens it past the money measurement.
---   figures    a money column's own amounts: a function answering the largest copper
---              amount its rows draw (nil for none). The column is MEASURED from that
---              figure in its cells' form and from its caption, in place of the money
---              measurement, and follows it at every set handed over. A `sample` beside
---              it names the widest words its cells draw in a figure's place.
---   coinRoom   with `figures`: how many times their named size its coins are measured
---              (UI.LIST_FIGURES_COIN_ROOM where it states none).
---   floorSample  the widest value its rows hold NOW, read as `sample` is: the column's
---              floor, never under a `minWidth` it states (and on a flex column never over
---              its `min`), so a column sized for every value it can hold shrinks to the
---              ones it shows before another column drops.
---   hold       a table the caller keeps: while it is the same one, every measure the list
---              takes of the column (its figures in each money form, its sample, its
---              floor) is never less than the widest it has taken, so rows whose words or
---              figures shrink move no column. A fresh table measures afresh.
---   want       the widest words a column's rows hold now, read as `sample` is: never a
---              floor, but the room its words keep from what is decoration (a fixed column
---              that may shrink below them keeps them from the coins' spaces). The money
---              columns' spaces and the word gutters are laid only from room beyond it, a
---              fixed column with a `floorSample` gives the room past its rows' words to
---              it (settleWants), and an item column narrower than it beside the icon draws
---              its names without the icon (the item cell's SetIconHeld).
---   shrinksAfterDrops  true: the column shrinks toward its floor only once every column
---              ranked to drop before it has dropped, so its spare room never keeps one;
---              n: only once every column with a `dropOrder` up to n has dropped. Until
---              then a `floorSample` is the floor it may shrink to (none: it keeps its
---              width), and its `minWidth` the floor after.
---   dropOrder  n: when the width runs out this column drops n-th (1 first), before
---              any column that only states a `priority`.
---   shrinksFirst  true: a fixed column whose room past its floor holds no words (its floor
---              is its rows' own words), so where fixed columns must shrink it gives that
---              room before any other one shrinks toward a floor that cuts words.
---   yields     true: where the column stands only by shrinking a fixed column under its
---              width, it drops rather than cut a flex column's words (`want`) that stand
---              whole without it.
---   figure     true, or a width: a word column whose words are a count ("12 / 124").
---              The last resort never cuts it (true), or never under that width, the one
---              its counts need, so its caption gives way and its digits never do.
---   priority   the older drop rule: 1 (the default) never drops; a higher number
---              drops first.
---   inset, lead, color   room before the column; `lead = false` to give up the
---              figure lead every column takes after a right-aligned figure
---              (UI.LIST_FIGURE_LEAD); and "text.low" for the L1 repaint.
---   headAtInset  true: the head starts where the inset does, over the mark the cells
---              draw there, not at the words after it. A right-aligned column ignores it.
---
--- Nothing is laid past the list's edge (layoutColumns' last resort). settleBounds derives
--- a column's floor (`lo`) and ceiling (`hi`, nil for none) when a set is handed over and
--- whenever a measurement moves its width. A MONEY COLUMN IS NEVER NARROWED: a fixed one's
--- floor is its width, a flex one's at least the money measurement.
+-- The fields a column may declare are described in docs/addon/ui.md. A money column is never
+-- narrowed, since it would lose denominations.
 settleBounds = function(column)
     local money = column.cell == "money"
     if column.flex ~= nil then
-        -- A flex column grows from its floor: the declared one, else its stated or
-        -- measured width, else the default.
         local natural = ((column.sample ~= nil or column.measured) and column.width)
             or column.declared
         column.lo = column.floor or natural or DEFAULT_FLEX_MIN
@@ -3545,13 +3191,13 @@ settleBounds = function(column)
         end
         column.hi = column.ceiling ~= nil and math.max(column.ceiling, column.width) or nil
     end
-    -- The older name for a flex column's floor.
+    -- The older name of a flex column's floor.
     column.min = column.flex ~= nil and column.lo or nil
 end
 
 local DROP_ORDER_RANK = 100000
 
--- `tight`: a narrow list's money columns measure the compact form.
+-- `tight`: money columns measure the compact form.
 local function normalizeColumns(columns, iconSize, tight)
     settlingTight = tight == true
     local out = {}
@@ -3580,8 +3226,11 @@ local function normalizeColumns(columns, iconSize, tight)
             else
                 weight = positive(column.flex)
             end
-            local priority = math.floor(tonumber(column.priority) or 1)
-            if priority < 1 then priority = 1 end
+            local priority = 1
+            if column.priority ~= nil then
+                priority = math.floor(tonumber(column.priority) or 1)
+                if priority < 1 then priority = 1 end
+            end
             local rank = priority > 1 and priority or 0
             local dropOrder = positive(column.dropOrder)
             if dropOrder ~= nil then rank = DROP_ORDER_RANK - math.floor(dropOrder) end
@@ -3595,7 +3244,6 @@ local function normalizeColumns(columns, iconSize, tight)
                 width = width,
                 declared = declared,
                 ceiling = maxWidth,
-                -- The width is the measurement's, and follows it (followMeasuredWidths).
                 measured = measured or nil,
                 sample = sample,
                 figures = figures,
@@ -3606,14 +3254,13 @@ local function normalizeColumns(columns, iconSize, tight)
                 flex = weight,
                 priority = priority,
                 rank = rank,
-                -- Extra room before the column, over the one gap every column gets:
-                -- a right-justified figure beside a left-justified word reads as one
-                -- phrase at four units ("12 of 40 selected").
+                -- Without extra room, a right-aligned figure and the left-aligned word after it
+                -- read as one phrase.
                 inset = (tonumber(column.inset) or 0) > 0 and tonumber(column.inset) or nil,
                 color = type(column.color) == "string" and column.color or nil,
                 font = type(column.font) == "string" and column.font or nil,
                 yields = column.yields == true or nil,
-                -- `yields = "words"`: gives way to them whether or not a column shrank.
+                -- Gives way to a flex column's words whether or not another column shrank.
                 yieldsWords = column.yields == "words" or nil,
                 shrinksFirst = column.shrinksFirst == true or nil,
                 figure = column.figure == true or positive(column.figure) or nil,
@@ -3628,15 +3275,15 @@ local function normalizeColumns(columns, iconSize, tight)
                 leadSample = column.leadSample,
                 required = column.required == true or nil,
             }
-            -- The figure lead is every column's (UI.ListColumnLead); an explicit
-            -- `lead` either way is carried, since a column with an inset takes the
-            -- lead only when it asks for it.
+            -- Kept even when false or redundant: a column with an inset takes the figure lead only
+            -- when it asks.
             if type(column.lead) == "boolean" then entry.lead = column.lead end
             if column.headAtInset == true and entry.inset ~= nil
                 and not UI.ListColumnRightAligned(entry) then
                 entry.headAtInset = true
             end
-            -- The lowest drop rank still shown that holds its shrinking back.
+            -- The column may not shrink to its floor while one of this drop rank or higher is
+            -- shown.
             local after = column.shrinksAfterDrops
             if after == true then
                 entry.shrinkWait = rank + 1
@@ -3670,38 +3317,15 @@ local function normalizeColumns(columns, iconSize, tight)
     return out
 end
 
--- ── What a declaration measures, for a surface that sizes itself from one ───
---
--- UI.ListDeclaredWidth(columns[, iconSize[, tight]]) -> width
---   The whole table at its declared widest: every column at its width (a flex column
---   at its floor), the gaps, the figure leads and insets between them, both gutters
---   and the scrollbar's band. What a list needs to show every column uncut. `tight`
---   measures the money columns in the compact form (UI.ListMoneyTight says where a list
---   draws it).
---
--- It uses the normalisation and probes a list runs on its set, so a surface never keeps
--- a second copy of the arithmetic; call it at declaration and on a scale broadcast,
--- never in a bind.
---
--- UI.ListMoneyNeeds(columns[, iconSize]) -> needs
---   What the set needs across at its floors in each money form, whole and after each
---   column the layout drops, in its drop order. Measured once per declaration; call it
---   again on a scale broadcast.
--- UI.ListMoneyTightFor(needs, width[, room]) -> tight
---   THE LIST'S MONEY FORM, the one rule every list draws by, at any width: the space after
---   each coin, but where the spaces would cost a column in `room` (the width, less a
---   search box in the header): compact (each coin set against the next figure) wherever
---   the spaced form would drop a column the compact form keeps, run through the layout's
---   own drop order, and where the spaces would cut a column the layout never drops and the
---   compact form cuts less. Where both forms keep the same columns the spaces stay, unless
---   they would take room a flex column's words want (its `want`). The
---   needs are the declaration's, never what the list draws now, so one width has one
---   answer and a resize never flaps at a boundary.
--- UI.ListMoneyTight(columns, width[, iconSize[, reserve]]) -> tight
---   The rule over a declaration, measured as a list measures it.
+-- ── Widths for a surface that sizes itself ─────────────────────────────────
+--   `UI.ListDeclaredWidth` shows every column uncut. `UI.ListMoneyNeeds` measures a set, and
+--   `UI.ListMoneyTightFor` picks its money form: spaces after the coins, or compact where the
+--   spaces would drop or cut a column or take room a flex column's words want. It goes by the
+--   declaration and not by what is drawn, so a resize never flickers between forms. Measure again
+--   on a scale change, never in a bind.
 
--- A normalized money column's width in the money form `tight`, from the floor it keeps
--- whatever the form (normalizeColumns and settleBounds, read in reverse).
+-- A normalized money column's width in the form `tight`. Must mirror normalizeColumns and
+-- settleBounds.
 local function moneyNeed(column, tight)
     if column.figures ~= nil then return figuresWidth(column, tight) end
     local money = moneyWidthIn(tight)
@@ -3718,75 +3342,76 @@ local function moneyNeed(column, tight)
     return own > money and own or money
 end
 
--- What a set normalized in the form `setTight` needs across in the form `tight`, its
--- columns at their declared widths, or at their floors (`least`: the layout's test before
--- it drops a column). A column `gone` marks by its index takes nothing.
--- A fixed column's floor: one that `shrinksAfterDrops` keeps its `floorSample` floor
--- (`held`; with none, its width) while `waiting` on a column still shown.
+-- The width `set` needs in the money form `tight`: fixed columns at their width, flex ones at their
+-- floor. `setTight` is the form it was normalized in.
+local function setNeed(set, setTight, tight)
+    local other = (setTight == true) ~= (tight == true)
+    local width = UI.LIST_LEFT_GUTTER
+    local previous = nil
+    for i = 1, #set do
+        local column = set[i]
+        if previous ~= nil then
+            width = width + UI.LIST_COLUMN_GAP + UI.ListColumnLead(column, previous)
+        end
+        local own
+        if other and column.cell == "money" then
+            own = moneyNeed(column, tight)
+        elseif column.flex ~= nil then
+            own = column.lo
+        else
+            own = column.width
+        end
+        width = width + (column.inset or 0) + own
+        previous = column
+    end
+    return width + UI.LIST_RIGHT_GUTTER + (UI.SCROLLBAR_WIDTH or 12)
+end
+
+-- A fixed column's floor. While it is `waiting` for another column to drop it keeps its
+-- `floorSample` floor (`held`), or its width where it has none.
 local function heldLeast(column, waiting)
     if not waiting then return column.lo end
     if column.held == nil then return column.width end
     return math.max(column.lo, math.min(column.held, column.width))
 end
 
--- `column`'s floor in `set` with the columns `gone` marks set aside.
+-- `gone` marks the columns set aside.
 local function setLeast(set, column, gone)
     local waiting = false
-    if column.shrinkWait ~= nil then
-        for j = 1, #set do
-            if not (gone ~= nil and gone[j]) and set[j].rank >= column.shrinkWait then
-                waiting = true
-            end
-        end
+    for j = 1, #set do
+        if not gone[j] and set[j].rank >= column.shrinkWait then waiting = true end
     end
     return heldLeast(column, waiting)
 end
 
-local function setNeed(set, setTight, tight, least, gone)
-    local other = (setTight == true) ~= (tight == true)
-    local width = UI.LIST_LEFT_GUTTER
-    local previous = nil
-    for i = 1, #set do
-        local column = set[i]
-        if not (gone ~= nil and gone[i]) then
-            if previous ~= nil then
-                width = width + UI.LIST_COLUMN_GAP + UI.ListColumnLead(column, previous)
-            end
-            local own
-            if other and column.cell == "money" then
-                own = moneyNeed(column, tight)
-            elseif column.flex ~= nil then
-                own = column.lo
-            elseif least then
-                own = setLeast(set, column, gone)
-            else
-                own = column.width
-            end
-            width = width + (column.inset or 0) + own
-            previous = column
-        end
-    end
-    return width + UI.LIST_RIGHT_GUTTER + (UI.SCROLLBAR_WIDTH or 12)
-end
-
--- The set's needs into `needs` (its one array reused), every column at its floor, in the
--- layout's own drop order (layoutColumns' victim: the highest rank, the later of equals):
--- `at[2k + 1]` spaced and `at[2k + 2]` compact with the first k droppable columns set
--- aside, for k from 0 to `drops`. `fs`/`fc` are the whole set, `ks`/`kc` the columns that
--- never drop. The columns are only read; what is set aside is marked in a scratch shared
--- by every call (nothing here calls out), so a needs table a caller keeps holds one array.
-local dropScratch = { gone = {}, order = {} }
+-- Fills `needs` for `UI.ListMoneyTightFor`: `at[2k + 1]` spaced and `at[2k + 2]` compact, with the
+-- first k droppable columns gone. The order must match `fitColumns`: the highest rank first, the
+-- later of equals. In the scratch, `floor` is false where it depends on which columns are gone, and
+-- `money` is a money column's width in the form the set is not in. The scratch is shared, so a
+-- column's `figures`, which is called here, must not measure another set.
+local dropScratch = { gone = {}, order = {}, floor = {}, money = {}, right = {}, lead = {},
+    short = {} }
+local FIGURE_BEFORE = { cell = "num" }
 
 local function fillMoneyNeeds(set, setTight, needs)
-    local gone, order = dropScratch.gone, dropScratch.order
+    local gone, order, n = dropScratch.gone, dropScratch.order, #set
+    local floors, money, short = dropScratch.floor, dropScratch.money, dropScratch.short
+    local right, lead = dropScratch.right, dropScratch.lead
+    setTight = setTight == true
     local at = needs.at or {}
     needs.at = at
     local drops = 0
-    for i = 1, #set do
+    for i = 1, n do
+        local column = set[i]
+        money[i] = column.cell == "money" and moneyNeed(column, not setTight)
+        floors[i] = (column.flex ~= nil or column.shrinkWait == nil) and column.lo
+        right[i] = UI.ListColumnRightAligned(column)
+        lead[i] = UI.ListColumnLead(column, FIGURE_BEFORE)
+        short[i] = wantWidth(column) - column.lo
         gone[i] = false
-        if set[i].rank > 0 then
+        if column.rank > 0 then
             local slot = drops + 1
-            while slot > 1 and set[order[slot - 1]].rank <= set[i].rank do
+            while slot > 1 and set[order[slot - 1]].rank <= column.rank do
                 order[slot] = order[slot - 1]
                 slot = slot - 1
             end
@@ -3794,27 +3419,34 @@ local function fillMoneyNeeds(set, setTight, needs)
             drops = drops + 1
         end
     end
-    -- `wx[k + 1]`: what the kept columns' words (`want`) ask for over their floors.
+    -- `wx[k + 1]`: what the kept columns' words want over their floors.
     local wx = needs.wx or {}
     needs.wx = wx
+    local gap = UI.LIST_COLUMN_GAP
     for k = 0, drops do
         if k > 0 then gone[order[k]] = true end
-        at[2 * k + 1] = setNeed(set, setTight, false, true, gone)
-        at[2 * k + 2] = setNeed(set, setTight, true, true, gone)
-        local extra = 0
-        for i = 1, #set do
-            local column = set[i]
+        -- The width in the set's own money form, and in the other one.
+        local own, other = UI.LIST_LEFT_GUTTER, UI.LIST_LEFT_GUTTER
+        local extra, previous = 0, nil
+        for i = 1, n do
             if not gone[i] then
-                local short = wantWidth(column) - column.lo
-                if short > 0 then extra = extra + short end
+                if previous ~= nil then
+                    local before = right[previous] and lead[i] or 0
+                    own, other = own + gap + before, other + gap + before
+                end
+                local inset, least = set[i].inset or 0, floors[i] or setLeast(set, set[i], gone)
+                own, other = own + inset + least, other + inset + (money[i] or least)
+                if short[i] > 0 then extra = extra + short[i] end
+                previous = i
             end
         end
+        own = own + UI.LIST_RIGHT_GUTTER + (UI.SCROLLBAR_WIDTH or 12)
+        other = other + UI.LIST_RIGHT_GUTTER + (UI.SCROLLBAR_WIDTH or 12)
+        at[2 * k + 1], at[2 * k + 2] = setTight and other or own, setTight and own or other
         wx[k + 1] = extra
     end
     for k = drops + 2, #wx do wx[k] = nil end
     for k = 2 * drops + 3, #at do at[k] = nil end
-    for i = 1, #gone do gone[i] = nil end
-    for k = 1, #order do order[k] = nil end
     needs.drops = drops
     needs.fs, needs.fc = at[1], at[2]
     needs.ks, needs.kc = at[2 * drops + 1], at[2 * drops + 2]
@@ -3826,8 +3458,8 @@ function UI.ListMoneyNeeds(columns, iconSize)
     return fillMoneyNeeds(normalizeColumns(columns, iconSize, false), false, {})
 end
 
--- Where the spaced form holds at drop `k` (its need `need`): compact all the same when the
--- spaces would take room a kept flex column's words want (`want`), which compact hands it.
+-- Whether the spaces would take room that a kept column's words want and the compact form leaves
+-- them.
 local function wordsShort(needs, k, need, compact, room)
     local wx = needs.wx
     local extra = type(wx) == "table" and tonumber(wx[k + 1]) or 0
@@ -3843,7 +3475,7 @@ function UI.ListMoneyTightFor(needs, width, room)
     if needs.fs <= room then return wordsShort(needs, 0, needs.fs, needs.fc, room) end
     local at, drops = needs.at, tonumber(needs.drops)
     if type(at) == "table" and drops ~= nil then
-        -- The first drop at which either form holds: compact where only it holds there.
+        -- The first drop at which either form fits decides.
         for k = 0, drops do
             if at[2 * k + 1] <= room then
                 return wordsShort(needs, k, at[2 * k + 1], at[2 * k + 2], room)
@@ -3868,9 +3500,7 @@ function UI.ListMoneyTight(columns, width, iconSize, reserve)
         width - (tonumber(reserve) or 0))
 end
 
--- ONE PANE, ONE MONEY FORM: the lists and bars that draw money on one pane (up to three,
--- nil for none) take the compact form where any of them needs it, each held to it, and the
--- pane's own figures beside them spell what this answers.
+-- Up to three lists and bars on one pane share one money form: compact where any of them needs it.
 local function needsTightMoney(drawer)
     if type(drawer) ~= "table" or type(drawer.MoneyNeedsTight) ~= "function" then return false end
     local ok, needs = pcall(drawer.MoneyNeedsTight, drawer)
@@ -3891,11 +3521,10 @@ function UI.PaneMoneyTight(a, b, c)
     return tight
 end
 
--- ── The layout (spec section 2.2, "Responsive columns") ─────────────────────
+-- ── The layout ──────────────────────────────────────────────────────────────
 
--- The list's own width: what the client last said (OnSizeChanged / SetListSize),
--- else the frame's own, else what the caller built it with. nil where nothing has
--- said yet, which lays the columns out at their declared widths.
+-- The last size heard, else the frame's own, else the declared one. nil lays the columns at their
+-- declared widths.
 local function listWidth(list)
     if list._sizeW ~= nil then return list._sizeW end
     if type(list.GetWidth) == "function" then
@@ -3905,8 +3534,7 @@ local function listWidth(list)
     return list._declaredWidth
 end
 
--- A search box in the header strip sits over the columns' right end, so the columns leave
--- it the room; a box in a strip of its own reserves nothing.
+-- A search box in the header stands over the columns' right end, so they leave it room.
 local function searchReserve(list)
     if list.search == nil or not list._searchInHeader or not list._filterable then
         return 0
@@ -3914,9 +3542,7 @@ local function searchReserve(list)
     return (list._searchWidth or 0) + UI.LIST_COLUMN_GAP
 end
 
--- The money form the list draws `set` (normalized in the list's present form) in at its
--- width now: UI.ListMoneyTight's rule, over the room its columns have (latched as the
--- list's own need), or compact while the pane it stands in holds it so (HoldMoneyTight).
+-- The list's own need is kept in `_ownTight`, apart from the form its pane holds it to.
 local function moneyFormOf(list, set)
     local w = listWidth(list)
     if w == nil then return list._tightMoney == true or list._moneyHold == true end
@@ -3930,7 +3556,6 @@ local function moneyFormOf(list, set)
     return own or list._moneyHold == true
 end
 
--- Every money cell the list built redraws in the form.
 local function retightCells(list, tight)
     for slot = 1, #list._rows do
         local pool = list._rows[slot]._cellPool
@@ -3944,9 +3569,8 @@ local function retightCells(list, tight)
     end
 end
 
--- A list whose width, room or set moves it across the rule takes the other money form: its
--- money columns settle at that form's measurement (a new `set` is measured again by its
--- caller) and every money cell it built redraws.
+-- Changes the money form where the width, the room or the set calls for it. A new `set` is measured
+-- again by its caller.
 followMoneyForm = function(list, set)
     local tight = moneyFormOf(list, set or list._columns)
     if (list._tightMoney == true) == tight then return false end
@@ -3956,12 +3580,11 @@ followMoneyForm = function(list, set)
     return true
 end
 
--- The narrowest a word column is cut to on the last resort: an icon and a few
--- letters, the rest of them in the row's hover.
+-- The narrowest a word column is cut to: an icon and a few letters, with the rest in the row's
+-- hover.
 local LAST_RESORT_WIDTH = 32
 
--- The width the shown columns' own widths may take: the list's, less the gutters,
--- the gaps, the figure leads and insets, the scrollbar's band and the search box.
+-- The width left for the columns themselves, and how many are shown.
 local function columnRoom(list, columns, width)
     local n, extra, previous = 0, 0, nil
     for i = 1, #columns do
@@ -3977,10 +3600,8 @@ local function columnRoom(list, columns, width)
         - (UI.SCROLLBAR_WIDTH or 12) - searchReserve(list), n
 end
 
--- Hand `surplus` to the shown columns of one tier (flex columns by weight, or the
--- fixed columns that may grow, evenly), each stopping at its ceiling; what a capped
--- column cannot take goes round to the rest. Whole units only: a share's fraction
--- goes to the first column that still has room. Answers what is left over.
+-- Shares `surplus` among one tier's shown columns, each up to its ceiling: flex columns by weight,
+-- or the fixed columns that may grow. Whole units only. Returns what is left over.
 local function grow(columns, surplus, flexTier)
     for _ = 1, #columns do
         if surplus < 1 then break end
@@ -4010,7 +3631,7 @@ local function grow(columns, surplus, flexTier)
         end
         surplus = surplus - given
         if given == 0 then
-            -- Only fractions are left: the first column with room takes them whole.
+            -- Only fractions are left: the first column with room takes them.
             for i = 1, #columns do
                 local column = columns[i]
                 local member = column.shown and ((flexTier and column.flex)
@@ -4031,10 +3652,9 @@ local function grow(columns, surplus, flexTier)
     return surplus
 end
 
--- THE LAST RESORT, when nothing declared can drop and the floors still do not fit: every
--- shrinking column to its floor, then flex and word columns cut below theirs (rightmost
--- first); a figure is NEVER cut (money loses denominations, a count digits). Answers the
--- deficit left.
+-- Used when no declared column can drop and the floors do not fit. Cuts word columns below their
+-- floors, rightmost first. A figure is never cut: money would lose denominations, a count its
+-- digits. Returns the deficit left.
 local function cutWords(columns, deficit)
     for i = #columns, 1, -1 do
         if deficit <= 0 then break end
@@ -4057,18 +3677,11 @@ local function cutWords(columns, deficit)
     return deficit
 end
 
--- THE WORD GUTTER: a column of words (text, an item's name, a badge's word) laid flush left,
--- followed by another flush-left column, keeps UI.LIST_TEXT_GUTTER between its words and
--- that column's, so two runs of words never read as one. What the gap, lead and inset do
--- not already give is laid after the column (its tail, in the list's own `_tails` by the
--- column's index) out of the width the layout has to spare, left to right, before any
--- column grows, and only where that room is twice what the gutters take. It never drops a
--- column nor narrows one below what its declaration asks: a table packed to its floors, or
--- near them, keeps the plain gap. Answers what is left for the columns.
+-- The space kept between two columns of left-aligned words, so that they do not read as one. It
+-- comes only out of spare width, before any column grows; it never drops or narrows a column.
 UI.LIST_TEXT_GUTTER = 12
 local WORD_CELLS = { text = true, item = true, badge = true, glyph = true }
 
--- What every word gutter of the shown columns would take.
 local function tailsWanted(columns)
     local previous, wanted = nil, 0
     for i = 1, #columns do
@@ -4088,7 +3701,7 @@ local function tailsWanted(columns)
 end
 
 local function giveTails(columns, tails, surplus)
-    -- Never out of the room a flex column's words want (`want`).
+    -- Never out of the room a flex column's words want.
     local kept, measured = 0, nil
     for i = 1, #columns do
         local column = columns[i]
@@ -4098,9 +3711,8 @@ local function giveTails(columns, tails, surplus)
             measured = column.wantW ~= nil and measured ~= false
         end
     end
-    -- Only out of room to spare twice over, unless every growing column's words are
-    -- measured (`want`, kept above): one unmeasured keeps as much again for its words, so
-    -- a gutter is not what cuts a name.
+    -- Needs twice the room while a growing column's words are not measured, so that a gutter does
+    -- not cut a name.
     if surplus - kept < (measured and 1 or 2) * tailsWanted(columns) then return surplus end
     local previous, at = nil, nil
     for i = 1, #columns do
@@ -4123,9 +3735,8 @@ local function giveTails(columns, tails, surplus)
     return surplus
 end
 
--- A flex column short of its words (`want`; an item's name alone, its icon yields) takes
--- what a fixed column holds past the words its own rows say (a `floorSample` floor),
--- rightmost first, whole units: room for words not on screen goes to words that are.
+-- A flex column short of its words takes room that a fixed column holds past its own rows' words,
+-- rightmost first.
 local function settleWants(columns)
     for i = 1, #columns do
         local column = columns[i]
@@ -4145,7 +3756,7 @@ local function settleWants(columns)
     end
 end
 
--- The floor a shown fixed column may shrink to now (nil: a flex column).
+-- nil for a flex column.
 local function shrinkFloor(columns, column)
     if column.flex then return nil end
     local waiting = false
@@ -4158,13 +3769,10 @@ local function shrinkFloor(columns, column)
     return heldLeast(column, waiting)
 end
 
--- Every shown column's x and width for the list's width. While they do not fit: fixed
--- columns with a `minWidth` shrink toward it; the highest drop rank is DROPPED (hidden) and
--- the pass repeats; with nothing left to drop, the last resort cuts word columns, then
--- drops the rightmost but the first, so no cell is laid past the edge. When they fit, flex
--- columns share the rest to their ceilings, then fixed columns with a `maxWidth`. A
--- dropped column returns when the width allows. `held`, a column laid as dropped. Answers
--- whether a fixed column shrank under its width to fit. On a size change, never in a bind.
+-- Gives every shown column its width. While they do not fit, fixed columns shrink toward
+-- `minWidth`, then the highest drop rank goes, then words are cut, then the rightmost column goes,
+-- so nothing is laid past the edge. `held` is a column laid as dropped. Returns whether a fixed
+-- column shrank.
 local function fitColumns(list, columns, tails, width, held)
     local squeezed = false
     local hidden = away.of(list, columns)
@@ -4196,9 +3804,8 @@ local function fitColumns(list, columns, tails, width, held)
             end
             local deficit = need - available
             if slack >= deficit then
-                -- Fixed columns that may shrink give the deficit back in proportion
-                -- to what each can give, floored so the sum never overshoots: those that
-                -- shrink first (`shrinksFirst`) before the rest.
+                -- In proportion to what each can give, those with `shrinksFirst` before the rest.
+                -- The widths are floored, so together they give enough.
                 local first = 0
                 for i = 1, #columns do
                     local column = columns[i]
@@ -4243,7 +3850,7 @@ local function fitColumns(list, columns, tails, width, held)
                 end
                 deficit = cutWords(columns, deficit - slack)
                 if deficit <= 0 then break end
-                -- Still too wide: the rightmost column but the first one goes.
+                -- Still too wide: the rightmost column goes, but never the first.
                 local last = nil
                 local first = true
                 for i = 1, #columns do
@@ -4254,7 +3861,7 @@ local function fitColumns(list, columns, tails, width, held)
                     end
                 end
                 if last == nil or n <= 1 then
-                    -- One column wider than the list: it takes the list's width.
+                    -- One column wider than the list takes the list's width.
                     for i = 1, #columns do
                         local column = columns[i]
                         if column.shown and available > 0 then column.w = available end
@@ -4270,7 +3877,7 @@ local function fitColumns(list, columns, tails, width, held)
     return squeezed
 end
 
--- Whether a shown flex column draws narrower than its words (`want`, the icon aside).
+-- Whether a shown flex column is narrower than its words, the icon left out.
 local function wordsCut(columns)
     for i = 1, #columns do
         local column = columns[i]
@@ -4282,9 +3889,8 @@ local function wordsCut(columns)
     return false
 end
 
--- Which of `columns` stand at `width`, each laid (fitColumns). A `yields` column standing only
--- by a fixed column's shrink gives way where the words are cut beside it and whole without it;
--- one that yields to "words" gives way there whatever it stands by.
+-- A column that `yields` drops where a flex column's words are cut beside it and whole without it.
+-- Plain `yields` applies only where a fixed column had to shrink; "words" always.
 local function fitShown(list, columns, tails, width)
     local squeezed = fitColumns(list, columns, tails, width, nil)
     if wordsCut(columns) then
@@ -4300,10 +3906,8 @@ local function fitShown(list, columns, tails, width)
     end
 end
 
---- The keys `declared` would show in `list` at its width now, in the money form the list would
---- draw it in, laid as a set handed over is laid; nothing on the list moves. A caller that holds
---- its columns' measures asks it before handing a set over. nil with no width. Then the width
---- each shown key would be laid at. `atWidth` asks for that width, one the list is not laid at yet.
+--- Which keys of `declared` the list would show, and at what widths, without changing the list.
+--- `atWidth` asks for a width it is not laid at yet. nil with no width.
 function UI.ListShownFor(list, declared, atWidth)
     local width = type(list) == "table" and (tonumber(atWidth) or listWidth(list)) or nil
     if type(declared) ~= "table" or width == nil then return nil end
@@ -4332,8 +3936,7 @@ local function layoutColumns(list)
     local previous = nil
     for i = 1, #columns do
         local column = columns[i]
-        -- THE ICON YIELDS TO THE NAME: an item column too narrow for its words (`want`)
-        -- beside the icon draws them without it.
+        -- An item column too narrow for its words beside the icon draws them without it.
         column.bare = column.wantIcon ~= nil and column.w ~= nil
             and column.w - column.wantIcon + 0.5 < column.wantW or nil
         if column.shown then
@@ -4345,21 +3948,16 @@ local function layoutColumns(list)
             dropped = dropped + 1
         end
     end
-    -- Read by every bind (hideDroppedCells), so a list that dropped nothing pays
-    -- one comparison per row for it.
+    -- Lets a bind skip hideDroppedCells at the cost of one comparison.
     list._dropped = dropped
     return true
 end
 
 -- ── Columns the player hides (Retail and WoW Forever) ──────────────────────────
---
--- A list built with `columnsId` offers, on a right-click of its header, the kit's menu with a
--- check line for each column it may hide: never its first column, an item column, one with
--- no caption or one its declaration marks `required` (a figure's age, which the price rule
--- has every figure name). The profile keeps them (`db.profile.listColumns`,
--- `{ [columnsId] = "key,key" }`, at most UI.LIST_COLUMNS_MAX_LISTS lists): a hidden column is
--- laid out as a dropped one, its room going to the flex columns, and an order by it gives
--- way to the list's declared order, else to its first column's.
+--   A right-click on the header of a list built with `columnsId` offers them. Never the first
+--   column, an item column, one with no caption or a `required` one, such as the age that every
+--   price must carry. The profile keeps them in `listColumns`, `{ [columnsId] = "key,key" }`. A
+--   hidden column is laid out as a dropped one.
 UI.LIST_COLUMNS_MAX_LISTS = 16
 UI.LIST_COLUMNS_MAX_BYTES = 255
 
@@ -4376,7 +3974,6 @@ function away.store()
     return nil
 end
 
--- The keys the profile hides from `list`, as a set.
 function away.read(list)
     local set = {}
     if not away.offered(list) then return set end
@@ -4387,7 +3984,6 @@ function away.read(list)
     return set
 end
 
--- Whether the column at `i` of `columns` may be hidden.
 function away.hideable(columns, i)
     local column = columns[i]
     if i <= 1 or column.cell == "item" or column.required then return false end
@@ -4395,11 +3991,10 @@ function away.hideable(columns, i)
     return type(caption) == "string" and caption ~= ""
 end
 
--- The keys of `columns` hidden from `list` that may be hidden, as a set; nil for none.
+-- The keys hidden from `list` that may be hidden, as a set; nil for none.
 function away.of(list, columns)
     if type(list) ~= "table" or type(columns) ~= "table" then return nil end
-    -- Read on the first layout that asks, and again after any change (away.set), so two lists
-    -- under one id follow each other.
+    -- Read again after any change, so two lists with one id follow each other.
     if list._away == nil or list._awayGen ~= away.gen then
         list._away, list._awayGen = away.read(list), away.gen
     end
@@ -4420,14 +4015,13 @@ function away.hides(list, key)
     return out ~= nil and out[key] == true
 end
 
---- Whether the player hid column `key` of `list` (Retail and WoW Forever): a surface that
---- orders or lays its own column set reads it, so a column the player hid is neither its
---- order nor dropped from what it hands the list.
+--- For a surface that orders or lays its own column set, so that it does not sort by a hidden
+--- column. It must still hand that column to the list.
 function UI.ListColumnHidden(list, key)
     return away.offered(list) and away.hides(list, key) or false
 end
 
--- `set` less the columns hidden from `list`; `set` itself where none is.
+-- `set` without the hidden columns; `set` itself where there are none.
 function away.kept(list, set)
     local out = away.of(list, set)
     if out == nil then return set end
@@ -4438,8 +4032,7 @@ function away.kept(list, set)
     return kept
 end
 
--- A head's click: on a list that hides columns, the right button opens their menu and the
--- left one sorts where the column sorts.
+-- On a list that hides columns, the right button opens their menu.
 function away.click(list, header, click)
     if not away.offered(list) then
         call(header, "SetScript", "OnClick", click)
@@ -4461,8 +4054,7 @@ function away.press(header, button)
     if header._sortPress ~= nil then header._sortPress(header, button) end
 end
 
--- The menu at the pointer: a line for each column of the shown set the list may hide, ticked
--- while it shows. Answers whether it opened.
+-- Returns whether the menu opened.
 function away.menu(list)
     local columns = type(list) == "table" and list._columns or nil
     if columns == nil or type(UI.Menu) ~= "function" then return false end
@@ -4483,7 +4075,6 @@ function away.menu(list)
     return list._columnMenu ~= nil and list._columnMenu:Open(entries) == true
 end
 
--- One column hidden or shown again: the profile written whole, the list laid out at once.
 function away.set(list, key, hide)
     local db = BBB.db
     if type(db) ~= "table" or not away.offered(list) or key:find(",", 1, true) then
@@ -4513,8 +4104,7 @@ function away.set(list, key, hide)
     return true
 end
 
--- The list laid out again over what the player hides, as a resize lays it, and an order by
--- a column it now hides given up for the declared one, else the first column's.
+-- An order by a column now hidden gives way to the declared one, else to the first column's.
 function away.relay(list)
     if list._columns == nil then return end
     followMeasuredWidths(list, true)
@@ -4538,20 +4128,10 @@ function away.relay(list)
 end
 
 -- ── UI.ScrollFade ───────────────────────────────────────────────────────────
---
--- UI.ScrollFade(viewport, groundToken[, opts]) -> fade
---   For a page that scrolls in `viewport`: where the viewport cuts it and more lies beyond
---   an edge, the last UI.SCROLL_FADE_HEIGHT units at that edge fade into `groundToken` (the
---   tone behind the viewport), so no line is sliced mid-glyph. One band per edge, made
---   here, lifted over the page and off the mouse, and only shown or hidden after:
---     fade:Update(moreAbove, moreBelow)  each edge's band shown while more lies that way;
---                                        answers whether either moved
---     fade:Shown() -> above, below
---   opts: height (UI.SCROLL_FADE_HEIGHT), lift (frame levels over the viewport's own,
---   UI.SCROLL_FADE_LIFT), grain (the token of the grain over that ground: each band carries
---   it, faded with the band, so the edge keeps the ground's texture). Nil for a viewport
---   that cannot hold a frame. A client that draws no gradient draws no band (the page is
---   cut as plainly as before).
+--   Where a scrolling page continues past `viewport`, its edge fades into `groundToken`, so no line
+--   is cut through its letters. Call `fade:Update(moreAbove, moreBelow)` as the page moves.
+--   `opts.grain` is the token of the grain on that ground. On a client that draws no gradient there
+--   is no band.
 UI.SCROLL_FADE_HEIGHT = 14
 UI.SCROLL_FADE_LIFT = 20
 
@@ -4574,12 +4154,10 @@ end
 
 function scrollFade:Shown() return self._above, self._below end
 
--- One edge's band: the ground opaque at the viewport's edge, nothing at the inner side,
--- with the ground's grain over it faded alike.
 function scrollFade.band(viewport, edge, token, height, level, grain)
     local band = createFrame("Frame", viewport)
     if band == nil then return nil end
-    -- Scenery: it lies over the page's own words on purpose.
+    -- It lies over the page's words by design; this tells the layout checks so.
     band._decoration = true
     call(band, "EnableMouse", false)
     if level ~= nil then call(band, "SetFrameLevel", level) end
@@ -4619,10 +4197,9 @@ end
 
 -- ── UI.List ─────────────────────────────────────────────────────────────────
 
--- THE EMPTY STATE IS REQUIRED: `emptyState` (a UI.StateView model) or `sectionId` (the
--- shell's sentence for that section, UI.StateModel from Window.lua, which loads later, so
--- read at build and feature-detected); a list given neither is not built. `emptyState =
--- {}` is a stated choice: the pane around the list renders its own empty sentence.
+-- Every list needs an empty state: `emptyState`, or `sectionId` for that section's own. `emptyState
+-- = {}` says that the pane around it draws one. Window.lua loads later, so UI.StateModel is looked
+-- up here.
 local function emptyStateFor(opts)
     if type(opts.emptyState) == "table" then return opts.emptyState end
     if opts.sectionId ~= nil and type(UI.StateModel) == "function" then
@@ -4632,9 +4209,8 @@ local function emptyStateFor(opts)
     return nil
 end
 
--- A scale broadcast moved the pixel grid (the theme already re-sized every hairline and
--- re-cut the well): the row grounds and the select marks follow the well's corner, the
--- sort glyphs the grid, and the pool is re-sized only where the row pitch moved with it.
+-- The theme has already resized the hairlines and the well, so the grounds, marks and glyphs
+-- follow. The pool is resized only where the row pitch moved.
 local function followPixelGrid(list)
     if settleGroundInset(list) then positionHeaders(list) end
     for _, header in pairs(list._headerPool) do sizeSortMark(header) end
@@ -4666,14 +4242,10 @@ function UI.List(parent, opts)
     if type(opts) ~= "table" then opts = {} end
     local emptyState = emptyStateFor(opts)
     if emptyState == nil then return nil end
-    -- Built UNSIZED and UNANCHORED, so the size script below is in place before the frame
-    -- has a size and the client's first layout reaches it.
-    --
-    -- THE WELL: every list sits in a recessed, rounded well (Theme.material "well") that
-    -- fills its frame, unless its caller says it already sits in one (`bg = false`). A
-    -- token of its own (`bg`) is the well's ground. Where the art cannot draw, the flat
-    -- arm keeps the recipe's edge (`border` a token of its own, false for none), on a
-    -- frame lifted over the rows so a full window of rows cannot paint over it.
+    -- Built with no size or anchor, so that the size script is set before the client's first
+    -- layout. `bg = false` means that the caller already drew a well; any other `bg` is the well's
+    -- ground. Where the art cannot draw, the edge goes on a frame above the rows, which would cover
+    -- it.
     local framed = opts.bg == false
     local edgeToken = type(opts.border) == "string" and opts.border or nil
     local frame = UI.Frame(parent, {})
@@ -4682,8 +4254,8 @@ function UI.List(parent, opts)
         local material = materials()
         local ok, well = false, nil
         if material ~= nil and type(material.surface) == "function" then
-            -- No grain: the well's floor is every other row's ground, under its words. The
-            -- left shade as deep as the corner the row grounds stand in by (groundInset).
+            -- No grain, since this floor lies under the words of every other row. The side shade is
+            -- as deep as the corner that the row grounds keep clear of.
             ok, well = pcall(material.surface, frame, "well", { grain = false,
                 sideDepth = "corner" })
         end
@@ -4697,7 +4269,8 @@ function UI.List(parent, opts)
                 if edgeToken == nil and opts.border ~= false then
                     edgeToken = recipe and recipe.flatEdge or "line.hard"
                 end
-                -- The recipe's own edge lies under the rows; the lifted one stands for it.
+                -- The recipe's own edge lies under the rows, so it is cleared and the lifted one
+                -- stands for it.
                 if frame._borderPath ~= nil and type(UI.Theme) == "table"
                     and type(UI.Theme.paintBorder) == "function" then
                     pcall(UI.Theme.paintBorder, frame, "line.hard", 0)
@@ -4706,7 +4279,7 @@ function UI.List(parent, opts)
                 edgeToken = nil
             end
         else
-            -- No material module at all: the flat ground the kit always drew.
+            -- UI.Material did not load: a flat ground.
             frame.bgTexture = createTexture(frame, "BACKGROUND")
             if frame.bgTexture ~= nil then
                 call(frame.bgTexture, "SetAllPoints", frame)
@@ -4718,7 +4291,7 @@ function UI.List(parent, opts)
     else
         edgeToken = nil
     end
-    -- The list draws its own floor, so its rows draw only the stripe (buildRow).
+    -- The rows then draw only their stripe.
     frame._floored = frame.well ~= nil or frame.bgTexture ~= nil
     wellRoom.build(frame)
 
@@ -4733,27 +4306,21 @@ function UI.List(parent, opts)
     frame._columns = nil
     frame._provider = nil
     frame._emptyState = emptyState
-    -- Where the list's own state stands: centred in the card (the default, the shape
-    -- for a view that stands in for the rows), or "top" (`opts.statePlacement`) for a
-    -- list in a pane too short to centre three lines in.
+    -- "top" is for a pane too short to centre three lines in.
     frame._statePlacement = opts.statePlacement == "top" and "top" or "center"
-    -- `opts.stateFill`: a state keeps the list's whole card (placeStateView). NeedHeight
-    -- still answers the state's own height, for a stack that fits the list to it.
+    -- The state fills the well. NeedHeight still answers the state's own height.
     frame._stateFill = opts.stateFill == true
     frame._loadingModel = loadingModelFor(frame)
-    -- OPT-IN (`opts.noMatchState`): true takes the kit's "No matches" with its Clear
-    -- search press, a table is the caller's own model, and nil keeps the empty state
-    -- for a filtered list too, for a surface whose empty model already says which
-    -- emptiness it is (the Ledger's).
+    -- true takes the kit's "No matches" with its Clear search button, and a table is the caller's
+    -- own model. Without it a filtered list shows its empty state.
     if opts.noMatchState == true then
         frame._noMatchModel, frame._noMatchOwn = noMatchModelFor(frame), true
     elseif type(opts.noMatchState) == "table" then
         frame._noMatchModel = opts.noMatchState
     end
     frame._hover = opts.hover ~= false
-    -- `opts.itemHover = false`: a row's hover shows only its cut-short text and the
-    -- provider's own lines, never the item's tooltip. `"bare"`: the item's tooltip with
-    -- none of the addon's own rows on it (a list that must not read as a price lookup).
+    -- false: the hover shows no item tooltip. "bare": the item's tooltip without the addon's own
+    -- rows, for a list that must not read as a price lookup.
     frame._itemHover = opts.itemHover ~= false
     frame._itemBare = opts.itemHover == "bare"
     frame._zebra = opts.zebra ~= false
@@ -4762,21 +4329,21 @@ function UI.List(parent, opts)
     frame._onActivate = type(opts.onActivate) == "function" and opts.onActivate or nil
     frame._onSelectionChanged = type(opts.onSelectionChanged) == "function"
         and opts.onSelectionChanged or nil
-    -- `opts.onContext(id, index, row)`: a right-click on a row picks that row (never lets
-    -- one go) and then calls it, for a list that offers a menu over its rows.
+    -- `onContext(id, index, row)`: a right-click picks the row, never lets it go, and then calls
+    -- this.
     frame._onContext = type(opts.onContext) == "function" and opts.onContext or nil
-    -- `opts.onRowPress(id, index)`: a plain left click on a row of a list that picks none.
+    -- `onRowPress(id, index)`: a plain left click on a list that picks no rows.
     frame._onRowPress = type(opts.onRowPress) == "function" and opts.onRowPress or nil
-    -- `opts.keepsPick(id)`: answering true, a click on the row already picked keeps it picked
-    -- and changes nothing, as the game's own lists do, rather than letting it go.
+    -- `keepsPick(id)`: returning true keeps a picked row picked when it is clicked again.
     frame._keepsPick = type(opts.keepsPick) == "function" and opts.keepsPick or nil
-    -- `opts.columnsId`: the list's own name for the columns the player hides (away).
+    -- The list's name in the profile for the columns the player hides.
     frame._columnsId = type(opts.columnsId) == "string" and opts.columnsId or nil
     frame._density = opts.density
     frame._subline = opts.subline == true
-    -- The order every new provider starts in, with its arrow (applyDeclaredSort).
+    -- The order every new provider starts in.
     frame._declaredSort = type(opts.sort) == "table" and opts.sort or nil
     frame._offsetRow, frame._offsetPx = 0, 0
+    frame._placed = {}
     frame._appliedOffsetPx = 0
     frame._generation = 0
     frame._count = 0
@@ -4786,13 +4353,10 @@ function UI.List(parent, opts)
     frame._structAllocKind = nil
     frame._probeTicks = 0
     frame._probeOpen = false
-    -- The report table is built ONCE and refilled, so reading the probe inside a
-    -- measured window is not what the window measures.
+    -- Built once and refilled, so that reading the probe allocates nothing it would count.
     frame._probeReport = { structAlloc = 0, structAllocDelta = 0, ticks = 0 }
     frame._firstVisible, frame._lastVisible = 0, 0
-    -- HOISTED HERE, once per list. Both callbacks are pure re-entries into the
-    -- refresh and carry no per-turn state, so one object serves every turn the list
-    -- will ever take; the counter's third site exists for the build that lost one.
+    -- Built once per list; they hold no state of a turn.
     frame._continueFn = buildContinuation(frame)
     frame._coalesceFn = buildCoalesce(frame)
 
@@ -4803,15 +4367,14 @@ function UI.List(parent, opts)
     frame._bodyHeight = height - frame._headerHeight
     if frame._bodyHeight < 0 then frame._bodyHeight = 0 end
 
-    -- Whether the client says a modifier key is held.
     frame._keyHeld = function(key)
         if type(key) ~= "function" then return false end
         local ok, down = pcall(key)
         return (ok and down) and true or false
     end
 
-    -- A press laid over one of the row's cells takes the hover alone, so the row keeps every
-    -- click (`row._cellPress`): the press, where it is shown and under the pointer, else nil.
+    -- A button laid over a cell (`row._cellPress`) takes only the hover, so the row gets every
+    -- click. Returns that button while it is under the pointer.
     local function cellPressUnder(row)
         local press = row._cellPress
         if type(press) ~= "table" or type(press.IsMouseOver) ~= "function"
@@ -4824,12 +4387,9 @@ function UI.List(parent, opts)
         return nil
     end
 
-    -- ── The hoisted scripts ────────────────────────────────────────────────
-    -- Built once per LIST and shared by every row (a closure per row would allocate per
-    -- pool resize). THE ROW OWNS THE MOUSE: a modified click on a row holding an item goes
-    -- to the client's link router first (shift links, ctrl dresses); a right-click on a
-    -- list with a context hook picks the row and calls the hook; every other click
-    -- toggles the row's selection. Both reads are feature-detected.
+    -- ── The shared scripts ─────────────────────────────────────────────────────
+    --   Built once per list, since a closure per row would allocate. A modified click on a row with
+    --   an item goes to the client's link handler first.
     frame._onRowClick = function(row, button)
         local list = row._list
         if list == nil then return end
@@ -4838,19 +4398,18 @@ function UI.List(parent, opts)
         if type(modified) == "function" then
             okLink, chat = pcall(modified, "CHATLINK")
             okDress, dress = pcall(modified, "DRESSUP")
-            -- With no action the client answers whether any modifier is held.
+            -- Without an argument the client answers whether any modifier is held.
             local okAny, any = pcall(modified)
             held = ((okLink and chat) or (okDress and dress) or (okAny and any)) and true or false
         end
-        -- A client that answers nothing there still says which keys are down.
+        -- For a client that answers nothing there.
         if not held then
             held = frame._keyHeld(_G.IsShiftKeyDown) or frame._keyHeld(_G.IsControlKeyDown)
                 or frame._keyHeld(_G.IsAltKeyDown)
         end
         if type(modified) == "function" then
             if (okLink and chat) or (okDress and dress) then
-                -- The row's item is read only for a modified click: its own cell's link,
-                -- else the item its provider names.
+                -- The row's item: its own cell's link, else the one its provider names.
                 local cell = row._itemCell
                 local link = cell ~= nil and type(cell.ItemLink) == "function"
                     and cell:ItemLink() or nil
@@ -4860,17 +4419,15 @@ function UI.List(parent, opts)
                     link = rowTooltip.whole(link)
                 end
                 if link ~= nil then
-                    -- The click is the link's whatever the router answers: the client's
-                    -- inserter answers false wherever no chat line took the link, after
-                    -- a box of ours took it and picked its item.
+                    -- The router's answer is ignored: the client returns false wherever no chat
+                    -- line took the link, even after one of our own boxes took it.
                     if type(router) == "function" then pcall(router, link) end
                     return
                 end
             end
         end
         if row._id == nil then return end
-        -- A plain left click under the pointer on a row's press is that press's; any other
-        -- click there is the row's.
+        -- A plain left click over a cell's button is that button's; any other click is the row's.
         local cellPress = (button == nil or button == "LeftButton") and not held and cellPressUnder(row) or nil
         if cellPress ~= nil then
             local click = cellPress:GetScript("OnClick")
@@ -4878,7 +4435,7 @@ function UI.List(parent, opts)
             return
         end
         if button == "RightButton" and list._onContext ~= nil then
-            -- The menu acts on what the list shows selected, so the row is picked first.
+            -- The menu acts on the selection, so the row is picked first.
             if list._selected[row._id] == nil then
                 if list._selectionMode == "multi" then
                     list:ToggleSelection(row._id)
@@ -4900,8 +4457,6 @@ function UI.List(parent, opts)
         end
         list:ToggleSelection(row._id)
     end
-    -- The hover: the row's wash, at once, the L1 repaint of its low cells, and the item
-    -- tooltip, with ours-only dismissal.
     frame._onRowEnter = function(row)
         local list = row._list
         if list == nil then return end
@@ -4911,7 +4466,7 @@ function UI.List(parent, opts)
         if row._blank then return end
         local tip = _G.GameTooltip
         if type(tip) ~= "table" or type(tip.SetOwner) ~= "function" then return end
-        -- A list built with `itemHover = false` takes the row's item as absent here.
+        -- `itemHover = false` counts as no item.
         local cell = list._itemHover and row._itemCell or nil
         local link = cell ~= nil and type(cell.ItemLink) == "function" and cell:ItemLink() or nil
         local id = cell ~= nil and cell._itemId or nil
@@ -4921,11 +4476,8 @@ function UI.List(parent, opts)
             row._hoverItemId = id
         end
         if link == nil and id == nil then
-            -- NO ITEM TO SHOW: the row carries the whole text of every cell the
-            -- client cut short instead — a task's title standing in for an item the
-            -- client cannot name yet, a website-authored name in a narrow column.
-            -- Then the provider's own lines for the row, where it has any, under the
-            -- provider's head for the row.
+            -- With no item, the hover shows the provider's head, the text the cells cut short, then
+            -- the provider's lines.
             local head = rowHead(list, row)
             local headKeys = list._provider and list._provider.hoverHeadKeys
             if type(headKeys) ~= "table" then headKeys = nil end
@@ -4947,8 +4499,8 @@ function UI.List(parent, opts)
         end
         row._settingTip = false
         if shown and type(tip.Show) == "function" then pcall(tip.Show, tip) end
-        -- The provider's lines follow the item's own tooltip (which the row already
-        -- owns, shown or not: SetOwner above took it), then the words it cut short.
+        -- The row already owns the tooltip, so the provider's lines go under the item's own, then
+        -- the cut words.
         local lines = showHoverLines(list, row, tip, true)
         local cut = addCutText(list, row, tip)
         row._tooltipShown = (shown or lines or cut) and true or nil
@@ -4958,7 +4510,7 @@ function UI.List(parent, opts)
         row._hovered = false
         if row.hover ~= nil then call(row.hover, "Hide") end
         if list ~= nil then paintLowCells(list, row) end
-        -- Dismiss only a tooltip THIS row opened, and only while it is still ours.
+        -- Hides only a tooltip that this row opened and still owns.
         if not row._tooltipShown then return end
         row._tooltipShown = nil
         local tip = _G.GameTooltip
@@ -4976,14 +4528,12 @@ function UI.List(parent, opts)
         local list = row._list
         if list == nil or list._onActivate == nil then return end
         if row._id == nil or row._index == nil then return end
-        -- A double click on a row's press was that press's click, as its first was.
+        -- Both clicks of a double click over a cell's button were that button's.
         if cellPressUnder(row) ~= nil then return end
         pcall(list._onActivate, row._id, row._index)
     end
-    -- A head's click, guarded as UI.Button guards its own (a greyed head answers nothing).
-    -- Silent, as the client's own auction-house heads are: the turned mark is the answer.
-    -- A column opens on the order its provider's `firstSort` names for it ("desc" for one a
-    -- reader wants highest first), else ascending; a press on the sorted column reverses it.
+    -- `provider.firstSort[key] = "desc"` opens a column with its highest first. A click on the
+    -- sorted column reverses it.
     frame._onHeaderClick = function(header)
         if type(header.IsUIEnabled) == "function" and not header:IsUIEnabled() then return end
         local list = header._list
@@ -5004,12 +4554,8 @@ function UI.List(parent, opts)
         point = { { "TOPLEFT", frame, "TOPLEFT", 0, 0 },
             { "TOPRIGHT", frame, "TOPRIGHT", 0, 0 } },
     })
-    -- THE HEADER BAND: one raised band the well's width, rounded with the well's top and
-    -- lit from above (bg.card, a ground no row uses, with the card's top lip), the
-    -- captions on the rows' column grid (positionHeaders). The band's tone against the
-    -- well is the edge: no rule under it. A band with a tab row standing on it
-    -- (`headerOpensUp`) is square on top and has no lip, so a chosen tab of its tone opens
-    -- into it with no light seam and no dark notch at a corner.
+    -- `headerOpensUp` is for a band with a tab row on it: square and without the light top lip, so
+    -- that the chosen tab joins it with no seam.
     if headers and frame.header ~= nil then
         local well = frame.well
         local recipe = themeMaterial("well")
@@ -5034,16 +4580,13 @@ function UI.List(parent, opts)
         end
     end
 
-    -- The body runs the header's whole width. The scrollbar's band at its right is
-    -- RESERVED by the column layout (spec 1.3), so the columns never jump when the
-    -- bar appears; the rows' grounds reach across it while the bar is hidden and
-    -- stop at it while it shows (positionRow, updateSlider), so a short list's zebra
-    -- and hover end where the header does instead of a band short of it.
+    -- The body runs the header's full width; positionRow keeps the rows off the scrollbar's band
+    -- while the bar shows.
     local scrollbarWidth = UI.SCROLLBAR_WIDTH or 12
     frame._barWidth = scrollbarWidth
     frame._rowInset = 0
-    -- A headless list's header has no height, and the game gives a frame of no height no
-    -- rectangle: anything hung from it is never drawn. Its body hangs from the list.
+    -- The client gives a frame of no height no rectangle, and nothing anchored to it is drawn. So
+    -- the body of a list with no header hangs from the list.
     local above = headers and frame.header or nil
     frame.body = UI.Frame(frame, {
         height = frame._bodyHeight,
@@ -5051,14 +4594,11 @@ function UI.List(parent, opts)
             { "TOPRIGHT", above or frame, above and "BOTTOMRIGHT" or "TOPRIGHT", 0, 0 } },
     })
     if frame.body == nil then return nil end
-    -- The partial row clips at the body's edge where the client can clip; elsewhere the
-    -- refresh hides it.
+    -- Where the client cannot clip, the refresh hides the partial row.
     frame._clips = call(frame.body, "SetClipsChildren", true)
 
-    -- The search box lives IN the header strip by default, at its right end, and the
-    -- columns leave it the room while it shows (searchReserve). A caller that wants
-    -- it elsewhere — the Ledger's chip row — names a parent and a point for it, and
-    -- then the columns reserve nothing.
+    -- The search box stands in the header, and the columns leave it room. With `searchParent` it
+    -- stands elsewhere and they do not.
     frame._searchWidth = tonumber(opts.searchWidth) or 160
     if opts.search and (opts.searchParent ~= nil or (headers and frame.header ~= nil)) then
         frame._searchInHeader = opts.searchParent == nil
@@ -5070,17 +4610,16 @@ function UI.List(parent, opts)
         })
     end
 
-    -- The themed scrollbar, in a LANE of its own over the band at the body's right: not a
-    -- body child (pool censuses count those) and not a bare sibling (a control over a
-    -- frame, which the layout census flags). `slider` stays its published name.
+    -- The scrollbar has a frame of its own: the layout tests count the body's children and flag a
+    -- control laid over a sibling frame. `slider` is its published name.
     frame.lane = UI.Frame(frame, {
         width = scrollbarWidth,
         point = { { "TOPRIGHT", frame.body, "TOPRIGHT", 0, 0 },
             { "BOTTOMRIGHT", frame.body, "BOTTOMRIGHT", 0, 0 } },
     })
     if frame.lane == nil then return nil end
-    -- A list stands on a well, its own or its caller's, whose ground is the track's own:
-    -- the track takes the panel's tone there so the channel shows.
+    -- The track takes the panel's tone, since its usual one is the well's ground and would not
+    -- show.
     frame.scrollBar = UI.ScrollBar(frame.lane, {
         width = scrollbarWidth,
         point = { { "TOPLEFT", frame.lane, "TOPLEFT", 0, 0 },
@@ -5090,10 +4629,8 @@ function UI.List(parent, opts)
     })
     frame.slider = frame.scrollBar
 
-    -- THE FLAT ARM'S EDGE, on a frame of its own ABOVE the rows. An edge drawn on the
-    -- list's own frame sits under every child: the header's band would cover its top,
-    -- and the rows its foot. A plain frame over the whole well, lifted past the rows'
-    -- level, takes no mouse and draws nothing but its four one-pixel edges.
+    -- An edge on the list's own frame would lie under the header band and the rows, so it gets a
+    -- frame above them.
     if edgeToken ~= nil then
         frame.edge = UI.Frame(frame, {
             point = { { "TOPLEFT", frame, "TOPLEFT", 0, 0 },
@@ -5110,9 +4647,7 @@ function UI.List(parent, opts)
         end
     end
 
-    -- The wheel, which is the only scroll path that does not go through the slider.
-    -- Enabled on the ROOT so a wheel anywhere over the list scrolls it, including
-    -- over the header, which is what every list in the client does.
+    -- On the list itself, so that the wheel also works over the header.
     call(frame, "EnableMouseWheel", true)
     call(frame, "SetScript", "OnMouseWheel", function(self, delta)
         local step = UI.LIST_WHEEL_ROWS
@@ -5136,9 +4671,7 @@ function UI.List(parent, opts)
     function frame:VisibleRows() return self._visible end
     function frame:Offset() return self._offsetRow end
     function frame:RowAt(slot) return self._rows[tonumber(slot) or 0] end
-    -- Read off the VIEW rather than off a field this file writes: a state the view
-    -- changed on its own (a loading deadline converting itself to an error) must
-    -- not be reported as the state we last asked for.
+    -- Asks the view, which can change by itself: a wait that times out becomes an error.
     function frame:StateVariant()
         local view = self.stateView
         if view == nil then return nil end
@@ -5190,10 +4723,8 @@ function UI.List(parent, opts)
         return nil
     end
 
-    -- The provider's own answer, forwarded rather than guessed, and UNSTABLE when it
-    -- will not answer: on the legacy auction house there is no auction id at all and
-    -- a row is addressed positionally into a page whose order the client does not
-    -- promise, so "we do not know" and "stable" must never collapse into one word.
+    -- False where the provider does not say. On the older auction house a row is only a position in
+    -- a page whose order the client does not promise.
     function frame:IdIsStable()
         local provider = self._provider
         if provider == nil or type(provider.idIsStable) ~= "function" then
@@ -5226,7 +4757,7 @@ function UI.List(parent, opts)
         local columns = normalizeColumns(provider.columns, iconSizeFor(self),
             self._tightMoney)
         if #columns == 0 then return refuseProvider(self, NO_CACHE_MODEL) end
-        -- The form is the new set's: measured again only where it moves.
+        -- The new set may change the money form; it is measured again only then.
         if followMeasuredWidths(self, columns) then
             columns = normalizeColumns(provider.columns, iconSizeFor(self), self._tightMoney)
         end
@@ -5239,10 +4770,8 @@ function UI.List(parent, opts)
         if not sameShape then
             self._columns = columns
             if sameStructure then
-                -- ONLY THE GEOMETRY MOVED: the same headers and the same cells serve
-                -- this set, re-placed at its widths. Nothing is built and no row is
-                -- re-celled, so a scale broadcast that re-measures a section's
-                -- columns costs a relayout and nothing more.
+                -- Only the widths moved, so the same headers and cells are placed again and nothing
+                -- is built.
                 for i = 1, #self._headers do
                     local header = self._headers[i]
                     for c = 1, #columns do
@@ -5260,15 +4789,12 @@ function UI.List(parent, opts)
         end
 
         if sameProvider then
-            -- THE REFRESH PATH: a surface hands back the provider it already gave, after
-            -- refilling it, and the scroll, sort, filter and selection stay. The filter
-            -- and the sort are RE-ISSUED (idempotent), FILTER FIRST since a setFilter may
-            -- rebuild the index; the offset is clamped by the refresh.
+            -- The same provider handed back, refilled: scroll, sort, filter and selection stay. The
+            -- filter goes first, because it may rebuild the index and undo the sort.
             if self._filterable and type(provider.setFilter) == "function" then
                 pcall(provider.setFilter, provider, self._filter or "")
             end
-            -- A declared order the list only MARKS is the provider's natural one,
-            -- which its refill just rebuilt: nothing to re-issue.
+            -- With `markOnly` the refill already is in that order.
             if self._sortKey ~= nil and not self._sortMarkOnly
                 and type(provider.sort) == "function" then
                 local ok, accepted = pcall(provider.sort, provider, self._sortKey,
@@ -5279,20 +4805,18 @@ function UI.List(parent, opts)
             end
             self._sortedAt = provider.cache._reindexed
             paintHeaders(self)
-            -- Bound IN PLACE, in this call: no row is blanked first (T-L11), and a
-            -- surface that reads its rows straight after its own repaint sees them.
+            -- Bound in this call and blanking no row, so a caller can read its rows straight after.
             return refreshGuarded(self)
         end
 
-        -- A DIFFERENT provider: a different list, and it starts at its own top.
+        -- A different provider is a different list, so it starts at the top.
         self._sortable = {}
         self._sortKey, self._sortDir, self._sortMarkOnly = nil, nil, nil
         self._offsetRow = 0
         self._filter = nil
         paintHeaders(self)
-        -- Filterability is DISCOVERED, by clearing a filter the fresh provider does
-        -- not have: an unfilterable list must be visibly unfilterable from the first
-        -- frame rather than from the player's first keystroke.
+        -- Clearing a filter shows whether the provider can filter at all, so the search box is
+        -- hidden before the player types.
         local setFilter = provider.setFilter
         local filterable = false
         if type(setFilter) == "function" then
@@ -5305,30 +4829,26 @@ function UI.List(parent, opts)
             call(self.search, "SetQuery", "", true)
             if filterable then call(self.search, "Show") else call(self.search, "Hide") end
         end
-        -- The box's room in the header comes and goes with the box.
+        -- The search box takes room in the header, so the columns are laid out again.
         if wasFilterable ~= filterable and self._searchInHeader then
             followMeasuredWidths(self, true)
             self:Layout()
         end
-        -- After the filter: a provider's setFilter may rebuild its index in its
-        -- natural order, which would undo an order asked for before it.
+        -- After the filter, which may rebuild the index in its natural order.
         if applyDeclaredSort(self, provider) then paintHeaders(self) end
         return refreshGuarded(self)
     end
 
-    -- The surfaces' repaint call: a same-position rebind, now, of every visible row,
-    -- blanking none (T-L11). Invalidate is its coalesced twin for bursts of events.
+    -- Rebinds every visible row now. For bursts of events use Invalidate, which waits for the next
+    -- frame.
     function frame:Refresh()
         self._generation = self._generation + 1
         self._resumeAt = nil
         return refreshGuarded(self)
     end
 
-    -- The hovered row's hover said again from what the row shows now, through the
-    -- re-enter a rebind under a still pointer takes: for a surface that
-    -- repainted its rows in place under a resting pointer (an age tick, a rebuilt model
-    -- that kept the item in its slot), whose tooltip would otherwise keep the old words.
-    -- Answers whether a row was hovered.
+    -- Says the hovered row's tooltip again after a surface changed its rows under a still pointer.
+    -- Returns whether a row was hovered.
     function frame:Rehover()
         for slot = 1, #self._rows do
             local row = self._rows[slot]
@@ -5337,9 +4857,7 @@ function UI.List(parent, opts)
         return false
     end
 
-    -- Recompute the columns for the list's current width and re-place every header
-    -- and cell. Runs on a size change and on a column-set change; never inside a
-    -- bind, because it is geometry and the bind path must cost nothing.
+    -- Never called in a bind, which must stay cheap.
     function frame:Layout()
         if not layoutColumns(self) then return false end
         positionHeaders(self)
@@ -5365,16 +4883,14 @@ function UI.List(parent, opts)
         return nil
     end
 
-    -- The money form the list draws now (UI.ListMoneyTight), for figures beside it that
-    -- spell money the table's way.
+    -- For figures beside the list that must spell money the same way.
     function frame:MoneyTight() return self._tightMoney == true end
-    -- The form the list's own rule asks for at its width, whatever the pane holds it to.
+    -- The form the list needs at its width, whatever its pane holds it to.
     function frame:MoneyNeedsTight()
         if self._ownTight ~= nil then return self._ownTight end
         return self._tightMoney == true and self._moneyHold ~= true
     end
-    -- Held compact by the pane it stands in (UI.PaneMoneyTight), or let go to its own
-    -- rule; answers whether the form it draws moved.
+    -- Set by UI.PaneMoneyTight. Returns whether the form drawn changed.
     function frame:HoldMoneyTight(hold)
         hold = hold == true
         if (self._moneyHold == true) == hold then return false end
@@ -5418,9 +4934,7 @@ function UI.List(parent, opts)
         return refreshGuarded(self)
     end
 
-    -- O(count) by construction, and stated rather than hidden: the list holds no
-    -- index of its own, so finding a row by identity is a walk over the provider's
-    -- own order. A provider that can answer faster publishes `indexOfId`.
+    -- Walks every row unless the provider has a faster `indexOfId`.
     local function indexForId(self, id)
         local provider = self._provider
         if provider == nil or id == nil then return nil end
@@ -5442,8 +4956,8 @@ function UI.List(parent, opts)
         return self:ScrollTo(index)
     end
 
-    -- Scroll just far enough to show a whole row. Only a jump to a known task
-    -- may clear a search that hides it.
+    -- Scrolls just far enough to show the whole row. `clearFilter` may clear a search that hides
+    -- it, so only a jump to a known row passes it.
     function frame:RevealId(id, clearFilter)
         if id == nil then return false end
         local index = indexForId(self, id)
@@ -5460,11 +4974,8 @@ function UI.List(parent, opts)
         return true
     end
 
-    -- Turn the subline on or off (see UI.LIST_SUBLINE_HEIGHT). A GEOMETRY change,
-    -- like a density change: the rows grow or shrink, the pool is re-sized, every
-    -- row's cells are placed again, and the window is re-bound. A line turned off is
-    -- emptied as well as hidden (rule 4 of the surfaces: a hidden region keeps its
-    -- text). Answers whether anything changed.
+    -- A line turned off is emptied as well as hidden, since a hidden region keeps its text. Returns
+    -- whether anything changed.
     function frame:SetSubline(on)
         on = on == true
         if self._subline == on then return false end
@@ -5488,9 +4999,7 @@ function UI.List(parent, opts)
 
     function frame:HasSubline() return self._subline == true end
 
-    -- THE WELL HELD TO THE FRAME, for a list whose neighbour's surface runs to the same
-    -- foot: the well always fills the frame now, so this records the caller's ask and
-    -- moves nothing. Answers whether the ask changed.
+    -- The well always fills the frame, so this only records what the caller asked for.
     function frame:SetCardFill(on)
         on = on == true
         if (self._cardFill == true) == on then return false end
@@ -5500,9 +5009,8 @@ function UI.List(parent, opts)
 
     function frame:SetDensity(density)
         self._density = density
-        -- A caller that names a density has made a layout decision; one that passes
-        -- nil hands the choice back to the player's own setting, which the theme
-        -- broadcast then keeps current.
+        -- nil hands the choice back to the player's own setting, which the theme then keeps
+        -- current.
         self._densityFollows = density == nil
         resizePool(self)
         self._generation = self._generation + 1
@@ -5510,15 +5018,12 @@ function UI.List(parent, opts)
         return refreshGuarded(self)
     end
 
-    -- The geometry seam: the pool is sized from the CURRENT height and the columns from
-    -- the current width. A caller that owns the size (a UI.Stack fill slot) hands both
-    -- here; a list following its frame hears them from OnSizeChanged (`fromClient`: only
-    -- what is inside is sized).
+    -- For a caller that owns the size, such as a UI.Stack slot. `fromClient` means that the frame
+    -- already has it, so only what is inside is laid out.
     function frame:SetListSize(newWidth, newHeight, fromClient)
         local w, h = tonumber(newWidth), tonumber(newHeight)
-        -- A SIZE HANDED OVER SUPERSEDES THE SELF-MEASUREMENT IT RACED: a stack-filled list
-        -- hears one resize twice, and the caller's size is the newer fact, so the armed
-        -- follow is told it has nothing to apply.
+        -- A size from the owner is newer than the one the client reported for the same resize, so
+        -- the pending one is dropped.
         if not fromClient then self._pendingW, self._pendingH = nil, nil end
         if w ~= nil then self._sizeW = w end
         if h ~= nil then self._sizeH = h end
@@ -5531,7 +5036,7 @@ function UI.List(parent, opts)
             if self._bodyHeight < 0 then self._bodyHeight = 0 end
         end
         followMeasuredWidths(self, true)
-        -- The well's corner is clamped by the frame's thinner side.
+        -- The well's corner is limited by the frame's thinner side.
         if self.well ~= nil then self.well:Recut() end
         if settleGroundInset(self) then positionHeaders(self) end
         resizePool(self)
@@ -5539,20 +5044,18 @@ function UI.List(parent, opts)
         self._generation = self._generation + 1
         self._resumeAt = nil
         local done = refreshGuarded(self)
-        -- A wait kept on screen is not repainted by the refresh, and its place follows
-        -- the new height all the same.
+        -- The refresh does not repaint a wait already on screen, but its place depends on the
+        -- height.
         placeStateView(self)
         return done
     end
 
-    -- The width the columns are laid out at (the last size handed over or heard), or nil.
+    -- The last width handed over or heard, or nil.
     function frame:LaidWidth() return self._sizeW end
 
-    -- WHAT IS PENDING, NOW: the follow of a size the client reported, a coalesced
-    -- refresh, and the rows a budgeted turn left for the next frame, each run in this
-    -- call, for a caller that shows the list this frame (a dock's tab switch) and wants
-    -- it laid out before it draws. The armed timers find nothing left and return.
-    -- Answers whether anything ran.
+    -- Runs what waits for the next frame now (a reported size, a refresh, rows left unbound), for a
+    -- caller that shows the list this frame. The timers then find nothing to do. Returns whether
+    -- anything ran.
     function frame:Flush()
         local ran = false
         if self._followArmed and self._pendingW ~= nil and self._pendingH ~= nil then
@@ -5573,9 +5076,8 @@ function UI.List(parent, opts)
         return ran
     end
 
-    -- The pixel remainder, applied to every row at once and ONLY when it moved. It
-    -- is the reason the pool is `visible + 1`; it is also the one geometry call the
-    -- scroll path can make, which is why it is latched rather than run per refresh.
+    -- Moves every row by part of a row, only when `px` changed; the pool's one spare row fills the
+    -- gap.
     function frame:SetPixelOffset(px)
         local value = tonumber(px) or 0
         if value < 0 then value = 0 end
@@ -5602,15 +5104,14 @@ function UI.List(parent, opts)
         end
         self._sortKey = key
         self._sortDir = (direction == "desc") and "desc" or "asc"
-        -- The provider was ASKED this time: from here a refresh re-issues it.
+        -- The provider was asked this time, so a refresh asks it again.
         self._sortMarkOnly = nil
         self._sortedAt = provider.cache._reindexed
         paintHeaders(self)
         return self:Invalidate()
     end
 
-    -- The declared order, for a surface that decides it after the build: applied to
-    -- the next provider the list is handed (see applyDeclaredSort).
+    -- Takes effect with the next provider.
     function frame:SetDefaultSort(spec)
         self._declaredSort = type(spec) == "table" and spec or nil
         return true
@@ -5618,9 +5119,8 @@ function UI.List(parent, opts)
 
     function frame:SortIsDeclaredOnly() return self._sortMarkOnly == true end
 
-    -- THE HEIGHT THE CARD WANTS, for a stack that fits its fill child (UI.Stack `fit`):
-    -- the header and every row, or the state standing in for them with its margins.
-    -- nil where the list cannot say yet (no provider, a state view still unmeasured).
+    -- The height that shows every row, or the state with its margins, for a stack that fits its
+    -- list. nil where the list cannot say yet.
     function frame:NeedHeight()
         local count = self._count or 0
         if count > 0 then
@@ -5642,13 +5142,9 @@ function UI.List(parent, opts)
         return content + 2 * (UI.LIST_STATE_MARGIN - pad)
     end
 
-    -- THE SECTION'S OWN STATE IN THE LIST'S CARD: a section whose no-row states say more
-    -- than an empty list can (a sweep reading with its bar, a house switched off) hands
-    -- each one here, and the list draws it in its own view inside the card, the card
-    -- ending under it, wherever it would have drawn its empty state. A view of the
-    -- section's own laid over the body stood under or across an empty outlined card.
-    -- Rows still show whenever there are any; nil hands the list's own states back.
-    -- `variant` is a UI.StateView variant and `model` its model. Answers whether taken.
+    -- A section's own state (a UI.StateView variant and its model), drawn in place of the list's
+    -- while there are no rows. A nil `variant` hands the list's own states back. Returns whether it
+    -- was taken.
     function frame:SetState(variant, model)
         if variant ~= nil and (type(variant) ~= "string" or (model ~= nil
             and type(model) ~= "table")) then
@@ -5693,8 +5189,7 @@ function UI.List(parent, opts)
             if self.search ~= nil then call(self.search, "Hide") end
             return false
         end
-        -- A NEW filter starts at the top of what it matched; the same filter again keeps
-        -- the player's place.
+        -- A new filter starts at the top; the same one again keeps the player's place.
         local normalized = type(text) == "string" and text or ""
         local previous = type(self._filter) == "string" and self._filter or ""
         self._filter = text
@@ -5718,9 +5213,7 @@ function UI.List(parent, opts)
         return id ~= nil and self._selected[id] ~= nil
     end
 
-    -- BUILDS A TABLE, which is why a read from inside a bind is charged to the
-    -- structural counter: a provider doing this per row allocates one per row and
-    -- has no other symptom.
+    -- Builds a table, so a call inside a bind is counted as a fault.
     function frame:Selection()
         if self._binding then chargeAlloc(self, "table") end
         local out = {}
@@ -5739,9 +5232,7 @@ function UI.List(parent, opts)
         end
     end
 
-    -- `opts.onSelectionChanged` IS HANDED THE LIST, NOT THE IDS: the selection is built on
-    -- demand (`Selection()` charges an allocation), so the caller asks for it. A callback
-    -- written `function(ids)` indexes the list frame and reads nil for `[1]`, silently.
+    -- `onSelectionChanged` gets the list, not the ids: call `list:Selection()` for them.
     local function announceSelection(list)
         if list._onSelectionChanged == nil then return end
         pcall(list._onSelectionChanged, list)
@@ -5812,30 +5303,25 @@ function UI.List(parent, opts)
         return report
     end
 
-    -- Test seam, and named for what it is: the suite drops the hoisted continuation
-    -- closure to prove the counter's third site fires. Nothing shipped calls it.
+    -- For the tests only: forces the counter's "closure" case.
     function frame:_DropContinuationClosure()
         self._continueFn = nil
         return true
     end
 
-    -- The theme broadcast: a list on the player's own density re-reads it (one built with
-    -- its own keeps it); a scale change moves the measured money width
-    -- (followMeasuredWidths).
+    -- A list built with its own density keeps it.
     frame._densityFollows = opts.density == nil
     function frame:OnThemeChanged(kind)
-        -- The fonts were re-dressed before any listener hears this (Theme.Reapply), so a
-        -- sorted caption's words are re-measured and its arrow placed after them.
+        -- The fonts are already the new ones here, so every width is measured afresh.
         if kind == nil or kind == "scale" then
             forgetMeasuredWidths()
             followMeasuredWidths(self)
-            -- A new face moves what the spaced form needs.
+            -- The new widths may call for the other money form.
             followMeasuredWidths(self, true)
             paintHeaders(self)
             followPixelGrid(self)
         end
         if kind == nil or kind == "colour" or kind == "color" then
-            -- The captions' inks are re-read; each item cell re-tints its own frame.
             paintHeaders(self)
         end
         if kind ~= nil and kind ~= "density" then return end
@@ -5844,20 +5330,17 @@ function UI.List(parent, opts)
     end
     if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(frame) end
 
-    -- ── The list follows its frame (spec 2.2 "follow") ───────────────────────
-    -- OnSizeChanged reaches SetListSize, DEBOUNCED to one C_Timer.After(0) per frame (the
-    -- client fires it every pixel of a drag), through a closure hoisted once per list; a
-    -- size equal to the one applied costs nothing.
+    -- ── The list follows its frame ─────────────────────────────────────────────
+    --   The client fires OnSizeChanged for every pixel of a drag, so it is handled once a frame.
     frame._followFn = function()
         frame._followArmed = false
         local w, h = frame._pendingW, frame._pendingH
         frame._pendingW, frame._pendingH = nil, nil
-        -- Nothing pending: a SetListSize from the list's owner landed after this was
-        -- armed, and its size is newer.
+        -- The list's owner set a size after this was armed, and that one is newer.
         if w == nil or h == nil then return end
         frame:SetListSize(w, h, true)
     end
-    -- A need that moved while the list was hidden is told on the show.
+    -- A need that moved while the list was hidden is told now.
     call(frame, "HookScript", "OnShow", function(self)
         if self._stackUntold then tellStack(self) end
     end)
@@ -5878,11 +5361,8 @@ function UI.List(parent, opts)
         end)
     end
 
-    -- The first pool comes from the declared height, so a list is usable the moment
-    -- it is built; the size script above corrects it to the frame's own the first
-    -- time the client lays it out.
-    -- Recorded BEFORE the frame is sized: the size script compares against it, and a
-    -- declared size the client then reports back is not a change.
+    -- Recorded before the frame is sized, so that the size script does not take the declared size
+    -- for a change.
     local width = tonumber(opts.width)
     frame._sizeW = width
     frame._sizeH = height > 0 and height or nil

@@ -1,58 +1,39 @@
--- ItemFlow.lua — the producers of the item-flow rows: where the character's items came from
--- (a creature, an object, a container, fishing, a quest, a salvage, mail, a trade) and where
--- they went (mail, a trade, a quest, a salvage, a destroy). Ledger.lua's
--- BBB:RecordItemFlowObservation decides whether a row is admissible and stores it; this file
--- decides when one exists.
---
--- Reads only. It calls no client action, prints nothing and has no command or view: the rows
--- are for the website's item history. Every handler first asks BBB:ItemFlowArmed (the
--- `item_history` lane granted and a helper that reads ledger schema 2), so nothing is
--- recorded on a client that never agreed to it.
---
--- Evidence, in order of strength: a client event that names the stack (a loot slot matched to
--- the player's own loot line, a quest's reward event, a completed trade, a mail the server
--- confirmed) is `client_event`; a carried-count change at the next BAG_UPDATE_DELAYED that a
--- context explains is `bag_diff`. A drop or a gain no context explains books nothing. A value
--- the client marks secret costs the attribution or the name, never a row the bags prove.
---
--- No other character's name is ever kept: a mail's sender or recipient and a trade partner
--- are read only to ask whether they are one of this account's own characters, inside the
--- call that asks.
+-- Watches where the character's items come from and where they go. It only reads, and never keeps
+-- another character's name. Rows are recorded only where the player agreed to `item_history`.
+-- Without that, only this session's loot is noted, in memory alone, for the Ledger's profit (end of
+-- this file).
 
 local _, BBB = ...
 
 local IF = {
-    -- The player's own loot lines may arrive after the window that caused them; a session
-    -- answers them this long after it opened.
+    -- The player's own loot lines may arrive this long after the loot window opened.
     LOOT_ATTRIBUTION_SECONDS = 90,
-    -- Recent loot sessions a late line is matched against.
     MAX_RECENT_SESSIONS = 4,
-    -- How long after a quest's turn-in its rewards and its handed-in items are attributed.
+    -- How long after a turn-in its rewards and handed-in items still count as the quest's.
     QUEST_WINDOW_SECONDS = 10,
-    -- How long a confirmed delete, a sent mail or a take waits for the bags to settle.
+    -- How long a delete, a sent mail or a take waits for the bags to change.
     SETTLE_SECONDS = 10,
-    -- How long after a player cast was sent, or finished, a loot window or a bag change is
-    -- that cast's.
+    -- How long after a cast a loot window or bag change may be that cast's.
     CAST_WINDOW_SECONDS = 10,
     MAX_SLOTS = 4096,
     MAX_LOOT_SLOTS = 64,
     MAX_TRADE_SLOTS = 6,
     MAX_SEND_ATTACHMENTS = 12,
     MAX_RECEIVE_ATTACHMENTS = 16,
-    -- The salvage spells by id, and the removal reason each books.
+    -- By spell id: Disenchant, Milling, Prospecting.
     SALVAGE_SPELLS = { [13262] = "disenchant", [51005] = "mill", [31252] = "prospect" },
-    -- The loot window's item slot type (Enum.LootSlotType.Item).
+    -- `Enum.LootSlotType.Item`.
     LOOT_SLOT_ITEM = 1,
     sessions = {},
     hooked = {},
-    -- The counters open now (merchant, bank, guild bank, mailbox, trade), where a stack on
-    -- the cursor can leave the bags without being destroyed.
+    -- Windows open now (merchant, bank, mail, trade) where an item can leave the bags without being
+    -- destroyed.
     away = {},
 }
 
 local function callable(value) return type(value) == "function" end
 
--- A client value this file may compare and keep, or nil: a secret is dropped, never probed.
+-- Nil for a secret value, which may not be compared or stored.
 function IF.plain(value)
     local predicate = rawget(_G, "issecretvalue")
     if callable(predicate) then
@@ -64,7 +45,6 @@ end
 
 local function pack(...) return { n = select("#", ...), ... } end
 
--- A client call, pcall'd, its returns as a packed table (`n` the count), or nil.
 function IF.call(fn, ...)
     if not callable(fn) then return nil end
     local results = pack(pcall(fn, ...))
@@ -102,7 +82,6 @@ function IF.record(kind, details)
     return ok and stored == true
 end
 
--- The item id a link names, or nil.
 function IF.linkId(link)
     link = IF.plain(link)
     if type(link) ~= "string" then return nil end
@@ -113,7 +92,6 @@ function IF.linkId(link)
     return IF.count(id, 2147483647)
 end
 
--- The carried count of each id in `ids` (a set), one walk of the carried bags.
 function IF.carried(ids)
     local counts = {}
     for id in pairs(ids) do counts[id] = 0 end
@@ -136,8 +114,7 @@ function IF.carried(ids)
     return counts
 end
 
--- A creature or object GUID's type and sixth field; an item GUID's type alone. Nothing else
--- of a GUID is kept, and a player's never.
+-- Keeps only a creature's or object's id from a GUID, and nothing of a player's.
 function IF.parseGuid(guid)
     guid = IF.plain(guid)
     if type(guid) ~= "string" then return nil end
@@ -148,8 +125,7 @@ function IF.parseGuid(guid)
     return nil
 end
 
--- A realm name as the roster's keys spell it, compared case-blind (BBB.FoldCase): without
--- spaces, `-` or `.`.
+-- The roster spells realms without spaces, hyphens or dots.
 function IF.realmKey(realm)
     if type(realm) ~= "string" then return nil end
     local key = BBB.FoldCase((realm:gsub("[%s%-%.]", "")))
@@ -157,11 +133,9 @@ function IF.realmKey(realm)
     return key
 end
 
--- Whether `name` is one of this account's own characters, from the roster the addon keeps,
--- compared case-blind (BBB.FoldCase). A `-Realm` suffix names the character's realm (a
--- character name has no hyphen; a realm name may); a bare name is on this realm. On WoW Forever
--- a side's characters stand under several realm names, so its own rule is asked first
--- (OwnCharacters.lua).
+-- A character name has no hyphen but a realm name may, so split at the first. On WoW Forever one
+-- side's characters stand under several realm names, so `BBB:IsOwnCharacter` is asked before the
+-- roster.
 function IF.ownCharacter(name)
     name = IF.plain(name)
     if type(name) ~= "string" or name == "" then return false end
@@ -197,9 +171,7 @@ end
 
 -- ── The player's own loot lines ─────────────────────────────────────────────
 
--- A Lua pattern from one of the client's own loot strings: `%s` the link, `%d` the count,
--- anchored, everything else literal. Built at call time from the client's global, so every
--- locale and flavour spells it its own way.
+-- Turns one of the client's own loot strings into a pattern, so it works in every language.
 function IF.pattern(global)
     local template = rawget(_G, global)
     if type(template) ~= "string" or template == "" then return nil end
@@ -208,8 +180,7 @@ function IF.pattern(global)
     return "^" .. escaped .. "$"
 end
 
--- A self loot line's item id and count, or nil. The multiple forms are tried first: a
--- greedy link capture would swallow `x5`. Which string matched is never attribution.
+-- The strings with a count come first: the plain ones would take "x5" into the link.
 function IF.parseSelfLoot(text)
     text = IF.plain(text)
     if type(text) ~= "string" then return nil end
@@ -231,27 +202,21 @@ end
 
 -- ── Loot windows ────────────────────────────────────────────────────────────
 
--- The cast a loot window or a bag change may belong to: a salvage cast or any other player
--- cast, within the window.
 function IF.recentCast(now)
     local cast = IF.cast
     if cast == nil or now == nil or now - cast.at > IF.CAST_WINDOW_SECONDS then return nil end
     return cast
 end
 
--- The item id the client names for an item GUID, or nil.
 function IF.guidItemId(guid)
     local ns = rawget(_G, "C_Item")
     if type(ns) ~= "table" or not callable(ns.GetItemIDByGUID) then return nil end
     return IF.count(IF.plain(IF.first(ns.GetItemIDByGUID, guid)), 2147483647)
 end
 
--- The source of an item-GUID loot window: a salvage's yield when a salvage cast is in
--- flight or just finished and has yielded neither in its own window nor as a bare loot line
--- (the id is the item that went in), otherwise an opened container (the id is the
--- container's, where the client names it). The input leaves the bags only as its yield
--- window closes, so the window's own GUID names it first, and the cast waits on the bags
--- until then.
+-- A salvaged item and an opened container both give a loot window whose source is an item: it is
+-- the salvage's while a salvage cast has no yield yet. The input leaves the bags only as that
+-- window closes, so the GUID names it first.
 function IF.itemSource(guid, now)
     local cast = IF.recentCast(now)
     local closed = cast and (cast.yielded or cast.lineYield)
@@ -266,7 +231,6 @@ function IF.itemSource(guid, now)
     return { kind = "item", id = id }
 end
 
--- A creature's name when the player's target or mouseover is that very creature.
 function IF.unitNameFor(guid)
     for _, unit in ipairs({ "mouseover", "target" }) do
         local seen = IF.plain(IF.first(rawget(_G, "UnitGUID"), unit))
@@ -283,8 +247,8 @@ function IF.readSource(guid, now, fishing)
     if kind == "creature" then
         return { kind = "creature", id = id, name = IF.unitNameFor(guid) }
     elseif kind == "object" then
-        -- The id alone: a cast's target text can be another player's name, and nothing
-        -- here can prove it is not.
+        -- The id alone: the name could only come from a cast's target text, which can be another
+        -- player's name.
         return { kind = "object", id = id }
     elseif kind == "item" then
         return IF.itemSource(guid, now)
@@ -292,7 +256,6 @@ function IF.readSource(guid, now, fishing)
     return { kind = "unknown" }
 end
 
--- Read every item slot of the open loot window into `session`.
 function IF.readLootSlots(session)
     local count = IF.count(IF.first(rawget(_G, "GetNumLootItems")), IF.MAX_LOOT_SLOTS) or 0
     for slot = 1, count do
@@ -318,8 +281,7 @@ function IF.readLootSlots(session)
     end
 end
 
--- Book `qty` of a slot under its sources: one row per source group where the groups' own
--- counts add up to it, the one group where there is one, and an unknown source otherwise.
+-- One row per source where the sources' counts add up to the slot's, else an unknown source.
 function IF.bookSlot(slot, qty, basis)
     if slot.booked or qty <= 0 then return end
     slot.booked = qty
@@ -362,9 +324,8 @@ function IF.onLootSlotCleared(slot)
     if held then held.cleared = true end
 end
 
--- A salvage's yield window closing ends that cast's claim on later windows and lines: a
--- container opened next is the container's. Not at the first read, so a multi-slot yield
--- and a repeated LOOT_READY stay the salvage's.
+-- Closing the window ends the salvage's claim, so a container opened next is its own. Not sooner,
+-- since one yield can fill several slots and `LOOT_READY` can repeat.
 function IF.onLootClosed()
     local session = IF.loot
     IF.loot = nil
@@ -375,8 +336,7 @@ function IF.onLootClosed()
     IF.lootClosed = session
 end
 
--- The unbooked slot of item `id` a line for `qty` best names: one the player cleared that
--- held exactly that many, then one cleared, then any.
+-- Prefers a slot the player cleared, then one that held exactly this many.
 function IF.lineSlot(session, id, qty)
     local best, bestScore = nil, -1
     for _, slot in pairs(session.slots) do
@@ -388,11 +348,8 @@ function IF.lineSlot(session, id, qty)
     return best
 end
 
--- A self loot line: a quest's turn-in window naming the item as a reward; else the newest
--- open or recent session holding an unbooked slot of the item; else a salvage's window. A
--- pushed line with no context is never guessed at. The turn-in comes first: a session's
--- slot of the same item that another player took stays unbooked for the whole
--- attribution window, and would otherwise take the reward's line.
+-- Quest rewards come first: a loot slot another player took stays unbooked for a long time and
+-- would claim a reward of the same item. A line nothing explains is left alone.
 function IF.onLootLine(text)
     local id, qty = IF.parseSelfLoot(text)
     if id == nil then return end
@@ -409,8 +366,7 @@ function IF.onLootLine(text)
     end
     local cast = IF.recentCast(now)
     if cast and cast.reason and not cast.yielded then
-        -- A yield with no window, which only a landed cast gives: a window opened after it
-        -- is not the salvage's.
+        -- A yield that came with no window, so a window opened later is not the salvage's.
         if IF.loot == nil and cast.succeeded then cast.lineYield = true end
         IF.salvageInput(cast)
         IF.salvageRow(cast, { basis = "client_event", itemId = id, qty = qty,
@@ -418,8 +374,8 @@ function IF.onLootLine(text)
     end
 end
 
--- The bag diff after a closed loot window: a slot that left the window and that no loot
--- line booked is booked from the carried gain, never more than the slot held.
+-- Books what left the window without a loot line, from what the bags gained and never more than the
+-- slot held.
 function IF.settleLoot()
     local session = IF.lootClosed
     if session == nil then return end
@@ -429,7 +385,7 @@ function IF.settleLoot()
     if after == nil then return end
     local gained = {}
     for id in pairs(session.ids) do gained[id] = (after[id] or 0) - (session.before[id] or 0) end
-    -- What a loot line already booked is part of the gain, never a second slot's.
+    -- What loot lines already booked is part of that gain.
     for _, slot in pairs(session.slots) do
         if slot.booked then gained[slot.id] = (gained[slot.id] or 0) - slot.booked end
     end
@@ -447,9 +403,8 @@ end
 
 -- ── Casts: salvage inputs ───────────────────────────────────────────────────
 
--- A player cast: a salvage spell takes a before-reading of the bags. The cast's target is
--- never read. A salvage whose window closed with its input still carried stays pending on
--- the new cast until the next bag update: a press can go out before that update.
+-- A new cast can go out before the bags show the last salvage's input gone, so that one stays
+-- pending on the new cast.
 function IF.onCastSent(unit, _, castGUID, spellId)
     if unit ~= "player" then return end
     local now = IF.now()
@@ -477,13 +432,10 @@ function IF.onCastSucceeded(unit, _, spellId)
     if cast == nil or cast.spellId ~= spellId then return end
     cast.at = IF.now() or cast.at
     cast.succeeded = true
-    -- The input is the one id the cast's own snapshot lost at the next bag update.
     cast.awaitingInput = cast.reason ~= nil
 end
 
--- A cast the client stopped before it landed (interrupted, refused) arms nothing: a window
--- or a bag change after it is not its. Only its own GUID ends it; a refused second press
--- names another.
+-- Matched by GUID, since a refused second press carries another one.
 function IF.onCastStopped(unit, castGUID)
     if unit ~= "player" then return end
     local cast = IF.cast
@@ -493,7 +445,6 @@ function IF.onCastStopped(unit, castGUID)
     IF.cast = cast.prior
 end
 
--- Every carried id and count, for a salvage cast's before-reading.
 function IF.carriedAll()
     local containers = BBB.Containers
     if type(containers) ~= "table" then return nil end
@@ -513,9 +464,7 @@ function IF.carriedAll()
     return counts
 end
 
--- A salvage's input, once: the one id whose count fell since the cast was sent, booked as
--- removed for the cast's reason. Asked at the next bag update and by the yield's own window,
--- whichever comes first.
+-- The input is the one item whose count fell since the cast was sent.
 function IF.salvageInput(cast)
     if cast.inputBooked or cast.before == nil then return end
     local after = IF.carriedAll()
@@ -532,8 +481,7 @@ function IF.salvageInput(cast)
     end
 end
 
--- A salvage's yield row, booked with the input's id; while the bags may still name that
--- input, held on the cast and booked once they do.
+-- Held on the cast until the bags name the input.
 function IF.salvageRow(cast, row)
     if cast.inputId == nil and cast.awaitingInput then
         cast.held = cast.held or {}
@@ -544,7 +492,6 @@ function IF.salvageRow(cast, row)
     IF.record("loot_observed", row)
 end
 
--- The rows a cast held, booked with whatever input it resolved.
 function IF.releaseHeld(cast)
     local held = cast and cast.held
     if held == nil then return end
@@ -555,8 +502,7 @@ function IF.releaseHeld(cast)
     end
 end
 
--- The input leaves the bags only once its yield window closed, so the bags are not read
--- for it while that window is open.
+-- The input leaves the bags only after the yield's window closes.
 function IF.settleSalvage()
     local cast = IF.cast
     if cast == nil then return end
@@ -566,7 +512,7 @@ function IF.settleSalvage()
         prior.awaitingInput = false
         IF.salvageInput(prior)
         IF.releaseHeld(prior)
-        -- That input was still carried when this cast read the bags.
+        -- This cast's reading still counted that input.
         if prior.inputBooked and cast.before ~= nil then
             cast.before[prior.inputId] = (cast.before[prior.inputId] or 0) - prior.inputQty
         end
@@ -578,7 +524,7 @@ function IF.settleSalvage()
     IF.releaseHeld(cast)
 end
 
--- An opened container's own stack, gone from the bags once its window closed and settled.
+-- The opened container itself, once it is gone from the bags.
 function IF.settleOpened()
     local opened = IF.opened
     if opened == nil or IF.loot ~= nil then return end
@@ -595,7 +541,6 @@ end
 
 -- ── Quests ──────────────────────────────────────────────────────────────────
 
--- The quest frame's item list of `kind` ("required", "reward", "choice") as id → count.
 function IF.questItems(kind, countFn)
     local items = {}
     local n = IF.count(IF.first(rawget(_G, countFn)), 32) or 0
@@ -632,8 +577,7 @@ function IF.onQuestComplete()
     IF.hookQuestButton()
 end
 
--- The Complete press's own choice, read after Blizzard's handler settled it. A candidate
--- only: QUEST_TURNED_IN is what confirms the turn-in.
+-- Only the player's choice; `QUEST_TURNED_IN` confirms the turn-in.
 function IF.hookQuestButton()
     local button = rawget(_G, "QuestFrameCompleteQuestButton")
     if type(button) ~= "table" or not callable(button.HookScript) or IF.hooked.quest == button then
@@ -654,8 +598,6 @@ function IF.onQuestTurnedIn(questId)
     quest.turnedInAt = IF.now()
 end
 
--- Whether the open turn-in window holds item `id` as a reward or choice not yet booked; when
--- it does, book it under the quest.
 function IF.questReward(id, qty, basis, questId)
     local quest = IF.quest
     if quest == nil or quest.turnedInAt == nil or quest.booked[id] then return false end
@@ -679,13 +621,11 @@ function IF.onQuestLoot(questId, link, qty)
     IF.questReward(id, qty, "client_event", questId)
 end
 
--- After a turn-in: each required item's drop is what the quest took, each reward still
--- unbooked is booked from its gain.
 function IF.settleQuest()
     local quest = IF.quest
     if quest == nil or quest.turnedInAt == nil then return end
     IF.quest = nil
-    -- Past its window the bags have moved for other reasons too.
+    -- Too late: the bags have changed for other reasons too.
     local now = IF.now()
     if now and now - quest.turnedInAt > IF.QUEST_WINDOW_SECONDS then return end
     if quest.before == nil then return end
@@ -713,8 +653,7 @@ end
 
 -- ── Trades ──────────────────────────────────────────────────────────────────
 
--- One side of the trade window as a list of { id, qty }, slots 1..MAX_TRADABLE_ITEMS (the
--- enchant slot is never traded).
+-- The last trade slot (enchanting) is never traded, so it is left out.
 function IF.tradeSide(infoFn, linkFn)
     local slots = {}
     local last = tonumber(rawget(_G, "MAX_TRADABLE_ITEMS")) or IF.MAX_TRADE_SLOTS
@@ -742,9 +681,8 @@ function IF.readTrade()
     trade.targetMoney = tonumber(IF.plain(IF.first(rawget(_G, "GetTargetTradeMoney")))) or 0
 end
 
--- Snapshotted at every accept by either side: the side that accepts last may see no accept
--- update of its own before the completion, and any change to the window clears both
--- accepts, so the last snapshot is the window that traded.
+-- Taken at every accept, since the client may send none for the side that accepts last. Any change
+-- to the window clears both accepts, so the last snapshot is what traded.
 function IF.onTradeAccept(playerAccepted, targetAccepted)
     local trade = IF.trade
     if trade == nil then return end
@@ -763,8 +701,8 @@ function IF.onTradeAccept(playerAccepted, targetAccepted)
     end
 end
 
--- The copper one stack moved for: the money that crossed the other way, only where exactly
--- one stack moved this way and nothing moved back; a known 0 where nothing at all came back.
+-- A price is known only where one stack went one way and money alone came back; 0 where nothing
+-- came back.
 function IF.tradeCopper(stacks, backStacks, backMoney)
     if #backStacks == 0 and backMoney == 0 then return 0 end
     if #stacks == 1 and #backStacks == 0 then return backMoney end
@@ -796,8 +734,8 @@ function IF.onInfoMessage(_, message)
     end
 end
 
--- A trade that closed without its completion message books only if the bags and the purse
--- moved by exactly what the accepted window showed.
+-- A trade that closed without its completion message counts only where bags and gold moved by
+-- exactly what the window showed.
 function IF.settleTrade()
     local closed = IF.tradeClosed
     if closed == nil then return end
@@ -820,7 +758,6 @@ end
 
 -- ── Mail ────────────────────────────────────────────────────────────────────
 
--- The outgoing mail's attachments as { id, qty }.
 function IF.stagedAttachments()
     local out = {}
     local most = tonumber(rawget(_G, "ATTACHMENTS_MAX_SEND")) or IF.MAX_SEND_ATTACHMENTS
@@ -836,14 +773,13 @@ function IF.stagedAttachments()
     return out
 end
 
--- The Send press: the attachments as they stand before the send takes them off the frame.
+-- Read at the press, since sending clears the attachments from the frame.
 function IF.noteSendPress()
     IF.staged = { items = IF.stagedAttachments(), at = IF.now(),
         cod = tonumber(IF.first(rawget(_G, "GetSendMailCOD"))) or 0 }
 end
 
--- A send the client took: the recipient is asked one question (is it this account's own
--- character?) and forgotten; the attachments wait for MAIL_SEND_SUCCESS.
+-- The recipient is only checked against this account's own characters, never kept.
 function IF.onSendMail(recipient)
     if not IF.armed() then return end
     local items = IF.stagedAttachments()
@@ -871,8 +807,7 @@ function IF.onSendSuccess()
     end
 end
 
--- Whether the inbox mail at `index` is Auction House mail: the auction lane already books
--- what it carries, so it is never an item received here.
+-- Auction mail is recorded elsewhere, so it is not an item received here.
 function IF.auctionMail(index, subject)
     local invoice = IF.first(rawget(_G, "GetInboxInvoiceInfo"), index)
     if IF.plain(invoice) ~= nil then return true end
@@ -886,8 +821,7 @@ function IF.auctionMail(index, subject)
     return false
 end
 
--- A take from the inbox (one attachment, or all of them): read at the take, booked when the
--- server confirms it and the bags gained the stack.
+-- Read at the take, recorded once the server confirms it and the bags gained the stack.
 function IF.onTake(index, attachment)
     if not IF.armed() then return end
     local header = IF.call(rawget(_G, "GetInboxHeaderInfo"), index)
@@ -955,9 +889,7 @@ function IF.settleTake()
     end
 end
 
--- The mail hooks, installed once the mailbox first opens: post-hooks on the client's own send
--- and take calls (they chain with any other addon's), and a press hook on Send that reads the
--- attachments before the send takes them off the frame.
+-- Hooked after the client's own functions, so other addons' hooks keep working.
 function IF.hookMail()
     local hook = rawget(_G, "hooksecurefunc")
     if not callable(hook) then return end
@@ -980,8 +912,7 @@ end
 
 -- ── Destroys ────────────────────────────────────────────────────────────────
 
--- The confirmation dialog: the stack on the cursor is what a confirm would destroy. Nothing
--- here confirms it; the bags say whether the player did.
+-- Only notes what a confirm would destroy; the bags show whether the player did.
 function IF.onDeleteConfirm(...)
     if next(IF.away) ~= nil then return end
     local guid = select(5, ...)
@@ -1003,7 +934,7 @@ function IF.settleDelete()
     end
     if IF.first(rawget(_G, "GetCursorInfo")) ~= nil then return end
     IF.deleting = nil
-    -- With a counter open the drop may be a sale, a deposit, an attachment or a trade.
+    -- The item may have been sold, banked, mailed or traded.
     if next(IF.away) ~= nil then return end
     local after = deleting.before and IF.carried({ [deleting.id] = true }) or nil
     if after == nil then return end
@@ -1019,6 +950,8 @@ function IF.settleDelete()
 end
 
 -- ── The event frame ─────────────────────────────────────────────────────────
+-- `client_event` marks a row that an event named, `bag_diff` a change in the bags that something
+-- open at the time explains. A change nothing explains is not recorded.
 
 function IF.onBagUpdate()
     IF.settleLoot()
@@ -1079,9 +1012,7 @@ IF.HANDLERS = {
     UNIT_SPELLCAST_FAILED_QUIET = function(unit, castGUID) IF.onCastStopped(unit, castGUID) end,
 }
 
--- A container about to be opened from the bags: the newest item-GUID loot window with no
--- cast in front of it opens the stack whose count then falls. Read before the window so the
--- drop has a before-reading.
+-- Counted while the window is open, before the container leaves the bags.
 function IF.noteContainerWindow()
     local opened = IF.opened
     if opened and opened.before == nil then
@@ -1109,9 +1040,8 @@ function IF.register(event)
     end
 end
 
--- The events are registered only while capture is armed and dropped when it is not, so an
--- install that never agreed pays nothing per loot line, cast or bag change. Asked at load
--- and whenever Bridge.lua accepts a policy. A disarm forgets every window in flight.
+-- Events are registered only while the player's consent stands, so nobody else pays for them.
+-- Withdrawing it forgets everything in progress.
 function IF.sync()
     if frame == nil then return end
     local armed = IF.armed()
@@ -1128,8 +1058,8 @@ function IF.sync()
     end
 end
 
--- A private frame rather than AceEvent: AceEvent binds one callback per (addon, event), and
--- Inventory.lua already holds BAG_UPDATE_DELAYED there.
+-- Its own frame, since AceEvent keeps one handler per event and `Inventory.lua` holds
+-- `BAG_UPDATE_DELAYED`.
 function IF.start()
     if frame ~= nil then return end
     local create = rawget(_G, "CreateFrame")
@@ -1147,8 +1077,6 @@ end
 
 IF.start()
 
--- The state a suite reads (BBB._introspect.ItemFlowProducers): which hooks are in, whether
--- the producers are listening, and which of their events their own frame is registered for.
 BBB._seams.ItemFlowProducers = function()
     local hooks, registered = {}, {}
     for name in pairs(IF.hooked) do hooks[name] = true end
@@ -1161,34 +1089,3 @@ BBB._seams.ItemFlowProducers = function()
     return { hooks = hooks, started = frame ~= nil, listening = listening,
         registered = registered }
 end
-
--- ── This session's loot, for the Ledger's profit ────────────────────────────
---
--- Where the item-flow record is not kept, the Ledger's profit (Ledger.lua `PF.inflows`) says
--- which sold units were looted from what the loot session heard this session (LootSession.lua,
--- Retail and WoW Forever's): held in memory alone, never saved, uploaded or drawn, and gone at
--- a reload. Oldest first, bounded, the oldest leaving first.
-IF.SESSION_LOOT_MAX = 512
-IF.sessionLoot = {}
-
-function IF.onSessionCredit(kind, key, count)
-    if kind ~= "item" then return end
-    if type(key) == "string" then key = key:match("^(%d+)") end
-    local id, qty, now = IF.count(key, 2147483647), IF.count(count), IF.now()
-    if id == nil or qty == nil or now == nil then return end
-    local list = IF.sessionLoot
-    if #list >= IF.SESSION_LOOT_MAX then table.remove(list, 1) end
-    list[#list + 1] = { at = math.floor(now), itemId = id, qty = qty }
-end
-
---- This session's loot as the loot session heard it: `{ at, itemId, qty }`, oldest first, as
---- fresh tables. Empty on a client with no loot session.
-function BBB:ItemFlowSessionLoot()
-    local out = {}
-    for i, entry in ipairs(IF.sessionLoot) do
-        out[i] = { at = entry.at, itemId = entry.itemId, qty = entry.qty }
-    end
-    return out
-end
-
-if callable(BBB.LootSessionListen) then pcall(BBB.LootSessionListen, BBB, IF.onSessionCredit) end

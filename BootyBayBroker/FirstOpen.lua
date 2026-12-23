@@ -1,8 +1,6 @@
--- FirstOpen.lua — what a first-time player meets on Retail and WoW Forever: the undercut
--- list named for what it holds, and the addon's name in its own gold in chat. `_Mainline.toc` alone lists this file, after every locale file, so
--- the shared files' first-open behaviour (Core.lua's login note for an install the desktop
--- app writes and its status verdict, the Market's no-price presses, its folded band and
--- dimmed ages) asks `BBB.FIRST_OPEN` and stays as it was on the Classic manifests.
+-- What Retail and WoW Forever players read in place of the shared words, and the addon's name in
+-- gold in chat. Only `_Mainline.toc` lists this file, after every locale file. The shared files ask
+-- `BBB.FIRST_OPEN`, so Classic keeps its own words.
 
 local _, BBB = ...
 
@@ -10,12 +8,11 @@ local label = BBB.LocaleLabel
 
 BBB.FIRST_OPEN = true
 
--- The words these clients read in place of the shared keys' own, in the client's locale:
--- the shared key keeps its value for the Classic manifests, and every caller keeps asking
--- for it by name.
+-- The shared key keeps its Classic value. Here it resolves to these words, and callers still ask
+-- for it by the same name.
 local REWORDED = {
-    -- The panel beside a vendor lists what to sell unless the player picks the worth-more
-    -- list, so the minimum governs the worth-more list and the warning, not the panel.
+    -- This minimum governs the worth-more list and the vendor warning, not the panel's default
+    -- list.
     UI_SETTINGS_VENDOR_NOTE = function()
         return label("UI_SETTINGS_VENDOR_NOTE_WORTH_MORE", "An item is worth more at auction if"
             .. " it sells for at least this much above the vendor price, after the cut.")
@@ -48,25 +45,23 @@ local REWORDED = {
     SCANMSG_CAPTURE_ITEMS_UNREAD = function()
         return label("SCANMSG_CAPTURE_ITEMS_UNLOADED", "Scan read %s; %s the game did not load. %s")
     end,
-    -- The Scan tab's press says what it does first; its hover then repeats none of it.
     UI_DOCK_SCAN_SAVE = function()
         return label("UI_DOCK_SCAN_SAVE_NOW", "Save now (reload)")
     end,
-    -- A scan the close cut short is over: the advice under it is for the next one.
     UI_DOCK_SCAN_CUT_SHORT = function()
         return label("UI_DOCK_SCAN_CUT_SHORT_NEXT_TIME", "The auction house closed after %s of"
             .. " %s were read, so this scan priced nothing. Next time, keep it open.")
     end,
-    -- The house takes our requests again at a scan's first listing, with most of it still to
-    -- read, so neither sentence over that wait names the scan's end.
+    -- Searches are accepted again from the scan's first listing, so neither line says to wait for
+    -- its end.
     AUC_STATE_SWEEP_RUNNING = function()
         return label("AUC_STATE_SWEEP_RUNNING_FOR_IT", "A market scan is running; posting waits for it.")
     end,
     AH_SWEEP_WAITS = function()
         return label("AH_SWEEP_WAITS_FOR_IT", "Your searches wait for it.")
     end,
-    -- The automatic scan waits for a pause where prices are in, so none of its words says it
-    -- starts as the house opens; and without prices the player is told to wait for its end.
+    -- The automatic scan waits for a pause when prices are already in, so no line here says that it
+    -- starts as the auction house opens.
     PREF_AUTOSCAN = function()
         return label("PREF_AUTOSCAN_ITSELF", "Scan the auction house by itself")
     end,
@@ -75,26 +70,23 @@ local REWORDED = {
             .. " or off to scan only when you ask")
     end,
     LOGIN_NOTE_SCAN_OPENS = function()
-        return label("LOGIN_NOTE_SCAN_WAIT", "Open the auction house and wait for the scan to price"
-            .. " your tooltips; /bbb opens the window.")
+        return label("LOGIN_NOTE_SCAN_WAIT", "Open the auction house and wait about a minute: a"
+            .. " scan prices your tooltips. /bbb opens the window.")
     end,
     UI_DASH_START_SCAN_OPENS = function()
         return label("UI_DASH_START_SCAN_WAIT", "Visit an auctioneer and wait for the scan:"
             .. " tooltips then show prices.")
     end,
-    -- Prices are in, from whichever source brought them.
     UI_DASH_START_HOVER = function()
         return label("UI_DASH_START_HOVER_PRICE", "Hover over any item to see its price.")
     end,
-    -- The last line under a readout of several (/bbb characters, /bbb bmah) where nothing
-    -- syncs: "to keep it" pointed at nothing there.
+    -- Shown under `/bbb characters` and `/bbb bmah` where nothing syncs.
     SCANMSG_SAVE_HINT_STANDALONE = function()
         return label("SCANMSG_SAVE_HINT_JUST_READ", "/reload or log out to save.")
     end,
 }
 
--- The Destroy page has a press of its own now, and WoW Forever's, which breaks items down by
--- Disenchant alone, is called that.
+-- WoW Forever breaks items down by Disenchant alone, so there the page is called that.
 REWORDED.UI_NAV_HINT_DESTROY = function()
     return label("UI_NAV_HINT_DESTROY_NEXT", "Items to break down into materials, one at a time.")
 end
@@ -103,7 +95,6 @@ if type(BBB.CanDisenchant) == "function" then
     local function nothing() return label("DISENCHANT_NONE_TITLE", "Nothing to disenchant") end
     REWORDED.UI_NAV_DESTROY, REWORDED.LOGISTICS_TAB_DESTROY = disenchant, disenchant
     REWORDED.LOGISTICS_DESTROY_NONE_TITLE, REWORDED.UI_SECTION_EMPTY_TITLE_DESTROY = nothing, nothing
-    -- Its Task list tab: the press, a task's progress and the website's pause.
     REWORDED.UI_CONFIRM_DESTROY_NEXT = function() return label("DESTROY_PRESS_DISENCHANT", "Disenchant next") end
     REWORDED.DESTROY_PROGRESS = function() return label("DISENCHANT_PROGRESS", "%d of %d disenchanted") end
     REWORDED.LOGISTICS_PAUSED_DESTROY = function()
@@ -124,9 +115,8 @@ if type(L) == "table" then
 end
 
 -- ── Chat ────────────────────────────────────────────────────────────────────
--- Every line the addon prints opens on its name in the accent gold the tooltip and the
--- panel title wear, where AceConsole would print it in the green most addons share. A
--- report of several lines names the addon once (BBB:PrintReport).
+--
+-- The addon's name in its own gold; AceConsole would print it in the green most addons share.
 
 function BBB.ChatPrefix()
     return BBB.PaletteText("token", "accent", "e8b04b", "BootyBayBroker") .. ": "
@@ -162,7 +152,6 @@ function BBB:Print(...)
     return say(self, true, ...)
 end
 
--- A line under the one that named the addon: the same chat frame, no name.
 function BBB:PrintMore(...)
     return say(self, false, ...)
 end

@@ -1,32 +1,27 @@
--- ProfessionOpen.lua — the press that opens a profession's window by casting that profession's own
--- spell through the game's own button (SecurePress.lua). Retail and WoW Forever only:
--- `_Mainline.toc` alone lists it. A surface offers it where a craft waits on nothing but that
--- window, and says its own sentence where the press cannot stand or opened nothing. It opens a
--- window and never crafts, and nothing it meets reaches the craft family's own latch.
+-- The press that opens a profession's window by casting that profession's own spell through the
+-- game's secure button. It never crafts. Retail and WoW Forever only.
 
 local _, BBB = ...
 
 local ActionKit = BBB.ActionKit
 local S = BBB.SecurePress
 
--- The file's private functions and its session state, never saved.
 local F = {}
 
--- With crafting switched off there is nothing to open a window for.
 F.FAMILY = "craft"
--- How long a click waits for its window, in seconds. The spell of a profession whose window is
--- open shuts it, so no second cast is made while one may be about to open.
+-- Seconds a click waits for its window. Casting the spell of a profession whose window is open
+-- shuts it, so no second cast is made while one may be about to open.
 F.WAIT = 1
--- How many slots GetProfessions may answer, and how many spells of one are read.
+-- Bounds on the slots GetProfessions may answer and on the spells read of one profession.
 F.SLOTS, F.SPELLS = 12, 8
 -- Skill lines whose spell of the same name opens no crafting window: Fishing's casts a line,
 -- Archaeology's opens a page of its own.
 F.NO_CRAFTS = { [356] = true, [794] = true }
 
 F.EVENTS = { "TRADE_SKILL_SHOW", "TRADE_SKILL_CLOSE", "TRADE_SKILL_LIST_UPDATE",
-    "TRADE_SKILL_DATA_SOURCE_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }
--- Fired at every craft and filter too, and heard because WoW Forever's open window takes another
--- profession with no TRADE_SKILL_SHOW: only the profession it stands on counts.
+    "TRADE_SKILL_DATA_SOURCE_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "SKILL_LINES_CHANGED" }
+-- Fired at every craft and filter too. Heard because WoW Forever's open window can change to
+-- another profession with no TRADE_SKILL_SHOW.
 F.OFTEN = { TRADE_SKILL_LIST_UPDATE = true, TRADE_SKILL_DATA_SOURCE_CHANGED = true }
 
 F.places = {}    -- every place the press stands in
@@ -36,6 +31,7 @@ F.wait = nil     -- the click under way, `{ line, name, at }`
 F.fight = nil    -- a fight announced and not over: the event leads the client's own answer
 F.absent = nil   -- this client has no such button
 F.stood = nil    -- the skill line the game's window stood on when the surfaces were last told
+F.none = nil     -- the last page to ask was told that the character has no profession to open
 F.listener = nil
 F.told = nil
 
@@ -53,7 +49,6 @@ function F.api(name)
     return S.callable(fn) and fn or nil
 end
 
--- Crafting's switches, the website's own among them.
 function F.on()
     if not S.callable(BBB.ActionFamilyEnabled) then return false end
     local ok, on = pcall(BBB.ActionFamilyEnabled, BBB, F.FAMILY)
@@ -66,29 +61,38 @@ end
 
 -- This character's professions in the game's order, `{ name, line, count, offset }`: its skill
 -- line, how many spells it has and where they stand in the spellbook. One the client does not
--- name whole is left out.
+-- name whole is left out, and the second answer is then false: there may be more.
 function F.professions()
     local out = {}
     local list, info = rawget(_G, "GetProfessions"), rawget(_G, "GetProfessionInfo")
-    if not (S.callable(list) and S.callable(info)) then return out end
+    if not (S.callable(list) and S.callable(info)) then return out, false end
     local slots = { pcall(list) }
-    -- An empty slot is a hole, so the walk is bounded.
+    local all = slots[1]
+    -- An empty slot is a hole in the list, so `#` cannot be used.
     for i = 2, F.SLOTS + 1 do
         local index = F.whole(slots[i])
+        local read = type(slots[i]) == "nil"
         if index ~= nil then
             local ok, name, _, _, _, count, offset, line = pcall(info, index)
             name = BBB.PlainValue(name)
             count, offset, line = F.whole(count), F.whole(offset), F.whole(line)
-            if ok and type(name) == "string" and name ~= "" and count and offset and line then
-                out[#out + 1] = { name = name, line = line, count = count, offset = offset }
-            end
+            read = ok and type(name) == "string" and name ~= "" and count and offset and line and true or false
+            if read then out[#out + 1] = { name = name, line = line, count = count, offset = offset } end
         end
+        all = all and read
     end
-    return out
+    return out, all
 end
 
--- The spell that opens a profession's window: the first of its own the game says can show a
--- crafting window, or, on a client without that call (Retail), the one that bears its name.
+-- Whether the window of the profession of skill line `line` lists recipes once it was opened: not Fishing's
+-- nor Archaeology's, nor by the recipe book a gathering one's, which may list none however often it is.
+function F.listsRecipes(line)
+    local comes = BBB.LevelingComesWithRecipe
+    return not F.NO_CRAFTS[line] and not (S.callable(comes) and comes(BBB, line) == false)
+end
+
+-- The first spell the game says can show a crafting window; on a client without that call (Retail),
+-- the one that bears the profession's name.
 function F.spell(slot)
     local book = rawget(_G, "C_SpellBook")
     local read = type(book) == "table" and book.GetSpellBookItemInfo or nil
@@ -112,8 +116,7 @@ function F.spell(slot)
     return nil
 end
 
--- The skill line the game's window stands open on, read as Blizzard's own tabs read it: 0 for
--- none, nil where the client does not say.
+-- The skill line the game's window stands open on: 0 for none, nil where the client does not say.
 function F.openLine()
     for _, name in ipairs({ "GetChildProfessionInfo", "GetBaseProfessionInfo" }) do
         local read = F.api(name)
@@ -131,8 +134,7 @@ function F.openLine()
     return 0
 end
 
--- Whether that window stands open on profession `slot` (`{ name, line }`): true, false, or nil
--- where the client does not say.
+-- true, false, or nil where the client does not say.
 function F.openOn(slot)
     local line = F.openLine()
     if line == nil then return nil end
@@ -147,9 +149,8 @@ function F.openOn(slot)
     return false
 end
 
--- What a press over profession `name` (skill line `line`, where known) casts: its slot and the
--- spell. nil where crafting is off, this character has no such profession, its window is open or
--- the client does not say, or it has no spell that opens one.
+-- The slot and the spell a press casts. nil also while the window is open or the client does not
+-- say, since the spell would shut an open one.
 function F.target(name, line)
     if not F.on() then return nil end
     for _, slot in ipairs(F.professions()) do
@@ -163,8 +164,8 @@ function F.target(name, line)
     return nil
 end
 
--- Whether this press can open that window now, as the same two answers: nil too once the game refused
--- the press and on a client without its button. A fight greys the press and is no part of it.
+-- As `F.target`, but nil too once the game refused the press or on a client without its button. A
+-- fight only greys the press, so it does not count here.
 function F.opens(name, line)
     if F.latch.word ~= nil or F.absent then return nil end
     return F.target(name, line)
@@ -172,7 +173,6 @@ end
 
 -- ── A click under way ───────────────────────────────────────────────────────
 
--- What became of it: its window opened, or its second passed without one.
 function F.settle(now, passed)
     local wait = F.wait
     if wait == nil then return end
@@ -183,8 +183,7 @@ function F.settle(now, passed)
     end
 end
 
--- One repaint for every surface that holds the press, a frame after what moved it: the game puts
--- its window up and away inside its own event.
+-- One repaint a frame later, because the game shows and hides its window inside its own event.
 function F.tell()
     if F.latch.word ~= nil then F.paintAll() end
     if F.told then return end
@@ -203,8 +202,7 @@ function F.tell()
     if not BBB.ClientAfter(0, run) then run() end
 end
 
--- The face as it can be pressed now: greyed in a fight and while a click waits for its window, and
--- once the game refused the press, in the words that then stand, until its surface takes it away.
+-- Greys the press in a fight, while a click waits for its window, and once the game refused it.
 function F.paint(place)
     if place.name == nil then return end
     if F.latch.word ~= nil then
@@ -230,6 +228,8 @@ function F.onEvent(_, event)
         return F.paintAll()
     end
     if F.OFTEN[event] and F.openLine() == F.stood then return end
+    -- Fired at every point of skill too: only the first profession learned changes what a page says.
+    if event == "SKILL_LINES_CHANGED" and (not F.none or BBB:ProfessionNoneToOpen()) then return end
     if event == "TRADE_SKILL_SHOW" then F.missed = {} end
     F.settle(S.frameNow())
     F.tell()
@@ -248,9 +248,7 @@ end
 
 -- ── The click ───────────────────────────────────────────────────────────────
 
--- Everything read again inside the click: the switches, the fight, the refusal, the click before
--- this one, the window and the spell. A click that may do nothing says nothing; the surface paints
--- again after each.
+-- Everything is read again inside the click, since it may have changed after the last paint.
 function F.choose(place, now)
     if place.name == nil or now == nil or F.inFight() or place.secure:held() ~= nil then
         return nil
@@ -269,7 +267,7 @@ function F.cast(armed)
     F.wait = wait
     F.settle(armed.at)
     F.paintAll()
-    -- A look at the window, not another cast.
+    -- Looks at the window again; it never casts.
     BBB.ClientAfter(F.WAIT, function()
         if F.wait ~= wait then return end
         F.settle(nil, true)
@@ -278,8 +276,8 @@ function F.cast(armed)
     end)
 end
 
--- A refusal the game reports a frame after the click it belongs to. One that names another call of
--- this addon's is not this press's.
+-- The game reports a refusal a frame after its click. One that names another call of this addon is
+-- not this press's.
 function F.refused(word, call)
     if F.wait == nil then return end
     local named = type(call) == "string" and call:match("([%w_]+)[%s%(%)]*$") or nil
@@ -298,7 +296,7 @@ function F.withdraw(place)
     local stood = place.name ~= nil
     place.name, place.line = nil, nil
     place.secure:stand(false)
-    -- A button the kit drew for its owner goes back to it as it was.
+    -- A button drawn by its owner goes back to it as it was.
     if place.lent and stood then
         pcall(place.face.EnableMouse, place.face, true)
         place.face:SetReason(nil)
@@ -328,27 +326,13 @@ end
 
 -- ── The public half ─────────────────────────────────────────────────────────
 
---- A press that opens the window of one of this character's professions with that profession's
---- own spell. `parent` is the frame it stands in; `options`:
----   width, height, size, point, kind   the kit button's own ("primary" where no kind is named)
----   face      a kit button already drawn, which the press is laid over instead of building one
----   changed   called when what the press may say has moved by itself: a profession's window opened
----             or shut, a click opened none within a second, the game refused it. The surface
----             paints again.
---- Answers the button, hidden, or nil. The surface shows it and asks it at each paint:
----   press:Offer(name, line)   stand over profession `name` (skill line `line`, where known), only
----                             where the bags cover a craft that is not cooling. Answers whether it
----                             stands, and whether its last click opened nothing, which the surface
----                             then says in its own words. False where its window is open, this
----                             character has no such profession, crafting is switched off or the
----                             game refused the press this session.
----   press:Withdraw()          it stands no more
---- It is greyed in a fight and for the second a click waits for its window. It holds nothing that
---- takes its place: a Craft press ready there at once would craft on the second click of a double
---- click. A lane of the craft adapter's offers it through `BBB:CraftOfferOpen`, which holds and greys
---- Craft for the settle time. A surface that offers it by itself calls
---- `BBB:CraftLocalPressMoved(lane)` whenever Craft takes the place, after arming it: an idle press is
---- not held, and only a lane with hooks is drawn not ready meanwhile.
+--- Returns a hidden button, or nil. Show it and call `press:Offer(name, line)` at each paint: it
+--- returns whether the press stands and whether its last click opened nothing. Never put a ready
+--- Craft press in its place: the second click of a double click would craft. `BBB:CraftOfferOpen`
+--- holds Craft by itself; any other surface arms Craft first and then calls
+--- `BBB:CraftLocalPressMoved(lane)`, which holds nothing while Craft is not armed. `options.face`
+--- is a kit button already drawn, which the press is laid over; `options.pressed` runs inside the
+--- click, for what that button does besides.
 function BBB:ProfessionOpenPress(parent, options)
     options = type(options) == "table" and options or {}
     local face, UI = options.face, BBB.UI
@@ -363,11 +347,15 @@ function BBB:ProfessionOpenPress(parent, options)
         pcall(face.Hide, face)
     end
     local place = { face = face, lent = lent, changed = options.changed }
+    local function answer()
+        if S.callable(options.pressed) then pcall(options.pressed) end
+        F.tell()
+    end
     place.secure = S.new({
         latch = F.latch,
         choose = function(now) return F.choose(place, now) end,
-        -- A click the clock could not date cast all the same, so it waits as any other.
-        cast = F.cast, unproved = F.cast, refused = F.refused, answer = F.tell,
+        -- A click the clock could not date still cast, so it waits like any other.
+        cast = F.cast, unproved = F.cast, refused = F.refused, answer = answer,
     })
     place.secure.face = face
     F.places[#F.places + 1] = place
@@ -383,14 +371,12 @@ function BBB:ProfessionOpenPress(parent, options)
     return face
 end
 
---- The same press as an empty page's next step (UI.StateView's `action`): the kit draws the
---- button and the press is laid over it. `changed` as above. `action:Aim(name, line)` says at each
---- paint which profession it opens, and answers whether it can and whether its last click opened
---- nothing.
+--- The same press as `UI.StateView`'s `action`. Call `action:Aim(name, line)` at each paint; it
+--- returns whether the press can open that window and whether its last click opened nothing.
 function BBB:ProfessionOpenAction(changed)
     local action, press = {}, nil
     function action.captionResolver() return F.words(action.name) end
-    -- The kit offers no button without one; the press over it takes every click.
+    -- The kit draws no button without a handler; the press laid over it takes every click.
     function action.onClick() end
     function action.over(button)
         if button == nil then
@@ -412,16 +398,13 @@ function BBB:ProfessionOpenAction(changed)
     return action
 end
 
---- Whether the press can open the window of profession `name` (skill line `line`, where known) now,
---- as an offer, an empty page's next step and the queue's choice of a row ask it: false where
---- `press:Offer` would answer so, true in a fight, which only greys the press.
+--- Whether the press can open that window now; true in a fight, which only greys it.
 function BBB:ProfessionCanOpen(name, line)
     return F.opens(name, F.whole(line)) ~= nil
 end
 
---- Seconds left of recipe `spellId`'s cooldown by the one answer every surface goes by
---- (BBB:CooldownEnd), for a shut window, where the game's own read may answer nothing: nil where none
---- is known to run. The press is not worth its place over a recipe that is cooling.
+--- Seconds left of the recipe's cooldown, or nil where none is known. Works with the window shut,
+--- when the game's own read may answer nothing.
 function BBB:ProfessionOpenCooldown(spellId)
     local id, now = F.whole(spellId), ActionKit.serverNow(BBB)
     if id == nil or now == nil or not S.callable(BBB.CooldownEnd) then return nil end
@@ -430,14 +413,31 @@ function BBB:ProfessionOpenCooldown(spellId)
     return at - now
 end
 
+--- Whether this character has no profession whose window would list a recipe, and so none to open for one:
+--- none at all, or gathering ones alone. nil while the client does not name every one it has.
+function BBB:ProfessionNoneToOpen()
+    local list, all = F.professions()
+    local ok, booked = pcall(BBB.LevelingProfessions, BBB)
+    for _, slot in ipairs(ok and type(booked) == "table" and booked or {}) do list[#list + 1] = slot end
+    F.none = all or nil
+    for _, slot in ipairs(list) do
+        if F.listsRecipes(slot.line) then F.none = false end
+    end
+    return F.none
+end
+
 --- The first of this character's professions that opens a crafting window and has never been read
---- here: its name and skill line, or nil.
-function BBB:ProfessionNeverRead()
+--- here, or that of the skill line `line` alone: its name and skill line, or nil. Never a gathering one,
+--- whose window may show no recipe the character knows and is then not read for being opened.
+function BBB:ProfessionNeverRead(line)
     local read = {}
     local ok, lines = pcall(BBB.CraftKnownLines, BBB)
     for _, name in ipairs(ok and type(lines) == "table" and lines or {}) do read[name] = true end
     for _, slot in ipairs(F.professions()) do
-        if not read[slot.name] and F.spell(slot) ~= nil then return slot.name, slot.line end
+        if not read[slot.name] and (line == nil or slot.line == line) and F.spell(slot) ~= nil
+            and F.listsRecipes(slot.line) then
+            return slot.name, slot.line
+        end
     end
     return nil
 end

@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: on Classic Era, Hardcore and Season of Discovery realms, scan the auction house for item prices in your tooltips; shopping lists, posting, mail, a ledger and more on every realm. Type /bbb.
 ## Author: Meipath LLC
-## Version: 0.98.0
+## Version: 0.99.0
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen
@@ -12,7 +12,7 @@
 ## Category-itIT: Aste
 ## Category-koKR: 경매
 ## Category-ptBR: Leilões
-## Category-ruRU: Лоты
+## Category-ruRU: Аукционы
 ## Category-zhCN: 拍卖
 ## Category-zhTW: 拍賣
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -23,9 +23,8 @@
 ## X-BBB-Channel: stable
 ## X-Website: https://bootybaybroker.com
 
-# Load order is pinned by addon/tests/test_toc.lua. addon/Bindings.xml is
-# auto-discovered from the folder root:
-# never list it here (a TOC entry duplicates the binding).
+# A file that reads another while it loads has to stand after it. addon/tests/test_toc.lua checks the known pairs.
+# Never list Bindings.xml: the client finds it by itself, and an entry here would declare every binding twice.
 
 #@no-lib-strip@
 Libs\LibStub\LibStub.lua

@@ -5,10 +5,10 @@
 -- private table at load.
 --
 -- One count over the whole queue, so two recipes never both claim one stack. What the account
--- already holds of a part's materials is made into the part before any is bought, by makers that lack
--- no station or tool; past that a part is made where making all the queue takes of it pays for its
--- whole crafts and for the station or tool nobody holds (CraftQueue.lua's rule), two levels of making
--- at most, and bought otherwise. A station or a tool the queue needs is bought once, where the account
+-- already holds of a part's materials is made into the part before any is bought, three makings deep, by
+-- makers that lack no station or tool; past that a part is made where making all the queue takes of it
+-- pays for its whole crafts and for the station or tool nobody holds (CraftQueue.lua's rule), and
+-- bought otherwise. A station or a tool the queue needs is bought once, where the account
 -- holds none. Goods bought and still in the mail count as held here, and never as ready to craft. It
 -- crafts nothing, buys nothing, and every figure is CraftNeeds'.
 
@@ -18,14 +18,14 @@ local view = BBB._craftingShared
 BBB._craftingShared = nil
 if type(view) ~= "table" then return end
 
--- `DEPTH`: the levels of making the cost takes (CraftQueue.lua's MAKE_DEPTH). `ROUNDS`: how
--- often the count is made again over the parts the last one found; a part's own part an own row
--- counts made too can take one past the depth.
-local P = { DEPTH = 2, ROUNDS = 4 }
+-- `DEPTH`: how many makings below a queued craft the stock is followed. `ROUNDS`: how often the count is
+-- made again over the parts the last one found; a part's own part an own row counts made too can take one
+-- past the depth.
+local P = { DEPTH = BBB.CRAFT_STOCK_DEPTH, ROUNDS = 4 }
 
 local function callable(value) return type(value) == "function" end
 
--- A figure the queue's rows count as made, by a maker the quote named, or nil.
+-- `figure` where it is a cost of making by a named recipe, else nil.
 function P.made(figure)
     if type(figure) == "table" and figure.basis == "made" and type(figure.recipe) == "table"
         and type(figure.maker) == "string" then
@@ -34,7 +34,7 @@ function P.made(figure)
     return nil
 end
 
--- Every item one material slot takes: its own, then each tier or alternative.
+-- Every item a material slot takes: its own, then each tier or alternative.
 function P.ids(reagent)
     local out = { reagent.itemId }
     for _, other in ipairs(type(reagent.alternatives) == "table" and reagent.alternatives or {}) do
@@ -43,8 +43,8 @@ function P.ids(reagent)
     return out
 end
 
--- A memo that prices nothing and reads nothing, for a count asked with no paint's memo (the
--- sidebar's badge): what is made from stock hangs on no price.
+-- Stands in for a paint's memo where none is given: it prices nothing, and what stock can make
+-- needs no price.
 P.NONE = setmetatable({}, { __index = function() return false end, __newindex = function() end })
 function P.blind()
     return { figures = P.NONE, vendor = P.NONE, reads = 0, open = nil, closed = false, broken = false }
@@ -59,7 +59,8 @@ function P.makers(self, plan, id)
     return held
 end
 
--- Every item `reagents` or the making of them, `depth` levels down, could draw on, in `asked`.
+-- Collect in `plan.asked` every item `reagents`, or making them up to `depth` levels down, could
+-- draw on.
 function P.want(self, plan, reagents, depth)
     for _, reagent in ipairs(reagents) do
         if type(reagent) == "table" and reagent.itemId ~= nil and reagent.optional ~= true then
@@ -75,9 +76,8 @@ function P.want(self, plan, reagents, depth)
     end
 end
 
--- What a part may be made from: the units `left` by the last count's lines, or held where no line
--- asked for the item, in the bags, this character's banks and mail and its other characters; never
--- a stack the player locked.
+-- Units free to make parts from: what the last count left, or all the account holds of an item no
+-- line asked for. Never a stack the player locked.
 function P.stock(plan, left)
     return setmetatable({}, { __index = function(free, id)
         local place = left[id]
@@ -96,8 +96,8 @@ function P.stock(plan, left)
     end })
 end
 
--- Whether this character can use the recipe `key` with what the account holds: it lacks no station and
--- no tool, but for one in the bank, the mail or on another character.
+-- Whether the account holds every station and tool the recipe lacks here, be it in the bank, the
+-- mail or on another character.
 function P.equipped(self, plan, key)
     local held = plan.equipped[key]
     if held == nil then
@@ -110,7 +110,7 @@ function P.equipped(self, plan, key)
     return held
 end
 
--- Whether `maker` takes an item being made on the way to it.
+-- Whether `maker` takes an item that is itself being made, which would never end.
 function P.loops(maker, path)
     for _, reagent in ipairs(maker.reagents) do
         for _, id in ipairs(P.ids(reagent)) do
@@ -120,9 +120,8 @@ function P.loops(maker, path)
     return false
 end
 
--- The most crafts of `maker`, `most` at most, that `free` covers with nothing bought, its own
--- materials made from stock too while `depth` allows. Taken from `free`, and noted on `runs`, a
--- part of a part ahead of the part.
+-- The most crafts of `maker`, up to `most`, that `free` covers with nothing bought. Takes them from
+-- `free` and adds them to `runs`, a part's own parts first.
 function P.fromStock(self, plan, maker, most, depth, free, runs, path)
     local function try(crafts)
         local taken, noted = setmetatable({}, { __index = free }), {}
@@ -138,16 +137,17 @@ function P.fromStock(self, plan, maker, most, depth, free, runs, path)
         end
         return taken, noted
     end
-    -- What covers some crafts covers fewer, so the most is found by halving.
-    local low, high, best, bestNoted = 0, most, nil, nil
+    -- What covers some crafts covers fewer: one is tried, since mostly none is covered, then all, then the
+    -- most between them is found by halving.
+    local low, high, mid, best, bestNoted = 0, most, 1, nil, nil
     while low < high do
-        local mid = math.floor((low + high + 1) / 2)
         local taken, noted = try(mid)
         if taken ~= nil then
             low, best, bestNoted = mid, taken, noted
         else
             high = mid - 1
         end
+        mid = low == 1 and high == most and most or math.floor((low + high + 1) / 2)
     end
     if low < 1 then return 0 end
     for id, n in pairs(best) do free[id] = n end
@@ -156,8 +156,8 @@ function P.fromStock(self, plan, maker, most, depth, free, runs, path)
     return low
 end
 
--- Units of any of `ids`, `units` at most, that this character can make out of `free` by a maker it is
--- equipped for; what a whole craft makes past them is left in `free` for the next that takes the item.
+-- Units of any of `ids`, up to `units`, made from `free`. What a whole craft makes beyond them goes
+-- back into `free`.
 function P.cover(self, plan, ids, units, depth, free, runs, path)
     local got = 0
     for _, id in ipairs(ids) do
@@ -177,8 +177,8 @@ function P.cover(self, plan, ids, units, depth, free, runs, path)
     return got
 end
 
--- Whether the player counts `itemId` bought in a recipe of the queue that takes it (the word on
--- the recipe's pane), or the plan is asked so (`buys`): nothing is then made into it unasked.
+-- Whether the player chose to buy `itemId` for a queued recipe that takes it: it is then never made
+-- unasked.
 function P.choseToBuy(self, plan, itemId)
     if plan.buys ~= nil then return plan.buys(itemId) end
     if not callable(self.CraftMakeChoice) then return false end
@@ -190,20 +190,30 @@ function P.choseToBuy(self, plan, itemId)
     return false
 end
 
--- One short line: what this round's crafts made past another line's need, then what stock makes; the
--- rest joins `owed` under the item its maker makes, where it can be made: as a price decides
--- (`plan.open`), as the player chose or since nothing sells it, or for a part above it that counts it
--- made. `inner`: those the last level's parts count made, `{ [itemId] = { figure, units } }`.
+-- What is left of a list's goods for a part the player buys: never a unit something nearer has drawn, the
+-- account's own drawn on before the list's. One taken here is gone from `free` too.
+function P.goodsLeft(plan, free)
+    return setmetatable({}, {
+        __index = function(_, id) return math.min(plan.goods[id], free[id]) end,
+        __newindex = function(from, id, n)
+            local taken = from[id] - n
+            plan.goods[id], free[id] = plan.goods[id] - taken, free[id] - taken
+        end,
+    })
+end
+
+-- One short line: use surplus from this round's crafts, then make from stock; the rest joins `owed`
+-- where it can be made. `inner` holds the parts that the last level's parts count as made.
 function P.line(self, plan, line, depth, free, inner, runs, owed)
     local short = tonumber(line.short) or 0
     if short <= 0 or plan.once[line.itemId] then return end
-    -- A slot whose tiers take counts of their own is counted in crafts (its key a string), never
-    -- in units a maker makes.
+    -- A line with a string key counts crafts, not units, so no maker's output can be set against
+    -- it.
     local units = type(line.key) ~= "string"
     local bought = units and P.choseToBuy(self, plan, line.itemId)
-    -- A part the player buys is made from nothing but what a list holds to make it from (`plan.goods`).
-    local from = not bought and free or plan.goods
-    if depth > 0 and units and from ~= nil then
+    -- A part the player buys is made only from goods a shopping list already holds for it.
+    local from = not bought and free or plan.goods and P.goodsLeft(plan, free)
+    if depth > 0 and units and from then
         local ids, path = line.tiers or { line.itemId }, {}
         for _, id in ipairs(bought and {} or ids) do
             local spare = math.min(short, from[id])
@@ -234,9 +244,9 @@ function P.line(self, plan, line, depth, free, inner, runs, owed)
     entry.lines[#entry.lines + 1] = { itemId = line.itemId, open = part }
 end
 
--- What `owed` gathered, made in one run of whole crafts where that pays (BBB:CraftMadePays), else left
--- to buy, and noted on `plan.ways`: `runs` takes the crafts, `deeper` the materials inside them counted
--- made. Answers whether a line is now priced another way than the count read it.
+-- Make what `owed` gathered where whole crafts pay, else leave it to buy. `deeper` takes the parts
+-- inside those crafts that count as made. Answers whether a line's price changed, which calls for a
+-- new count.
 function P.settle(self, plan, owed, runs, deeper)
     local moved = false
     for _, entry in ipairs(owed) do
@@ -271,9 +281,8 @@ function P.settle(self, plan, owed, runs, deeper)
     return moved
 end
 
--- The station and the tools the recipe `key` lacks, among what the queue takes: each once however
--- many recipes need it, and none where the account holds one or the item cannot be bought. With every
--- material `covered` one may stand near, and none is taken until the game says it does not.
+-- Add the station and tools the recipe lacks to what must be bought, each once for the whole queue.
+-- With every material `covered`, wait for the game's answer first: a station may stand nearby.
 function P.addOnce(self, plan, key, covered)
     local lacks, answered = {}, false
     if callable(self.CraftLacks) then lacks, answered = self:CraftLacks(key, plan.carried) end
@@ -281,7 +290,9 @@ function P.addOnce(self, plan, key, covered)
     for _, need in ipairs(lacks) do
         if not plan.once[need.itemId] and not need.bop then
             plan.once[need.itemId] = true
-            if not self:CraftNeedStored(need, plan.carried) then
+            local stored, other = self:CraftNeedStored(need, plan.carried)
+            plan.away[need.itemId] = other
+            if not stored then
                 plan.toGet[#plan.toGet + 1] = need.itemId
                 plan.inputs[#plan.inputs + 1] = { crafts = 1,
                     recipe = { reagents = { { itemId = need.itemId, qty = 1 } } } }
@@ -290,8 +301,7 @@ function P.addOnce(self, plan, key, covered)
     end
 end
 
--- The crafts in `runs` as parts of the plan: one a maker, its materials among what the queue takes
--- and what it makes among what the queue makes.
+-- Add the crafts in `runs` to the plan, one part for each maker.
 function P.add(self, plan, runs)
     for _, run in ipairs(runs) do
         local maker = run.maker
@@ -316,24 +326,17 @@ function P.count(self, plan)
         memo = plan.memo, made = plan.made, priced = plan.priced })
 end
 
---- What `ask` takes before it can be made. `ask`: `inputs`, each `{ recipe, crafts, covered }` as
---- CraftNeeds reads a row, `recipe.key` the recipe's own, `covered` where the bags hold every
---- material of its crafts; `made` and `priced` as CraftNeeds takes
---- them; `open`, the cost parts a price alone counts made or bought, by item (`view.notePriced`);
---- `carried` a BBB:CraftCarried reading; `memo` a paint's, or nil for no prices; `coming`, a shopping
---- list's goods held besides (`P.saved`), `{ [itemId] = units }`; and `buys(itemId)`, in place of the
---- player's word, whether a part is never made from what is held. Answers
---- `parts` (`{ key, itemId, makes, crafts, reagents }`: the recipe this character makes first, the
---- item, how many a craft makes and how many crafts), `needs` (CraftNeeds' count with the parts'
---- materials and the stations and tools still to get in, and their products out, so each short line
---- is what must be bought), `lines` (those, `{ itemId, short }` an item), `made` (every item the
---- queue or a part makes, in units), `ways` ("made" or "bought" for each `open` material that was short:
---- made where the account's stock covers it or its price decides so) and `toGet` (the stations and tools
---- to buy).
+--- What `ask` takes before it can be made, counted once over the whole queue so that two recipes
+--- never claim one stack. Stock is made into parts before anything is bought; past that a part is
+--- made only where whole crafts pay. `open` is `view.notePriced`'s, `coming` the units a shopping
+--- list will bring, and `buys(itemId)` replaces the player's choice. In the answer `lines` is what
+--- to buy, `ways` how each short `open` material was settled, `away` the stations and tools another
+--- character has, and `unread` true while the other characters are still being read and count for
+--- nothing.
 function BBB:CraftQueuePlan(ask)
     local plan = { own = ask.inputs, inputs = {}, made = {}, priced = ask.priced or {}, parts = {},
         byKey = {}, makers = {}, asked = {}, products = {}, once = {}, memo = ask.memo or P.blind(),
-        open = ask.open or {}, ways = {}, toGet = {}, equipped = {}, buys = ask.buys,
+        open = ask.open or {}, ways = {}, toGet = {}, away = {}, equipped = {}, buys = ask.buys,
         carried = type(ask.carried) == "table" and type(ask.carried.byId) == "table" and ask.carried
             or { byId = {} } }
     for index, entry in ipairs(ask.inputs) do plan.inputs[index] = entry end
@@ -349,7 +352,8 @@ function BBB:CraftQueuePlan(ask)
         end
     end
     for id, units in pairs(type(ask.made) == "table" and ask.made or {}) do plan.made[id] = units end
-    plan.stored = callable(self.CraftStoredCounts) and self:CraftStoredCounts(plan.asked) or {}
+    if callable(self.CraftStoredCounts) then plan.stored, plan.unread = self:CraftStoredCounts(plan.asked) end
+    plan.stored = plan.stored or {}
     if ask.coming ~= nil then plan.goods = setmetatable({}, { __index = function() return 0 end }) end
     for id, units in pairs(ask.coming or {}) do
         local held = plan.stored[id] or {}
@@ -385,9 +389,9 @@ end
 
 -- ── The queue's own plan ────────────────────────────────────────────────────
 
--- BBB:CraftQueuePlan contained: a count that raises stops no press and no page. Answers the plan, or the
--- last one a paint made of the same crafts, else nil; one with no prices (`P.blind`) is no answer for a
--- press, which goes by what each part costs.
+-- A count that raises must stop no press and no page: it falls back to the last priced plan of the
+-- same crafts, else nil. A plan without prices is never kept, since a press goes by what each part
+-- costs.
 function P.make(self, ask)
     local mark = {}
     for index, entry in ipairs(ask.inputs) do
@@ -404,8 +408,8 @@ function P.make(self, ask)
     return P.last ~= nil and P.last.mark == mark and P.last.plan or nil
 end
 
---- The plan of a queue reading (`BBB:CraftQueueViewRows`), kept on it for the paint that took it:
---- the same bags and the same memo; nil where nothing readable is queued.
+--- The plan of a queue reading, kept on it for the same bags and memo; nil where nothing readable
+--- is queued.
 function view.planOf(self, rows, carried, memo)
     if type(rows) ~= "table" then return nil end
     local held = rows.plan
@@ -421,7 +425,7 @@ function view.planOf(self, rows, carried, memo)
     return plan
 end
 
--- Whether `plan` makes or buys a part of the row's cost another way than the row counts it.
+-- Whether `plan` makes a part that the row counts bought, or the other way round.
 function P.moved(plan, row)
     for _, part in ipairs(type(row.math) == "table" and row.math.parts or {}) do
         local way = part.flip and part.choice == nil and plan.ways[part.itemId] or nil
@@ -430,17 +434,15 @@ function P.moved(plan, row)
     return false
 end
 
--- `row`'s figures as `plan` has them: its cost counted again where the plan makes or buys a part the
--- other way.
+-- Count the row's cost again where the plan settles a part the other way.
 function P.follow(self, plan, row, memo, typed)
     if not P.moved(plan, row) then return end
     row.ways = plan.ways
     view.attachMath(self, row, memo, typed)
 end
 
---- What `crafts` crafts of one recipe row (a Recipes row priced by `memo`, else by a memo of its
---- own on the window's basis) take by themselves, kept on the row, which lives one paint; nil for a
---- row whose materials are unknown.
+--- The plan of `crafts` crafts of one recipe row by themselves, kept on the row, which lives one
+--- paint.
 function view.rowPlan(self, row, crafts, memo)
     if type(row) ~= "table" or not row.readable then return nil end
     if row.planned ~= nil and row.plannedFor == crafts then return row.planned end
@@ -460,9 +462,8 @@ function view.rowPlan(self, row, crafts, memo)
     return row.planned
 end
 
---- `row`, a known recipe of the Recipes list, as its pane shows it at `crafts` crafts: itself, or where
---- making that many makes or buys a part the other way than the one craft its row in the list counts, a
---- copy with the figures of that.
+--- `row` as its pane shows it at `crafts` crafts: a copy with new figures where that many makes or
+--- buys a part the other way than one craft does.
 function view.atCount(self, row, crafts, memo)
     if row.learnRow or memo == nil then return row end
     local plan = view.rowPlan(self, row, crafts, memo)
@@ -472,9 +473,8 @@ function view.atCount(self, row, crafts, memo)
     return shown
 end
 
--- One part as a row of the queue, read as the player's own rows are; `part` marks it as worked
--- out, never stored: no count of its own to change and nothing to remove. `open`, `foreign`: the
--- paint's open profession and whether its window shows another player's book; `ways` the plan's.
+-- A part as a queue row. `part` marks it as worked out, never stored: its count cannot be changed
+-- and it cannot be removed.
 function P.row(self, part, carried, memo, open, foreign, ways)
     local line = callable(self.CraftKnownLineOf) and self:CraftKnownLineOf(part.key) or nil
     local row = view.queueRecord(self, { key = part.key, qty = part.crafts, line = line }, carried,
@@ -486,10 +486,8 @@ function P.row(self, part, carried, memo, open, foreign, ways)
     return row
 end
 
--- What a row of the player's own that the bags cover no craft of waits for, where the queue makes
--- everything its next craft lacks out of what the rows before it left (`made`, by item): the first such
--- material, the units of it still to make, and how many more there are. Its status is then "parts",
--- never short.
+-- Sets a short row to "parts" where the queue itself makes everything its next craft lacks. `made`
+-- is what the rows before it left, and is drawn down here.
 function P.waits(made, row)
     if row.origin ~= "local" or not row.readable or row.status ~= "short" or row.lacking ~= nil then
         return
@@ -514,10 +512,8 @@ function P.waits(made, row)
     row.waits, row.status = first, "parts"
 end
 
---- `rows` (the player's own and the plan's, in order) with each part this character makes first
---- standing ahead of the first row that takes it, a part of a part ahead of the part, each with its
---- figures as the plan makes or buys its parts; the plan itself under `plan`. The same rows where
---- none of them is short.
+--- `rows` with each part placed ahead of the first row that takes it, a part's own parts first.
+--- Answers `rows` itself where none is short.
 function view.withParts(self, rows, carried, memo, open, foreign)
     local short = false
     for _, row in ipairs(rows) do
@@ -551,8 +547,7 @@ function view.withParts(self, rows, carried, memo, open, foreign)
     return out
 end
 
---- What a waiting row says: "Make 15 × Bolt of Mageweave first", or nil for a row that waits for no
---- part.
+--- For example "Make 15 × Bolt of Mageweave first".
 function view.waitsText(self, row)
     local waits = type(row) == "table" and row.waits or nil
     if waits == nil then return nil end
@@ -561,8 +556,7 @@ function view.waitsText(self, row)
             self:CraftReagentName({ itemId = waits.itemId })))
 end
 
---- The same for `crafts` crafts of the Recipes row `row` where the account's stock makes all they lack;
---- nil where something is still to buy.
+--- The same for `crafts` crafts of a Recipes row; nil where something is still to buy.
 function view.partsFirst(self, row, crafts)
     local plan = view.rowPlan(self, row, crafts)
     if plan == nil or #plan.lines > 0 then return nil end
@@ -581,7 +575,6 @@ end
 
 -- ── The shopping list ───────────────────────────────────────────────────────
 
--- What the list has to hold for `lines`, as Bought.lua takes it.
 function P.listed(lines)
     local want, rows = {}, {}
     for index, line in ipairs(lines) do
@@ -591,8 +584,8 @@ function P.listed(lines)
     return want, rows
 end
 
--- Whether a row of the player's own holds a recipe the game has not listed this session, or the count
--- over `rows` raised: what they take is unknown, so no line written earlier is lowered or taken off.
+-- Whether what the queue takes is partly unknown (a recipe not listed this session, or a failed
+-- count): no line written earlier may then be lowered or removed.
 function P.unread(rows)
     if type(rows) == "table" and rows.uncounted then return true end
     for _, row in ipairs(type(rows) == "table" and rows or {}) do
@@ -601,9 +594,8 @@ function P.unread(rows)
     return false
 end
 
--- What the crafts `both`, rows of a queue reading, ask of BBB:CraftQueuePlan by the bags and the prices of
--- the plan `whole`: each part that can be made and bought as `wayOf(id, open)` says, "made" or "bought",
--- `open` where a price alone decides it; nil leaves it as the rows count it.
+-- The `CraftQueuePlan` question for the rows `both`, on the bags and prices of `whole`. `wayOf(id,
+-- open)` settles each part as "made" or "bought"; nil leaves it as the rows count it.
 function P.askFor(self, whole, both, wayOf)
     local ask = view.needsInputs(self, both)
     for _, row in ipairs(both) do
@@ -620,10 +612,9 @@ function P.askFor(self, whole, both, wayOf)
     return ask
 end
 
--- The held leveling routes that count crafts the queue reading `rows` holds too (BBB:LevelingRouteLists'
--- answers), each with those crafts under `both` and what they take under `plan` (its `ask` beside it): a
--- plan of their own that draws on the stock ahead of every other craft and makes or buys each part as
--- `whole`, the queue's own, does. A craft two routes count is the first's.
+-- The held leveling routes that count crafts also on the queue, each with those crafts (`both`) and
+-- a plan of their own that settles parts as `whole` does. A craft two routes count goes to the
+-- first.
 function P.shared(self, rows, whole)
     local ok, routes = false, nil
     if callable(self.LevelingRouteLists) then ok, routes = pcall(self.LevelingRouteLists, self) end
@@ -650,9 +641,8 @@ function P.shared(self, rows, whole)
     return out
 end
 
--- What `goods` ({ [itemId] = units }, a shopping list's) save the crafts of `ask`, `{ [itemId] = units }` by
--- the lines of their `plan` without them: a part on the list saves its materials where the plan makes it, and
--- its materials there save the part where the plan buys it.
+-- How far `goods` on a shopping list lower each line of `plan`, in units. Counted by planning
+-- again, since a part on the list saves its materials and materials there save the part.
 function P.saved(self, ask, plan, goods)
     local saves = {}
     if next(goods) == nil then return saves end
@@ -668,9 +658,8 @@ function P.saved(self, ask, plan, goods)
     return saves
 end
 
--- What the lists of `routes` (P.shared's) hold for the queue's crafts, by the queue's own lines, but for what
--- each route's press left to the crafting menu's list: `{ [itemId] = units }`, and the first list that holds
--- any, `{ id, name }`. The route of the profession `but` is left out.
+-- What the routes' own shopping lists already hold for the queue's crafts, less what each route
+-- left to the crafting list, and the first list that holds any. `but` is a profession to leave out.
 function P.onRoutes(self, routes, but)
     local held, first = {}, nil
     for _, route in ipairs(routes) do
@@ -689,10 +678,8 @@ function P.onRoutes(self, routes, but)
     return held, first
 end
 
---- What the crafting menu's list is to hold for the queue reading `rows`, short by its `plan`, `{ itemId,
---- short }` an item. A craft a held leveling route counts too is in both counts, and the route has a Shop
---- missing press and a list of its own: what that list holds for such crafts is left out here (`P.onRoutes`).
---- `plan.heldOn` is the first list that holds some of it, `{ id, name }`.
+--- What the crafting list must hold. A craft that a leveling route counts too is in both counts, so
+--- what the route's own list holds for it is left out, or it would be bought twice.
 function P.toList(self, rows, plan)
     if plan == nil then return {} end
     if plan.toList ~= nil then return plan.toList end
@@ -705,9 +692,8 @@ function P.toList(self, rows, plan)
     return plan.toList
 end
 
--- Every item the crafts of the recipe `key` on the queue draw on by its `plan`: its own materials and
--- those of each craft there that makes one of them, the player's own or a part, with the station and the
--- tools each lacks.
+-- Every item the queued crafts of recipe `key` draw on: its own materials, station and tools, and
+-- those of each queued craft or part that makes one of them.
 function P.itemsOf(self, plan, key)
     local items, followed = {}, {}
     local function follow(entry, recipeKey, reagents)
@@ -739,7 +725,6 @@ function P.itemsOf(self, plan, key)
     return items
 end
 
--- The bags, a paint's memo, the queue's rows and their plan, read now.
 function P.read(self)
     local carried = self:CraftCarried()
     local basis = callable(self.CraftOverlayBasis) and self:CraftOverlayBasis() or nil
@@ -748,11 +733,10 @@ function P.read(self)
     return rows, view.planOf(self, rows, carried, memo)
 end
 
---- What the crafting menu's shopping list holds for crafts on the queue that the held route of the
---- profession `lineId` counts too: `held`, as that route takes it (`{ [itemId] = units }`, a part it makes
---- as its materials and one it buys as itself), as good as in the mail to its own Shop missing; the list's
---- name; and `left`, the same by the list's own items, for BBB:BoughtSetLeft. nil where it holds none past
---- what the queue's other crafts want that no other route's list holds.
+--- What the crafting list holds for queued crafts that the route of profession `lineId` counts too,
+--- so that the route's Shop missing does not ask for it again. Answers the units as the route
+--- counts them, the list's name, and the units by the list's own items for `BoughtSetLeft`; nil
+--- where nothing is spare for the route.
 function BBB:CraftShopShared(lineId)
     local name = self:CraftShopListName()
     local wanted = self:BoughtWanted(name)
@@ -782,9 +766,10 @@ end
 
 --- How many materials the queue reading `rows` is short of by its `plan`, how many lines of the crafting
 --- menu's list a press would add, raise, lower or take off for it now, and the list that holds all of it
---- already where that is a leveling route's (`{ id, name }`).
+--- already where that is a leveling route's (`{ id, name }`). A plan still `unread` writes nothing.
 function view.shopWrites(self, rows, plan)
     local short = plan ~= nil and #plan.lines or 0
+    if plan ~= nil and plan.unread then return short, 0 end
     if not callable(self.BoughtListPlan) then return short, 0 end
     local lines = P.toList(self, rows, plan)
     local list = self:BoughtListPlan(self:CraftShopListName(), P.listed(lines))
@@ -792,16 +777,210 @@ function view.shopWrites(self, rows, plan)
         or nil
 end
 
---- Bring the shopping list "Crafting materials" to what the whole craft queue is still short of, read
---- afresh, less what a held leveling route's list holds for it already (`P.toList`): what is missing is
---- added, what an earlier press put there goes down with the queue or away, and nothing of the player's
---- own is lowered. With `recipeKey`, a recipe on the queue, only what its crafts draw on (`P.itemsOf`) is
---- added, each at the whole queue's shortage. Opens nothing and buys nothing. Answers the list id (nil
---- where there is none and nothing is short), the lines added, lowered and taken off, what is short
---- (`{ itemId, short }` an item) and, where a route's list holds all of that, the list (`{ id, name }`); or
---- `nil, code, sentence` of the list's refusal.
+--- What one of `itemId` costs this character to make, in copper at the prices held, where the queue would
+--- make `units` of it over buying them for `copper` in all (BBB:CraftMadePays); nil where it would buy them,
+--- and, with no price read, for what no recipe off its cooldown makes.
+function BBB:CraftMadeEach(itemId, units, copper)
+    local basis = callable(self.CraftOverlayBasis) and self:CraftOverlayBasis() or nil
+    local memo = self:CraftQuoteMemo(basis, nil, true)
+    if self:CraftMakers(itemId, memo)[1] == nil then return nil end
+    local part = self:CraftRowMath({ reagents = { { itemId = itemId, qty = 1 } } }, memo).parts[1]
+    local made = part ~= nil and part.made or nil
+    if made == nil or not self:CraftQuotesUsable(memo) then return nil end
+    return self:CraftMadePays(made, units, copper, memo) and made.copper or nil
+end
+
+-- The units of each material bought that `times` of a craft's `parts` take, those of the parts it makes
+-- among them, on `into`: `{ units, copper }` by item, `copper` what one is priced at.
+function P.bought(parts, times, into)
+    for _, part in ipairs(type(parts) == "table" and parts or {}) do
+        local figure, units = part.figure, (tonumber(part.qty) or 0) * times
+        local made = P.made(figure)
+        if made ~= nil then
+            P.bought(made.parts, units / math.max(1, tonumber(made.makes) or 1), into)
+        elseif figure ~= nil then
+            for index, id in ipairs({ part.itemId, part.pricedId }) do
+                if index == 1 or id ~= part.itemId then
+                    into[id] = into[id] or { units = 0, copper = figure.copper }
+                    into[id].units = into[id].units + units
+                end
+            end
+        end
+    end
+    return into
+end
+
+--- What the crafts on the queue stop paying at, by each material they buy, for the parts they make too:
+--- `{ [itemId] = copper }`, the most one may cost before the first of those that pay at the prices held
+--- pays nothing. What the queue makes for its own crafts is sold by none of them, so it has no say.
+function BBB:CraftStopsPaying()
+    local out = {}
+    local rows, plan = P.read(self)
+    for _, row in ipairs(rows) do
+        local own = row.part == nil and plan ~= nil and plan.products[tonumber(row.outputItemId) or 0] == nil
+        local sums = own and type(row.math) == "table" and row.math or {}
+        local profit = tonumber(sums.profit) or 0
+        for id, takes in pairs(profit > 0 and P.bought(sums.parts, 1, {}) or {}) do
+            local most = math.floor(takes.copper + profit / takes.units)
+            if out[id] == nil or most < out[id] then out[id] = most end
+        end
+    end
+    return out
+end
+
+-- Whether a list may hold `a` for what `b` is wanted for now: one is made from the other, by the recipes
+-- this character knows, or a slot of `plan`'s crafts takes either. `reach`: what each item's making draws
+-- on, kept between calls.
+function P.standsFor(self, plan, reach, a, b)
+    for _, id in ipairs({ a, b }) do
+        if reach[id] == nil then
+            local from = { asked = {}, makers = {}, memo = P.blind() }
+            P.want(self, from, { { itemId = id } }, P.DEPTH)
+            reach[id] = from.asked
+        end
+    end
+    if reach[a][b] ~= nil or reach[b][a] ~= nil then return true end
+    for _, input in ipairs(plan ~= nil and plan.inputs or {}) do
+        for _, reagent in ipairs(input.recipe.reagents or {}) do
+            local ids = {}
+            for _, id in ipairs(P.ids(reagent)) do ids[id] = true end
+            if ids[a] and ids[b] then return true end
+        end
+    end
+    return false
+end
+
+-- The items of which units here may be for something besides the list named `listName`, `{ [itemId] = true }`:
+-- what another list of the player's bought, had taken off as held or asks for by a press on this character;
+-- what a task of the website's buys; what a route shopped for takes, and the crates; on the crafting menu's
+-- list, what a held route's press left to it; on any other, what the crafts on the queue take.
+function P.askedBeside(self, listName)
+    local out, mine = {}, BBB.FoldCase(listName)
+    for _, list in ipairs(self:ShoppingLocalLists()) do
+        for _, line in ipairs(BBB.FoldCase(list.name) ~= mine and list.lines or {}) do
+            if line.bought > 0 or not list.others and self:BoughtOnLine(line) > 0
+                or callable(self.ShoppingStockOffset) and self:ShoppingStockOffset(line.key) > 0 then
+                out[line.itemId] = true
+            end
+        end
+    end
+    for _, task in ipairs(callable(self.WorkflowTasks) and self:WorkflowTasks() or {}) do
+        local what = task.kind == "buy" and self:WorkflowTaskIdentity(task.taskUid) or nil
+        local id = what ~= nil and tonumber(tostring(what.itemKey):match("^i:(%d+)")) or nil
+        if id ~= nil then out[id] = true end
+    end
+    if mine == BBB.FoldCase(self:CraftShopListName()) then
+        for _, route in ipairs(callable(self.LevelingRouteLists) and self:LevelingRouteLists() or {}) do
+            for id in pairs(self:BoughtLeft(route.line)) do out[id] = true end
+        end
+    else
+        local _, plan = P.read(self)
+        for id in pairs(plan ~= nil and plan.needs.left or {}) do out[id] = true end
+    end
+    -- What was shopped for and is all held now has no line, and is wanted all the same.
+    for _, route in ipairs(callable(self.LevelingRouteLists) and self:LevelingRouteLists() or {}) do
+        if BBB.FoldCase(route.list) ~= mine and self:BoughtSpan(route.line) ~= nil then
+            for id in pairs(route.needs) do out[id] = true end
+        end
+    end
+    if not callable(self.FavorListName) or BBB.FoldCase(self:FavorListName()) ~= mine then
+        for id in pairs(callable(self.FavorTakes) and self:FavorTakes() or {}) do out[id] = true end
+        for id in pairs(callable(self.CrateNeeds) and self:CrateNeeds() or {}) do out[id] = true end
+    end
+    return out
+end
+
+--- Lower what presses of ours put on the list named `listName` to `want`, as the next press with `rows`
+--- (BoughtListPlan's) would, and add nothing. A line stands until that press where its goods, or what they are
+--- made of or stand for, may be for something else (P.askedBeside, a quest), and while the press would add what
+--- it may stand for (P.standsFor, over the queue's `plan` where there is one); one a route's press wrote keeps
+--- the margin `rows` give it. Answers how many went down or away.
+function BBB:CraftSettleList(listName, want, rows, plan)
+    local moves, reach = self:BoughtListPlan(listName, want, rows), {}
+    if #moves.lowers == 0 then return 0 end
+    local beside = P.askedBeside(self, listName)
+    for _, low in ipairs(moves.lowers) do
+        if callable(self.QuestAsksFor) and self:QuestAsksFor(low.item, true) then want[low.item] = math.huge end
+        for id in pairs(beside) do
+            if id == low.item or P.standsFor(self, plan, reach, low.item, id) then want[low.item] = math.huge end
+        end
+        for _, add in ipairs(moves.adds) do
+            if P.standsFor(self, plan, reach, low.item, add.itemId) then want[low.item] = math.huge end
+        end
+    end
+    local margins = {}
+    for index, row in ipairs(rows) do margins[index] = { itemId = row.itemId, qty = 0, spare = row.spare } end
+    local _, _, lowered, removed = self:BoughtListWrite(listName, want, margins)
+    return (tonumber(lowered) or 0) + (tonumber(removed) or 0)
+end
+
+--- What a press put on the crafting menu's list, lowered to what the queue is still short of
+--- (BBB:CraftSettleList): crafts made and goods that came in since.
+function BBB:CraftShopSettle()
+    local listName = self:CraftShopListName()
+    if next((self:BoughtWanted(listName))) == nil then return 0 end
+    local queued, plan = P.read(self)
+    if P.unread(queued) then return 0 end
+    local want, rows = P.listed(P.toList(self, queued, plan))
+    -- What another character holds is not here: a press alone takes it off, and says who has it.
+    for id, units in pairs(plan ~= nil and plan.needs.fetched or {}) do want[id] = (want[id] or 0) + units end
+    -- A station or a tool goes once one is held, not as the materials come in.
+    for _, entry in ipairs(plan ~= nil and plan.own or {}) do
+        for _, need in ipairs(entry.recipe.key ~= nil and (self:CraftLacks(entry.recipe.key, plan.carried)) or {}) do
+            if not self:CraftNeedStored(need, plan.carried) then want[need.itemId] = math.max(want[need.itemId] or 0, 1) end
+        end
+    end
+    return self:CraftSettleList(listName, want, rows, plan)
+end
+
+-- P.read's plan for what asks at every paint: read again once the queue or the bags moved, and with the next second.
+function P.now(self)
+    local queued, recipes = self:CraftQueueSerial()
+    local key = table.concat({ math.floor(tonumber(BBB.ClientCall(_G.GetTime)) or 0), tostring(queued),
+        tostring(recipes), callable(self.NeedBags) and self:NeedBags() or 0 }, "|")
+    if P.kept == nil or P.kept.key ~= key then P.kept = { key = key, plan = select(2, P.read(self)) } end
+    return P.kept.plan
+end
+
+--- How many of `itemId` the queue is short of by its plan, as the Materials tab says it; nil while the player's
+--- other characters are still being read, which leaves it unknown.
+function BBB:CraftQueueShort(itemId)
+    local plan = P.now(self)
+    if plan ~= nil and plan.unread then return nil end
+    for _, line in ipairs(plan ~= nil and plan.lines or {}) do
+        if line.itemId == itemId then return line.short end
+    end
+    return 0
+end
+
+-- What the crafts of `plan` take from the player's other characters, a station and a tool among it, which no
+-- list then holds: `{ { itemId, units } }`, the most first, those of `items` alone where given.
+function P.leftOff(plan, items)
+    local out = {}
+    for id, units in pairs(plan ~= nil and plan.needs.fetched or {}) do
+        if items == nil or items[id] then out[#out + 1] = { itemId = id, units = units } end
+    end
+    for id, held in pairs(plan ~= nil and plan.away or {}) do
+        if items == nil or items[id] then out[#out + 1] = { itemId = held, units = 1 } end
+    end
+    table.sort(out, function(a, b)
+        if a.units ~= b.units then return a.units > b.units end
+        return a.itemId < b.itemId
+    end)
+    return out
+end
+
+--- Bring the crafting shopping list to what the whole queue still lacks. Lines from an earlier
+--- press go down with the queue; the player's own are never lowered. With `recipeKey`, only what
+--- that recipe draws on is added, each at the whole queue's shortage. Answers the list id, the
+--- lines added, lowered and removed, what is short, the route's list where that holds it all, and
+--- what is on no list because another character has it; or nil, a code and a sentence, also while
+--- the other characters are still being read.
 function BBB:CraftShopQueue(recipeKey)
     local queued, plan = P.read(self)
+    if plan ~= nil and plan.unread then
+        return nil, "not_ready", BBB.UI.OpenOnCapital(BBB.LocaleLabel("UI_CONFIRM_NOT_READY", "ready in a moment."))
+    end
     local items = recipeKey ~= nil and plan ~= nil and P.itemsOf(self, plan, recipeKey) or nil
     local function its(all)
         local out = {}
@@ -817,5 +996,5 @@ function BBB:CraftShopQueue(recipeKey)
         (P.listed(whole)), rows, P.unread(queued))
     if type(added) ~= "number" then return nil, added, lowered end
     local held = plan ~= nil and #lines == 0 and #its(plan.lines) > 0 and plan.heldOn or nil
-    return listId, added, lowered, removed, lines, held
+    return listId, added, lowered, removed, lines, held, P.leftOff(plan, items)
 end

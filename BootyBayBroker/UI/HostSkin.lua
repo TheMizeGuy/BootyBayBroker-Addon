@@ -1,12 +1,7 @@
--- UI/HostSkin.lua — EllesmereUI's look, taken by tokens. Where that suite is installed and
--- its third-party skinning is on for this addon, its face, accent and panel ground are
--- read through its skin facade and handed to Theme.SetHostTheme, so every surface keeps
--- drawing through the tokens it already reads. None of the facade's frame primitives is
--- ever called on a frame of ours: they fade a frame's own textures and fade them again
--- later, which would erase our grounds, edges and marks. The facade is published only
--- for the docks beside the auction house, the merchant and the bank, which hand the suite
--- the client's own template pieces.
--- Where the suite is absent this costs one type check at login: no frame, no event.
+-- EllesmereUI's look, taken by tokens: where that suite skins this addon, its font, accent and
+-- panel colour go to `Theme.SetHostTheme`. Never call the suite's frame primitives on a frame of
+-- ours: they fade a frame's own textures, and fade them again later, which would erase our grounds,
+-- edges and marks. They are only for the docks, which hand over the client's own template pieces.
 
 local _, BBB = ...
 
@@ -16,25 +11,25 @@ local UI = BBB.UI
 local HostSkin = {}
 UI.HostSkin = HostSkin
 
--- The name the suite lists in its options, one toggle per registered addon.
+-- The name the suite lists in its options.
 HostSkin.NAME = "BootyBayBroker"
 
--- The tokens a host accent stands in. A shortfall naming one of them is the accent's,
--- and the shipped gold stays rather than the host's ground and face being refused.
+-- A shortfall on one of these is the accent's fault, so our gold stays and the suite's font and
+-- ground are still taken.
 local ACCENT_TOKENS = {
     accent = true, ["select.mark"] = true, ["line.focus"] = true, ["accent.text"] = true,
     ["text.head"] = true,
 }
 
--- status: "matching" | "declined" | nil; facade: the suite's S while matching.
+-- `status`: "matching", "declined" or nil. `facade`: the suite's skin API while matching.
 local state = { status = nil, facade = nil, registered = false, watching = false }
 
 local function callable(value)
     return type(value) == "function"
 end
 
--- The client's error handler (an error-capture addon may replace it) hears the fault; a
--- handler that raises costs only its own report.
+-- An error-capture addon may replace the client's handler, and one that raises must cost only its
+-- own report.
 local function report(fault)
     local get = rawget(_G, "geterrorhandler")
     if callable(get) then
@@ -49,16 +44,14 @@ local function answers(ok, ...)
     return { ... }
 end
 
--- One getter's answers as a list, or nil where the facade lacks it or it raises: the
--- suite's own drift (a getter missing in some build) costs only that part of the look.
+-- A getter missing in some build of the suite costs only that part of the look.
 local function read(S, name)
     local fn = S[name]
     if not callable(fn) then return nil end
     return answers(pcall(fn))
 end
 
--- The suite's look as a host-theme spec. Its panel colour is a translucent constant; our
--- grounds are opaque, so only its rgb is taken.
+-- The suite's panel colour is translucent and our grounds are opaque, so only its rgb is taken.
 local function hostSpec(S)
     local spec = {}
     local font = read(S, "GetFont")
@@ -80,7 +73,7 @@ local function accentFallsShort(shortfalls)
     return false
 end
 
--- Whether the theme in force took anything at all (Theme drops a part it cannot read).
+-- `Theme` drops a part it cannot read, so a theme in force may have taken nothing.
 local function tookSomething(Theme)
     local installed = Theme.HostTheme()
     return installed ~= nil
@@ -91,9 +84,8 @@ local function repaint()
     if callable(UI.BroadcastThemeChange) then UI.BroadcastThemeChange() end
 end
 
--- The accent is measured on the grounds actually in force, the host's own included: it is
--- kept only where every accent pair clears its floor (3:1 as a mark on the window and the
--- selection ground among them). Any other shortfall declines the whole look.
+-- Contrast is measured on the grounds in force, the suite's included. If only the accent falls
+-- short it is dropped; any other shortfall declines the whole look.
 local function install(S)
     local Theme = UI.Theme
     local spec = hostSpec(S)
@@ -118,10 +110,9 @@ local function apply(S)
     pcall(repaint)
 end
 
--- The callback the suite dispatches once per session: at its login drain, at once when
--- registered after it, or live when the player turns skinning on for us. The suite fires
--- its looks listeners on an accent change only; a player who has since turned skinning
--- off for us keeps what already ran until a reload, as the suite's own skins do.
+-- The suite calls this once a session: at its login, at once when registered later, or when the
+-- player turns skinning on for us. Its looks event fires on an accent change only. After skinning
+-- is turned off, what already ran stays until a reload, as with the suite's own skins.
 function HostSkin.Apply(S)
     if type(S) ~= "table" then return end
     apply(S)
@@ -134,8 +125,8 @@ function HostSkin.Apply(S)
     end)
 end
 
--- The suite's facade while its look is in force, else nil. A caller still checks each
--- primitive's type and S.IsEnabled() before every call it makes.
+-- The suite's skin API while its look is in force. A caller still checks each primitive's type and
+-- `S.IsEnabled()` before every call.
 function HostSkin.facade()
     if state.status ~= "matching" then return nil end
     return state.facade
@@ -145,7 +136,6 @@ function HostSkin.state()
     return state.status
 end
 
--- Registration, once per session. True only when the suite accepted it.
 function BBB:InitHostSkin()
     if state.registered or not UI.ShellEnabled() then return false end
     local host = rawget(_G, "EllesmereUI")
@@ -155,7 +145,6 @@ function BBB:InitHostSkin()
     return ok and accepted == true
 end
 
--- The `/bbb status` row: one line while a suite's look is matched, nothing otherwise.
 function BBB:HostSkinStatusText()
     if state.status ~= "matching" then return nil end
     return BBB.LocaleLabel("CMD_STATUS_HOST_SKIN_MATCHING", "Matching EllesmereUI's look")

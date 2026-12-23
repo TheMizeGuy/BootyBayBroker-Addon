@@ -1,32 +1,25 @@
--- GearRecord.lua — WoW Forever only: what the upgrade rule (Upgrades.lua) reads of the character playing, kept for
--- each of the player's characters, so that a later version can judge a piece for one that is not playing
--- (`BBB:GearRecordFor`): what it wore, its class, level and talent build, which armor and weapon types it could use
--- and how well, and the figures of its sheet. Only a login fills it, so all of that is kept from the first one on.
---
--- Four parts, each read at a login and when the client says it moved, each with its own time. A
--- part the client leaves out or hides as a secret keeps its last reading and that reading's time.
--- Kept on this computer: nothing uploads, exports or shares it.
+-- WoW Forever only: what each of the player's characters wore and could use when last played, so
+-- that `Upgrades.lua`'s rule can judge a piece for one that is not playing. Nothing uploads,
+-- exports or shares it.
 
 local _, BBB = ...
 
 local GEAR_RECORDS_MAX = 50
--- The bytes kept of one worn piece, of one name and of the sheet's figures, and the highest rank of a skill,
--- each past any this client makes.
 local GEAR_LINK_BYTES = 160
 local GEAR_NAME_BYTES = 64
 local GEAR_SHEET_BYTES = 240
 local GEAR_RANK_MAX = 999
--- What a login fills in late (a piece still loading, the spellbook) and what a change brings up late (the
--- sheet's figures) are looked at after this many seconds, this many times at most.
+-- The client fills some answers in late (a piece still loading, the spellbook, the sheet's
+-- figures), so they are looked at again after this long, at most this many times.
 local SETTLE_SECONDS, LOOKS = 3, 3
 local VERSION = 1
 
--- The doll's slots without the shirt and the tabard.
+-- Inventory slots without the shirt and the tabard.
 local SLOTS = { 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 }
 
--- Each armor and weapon type (a letter for the item class, the subclass) and the skill line a
--- character has where it can use one, and the two lines of no type ("s"): Unarmed, which a fist weapon lands by,
--- and Feral Combat, a druid's claws. Relics follow the class, and everything else fits anyone.
+-- Each item type ("a" armor or "w" weapon, then the subclass) and the skill line a character has
+-- when it can use one. "s" lines have no item type: Unarmed, which fist weapons use, and Feral
+-- Combat.
 local CLASS = { a = 4, w = 2 }
 local CLOTH = "a1"
 local TYPES = { { "a1", 415 }, { "a2", 414 }, { "a3", 413 }, { "a4", 293 }, { "a6", 433 },
@@ -36,7 +29,6 @@ local TYPES = { { "a1", 415 }, { "a2", 414 }, { "a3", 413 }, { "a4", 293 }, { "a
 
 local function callable(value) return type(value) == "function" end
 
--- The addon's own answer to `name`, or nothing where it has none or it raised.
 local function ask(name, ...)
     local fn = BBB[name]
     if not callable(fn) then return nil end
@@ -45,14 +37,12 @@ local function ask(name, ...)
     return a, b
 end
 
--- Whether the client answered `member` of `space` (a global where nil), and what.
 local function client(space, member, ...)
     local fn = rawget(_G, space or member)
     if space then fn = type(fn) == "table" and rawget(fn, member) or nil end
     return BBB.ClientCallAll(fn, ...)
 end
 
--- `value` where it is of `kind` and no secret, else nil.
 local function plain(value, kind)
     value = BBB.PlainValue(value)
     if type(value) == kind then return value end
@@ -72,14 +62,13 @@ local function name(value)
     return nil
 end
 
--- A call's first answer where it is of `kind`, for the kinds that are never false.
+-- Not for booleans: a false answer reads as nil.
 local function get(kind, space, member, ...)
     local ok, value = client(space, member, ...)
     return ok and plain(value, kind) or nil
 end
 
--- When the last loading screen ended and when the figures of the sheet last moved, by the frame clock, nil
--- before the first; and whether the client may still be filling in what follows such a moment.
+-- By `GetTime`: when the last loading screen ended, and when the sheet's figures last moved.
 local entered, stirred
 
 local function lately(at)
@@ -90,13 +79,13 @@ end
 local function settling() return lately(entered) end
 
 -- ── The parts ───────────────────────────────────────────────────────────────
--- Each reads its whole part into the record and answers true, or leaves the record as it was; a
--- second answer, true, says a look a little later may do. `said`: the client told of a change.
+-- Each reads its whole part and answers true, or leaves the record as it was; a second true says to
+-- look again shortly. `said`: the client told of a change.
 
 local READ = {}
 
--- A link's item string, its digits and colons alone: a field with a letter in it, such as who made
--- the piece, is emptied in its place.
+-- Digits and colons alone: a field with a letter in it, such as the crafter's id, is emptied in
+-- place.
 local function itemString(link)
     local body = link and link:match("item:(%d[^|%[%]]*)")
     if body == nil then return nil end
@@ -105,9 +94,8 @@ local function itemString(link)
     return body:sub(1, GEAR_LINK_BYTES):match("^(.*):")
 end
 
--- The worn pieces, "slot=item string" joined by commas. A doll read empty that no change was told of may be
--- one the client has not filled: it never takes gear on record off, and where there is none it counts
--- once the login has settled.
+-- Empty slots that no event told of may be ones the client has not filled yet: they never clear
+-- gear on record, and with none on record they count only once the login has settled.
 function READ.worn(record, said)
     local out = {}
     for _, slot in ipairs(SLOTS) do
@@ -130,8 +118,8 @@ function READ.worn(record, said)
     return true
 end
 
--- Each type with + or -, behind a weapon's + its rank with what its gear adds, and "o" for a weapon in the off
--- hand. Every character wears cloth, so a list without it is one the client has not filled yet.
+-- Each type with + or -, a weapon's rank behind its +, and "o" for the off hand. Every character
+-- wears cloth, so a list without it is one the client has not filled yet.
 function READ.can(record)
     local out = {}
     for i, kind in ipairs(TYPES) do
@@ -157,7 +145,6 @@ function READ.can(record)
     return true
 end
 
--- The points spent in each group of talents, or nil where one of them does not read.
 local function pointsIn(rows)
     local points = {}
     for i = 1, rows and #rows or 0 do
@@ -174,8 +161,7 @@ local function pointsIn(rows)
     return rows and points
 end
 
--- The talent tree with the most points by the client's own name, as its talent window reads them: false
--- where none is spent, nil where the client does not say.
+-- False where no point is spent, nil where the client does not say.
 local function leadingTree()
     local group = get("number", "C_SpecializationInfo", "GetActiveSpecGroup")
     local config = group and get("number", "C_SpecializationInfo", "GetCombatConfigIDForSpecGroup", group)
@@ -198,11 +184,10 @@ local function leadingTree()
     return best
 end
 
--- The upgrade rule's words for talents it has no row for. Any other no, a raise too, is no answer.
+-- `UpgradeProfile`'s reasons for having no row for these talents. Any other reason is no answer.
 local NO_ROW = { role = true, level = true, form = true }
 
--- The upgrade rule's own key and name for the build ("MAGE_FROST", "Frost"), and the leading tree's name
--- where it has no row. The rule holds what it finds until the character moves, so it is not asked over a
+-- The upgrade rule keeps what it finds until the character changes, so it is not asked over a
 -- login's half-filled spellbook.
 function READ.build(record)
     local key, called
@@ -220,10 +205,9 @@ function READ.build(record)
     return true
 end
 
--- The figures the upgrade rule read off the sheet, in its own text. They hold for the gear, the level and the
--- talents they were read with, so they are asked for once those have stood a few seconds, and in no fight, which
--- hides them. They are the same for every role: where the talents' own has no row, one of the class's others
--- answers them.
+-- The figures belong to the gear, level and talents they were read with, so wait until those have
+-- stood a few seconds. A fight hides them. They are the same for every role, so another role of the
+-- class can answer where the talents' own has no row.
 function READ.sheet(record)
     if not callable(BBB.UpgradeProfile) then return false end
     if settling() or lately(stirred) then return false, true end
@@ -245,18 +229,17 @@ function READ.sheet(record)
 end
 
 -- ── The record ──────────────────────────────────────────────────────────────
--- `global.gearRecords`, by the character's key (its region and realm, whose name declares the
--- ruleset): `v`, `at`, `faction`, `class`, `level`, and each part with its time (`wornAt`).
+-- `global.gearRecords`, by character key; each part has its own time (`wornAt`). A part the client
+-- leaves out or hides as a secret keeps its last reading and that reading's time.
 
 local function records()
     local ok, map = pcall(function() return BBB.db.global.gearRecords end)
     return ok and type(map) == "table" and map or nil
 end
 
--- The parts to read, each "said" where the client told of a change; `level` the last one it named, and
--- `last` this character's record.
+-- Parts still to read: "said" where the client told of a change, else "asked".
 local owed, level, last = {}, nil, nil
--- `arriving`: the world was entered just now, which Gold.lua may hear of after this file.
+-- `arriving`: the world was entered just now, which `Gold.lua` may hear of after this file.
 local looks, waiting, arriving = 0, false, false
 
 local function oweAll()
@@ -284,8 +267,7 @@ end
 
 local lookAgain
 
--- Read what is owed into this character's record. What does not read stays owed, and is tried again
--- at the next event.
+-- A part that does not read stays owed and is tried again at the next event.
 local function keep()
     -- With no EvictOldest (Collectors.lua) to bound the store, nothing is kept.
     if entered == nil or next(owed) == nil or not callable(BBB.EvictOldest) then return end
@@ -293,7 +275,7 @@ local function keep()
     if type(key) ~= "string" or now == nil or ask("ConfirmRulesetKey", key) == false then return end
     local map, class, reached = records(), classNow(), levelNow()
     local record = map and map[key]
-    -- A character remade under a dead one's name starts with nothing of its.
+    -- A new character under a deleted one's name inherits nothing.
     if record ~= nil and (type(record) ~= "table" or record.v ~= VERSION
         or BBB.CharacterRecordRecreated(record, reached, class)) then
         map[key], record = nil, nil
@@ -312,8 +294,8 @@ local function keep()
             soon = true
         end
     end
-    -- Gold.lua's capture, due after every loading screen, looks again for this file too, so that a login arms no timer
-    -- for it. Whatever the client tells after `arriving` finds one due or arms this file's own.
+    -- `Gold.lua`'s capture is due after every loading screen and looks again for this file too, so
+    -- a login needs no timer here.
     if soon and not (waiting or arriving or ask("GoldCaptureDue") == true) and looks < LOOKS then
         looks = looks + 1
         waiting = BBB.ClientAfter(SETTLE_SECONDS, lookAgain)
@@ -332,13 +314,12 @@ function lookAgain()
     keep()
 end
 
---- What a login or a change brings up late, looked at as Gold.lua's capture fires.
+--- Called as `Gold.lua`'s capture fires.
 function BBB:GearRecordLook()
     arriving = false
     keep()
 end
 
---- Forget what the character stored under `key` wore (OwnCharacters.lua's `ForgetCharacter`).
 function BBB:ForgetGearRecord(key)
     local map = records()
     if map ~= nil and key ~= nil then map[key] = nil end
@@ -357,7 +338,6 @@ end
 local LINE = {}
 for _, kind in ipairs(TYPES) do LINE[kind[1]] = kind[2] end
 
--- What it can use by item class and subclass, and its rank with each weapon's skill line.
 local function typesOf(text)
     if type(text) ~= "string" then return nil end
     local can, skills = { [CLASS.a] = {}, [CLASS.w] = {} }, {}
@@ -374,20 +354,11 @@ local function typesOf(text)
     return can, skills
 end
 
---- What the character `key`, one of BBB:OwnCharacters', wore and could use when it was last played;
---- nil for one that is not on this side, and for one whose gear has not been read yet.
---- `{ key, name, faction, class, level, at, age, ages = { worn, can, build, sheet },
----   worn = { [slot] = "item:..." }, with no entry for an empty slot,
----   build = "MAGE_FROST", BBB:UpgradeProfile's key, nil where that rule has none,
----   tree = "Frost", that rule's name for it, and where it has none the talent tree with the most
----     points, nil where none is spent,
----   can = { [2] = { [weapon subclass] = true or false }, [4] = { [armor subclass] = ... },
----     offHand = true or false },
----   skills = { [skill line] = rank }, how well it used each weapon line it had, Unarmed and Feral Combat with them,
----   sheet = "health4423 mana3237 ...", BBB:UpgradeProfile's figures, nil where that rule has no row for its class }`
---- `at` is when it was last met, `ages` how many seconds ago each part was so for certain (as it left, for
---- one that nothing moved and that read), `age` the oldest of them. A part never read is nil and has no
---- age. The answer is a copy, the caller's own.
+--- What character `key` last wore and could use, or nil where its gear was never read; a copy.
+--- - `worn` is by slot, `can` by item class and subclass, `skills` by skill line.
+--- - `build` is `UpgradeProfile`'s key; where that rule has none, `tree` is the talent tree with
+---   the most points.
+--- - `ages`: seconds since each part was last known to be true; `age` is the oldest.
 function BBB:GearRecordFor(key)
     local map = type(key) == "string" and records() or nil
     local record = map and map[key]
@@ -417,8 +388,8 @@ end
 -- ── Events ──────────────────────────────────────────────────────────────────
 
 local GEAR, SKILLS, TALENTS = { "worn", "sheet" }, { "can" }, { "build", "can", "sheet" }
--- What each event says has moved. PLAYER_LEVEL_UP comes before the client answers the new level, which the
--- upgrade rule would then hold the character without: it is asked at PLAYER_LEVEL_CHANGED, which comes after.
+-- `PLAYER_LEVEL_UP` comes before the client answers the new level, which the upgrade rule would
+-- then miss, so the build is asked at `PLAYER_LEVEL_CHANGED`, which comes after.
 local MOVED = { PLAYER_EQUIPMENT_CHANGED = GEAR, SKILL_LINES_CHANGED = SKILLS, PLAYER_LEVEL_UP = SKILLS,
     PLAYER_LEVEL_CHANGED = TALENTS, TRAIT_CONFIG_UPDATED = TALENTS, TRAIT_CONFIG_LIST_UPDATED = TALENTS,
     ACTIVE_COMBAT_CONFIG_CHANGED = TALENTS, ACTIVE_TALENT_GROUP_CHANGED = TALENTS,
@@ -426,15 +397,15 @@ local MOVED = { PLAYER_EQUIPMENT_CHANGED = GEAR, SKILL_LINES_CHANGED = SKILLS, P
 
 local told, pending = {}, false
 
--- Read a frame after the event: once for a whole set of gear put on, and once every other listener
--- has heard it too, the upgrade rule among them, which till then speaks for the character it held.
+-- A frame after the event: once for a whole gear set, and after every other listener, the upgrade
+-- rule among them, has let go of what it held.
 local function moved(parts)
     for _, part in ipairs(parts) do told[part] = true end
     if parts ~= SKILLS then stirred = get("number", nil, "GetTime") end
     if pending then return end
     local function run()
         pending = false
-        -- What a login tells of while it fills the character in is no change of it.
+        -- What events tell during a login is the client filling the character in, not a change.
         local how = entered ~= nil and not settling() and "said"
         for part in pairs(told) do owed[part], told[part] = how or owed[part] or "asked", nil end
         keep()
@@ -443,8 +414,8 @@ local function moved(parts)
     if not pending then run() end
 end
 
--- The world is left. The client tells of every change, so each part that is neither to be read nor told of was
--- so until now. Nothing is asked of the character until the next is entered: the client may be taking it down.
+-- The client tells of every change, so a part with nothing owed was still true until now. Ask
+-- nothing of the character here: the client may already be taking it down.
 local function leave()
     entered = nil
     local now = serverNow()
@@ -456,7 +427,7 @@ local function leave()
 end
 
 do
-    -- A login whose realm the client names late: its record is written then, under its own key.
+    -- The client may name the realm late, and the record needs it for its key.
     local previous = BBB.OnRealmSettled
     BBB.OnRealmSettled = function(addon)
         if callable(previous) then pcall(previous, addon) end
@@ -470,8 +441,7 @@ do
             if event == "PLAYER_LEVEL_UP" then level = whole(gained) or level end
             if MOVED[event] then return moved(MOVED[event]) end
             if event == "PLAYER_LEAVING_WORLD" then return leave() end
-            -- A login reads everything, and the end of a fight what the fight hid. The end of the loading screen sees to
-            -- a later look where no capture of Gold.lua's is due.
+            -- A login reads everything; the end of a fight reads what the fight hid.
             if event == "PLAYER_ENTERING_WORLD" then
                 entered = get("number", nil, "GetTime") or 0
                 oweAll()

@@ -1,70 +1,57 @@
--- Probe.lua — `/bbb probe`, the READ-ONLY client capability probe: one command that
--- records which API this client exposes, for a transcribable per-flavor evidence file.
--- It READS and REGISTERS events; it never writes to the world or touches the network.
--- That is enforced three ways: no restricted call is named anywhere in this file, not
--- even in a comment (test_probe greps for them); only the `arity`, `call`, `mailArity`
--- and `mailSample` descriptor kinds ever invoke anything, against an allowlist of pure
--- getters; and the server-request getters are `function` descriptors, presence only.
--- Every descriptor runs in its own pcall. The record is local client-API fact, rides
--- no consent lane, and is not cleared by a market revocation.
+-- `/bbb probe`: reads which functions, events and constants this client offers, prints them and
+-- stores the result on this computer. It changes nothing in the game, and no restricted call may be
+-- named here, not even in a comment; a test checks that.
 
 local ADDON_NAME, BBB = ...
 
--- 5.1 spells it as a global; the fallback is for a host that does not.
+-- Lua 5.1 has it as a global; the fallback is for a host that does not.
 local unpack = _G.unpack or table.unpack -- luacheck: ignore 143
 
 -- ── Bounds ──────────────────────────────────────────────────────────────────
--- A SavedVariables file is ONE chunk sharing an 18-bit constant table, so even this
--- small record is capped; a run REPLACES the previous record rather than appending.
+--
+-- A saved file is one Lua chunk with room for only 2^18 constants, so even this record is capped.
 local MAX_RECORD_ROWS = 240
--- Protection refusals seen passively; past the cap new rows are refused (the first
--- refusal after a run is the one a diagnosis wants).
+-- Past this, new refusals are dropped: the first one after a run is the one that matters.
 local MAX_BLOCKED_ROWS = 20
--- Every client-answered string reaching a line or the record goes through
--- BBB.SafeEcho at this cap (a hooked getter can answer a megabyte; `|` is stripped).
+-- A hooked getter can answer any length of text, so every string is cut to this.
 local MAX_TOKEN_BYTES = 40
 
--- One chat line's ceiling in bytes; rows are packed up to it so the block stays
--- readable rather than wrapping into a wall.
+-- Bytes in one chat line.
 local PROBE_LINE_MAX = 150
 local SEPARATOR = " · "
 
 local NO_ARGS = { n = 0 }
 
 -- ── Reading the client without trusting it ──────────────────────────────────
--- Every read is pcall'd: `_G` and any namespace can carry another addon's metatable,
--- and a raise here would cost the whole slash command.
+--
+-- Every read is pcall'd: another addon's metatable can sit on `_G` or any namespace, and an error
+-- would cost the whole command.
 
--- A named upvalue under pcall rather than a closure per call.
+-- Named, so that a pcall builds no closure.
 local function readGlobal(name)
     return _G[name]
 end
 
--- The value of a global, or nil where reading it raised (reported as absent). `name`
--- is always a literal spelled in this file.
 local function globalValue(name)
     local ok, value = pcall(readGlobal, name)
     if not ok then return nil end
     return value
 end
 
---- Index a resolved container. Separate from `readGlobal` because a NAMESPACE can
---- carry its own raising `__index` independently of `_G`'s, and the two failures are
---- reported differently (`no-namespace` against `unreadable`).
+--- Apart from `readGlobal`, because a namespace can raise on its own and that is reported
+--- differently.
 local function readMember(container, key)
     return container[key]
 end
 
--- Callability, not truthiness: a truthy non-function (AppData.lua runs as addon Lua)
--- raises at the call. The verdict names the type it found.
+-- Another addon can leave a value that is no function, which would raise at the call.
 local function callableVerdict(value)
     if value == nil then return "absent" end
     if type(value) ~= "function" then return type(value) end
     return "function"
 end
 
--- A client-answered value as a stable, untranslated token (`true`, `absent`, `18`,
--- `nan`): the owner pastes these into an evidence file and diffs runs across locales.
+-- Never translated, so that results from clients in different languages can be compared.
 local function token(value)
     if value == nil then return "absent" end
     local kind = type(value)
@@ -75,13 +62,11 @@ local function token(value)
         return safe
     end
     if kind == "number" then
-        -- NaN first: it is the one number that is not equal to itself, so every
-        -- comparison below would answer false and `%d` would render garbage.
+        -- NaN first: every comparison below would answer false.
         if value ~= value then return "nan" end
         if value == math.huge then return "inf" end
         if value == -math.huge then return "-inf" end
-        -- `%d` is a C cast on 5.1-family VMs, so only int32 values take it; the rest
-        -- render through `%.4g` rather than as an invented integer.
+        -- `%d` is a C cast in Lua 5.1, so only int32 values take it.
         if value == math.floor(value) and value >= -2147483648 and value <= 2147483647 then
             return ("%d"):format(value)
         end
@@ -90,25 +75,19 @@ local function token(value)
     return kind
 end
 
--- THE ARITY HELPER. `select("#", pcall(f, args))` is wrong twice over: pcall prepends
--- its success flag, and passing the args TABLE passes one argument. The flag is read
--- before the count (a raise has no arity, not 0), and counting through varargs keeps an
--- embedded nil return countable.
+-- Reads the success flag before counting, because a call that raised has no count, not 0. `select`
+-- also counts a nil in the middle.
 local function arityTail(ok, ...)
     if not ok then return nil end
     return select("#", ...)
 end
 
--- The number of values `f` returns, or nil where the call raised. `f` is a pure
--- getter from the descriptor table and `args` its positional arguments, carrying
--- an explicit `n`. A nil answer means "it raised", never "it returned nothing".
+-- How many values `f` returns; nil means it raised, never that it returned nothing.
 local function probeArity(f, args)
     return arityTail(pcall(f, unpack(args, 1, args.n)))
 end
 
--- Render one arity observation as a stable token: `n` is the observed return
--- count, `expect` the documented count where a page states one, and `at` the index
--- the observation was made at where that is not fixed.
+-- `expect` is the documented count, where a page states one.
 local function arityToken(n, expect, at)
     local where = at and ("@" .. at) or ""
     if expect and n ~= expect then
@@ -117,9 +96,8 @@ local function arityToken(n, expect, at)
     return ("arity=%d%s"):format(n, where)
 end
 
--- The value form of probeArity: whether the call went through (nil where it raised),
--- then its first two values. `args.n` is explicit because unpack stops at a trailing
--- nil.
+-- Whether the call went through (nil where it raised) and its first two values. `args.n` is
+-- explicit because `unpack` can stop at a nil.
 local function probeCall(f, args)
     local ok, first, second = pcall(f, unpack(args, 1, args.n))
     if not ok then return nil end
@@ -127,13 +105,11 @@ local function probeCall(f, args)
 end
 
 -- ── Reading the mailbox without asking the server for it ────────────────────
--- The invoice walk's bound: the largest inbox any client holds (50 legacy, 100 on the
--- modern engine). A file-local, not Mail.lua's sweep ceiling, so a pinned ceiling never
--- changes what the diagnostic reports.
+--
+-- The largest inbox any client holds: 50 mails on the legacy engine, 100 on the modern one.
 local MAX_INBOX_WALK = 100
 
--- How many mails this client currently holds, clamped to the walk bound, or nil for an
--- absent or raising getter or a shape no `for` bound may take (0/0, 1/0). Zero is real.
+-- Nil where the count cannot be read; 0 is a real answer.
 local function inboxCount()
     local f = globalValue("GetInboxNumItems")
     if type(f) ~= "function" then return nil end
@@ -148,9 +124,8 @@ local function inboxCount()
     return held
 end
 
--- The first inbox slot that carries an auction invoice, or nil. The invoice type is
--- nil for an ordinary mail, so reading slot 1 alone would report drift on a healthy
--- mailbox.
+-- An ordinary mail has no invoice type, so reading only the first slot would report a fault on a
+-- healthy mailbox.
 local function firstInvoiceIndex(f, count)
     for index = 1, count do
         local ok, invoiceType = pcall(f, index)
@@ -162,38 +137,32 @@ local function firstInvoiceIndex(f, count)
 end
 
 -- ── The two-sample `daysLeft` reading ───────────────────────────────────────
--- The ledger freezes a 300 s expiry bucket from GetInboxHeaderInfo's return 7, whose
--- RESOLUTION is undocumented: quantised to days it would cross a bucket every five
--- minutes. Two readings a minute apart tell, so the first reading is anchored for the
--- session (never stored) and later runs report against it, with the mail count beside
--- each sample since nothing proves slot 1 held the same mail.
+--
+-- How finely the client states `daysLeft` is undocumented, and the ledger needs it finer than five
+-- minutes. Two readings a minute apart tell, so the first is kept for the session. The mail count
+-- stands beside each, because slot 1 may hold another mail by then.
 local DAYS_LEFT_INDEX = 7
 local daysLeftAnchor
 
--- Value number `index` of a getter's tuple, and whether the call RAISED (a different
--- fact from a short tuple, whose width the arity row already names).
+-- Return number `index`, and whether the call raised, which is not the same as too few returns.
 local function tailValue(index, ok, ...)
     if not ok then return nil, true end
     if select("#", ...) < index then return nil, false end
     return (select(index, ...)), false
 end
 
--- A `daysLeft` reading at six decimals: token()'s four significant figures cannot show
--- a minute out of a thirty-day mail, which is the whole question. Absurd magnitudes
--- fall back to token().
+-- Six decimals: `token` keeps four figures, which cannot show one minute of a thirty-day mail.
 local function daysToken(value)
     if value >= 1e6 or value <= -1e6 then return token(value) end
     return ("%.6f"):format(value)
 end
 
 -- ── The private frame ───────────────────────────────────────────────────────
--- UNNAMED (a named frame is a global any addon can take) and never the AceEvent frame
--- (a bare registration there would replace another module's callback). Created
--- lazily.
+--
+-- Unnamed, because a named frame is a global any addon can take. Never the AceEvent frame, where a
+-- plain registration would replace another module's callback.
 local probeFrame
 
---- The probe's own frame, or nil where this client publishes no CreateFrame (every
---- event row then reports `unreadable`).
 local function ensureFrame()
     if probeFrame then return probeFrame end
     local create = globalValue("CreateFrame")
@@ -204,8 +173,8 @@ local function ensureFrame()
     return probeFrame
 end
 
--- Does this client PUBLISH the event? RegisterEvent raises on an unknown event, so a
--- pcall'd registration, immediately undone, is a safe existence test.
+-- `RegisterEvent` raises on an event the client does not know, so a registration that is undone at
+-- once tests for it.
 local function eventVerdict(name)
     local frame = ensureFrame()
     if not frame or type(frame.RegisterEvent) ~= "function" then return "unreadable" end
@@ -216,33 +185,24 @@ local function eventVerdict(name)
 end
 
 -- ── The passive protection listener ─────────────────────────────────────────
--- ADDON_ACTION_BLOCKED and ADDON_ACTION_FORBIDDEN show a call was refused for a
--- PROTECTION reason. Armed once for the session, so any later refusal is recorded. It
--- listens; it never acts.
+--
+-- These two events mean the client refused a call to protect itself from addons.
 local PROTECTION_EVENTS = {
     "ADDON_ACTION_BLOCKED",
     "ADDON_ACTION_FORBIDDEN",
 }
 
--- The refusals seen this session, bounded by MAX_BLOCKED_ROWS. This table is the one
--- the stored record REFERENCES, so an append here reaches SavedVariables at the next
--- flush without the player re-running anything.
+-- The stored record points at this table, so a later refusal reaches SavedVariables without another
+-- run.
 local blocked = {}
 local protectionArmed
--- The newest refusal blamed on this addon, per call it names, kept apart from that capped
--- record: a confirm surface asks whether ITS press was refused, and refusals another
--- addon provokes must never fill the place that answer is read from. Bounded by the calls
--- this addon makes; past the bound only a call already held is overwritten.
+-- The newest refusal blamed on this addon, per call. Kept apart from the capped list, so that
+-- refusals another addon causes cannot crowd out the answer to whether our own press was refused.
 local ownNewest, ownActions = {}, 0
 local MAX_OWN_ACTIONS = 32
 
---- The private frame's OnEvent. Records one refusal and returns; it never acts on
---- one. Attribution belongs to the caller that made the call: a lane reads its own
---- verdict through the pending-action token `BBB:ArmWorkflowAction` holds, and a
---- reader of the record goes through `BBB:LastProtectionRefusal` below.
 local function onProtectionEvent(_, event, addon, action)
-    -- The frame clock, the secondary half of attribution (the payload is the primary);
-    -- nil without GetTime, which degrades attribution to unknown.
+    -- Nil without `GetTime`; such a row passes every `since` filter.
     local at = nil
     local clock = globalValue("GetTime")
     if type(clock) == "function" then
@@ -255,8 +215,7 @@ local function onProtectionEvent(_, event, addon, action)
         action = token(action),
         at = at,
     }
-    -- Every refusal is kept, another addon's included (it proves the channel works);
-    -- past the cap new rows are refused.
+    -- Another addon's refusals are kept too: they prove that the events arrive.
     if #blocked < MAX_BLOCKED_ROWS then
         blocked[#blocked + 1] = row
     end
@@ -269,9 +228,6 @@ local function onProtectionEvent(_, event, addon, action)
     end
 end
 
--- Arm the listener once per session and report what it could register:
--- `{ [event] = "armed"|"unknown" }`, or nil where this client publishes no frame
--- to listen on.
 local function armProtectionListener()
     if protectionArmed then return protectionArmed end
     local frame = ensureFrame()
@@ -287,19 +243,14 @@ local function armProtectionListener()
     return armed
 end
 
--- Arm the session's ONE protection listener from outside a run. Published so a
--- confirmation surface reads the same rows instead of keeping a second listener.
--- Idempotent and never raises; answers `{ [event] = "armed"|"unknown" }`, or nil when
--- no frame is published.
+-- The session's one listener; safe to call again. Answers `{ [event] = "armed"|"unknown" }`, or nil
+-- without a frame.
 function BBB:ArmProtectionListener()
     return armProtectionListener()
 end
 
--- The newest refusal the listener recorded, as a copy `{ event, addon, action, at }`,
--- or nil; rows older than `since` (a frame-clock floor) are not returned, but a row
--- with no `at` is. The SECOND answer is whether the record is full: past
--- MAX_BLOCKED_ROWS a new refusal had nowhere to go, so nil alone would not mean
--- nothing happened.
+-- A copy of the newest refusal, or nil when it is older than `since` on the frame clock. The second
+-- answer says the list is full, and then nil does not mean that nothing was refused.
 function BBB:LastProtectionRefusal(since)
     local full = #blocked >= MAX_BLOCKED_ROWS
     local newest = blocked[#blocked]
@@ -316,16 +267,13 @@ function BBB:LastProtectionRefusal(since)
     }, full
 end
 
---- A call name cut as the refusal record holds it (`token`), for a reader that compares its
---- own call names against the record: a name past MAX_TOKEN_BYTES still meets its row.
+--- Cuts a call name as the refusal rows do, so that a longer name still meets its row.
 function BBB:ProtectionActionToken(value)
     return token(value)
 end
 
--- The newest refusal the client blamed on this addon for one of `actions` (the call names
--- a press made), as a copy `{ event, addon, action, at }`, or nil; a row older than
--- `since` is not returned, a row with no `at` is. It never fills: however many refusals
--- other addons provoke, one of ours is still found.
+-- The newest refusal of one of this addon's own `actions` not older than `since`, as a copy, or
+-- nil. Refusals of other addons never crowd it out.
 function BBB:OwnProtectionRefusal(actions, since)
     if type(actions) ~= "table" then return nil end
     local floor = tonumber(since)
@@ -344,12 +292,10 @@ function BBB:OwnProtectionRefusal(actions, since)
         at = newest.at }
 end
 
--- ── U1: which auction house is this realm actually running? ─────────────────
--- The VERDICT is BBB:AuctionGeneration(), the sole discriminator (as Verify.lua uses
--- it), so the header can never disagree with the `workflow:` block. The EVIDENCE is a
--- direct read of IsUsingLegacyAuctionClient printed beside it (`answered`, `absent`,
--- `raised`, `nil` or the type name), since "legacy because the client said so" and
--- "legacy because the predicate is missing" are different facts.
+-- ── Which auction house this realm runs ─────────────────────────────────────
+--
+-- `BBB:AuctionGeneration()` gives the verdict. The client's own predicate is read beside it,
+-- because "legacy, the client said so" and "legacy, the predicate is missing" are different facts.
 local GENERATION_TOKENS = { legacy = true, modern = true, unknown = true }
 
 local function generationVerdict(self)
@@ -367,7 +313,6 @@ local function generationVerdict(self)
             evidence = "answered"
         end
     end
-    -- An absent or raising accessor (Constants.lua failed to load) reads `unknown`.
     local verdict = "unknown"
     if type(self) == "table" and type(self.AuctionGeneration) == "function" then
         local ok, answer = pcall(self.AuctionGeneration, self)
@@ -376,11 +321,8 @@ local function generationVerdict(self)
     return verdict, evidence
 end
 
--- `select(4, GetBuildInfo())`, read live rather than from the BBB.INTERFACE memo: a
--- probe reports what the client answers now. Answers the version string and the TOC
--- interface number.
+-- Read live: a probe reports what the client answers now, not what was remembered at load.
 local function buildInfo()
-    -- globalValue: this runs outside any pcall of its own.
     local f = globalValue("GetBuildInfo")
     if type(f) ~= "function" then return nil, nil end
     local ok, version, _, _, iface = pcall(f)
@@ -388,39 +330,27 @@ local function buildInfo()
     return version, tonumber(iface)
 end
 
--- Forward-declared and defined below with the other accessor guard: the two-sample row
--- in the descriptor table needs the addon's own server clock.
+-- Declared here because the descriptor handlers need it before its definition.
 local guardedNumber
 
 -- ── The descriptor table ────────────────────────────────────────────────────
--- STATIC and every name a literal: resolving names from data would make `_G[<data>]`
--- reachable from a file the desktop writes. `expect` cites the wiki page it came from,
--- never our own reader (mock_wow.lua's provenance rule); where documentation states no
--- arity the row carries no expectation. Kinds:
---   function  — a global, presence + callability. Never invoked.
---   member    — `<namespace>.<name>`, resolved in two steps (indexing an absent
---               namespace raises). Never invoked.
---   constant  — a global's VALUE.
---   enum      — a static dotted path's value.
---   frame     — presence and `IsShown`, pcall'd; nil is "cannot tell", never "closed".
---   event     — registrability on the private frame.
---   arity     — a pure getter's return count. INVOKED.
---   call      — a pure getter's return value(s). INVOKED.
+--
+-- Every name is a literal: names taken from data would let a file on disk choose what is read from
+-- `_G`. `expect` comes from documentation or the game's own code, never from our reader. Only
+-- `arity`, `call`, `mailArity` and `mailSample` call the function, always a pure getter; `function`
+-- and `member` test presence, and `readout` asks this addon's own functions.
 local PROBES = {
-    -- Client identity: what ties the evidence to a client.
     { system = "client", kind = "constant", name = "WOW_PROJECT_ID", global = "WOW_PROJECT_ID" },
     { system = "client", kind = "constant", name = "WOW_PROJECT_MAINLINE",
         global = "WOW_PROJECT_MAINLINE" },
     { system = "client", kind = "function", name = "GetBuildInfo", global = "GetBuildInfo" },
     { system = "client", kind = "function", name = "GetCurrentRegion", global = "GetCurrentRegion" },
     { system = "client", kind = "function", name = "InCombatLockdown", global = "InCombatLockdown" },
-    -- The API a third-party addon uses to take an event away from every other addon
-    -- in the session — the hazard Scanner.lua owns a private frame to survive.
+    -- With this an addon can take an event away from every other addon.
     { system = "client", kind = "function", name = "GetFramesRegisteredForEvent",
         global = "GetFramesRegisteredForEvent" },
 
-    -- Auction house. Both generations are read, because the binary exports both on
-    -- every Classic build and symbol presence is exactly what cannot answer U1.
+    -- Both generations are read, because the client exports both on every Classic build.
     { system = "auction", kind = "function", name = "IsUsingLegacyAuctionClient",
         global = "IsUsingLegacyAuctionClient" },
     { system = "auction", kind = "function", name = "QueryAuctionItems", global = "QueryAuctionItems" },
@@ -431,7 +361,7 @@ local PROBES = {
     { system = "auction", kind = "function", name = "GetAuctionItemTimeLeft",
         global = "GetAuctionItemTimeLeft" },
     { system = "auction", kind = "function", name = "GetOwnerAuctionItems", global = "GetOwnerAuctionItems" },
-    -- Presence only: each of these puts a request on the wire, so it is never issued.
+    -- Presence only: calling the first four would send a request to the server.
     { system = "auction", kind = "member", name = "C_AuctionHouse.SendBrowseQuery",
         ns = "C_AuctionHouse", member = "SendBrowseQuery" },
     { system = "auction", kind = "member", name = "C_AuctionHouse.SendSearchQuery",
@@ -452,22 +382,18 @@ local PROBES = {
         ns = "C_AuctionHouse", member = "IsThrottledMessageSystemReady" },
     { system = "auction", kind = "member", name = "C_AuctionHouse.GetQuoteDurationRemaining",
         ns = "C_AuctionHouse", member = "GetQuoteDurationRemaining" },
-    -- Whether the copper digit is meaningful on this realm (the plan compiler rounds
-    -- to silver otherwise).
+    -- Whether prices may carry copper on this realm; otherwise they are rounded to silver.
     { system = "auction", kind = "member", name = "C_AuctionHouse.SupportsCopperValues",
         ns = "C_AuctionHouse", member = "SupportsCopperValues" },
     { system = "auction", kind = "constant", name = "NUM_AUCTION_ITEMS_PER_PAGE",
         global = "NUM_AUCTION_ITEMS_PER_PAGE" },
-    -- Which auction UI actually loaded.
     { system = "auction", kind = "frame", name = "AuctionFrame", global = "AuctionFrame" },
     { system = "auction", kind = "frame", name = "AuctionHouseFrame", global = "AuctionHouseFrame" },
-    -- The live throttle surface, both generations; pure reads.
     { system = "auction", kind = "call", name = "CanSendAuctionQuery()",
         global = "CanSendAuctionQuery", args = NO_ARGS, pair = true },
     { system = "auction", kind = "call", name = "C_AuctionHouse.IsThrottledMessageSystemReady()",
         ns = "C_AuctionHouse", member = "IsThrottledMessageSystemReady", args = NO_ARGS },
-    -- Signature drift on the tuples this addon destructures. The GetNumAuctionItems
-    -- expectation cites the API_GetAuctionItemInfo page's related list, the page read.
+    -- The number of returns of the calls this addon unpacks.
     { system = "auction", kind = "arity", name = "GetNumAuctionItems(owner)",
         global = "GetNumAuctionItems", args = { "owner", n = 1 },
         expect = 2, source = "API_GetAuctionItemInfo related list (matrix § 1.1)" },
@@ -479,48 +405,39 @@ local PROBES = {
     { system = "auction", kind = "event", name = "OWNED_AUCTIONS_UPDATED" },
     { system = "auction", kind = "event", name = "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" },
     { system = "auction", kind = "event", name = "AUCTION_HOUSE_AUCTION_CREATED" },
-    -- Blizzard's one-L spelling; a registration on an unpublished name raises, so this
-    -- row confirms it.
+    -- The client spells it with one L.
     { system = "auction", kind = "event", name = "AUCTION_CANCELED" },
     { system = "auction", kind = "event", name = "AUCTION_HOUSE_SCRIPT_DEPRECATED" },
     { system = "auction", kind = "event", name = "COMMODITY_PRICE_UPDATED" },
     { system = "auction", kind = "event", name = "ITEM_SEARCH_RESULTS_UPDATED" },
-    -- The deposit and the cancel cost, both generations: pure calculations over state
-    -- the client already holds, none of them a request.
+    -- Calculations over what the client already holds; none asks the server.
     { system = "auction", kind = "function", name = "CalculateAuctionDeposit",
         global = "CalculateAuctionDeposit" },
     { system = "auction", kind = "member", name = "C_AuctionHouse.CalculateItemDeposit",
         ns = "C_AuctionHouse", member = "CalculateItemDeposit" },
     { system = "auction", kind = "member", name = "C_AuctionHouse.CalculateCommodityDeposit",
         ns = "C_AuctionHouse", member = "CalculateCommodityDeposit" },
-    -- Non-zero exactly when the auction has a bid, which is the whole of row A4.
+    -- Not zero exactly when the auction has a bid.
     { system = "auction", kind = "member", name = "C_AuctionHouse.GetCancelCost",
         ns = "C_AuctionHouse", member = "GetCancelCost" },
-    -- MEASURED, with no `expect` or `source`: no page this repo has read states the
-    -- legacy deposit call's arity, so the row reports and asserts nothing.
+    -- No `expect`: no page states how many values this returns.
     { system = "auction", kind = "arity", name = "CalculateAuctionDeposit(1)",
         global = "CalculateAuctionDeposit", args = { 1, n = 1 } },
-    -- The legacy batch-post events: whether this client publishes them decides
-    -- BBB.AH_POST_MULTISELL_ENABLED, answered without posting anything.
+    -- Whether this client has these decides if stacks can be posted in one batch.
     { system = "auction", kind = "event", name = "AUCTION_MULTISELL_START" },
     { system = "auction", kind = "event", name = "AUCTION_MULTISELL_UPDATE" },
     { system = "auction", kind = "event", name = "AUCTION_MULTISELL_FAILURE" },
-    -- The neutral-house discriminator's two readings (Scanner.lua
-    -- readAuctionHouseKind): the open house's deposit rate (5 faction, 25 neutral;
-    -- Retail has no getter) and the auctioneer's faction (nil for a goblin), both pure
-    -- local reads. The presence row tells a missing getter from one that answered
-    -- nothing; away from an auctioneer there is no `npc` unit, and the AuctionFrame row
-    -- says whether a house was open.
+    -- How a neutral house is told apart: the deposit rate (5 faction, 25 neutral; Retail has no
+    -- getter) and the auctioneer's faction, nil for a goblin. Without an open house there is no
+    -- `npc` unit.
     { system = "auction", kind = "function", name = "GetAuctionHouseDepositRate",
         global = "GetAuctionHouseDepositRate" },
     { system = "auction", kind = "call", name = "GetAuctionHouseDepositRate()",
         global = "GetAuctionHouseDepositRate", args = NO_ARGS },
     { system = "auction", kind = "call", name = "UnitFactionGroup(npc)",
         global = "UnitFactionGroup", args = { "npc", n = 1 } },
-    -- WoW Forever publishes no deposit rate, so there the reading is the auctioneer
-    -- itself: its GUID (the NPC id is the sixth field), name and presence, and where the
-    -- player stands. Pure local reads; the deposit calculators' presence rows sit above.
-    -- UnitName answers a Forever name in two parts, so both returns print.
+    -- WoW Forever has no deposit rate, so there the auctioneer and the place are read. A Forever
+    -- name comes in two parts, so both returns are printed.
     { system = "auction", kind = "call", name = "UnitGUID(npc)",
         global = "UnitGUID", args = { "npc", n = 1 } },
     { system = "auction", kind = "call", name = "UnitName(npc)",
@@ -531,17 +448,12 @@ local PROBES = {
         ns = "C_Map", member = "GetBestMapForUnit", args = { "player", n = 1 } },
     { system = "auction", kind = "call", name = "GetSubZoneText()",
         global = "GetSubZoneText", args = NO_ARGS },
-    -- What the addon made of those readings: a positive neutral reading, and whether the
-    -- scan lane keys that house as its own market.
+    -- What the addon made of those readings.
     { system = "auction", kind = "readout", name = "neutralHouse",
         method = "neutralHouse" },
-    -- And the scanner's own reading of the open house, which a scan on WoW Forever needs,
-    -- beside whether this install has proven it reads a faction house on this build.
     { system = "auction", kind = "readout", name = "houseKind", method = "houseKind" },
     { system = "auction", kind = "readout", name = "factionRead", method = "factionRead" },
 
-    -- Mail. GetInboxInvoiceInfo is the ledger's backbone, so its arity is the most
-    -- valuable mail row.
     { system = "mail", kind = "function", name = "GetInboxNumItems", global = "GetInboxNumItems" },
     { system = "mail", kind = "function", name = "GetInboxHeaderInfo", global = "GetInboxHeaderInfo" },
     { system = "mail", kind = "function", name = "GetInboxInvoiceInfo", global = "GetInboxInvoiceInfo" },
@@ -550,11 +462,8 @@ local PROBES = {
     { system = "mail", kind = "frame", name = "MailFrame", global = "MailFrame" },
     { system = "mail", kind = "arity", name = "GetInboxNumItems()",
         global = "GetInboxNumItems", args = NO_ARGS, expect = 2, source = "API_GetInboxNumItems" },
-    -- MAILBOX-AWARE: inbox data exists only while the mailbox is open, and the invoice
-    -- type is nil for an ordinary mail, so both rows report those states separately and
-    -- the invoice row walks to the first slot carrying an invoice. FIFTEEN header
-    -- returns, not the wiki's thirteen: Blizzard's own MailFrame.lua destructures
-    -- fifteen.
+    -- Inbox data exists only while the mailbox is open. The header has fifteen returns, as the
+    -- game's own MailFrame.lua unpacks, not the wiki's thirteen.
     { system = "mail", kind = "mailArity", name = "GetInboxHeaderInfo(1)",
         global = "GetInboxHeaderInfo",
         expect = 15,
@@ -567,9 +476,7 @@ local PROBES = {
     { system = "mail", kind = "event", name = "MAIL_SEND_SUCCESS" },
     { system = "mail", kind = "event", name = "MAIL_FAILED" },
 
-    -- Bank and containers. Retail 12.0.7 REMOVED the legacy constants, so a client
-    -- still publishing them is a Classic client — and on Mainline `-1` is the keyring
-    -- rather than the bank, which is why a naive bank walk there reads Warband stock.
+    -- Retail removed the old bank constants. There container `-1` is the keyring, not the bank.
     { system = "bank", kind = "constant", name = "BANK_CONTAINER", global = "BANK_CONTAINER" },
     { system = "bank", kind = "constant", name = "NUM_BANKBAGSLOTS", global = "NUM_BANKBAGSLOTS" },
     { system = "bank", kind = "constant", name = "NUM_BAG_SLOTS", global = "NUM_BAG_SLOTS" },
@@ -586,8 +493,7 @@ local PROBES = {
         ns = "C_Container", member = "GetContainerNumSlots" },
     { system = "bank", kind = "member", name = "C_Container.GetContainerItemInfo",
         ns = "C_Container", member = "GetContainerItemInfo" },
-    -- The pre-10.0 positional global, which is the fallback Inventory.lua and Bags.lua
-    -- both carry: whether a client offers it is a per-flavor fact worth recording.
+    -- The older global, which the bag readers fall back to.
     { system = "bank", kind = "function", name = "GetContainerNumSlots", global = "GetContainerNumSlots" },
     { system = "bank", kind = "arity", name = "C_Container.GetContainerNumSlots(0)",
         ns = "C_Container", member = "GetContainerNumSlots", args = { 0, n = 1 },
@@ -596,8 +502,7 @@ local PROBES = {
     { system = "bank", kind = "event", name = "BANKFRAME_OPENED" },
     { system = "bank", kind = "event", name = "BANK_TABS_CHANGED" },
 
-    -- Guild bank: the tab query is a server request (an action), so it is neither
-    -- called nor named; reading a tab before any query settles the gating question.
+    -- Asking for a tab is a server request, so that call is neither made nor named here.
     { system = "guildbank", kind = "function", name = "GetGuildBankItemInfo",
         global = "GetGuildBankItemInfo" },
     { system = "guildbank", kind = "function", name = "GetGuildBankItemLink",
@@ -612,16 +517,13 @@ local PROBES = {
     { system = "guildbank", kind = "frame", name = "GuildBankFrame", global = "GuildBankFrame" },
     { system = "guildbank", kind = "event", name = "GUILDBANKBAGSLOTS_CHANGED" },
 
-    -- Crafting: whether MoP Classic exports C_TradeSkillUI, and the legacy Craft API,
-    -- answered by presence.
     { system = "craft", kind = "member", name = "C_TradeSkillUI.GetAllRecipeIDs",
         ns = "C_TradeSkillUI", member = "GetAllRecipeIDs" },
     { system = "craft", kind = "member", name = "C_TradeSkillUI.GetRecipeInfo",
         ns = "C_TradeSkillUI", member = "GetRecipeInfo" },
     { system = "craft", kind = "member", name = "C_TradeSkillUI.IsTradeSkillReady",
         ns = "C_TradeSkillUI", member = "IsTradeSkillReady" },
-    -- The reads CraftSchematics.lua's BBB:CraftOpenLine names the open window with,
-    -- one row each.
+    -- What `BBB:CraftOpenLine` names the open window with.
     { system = "craft", kind = "member", name = "C_TradeSkillUI.GetChildProfessionInfo",
         ns = "C_TradeSkillUI", member = "GetChildProfessionInfo" },
     { system = "craft", kind = "member", name = "C_TradeSkillUI.GetBaseProfessionInfo",
@@ -633,15 +535,15 @@ local PROBES = {
     { system = "craft", kind = "function", name = "GetTradeSkillInfo", global = "GetTradeSkillInfo" },
     { system = "craft", kind = "function", name = "GetNumCrafts", global = "GetNumCrafts" },
     { system = "craft", kind = "function", name = "GetCraftInfo", global = "GetCraftInfo" },
-    -- No `expect`: the wiki states no return tuple for either.
+    -- No `expect`: the wiki states no returns for either.
     { system = "craft", kind = "arity", name = "GetTradeSkillInfo(1)",
         global = "GetTradeSkillInfo", args = { 1, n = 1 } },
     { system = "craft", kind = "arity", name = "GetCraftInfo(1)",
         global = "GetCraftInfo", args = { 1, n = 1 } },
     { system = "craft", kind = "frame", name = "TradeSkillFrame", global = "TradeSkillFrame" },
     { system = "craft", kind = "frame", name = "CraftFrame", global = "CraftFrame" },
-    -- The events a craft can be OBSERVED on: the list events (the panel answered), the
-    -- open/close pair (bounds a sweep) and the cast family (the completion signal).
+    -- The events that can show a craft: the list changed, the window opened or closed, the cast
+    -- ended.
     { system = "craft", kind = "event", name = "TRADE_SKILL_LIST_UPDATE" },
     { system = "craft", kind = "event", name = "TRADE_SKILL_UPDATE" },
     { system = "craft", kind = "event", name = "NEW_RECIPE_LEARNED" },
@@ -657,14 +559,13 @@ local PROBES = {
     { system = "craft", kind = "event", name = "UNIT_SPELLCAST_INTERRUPTED" },
     { system = "craft", kind = "event", name = "UNIT_SPELLCAST_FAILED" },
 
-    -- Vendor. The bulk junk sale is the one documented exception to "addons cannot
-    -- sell", and it is Retail-shaped [D?] — a per-flavor presence row settles it.
+    -- The junk sale, the one sale the client gives addons a call for, may exist only on some
+    -- editions.
     { system = "vendor", kind = "function", name = "GetMerchantNumItems", global = "GetMerchantNumItems" },
     { system = "vendor", kind = "function", name = "GetMerchantItemInfo", global = "GetMerchantItemInfo" },
     { system = "vendor", kind = "function", name = "GetMerchantItemMaxStack",
         global = "GetMerchantItemMaxStack" },
     { system = "vendor", kind = "function", name = "GetNumBuybackItems", global = "GetNumBuybackItems" },
-    -- The vendor history's reads (VendorHistory.lua), each feature-detected there.
     { system = "vendor", kind = "function", name = "GetBuybackItemInfo", global = "GetBuybackItemInfo" },
     { system = "vendor", kind = "member", name = "C_MerchantFrame.GetBuybackItemID",
         ns = "C_MerchantFrame", member = "GetBuybackItemID" },
@@ -687,10 +588,9 @@ local PROBES = {
     { system = "vendor", kind = "event", name = "MERCHANT_UPDATE" },
     { system = "vendor", kind = "event", name = "MERCHANT_CLOSED" },
 
-    -- ── The RESOLVED read-outs ──────────────────────────────────────────────
-    -- What THIS ADDON resolved (which source answered, and what it said), not what the
-    -- client publishes. The `readout` handler calls one of the addon's own accessors,
-    -- so no client function is reached.
+    -- ── The resolved read-outs ──────────────────────────────────────────────
+    --
+    -- What this addon made of the client's answers, not what the client offers.
     { system = "workflow", kind = "readout", name = "BBB:AuctionGeneration()",
         method = "auctionGeneration" },
     { system = "workflow", kind = "readout", name = "resolvedAuctionDurations",
@@ -701,7 +601,6 @@ local PROBES = {
         method = "supportsCopperValues" },
     { system = "workflow", kind = "readout", name = "professionsObserved",
         method = "professions" },
-    -- The auctioning read-outs, on the same block.
     { system = "workflow", kind = "readout", name = "auctionPriceGrain",
         method = "auctionPriceGrain" },
     { system = "workflow", kind = "readout", name = "auctionPostState",
@@ -710,28 +609,24 @@ local PROBES = {
         method = "auctionCancelState" },
 
     -- ── The ledger block ────────────────────────────────────────────────────
-    -- Questions the ledger branches on, in one paste: no GetServerTime means no ledger
-    -- row can be keyed; no date() degrades the Date column to a relative age;
-    -- Frame:CreateLine is the gold graph's line overlay; GetCursorPosition its hover
-    -- read-out. Presence only.
+    --
+    -- Without `GetServerTime` no ledger row gets a key; without `date` a row shows only its age.
+    -- `CreateLine` draws the gold graph, and `GetCursorPosition` serves its hover.
     { system = "ledger", kind = "function", name = "GetServerTime", global = "GetServerTime" },
     { system = "ledger", kind = "function", name = "date", global = "date" },
     { system = "ledger", kind = "function", name = "GetCursorPosition",
         global = "GetCursorPosition" },
     { system = "ledger", kind = "widget", name = "Frame:CreateLine", widget = "CreateLine" },
-    -- INVOKED, the only row here that is: two readings of return 7 a minute apart (see
-    -- daysLeftAnchor). GetInboxHeaderInfo is a pure getter on the invoking allowlist.
+    -- Compares return 7 with the session's first reading of it.
     { system = "ledger", kind = "mailSample", name = "GetInboxHeaderInfo(1).daysLeft",
         global = "GetInboxHeaderInfo", index = DAYS_LEFT_INDEX,
         source = "API_GetInboxHeaderInfo return 7 (matrix § 6.1)" },
-    -- What the invoice pass has seen this session, from Mail.lua's accessor (the
-    -- addon's sole invoice observer), so the probe and the Ledger footer agree.
+    -- From Mail.lua, the only reader of invoices, so that this and the Ledger footer agree.
     { system = "ledger", kind = "readout", name = "ledgerInvoiceState",
         method = "ledgerInvoice" },
 }
 
--- The ONE path that reaches a client function with the intent of calling it. Both of
--- its callers are named in this file's header; nothing else resolves a callable.
+-- How a descriptor reaches a function that will be called.
 local function resolveCallable(descriptor)
     if descriptor.ns then
         local ns = globalValue(descriptor.ns)
@@ -743,10 +638,9 @@ local function resolveCallable(descriptor)
     return globalValue(descriptor.global)
 end
 
--- ── The RESOLVED read-outs ──────────────────────────────────────────────────
--- Readers over THIS ADDON's own published accessors; whatever client reading stands
--- behind an answer was made by the accessor that owns the question. Each answers one
--- token and is guarded whole: an absent accessor reports `absent`.
+-- ── The resolved read-outs ──────────────────────────────────────────────────
+--
+-- Each asks this addon's own functions and answers one token, `absent` when there is none.
 local function guardedAccessor(self, method)
     local fn = self[method]
     if type(fn) ~= "function" then return nil end
@@ -760,15 +654,14 @@ local function onForever(self)
 end
 
 local READOUTS = {
-    -- U1's verdict as the addon resolved it, beside the evidence that decided it.
     auctionGeneration = function(self)
         local generation = guardedAccessor(self, "AuctionGeneration")
         local _, evidence = generationVerdict(self)
         if type(generation) ~= "string" then return "unreadable(" .. evidence .. ")" end
         return generation .. "(" .. evidence .. ")"
     end,
-    -- The resolved posting durations in hours, from the choke's own ladder (the
-    -- documented tables disagree, so the yield is the open question).
+    -- The posting durations in hours, as the posting lane resolves them, because the documented
+    -- tables disagree.
     auctionDurations = function(self)
         local fn = self.WorkflowActionDurationHours
         if type(fn) ~= "function" then return "absent" end
@@ -779,16 +672,14 @@ local READOUTS = {
         end
         return table.concat(cells, "/")
     end,
-    -- The scanner's neutral-house reading (IsNeutralAuctionHouse) beside the scan lane's
-    -- keying of it (NeutralHouseKeyed); `absent` where this client loads neither.
+    -- Whether the open house is neutral, and whether scans keep it as a market of its own.
     neutralHouse = function(self)
         local neutral = guardedAccessor(self, "IsNeutralAuctionHouse")
         local keyed = guardedAccessor(self, "NeutralHouseKeyed")
         return ("neutral=%s/keyed=%s"):format(token(neutral), token(keyed))
     end,
-    -- The open house as the scanner read it (AuctionHouseKind): `unknown` for one it
-    -- cannot name or none open; `absent` off WoW Forever, the one edition whose scan
-    -- turns on it, and where this client loads no scanner.
+    -- `unknown` is a house the scanner cannot name, or none open. `absent` off WoW Forever, the one
+    -- edition whose scans depend on it.
     houseKind = function(self)
         if not onForever(self) or type(self.AuctionHouseKind) ~= "function" then
             return "absent"
@@ -797,20 +688,19 @@ local READOUTS = {
         if kind == "faction" or kind == "neutral" then return kind end
         return "unknown"
     end,
-    -- Whether the lanes may stand down at a house they cannot name (FactionHouseReadProven);
-    -- `absent` off WoW Forever as above.
+    -- Whether this install has read a faction house on this build; only then may a scan refuse a
+    -- house it cannot name.
     factionRead = function(self)
         if not onForever(self) or type(self.FactionHouseReadProven) ~= "function" then
             return "absent"
         end
         return guardedAccessor(self, "FactionHouseReadProven") == true and "proven" or "unproven"
     end,
-    -- The mail attachment ceiling the send lane stages against (a client constant).
     attachmentsMaxSend = function()
         return token(globalValue("ATTACHMENTS_MAX_SEND"))
     end,
-    -- Whether the copper digit is meaningful, beside the generation: `absent` on a
-    -- legacy client describes the client, on a modern one the realm.
+    -- The generation stands beside it: `absent` is a fact about the client on a legacy house, about
+    -- the realm on a modern one.
     supportsCopperValues = function(self)
         local generation = guardedAccessor(self, "AuctionGeneration")
         local ns = globalValue("C_AuctionHouse")
@@ -825,8 +715,7 @@ local READOUTS = {
         if not answered then return "raised(" .. token(generation) .. ")" end
         return token(supports) .. "(" .. token(generation) .. ")"
     end,
-    -- Skill lines this character HAS against lines observed: the gap the site renders
-    -- as "open your profession windows".
+    -- The professions this character has against those whose window was read.
     professions = function(self)
         local state = guardedAccessor(self, "ProfessionsState")
         if type(state) ~= "table" then return "absent" end
@@ -835,12 +724,9 @@ local READOUTS = {
             token(state.recipes), token(state.consent))
     end,
     -- ── The auctioning read-outs ─────────────────────────────────────────────
-    -- Counts, verdicts and one unit, never an amount: this record rides no consent lane
-    -- precisely because it carries no money (the Auctioning queue and the Cancel scan
-    -- bar show the money under their own attribution rules).
-    -- The smallest price step this client accepts and what decided it (on a legacy
-    -- house SupportsCopperValues is absent by construction, which must not floor every
-    -- price).
+    --
+    -- Counts and verdicts, never an amount of money: this record is made without asking for
+    -- consent. The first is the smallest price step and what decided it.
     auctionPriceGrain = function(self)
         local fn = self.AHPostPriceGrain
         if type(fn) ~= "function" then return "absent" end
@@ -848,8 +734,8 @@ local READOUTS = {
         if not ok then return "unreadable" end
         return ("grain=%s/source=%s"):format(token(grain), token(source))
     end,
-    -- `posts=` shows a second post from one hold (the auto-repeat bound allows one);
-    -- `latched=` a client that refused the family once.
+    -- `posts` above one from a single press would be a fault; `latched` means the client has
+    -- refused posting once.
     auctionPostState = function(self)
         local capability = guardedAccessor(self, "AHPostCapability")
         local state = guardedAccessor(self, "AHPostQueueState")
@@ -862,8 +748,8 @@ local READOUTS = {
                 token(state.postCalls), token(state.foreignRefusals),
                 token(guardedAccessor(self, "AHPostLatched")))
     end,
-    -- `owned=` beside `refused=` and `skips=`: a contended owned read answers with rows
-    -- it never got rather than an error, and these counts show it.
+    -- An owned-list read that lost out to another request answers with missing rows instead of an
+    -- error; `refused` and `skips` show it.
     auctionCancelState = function(self)
         local state = guardedAccessor(self, "AHCancelScanState")
         if type(state) ~= "table" then return "absent" end
@@ -874,12 +760,9 @@ local READOUTS = {
             token(state.ownedSkips), token(state.scanned), token(state.proposed),
             token(state.unavailable), token(state.visitSource))
     end,
-    -- The invoice pass's verdict and its session counters, from Mail.lua's accessor (the
-    -- addon's sole invoice observer; the Ledger footer reads the same). `api` rides
-    -- beside the counts because a zero fault count means nothing without it; `unread`
-    -- (no sweep has looked yet) is not `absent` (no invoice getter on this client).
-    -- Short keys: `tempSeen` temporary invoices counted but never booked, `noClock`
-    -- observations no GetServerTime could key, `returns` expiry returns unreconciled.
+    -- `api` stands first, because zero faults mean nothing without a reader. `tempSeen` are
+    -- temporary invoices never booked, `noClock` rows without a server time to key them, `returns`
+    -- expired auctions not matched yet.
     ledgerInvoice = function(self)
         local state = guardedAccessor(self, "MailInvoiceState")
         if type(state) ~= "table" then return "absent" end
@@ -891,11 +774,9 @@ local READOUTS = {
 }
 
 -- ── The craft read-out block ────────────────────────────────────────────────
--- The descriptor rows say whether this build EXPORTS the crafting API; this says which
--- family is LIVE, from CraftSchematics.lua's own published verdict (legacy globals stay
--- exported on a client running the modern system, so presence cannot answer it).
--- Emitted beside the table, like the protection block: cells from one accessor call
--- are one observation, not several of the record's bounded rows.
+--
+-- Which crafting API is in use. Presence cannot tell, because the legacy globals stay on a client
+-- that runs the modern system.
 local function craftReadOut(self)
     local out = {
         readFamily = "absent",
@@ -910,15 +791,12 @@ local function craftReadOut(self)
         if ok and type(verdict) == "string" then
             out.readFamily = token(verdict)
             if type(detail) == "table" then
-                -- One cell: the six are read together ("exported and answers nothing"
-                -- is a sentence about three of them at once).
                 out.liveness =
                     ("modern:%s/live:%s/legacy:%s/craftapi:%s/learned:%s/enum:%s")
                     :format(token(detail.modernPresent), token(detail.modernLive),
                         token(detail.legacyLive), token(detail.craftLive),
                         token(detail.learnedReadable), token(detail.enumerated))
-                -- `none`, not `absent`: nothing was diagnosed, versus a reader that
-                -- could not be asked.
+                -- `none` means nothing was wrong; `absent` means the reader could not be asked.
                 out.diagnostic = detail.diagnostic ~= nil
                     and token(detail.diagnostic) or "none"
             end
@@ -928,17 +806,14 @@ local function craftReadOut(self)
     if type(store) == "function" then
         local ok, banked = pcall(store, self)
         if ok and type(banked) == "table" then
-            -- What has been banked HERE: a client that exports everything and has
-            -- stored nothing has never had its panel opened.
+            -- Zero rows on a client that has the API means its profession window was never opened.
             out.schematics = ("rows:%s/trunc:%s/owner:%s"):format(
                 token(banked.count), token(banked.truncated),
                 banked.owner ~= nil and "present" or "absent")
         end
     end
-    -- Whether the menu's walk of the open window was refused this session as another
-    -- player's book, and on whose word (the evidence for an empty Crafting menu where
-    -- a "not yours" predicate could misfire, as on WoW Forever). `none` where the last
-    -- capture went ahead or none was asked for.
+    -- Whether the open window was refused as another player's book, and on what evidence: a wrong
+    -- refusal leaves the Crafting menu empty.
     local refusalOf = self.CraftCaptureRefusal
     if type(refusalOf) == "function" then
         local ok, refusal = pcall(refusalOf, self)
@@ -953,45 +828,27 @@ local function craftReadOut(self)
     return out
 end
 
--- Print order: the verdict, what it was made of, why a fallback was taken, what is
--- banked, and whether a walk was refused.
 local CRAFT_READ_OUT_CELLS = { "readFamily", "liveness", "diagnostic", "schematics",
     "capture" }
 
 -- ── The WoW: Forever block ──────────────────────────────────────────────────
--- Five facts the Forever client's mirrored UI source could not settle, each deciding
--- how a Forever scan is keyed:
---   1. What WOW_PROJECT_ID answers (MAINLINE and CLASSIC are the only listed values,
---      so every Forever decision keys on the interface number instead).
---   2. What GetRealmName answers on a realmless ruleset: it IS the market key the
---      server registers on first sight. Both spellings and the region pair are read.
---   3. Whether the legacy house is really gone (Scanner.lua stands down,
---      ReplicateScan.lua takes the lane): three presence cells.
---   4. Whether the server marks stackables as commodities: a stackable trade good
---      (2589) and a unique bound item (6948), through the READ half of the family.
---   5. What the ruleset reading answers (`hardcore`, `gameMode`), and whether the API
---      is there at all.
--- A read-out block rather than descriptor rows: several cells are one observation, and
--- billing their halves would spend the record's bounded rows. Still read-only: the two
--- calls no descriptor makes (GetItemCommodityStatus, MakeItemKey) are pure local
--- reads, each contained on its own.
+--
+-- What decides how a WoW Forever scan is keyed: the project id, the realm name (which becomes the
+-- market's key), the region, the rule set, whether the legacy house is gone, and whether the house
+-- treats stackable goods as commodities. Only local reads.
 
--- The commodity enum (`ItemCommodityStatus`, 0..2), by literal rather than read off
--- `Enum`, so a client publishing the getter without the enum still gets a name.
+-- `Enum.ItemCommodityStatus`, spelled out for a client that has the getter without the enum.
 local ITEM_COMMODITY_STATUS = { [0] = "Unknown", [1] = "Item", [2] = "Commodity" }
 
--- The sweep's cap: an unbounded walk of a globals table other addons write to could
--- reach MAX_RECORD_ROWS' reason.
+-- Other addons write to `_G` too, so the list is capped.
 local FOREVER_GLOBAL_MAX = 12
 
--- Globals whose NAME carries one of these tokens, as `<name>:<type>`, sorted so runs
--- diff. A value is never rendered: these names are discovered, so their values are
--- arbitrary client-controlled strings.
+-- Prints names and types, never a value: these names are found, so their values could be anything.
 local FOREVER_GLOBAL_TOKENS = { "Ruleset", "Realmless", "GameMode" }
 
 local function foreverGlobals()
     local found, truncated = {}, false
-    -- One pass in one pcall: `_G` can carry another addon's metatable.
+    -- One pcall for the whole pass: another addon's metatable can sit on `_G`.
     local ok = pcall(function()
         for name in pairs(_G) do
             if type(name) == "string" then
@@ -1019,8 +876,6 @@ local function foreverGlobals()
     return truncated and (line .. ",+more") or line
 end
 
--- Every return GetBuildInfo makes, joined: the tuple's arity and content are the
--- evidence (the interface number is already in the header).
 local function foreverBuild()
     local f = globalValue("GetBuildInfo")
     if type(f) ~= "function" then return callableVerdict(f) end
@@ -1034,10 +889,8 @@ local function foreverBuild()
     return table.concat(cells, "/")
 end
 
--- One item's commodity verdict, as `<getter>/<keyinfo>`. Two readings because the
--- documentation says GetItemCommodityStatus takes an item LOCATION, not a key (so
--- `raised` may be the answer), while GetItemKeyInfo takes the key and carries
--- `isCommodity`. The live client settles which.
+-- Two readings, `<status>/<isCommodity>`: `GetItemCommodityStatus` is documented to take an item
+-- location, so it may raise on a key, while `GetItemKeyInfo` takes the key.
 local function foreverCommodity(itemID)
     local house = globalValue("C_AuctionHouse")
     if type(house) ~= "table" then return "no-namespace" end
@@ -1072,8 +925,6 @@ local function foreverCommodity(itemID)
     return status .. "/" .. keyed
 end
 
--- The presence half for the names the Forever stand-down turns on, repeated here so
--- the block the owner pastes is self-contained.
 local function foreverPresence(name)
     return callableVerdict(globalValue(name))
 end
@@ -1086,9 +937,7 @@ local function foreverMember(member)
     return callableVerdict(value)
 end
 
--- One pure client getter's FIRST return, or nil where it is absent, not callable or
--- raised. Every name is a literal at its call site (Constants.lua's identity accessors
--- call the same five).
+-- The first return, or nil where the getter is absent or raised.
 local function clientValue(name, ...)
     local f = globalValue(name)
     if type(f) ~= "function" then return nil end
@@ -1097,19 +946,14 @@ local function clientValue(name, ...)
     return value
 end
 
--- The same, narrowed to a string (a non-string is a hooked global, reported absent).
 local function clientString(name, ...)
     local value = clientValue(name, ...)
     if type(value) ~= "string" then return nil end
     return value
 end
 
--- One C_GameRules getter as one cell: `no-namespace`, `namespace:<type>`,
--- `unreadable`, `absent` or a type name, `raised`, `nil`, or the answer's token.
--- Constants.lua keys a Forever character `HC-` on IsHardcoreActive; until the Hardcore
--- release a missing, raising or non-boolean answer reads as a normal ruleset (owner,
--- 2026-09-24), and FOREVER_RULESET_FAIL_CLOSED returns once this cell has recorded a
--- clean boolean from a running client (FOR-L05). Both getters are pure local reads.
+-- Constants.lua reads `IsHardcoreActive` to keep Hardcore characters on a market of their own. This
+-- cell tells every way it can fail apart, because a failure there counts as a normal realm.
 local function foreverRules(member)
     local rules = globalValue("C_GameRules")
     if rules == nil then return "no-namespace" end
@@ -1123,7 +967,7 @@ local function foreverRules(member)
     return token(value)
 end
 
--- What keyed the upload region (Constants.lua BBB:RegionVia).
+-- Which reading decided the upload region.
 local function foreverRegionVia()
     local f = BBB.RegionVia
     if type(f) ~= "function" then return nil end
@@ -1132,8 +976,7 @@ local function foreverRegionVia()
     return via
 end
 
--- The realm id the region reads from the player's GUID (Constants.lua BBB:RegionRealmId),
--- or "hidden".
+-- The realm id in the player's GUID.
 local function foreverRealmId()
     local f = BBB.RegionRealmId
     if type(f) ~= "function" then return "hidden" end
@@ -1142,7 +985,7 @@ local function foreverRealmId()
     return token(id)
 end
 
--- The install region the desktop app read (Bridge.lua BBB:HelperClientRegion), or "none".
+-- The region of the game install, as the desktop app read it.
 local function foreverAppRegion()
     local f = BBB.HelperClientRegion
     if type(f) ~= "function" then return "none" end
@@ -1152,7 +995,6 @@ local function foreverAppRegion()
 end
 
 local function foreverReadOut()
-    -- The region cells read nothing off WoW Forever.
     local here = onForever(BBB)
     return {
         build = foreverBuild(),
@@ -1170,15 +1012,13 @@ local function foreverReadOut()
         legacyPredicate = foreverPresence("IsUsingLegacyAuctionClient"),
         legacyQuery = foreverPresence("QueryAuctionItems"),
         replicate = foreverMember("ReplicateItems"),
-        -- The two ends of the commodity question.
+        -- A stackable trade good and a unique bound item: the two ends of the commodity question.
         commodity2589 = foreverCommodity(2589),
         commodity6948 = foreverCommodity(6948),
         rulesetGlobals = foreverGlobals(),
     }
 end
 
--- Print order: which client, which market (the ruleset is part of it), which house,
--- and what that house calls a stack.
 local FOREVER_READ_OUT_CELLS = {
     "build", "projectId", "realm", "normalizedRealm", "regionId", "regionName", "regionVia",
     "realmId", "appRegion", "faction", "hardcore", "gameMode", "legacyPredicate", "legacyQuery",
@@ -1186,15 +1026,12 @@ local FOREVER_READ_OUT_CELLS = {
 }
 
 -- ── The loot sightings block (WoW Forever only) ─────────────────────────────
--- The getters Sightings.lua stands on, read where the probe is typed: the player's map
--- position and world position, indoors and the instance, what an open loot window's first
--- source names as an item, and the gathering and opening spells' names. Pure local reads,
--- each cell contained on its own; printed and stored on WoW Forever alone.
+--
+-- The getters Sightings.lua depends on. The spells are the gathering and opening ones.
 local Loot = {
     SPELLS = { 2575, 2366, 8613, 921, 3365, 22810, 13262, 51005, 31252, 49383 },
 }
 
--- A coordinate at `places` decimals, or the token of what the client answered instead.
 function Loot.decimal(value, places)
     if type(value) ~= "number" or value ~= value or value >= 1e9 or value <= -1e9 then
         return token(value)
@@ -1227,7 +1064,7 @@ function Loot.mapPosition()
     return ("map=%s/x=%s/y=%s"):format(token(map), Loot.decimal(x, 4), Loot.decimal(y, 4))
 end
 
--- UnitPosition's four returns: north, west, height, instance.
+-- Its returns are north, west, height and instance, so y comes before x.
 function Loot.unitPosition()
     local f = globalValue("UnitPosition")
     if type(f) ~= "function" then return callableVerdict(f) end
@@ -1245,7 +1082,7 @@ function Loot.indoors()
     return token(indoors)
 end
 
--- IsInInstance's two returns beside GetInstanceInfo's instance id (its eighth return).
+-- The instance id is the eighth return of `GetInstanceInfo`.
 function Loot.instance()
     local inside, kind = "absent", "absent"
     local isIn = globalValue("IsInInstance")
@@ -1262,8 +1099,7 @@ function Loot.instance()
     return ("in=%s/type=%s/id=%s"):format(inside, kind, id)
 end
 
--- With a loot window open, the first slot's first source: its GUID's type and the item id
--- C_Item.GetItemIDByGUID gives it. The GUID itself is never printed.
+-- Needs an open loot window. The GUID itself is never printed.
 function Loot.itemByGuid()
     local resolve, missing = Loot.member("C_Item", "GetItemIDByGUID")
     if not resolve then return missing end
@@ -1287,7 +1123,6 @@ function Loot.spellName(id)
     return token(value)
 end
 
--- The block's cells, `name=value` each, in print order.
 function Loot.readOut()
     local cells = {}
     local function add(name, read, ...)
@@ -1303,17 +1138,12 @@ function Loot.readOut()
     return cells
 end
 
--- One handler per descriptor kind, `(descriptor, self)` -> one verdict token. None
--- raises by contract (runDescriptor contains any that do). Only `arity`, `call`,
--- `mailArity` and `mailSample` call a client function; test_probe.lua pins that set
--- and that every kind is classified.
+-- One handler per kind, answering one token. A test pins which kinds may call a client function.
 local KINDS = {
-    --- Presence and callability. Never invoked.
     ["function"] = function(descriptor)
         return callableVerdict(globalValue(descriptor.global))
     end,
-    --- `no-namespace` (no such system) and `absent` (the system without this call) are
-    --- different answers.
+    --- `no-namespace` is a client without the system, `absent` one without this call.
     member = function(descriptor)
         local ns = globalValue(descriptor.ns)
         if ns == nil then return "no-namespace" end
@@ -1322,12 +1152,9 @@ local KINDS = {
         if not ok then return "unreadable" end
         return callableVerdict(value)
     end,
-    --- The bank constants' presence is itself the Classic/Retail discriminator
-    --- (12.0.7 removed them).
     constant = function(descriptor)
         return token(globalValue(descriptor.global))
     end,
-    --- Every segment is a literal from this file.
     enum = function(descriptor)
         local value = globalValue(descriptor.path[1])
         for i = 2, #descriptor.path do
@@ -1338,7 +1165,7 @@ local KINDS = {
         end
         return token(value)
     end,
-    --- nil is "cannot tell", never "closed" (OwnedAuctions.lua's rule).
+    --- A missing frame means "cannot tell", never "closed".
     frame = function(descriptor)
         local frame = globalValue(descriptor.global)
         if frame == nil then return "absent" end
@@ -1348,11 +1175,9 @@ local KINDS = {
         if not ok then return "unreadable" end
         return shown and "shown" or "hidden"
     end,
-    --- A pcall'd registration on the probe's own frame.
     event = function(descriptor)
         return eventVerdict(descriptor.name)
     end,
-    --- Return count against the documented arity.
     arity = function(descriptor)
         local f = resolveCallable(descriptor)
         if type(f) ~= "function" then return "absent" end
@@ -1360,9 +1185,7 @@ local KINDS = {
         if n == nil then return "raised" end
         return arityToken(n, descriptor.expect)
     end,
-    --- The same for the getters whose answer depends on MAILBOX STATE: `no-mailbox`
-    --- (count unreadable), `empty-mailbox` (shut or empty, indistinguishable here),
-    --- and for the invoice row `no-invoice(n=K)`.
+    --- `empty-mailbox` can also be a closed one: the client answers 0 for both.
     mailArity = function(descriptor)
         local f = resolveCallable(descriptor)
         if type(f) ~= "function" then return "absent" end
@@ -1378,9 +1201,8 @@ local KINDS = {
         if n == nil then return "raised" end
         return arityToken(n, descriptor.expect, descriptor.invoice and index or nil)
     end,
-    --- A frame METHOD's presence, read off the private frame. Never invoked
-    --- (CreateLine builds a widget). `unreadable` where no frame could be made: a fact
-    --- about the probe, not the client.
+    --- A method of a frame, never called. `unreadable` where no frame could be made, which says
+    --- nothing about the client.
     widget = function(descriptor)
         local frame = ensureFrame()
         if not frame then return "unreadable" end
@@ -1388,11 +1210,9 @@ local KINDS = {
         if not ok then return "unreadable" end
         return callableVerdict(value)
     end,
-    --- One reading of a header tuple's `index`-th return, paired with the session's
-    --- first reading (daysLeftAnchor). Mailbox-aware like `mailArity`: a read with the
-    --- mailbox shut would be a fabricated day count.
+    --- Refuses a closed or empty mailbox, whose day count would be made up.
     mailSample = function(descriptor, self)
-        -- No return index is a malformed descriptor, not a client refusal.
+        -- A fault in the descriptor, not a refusal by the client.
         if type(descriptor.index) ~= "number" then return "unprobed" end
         local f = resolveCallable(descriptor)
         if type(f) ~= "function" then return "absent" end
@@ -1402,7 +1222,6 @@ local KINDS = {
         local raw, raised = tailValue(descriptor.index, pcall(f, 1))
         if raised then return "raised" end
         local value = tonumber(raw)
-        -- NaN and the infinities are numbers by `type`, but no count of days.
         if value == nil or value ~= value
             or value == math.huge or value == -math.huge then
             return "unreadable"
@@ -1413,14 +1232,13 @@ local KINDS = {
             return ("first=%s/at=%s/held=%d/then=pending")
                 :format(daysToken(value), token(at), held)
         end
-        -- The anchor is kept, so a later run still reports against the first reading.
+        -- The first reading is kept, so every later run reports against it.
         local elapsed = (at and daysLeftAnchor.at) and (at - daysLeftAnchor.at) or nil
         return ("first=%s/then=%s/after=%s/delta=%s/held=%d:%d"):format(
             daysToken(daysLeftAnchor.value), daysToken(value), token(elapsed),
             daysToken(value - daysLeftAnchor.value), daysLeftAnchor.held, held)
     end,
-    --- A pure getter's return VALUE (throttle surfaces, neutral-house readings); `pair`
-    --- renders both of CanSendAuctionQuery's returns.
+    --- `pair` prints both returns.
     call = function(descriptor)
         local f = resolveCallable(descriptor)
         if type(f) ~= "function" then return "absent" end
@@ -1429,8 +1247,6 @@ local KINDS = {
         if descriptor.pair then return token(first) .. "," .. token(second) end
         return token(first)
     end,
-    --- What THIS ADDON resolved: a READOUTS entry over the receiver, never a client
-    --- global, so this kind names and invokes no client function.
     readout = function(descriptor, self)
         local reader = READOUTS[descriptor.method]
         if type(reader) ~= "function" then return "unprobed" end
@@ -1441,9 +1257,7 @@ local KINDS = {
     end,
 }
 
--- Every descriptor in its OWN pcall: one throwing row costs its own line. A
--- non-string answer counts as a raise. `self` reaches only the `readout` kind. The
--- verdict is never nil: the token says which kind of no-answer it was.
+-- One row that raises costs only its own line.
 local function runDescriptor(descriptor, self)
     local handler = KINDS[descriptor.kind]
     if not handler then return "unprobed" end
@@ -1452,8 +1266,7 @@ local function runDescriptor(descriptor, self)
     return verdict
 end
 
--- Pack `name=verdict` cells into chat lines of at most PROBE_LINE_MAX bytes. The system
--- name leads every line, continuations included.
+-- The system's name leads every line, continued ones included.
 local function emitCells(self, system, cells)
     local line
     for _, cell in ipairs(cells) do
@@ -1472,12 +1285,9 @@ local function emitCells(self, system, cells)
 end
 
 -- ── Asking this addon's own accessors, without trusting the answer ──────────
--- pcall's second return is the ERROR MESSAGE on failure, also a string, so the success
--- flag is read first: otherwise an error text would be stored as a realm key. A bad
--- identity string degrades to `absent`; a bad clock leaves `at` absent rather than a
--- string in a numeric field. Extra arguments are forwarded (the version token's
--- untranslated variant). nil where the method is absent, raised or answered a
--- non-string.
+--
+-- The success flag is read first, because pcall's error message is a string too and would be stored
+-- as a realm key.
 local function guardedString(self, method, ...)
     local f = self[method]
     if type(f) ~= "function" then return nil end
@@ -1486,7 +1296,7 @@ local function guardedString(self, method, ...)
     return value
 end
 
--- The method's number, or nil where it is absent, raised, or not finite.
+-- Nil where the method is absent, raised or not finite.
 function guardedNumber(self, method)
     local f = self[method]
     if type(f) ~= "function" then return nil end
@@ -1496,14 +1306,11 @@ function guardedNumber(self, method)
     return value
 end
 
--- The identity block a capability record needs: which client, realm, faction and build.
--- Published because `/bbb verify` (Verify.lua) prints the same block, so the two
--- commands cannot disagree. Values are RAW; each caller tokenizes under its own cap.
--- `{ realm, faction, gameVersion, build, interface, projectId }`, each nil where the
--- client could not answer; never raises.
+-- Shared with `/bbb verify`, so that both commands print the same. Values are raw, so each caller
+-- cuts them; nil where the client could not answer.
 function BBB:CapabilityIdentity()
     local buildVersion, iface = buildInfo()
-    -- With no realm known the data key would carry the realm placeholder.
+    -- With no realm known the data key would carry a placeholder.
     local realm
     if type(self.KnownRealmKey) == "function" and guardedString(self, "KnownRealmKey") == nil then
         realm = BBB.LocaleLabel("STATUS_REALM_UNKNOWN", "realm unknown")
@@ -1520,16 +1327,13 @@ function BBB:CapabilityIdentity()
     }
 end
 
---- CapabilityIdentity through a pcall, answering an empty block rather than raising
---- (a scoped receiver can carry a raising method).
 local function identityBlock(self)
     local ok, id = pcall(self.CapabilityIdentity, self)
     if not ok or type(id) ~= "table" then return {} end
     return id
 end
 
--- Replace the stored record, never append. Nil where no database could be reached,
--- which the closing line reports instead of claiming a record.
+-- Replaces the stored record. Nil where no database could be reached.
 local function storeRecord(self, record)
     if type(self.GlobalTable) ~= "function" then return nil end
     local ok, store = pcall(self.GlobalTable, self, "probe")
@@ -1539,28 +1343,24 @@ local function storeRecord(self, record)
     return true
 end
 
--- `/bbb probe`: run every descriptor, print the result, replace the local record.
--- Never raises: AceConsole does not wrap the slash handler that reaches it.
+-- Must not raise: nothing catches an error in the slash handler.
 function BBB:RunCapabilityProbe()
-    -- Armed BEFORE the sweep, so a refusal the sweep provokes is caught.
+    -- Before the run, so that a refusal the run causes is caught.
     local armed = armProtectionListener()
 
-    -- Knock on the lazily-registering action families first (Actions.lua
-    -- EnsureActionAdapters, shared with `/bbb verify`), so the `workflow:` block
-    -- answers for the client rather than for the session. Performs nothing.
+    -- Action families register only when first asked; without this the block would report a fresh
+    -- session as a client that lacks them.
     if type(self.EnsureActionAdapters) == "function" then
         pcall(self.EnsureActionAdapters, self)
     end
 
-    -- One identity read, shared with `/bbb verify` through CapabilityIdentity.
     local id = identityBlock(self)
     local buildVersion, iface = id.build, id.interface
     local generation, evidence = generationVerdict(self)
     local dataKey, faction, gameVersion =
         token(id.realm), token(id.faction), token(id.gameVersion)
-    -- The PRINTED version is the untranslated token (slug plus the reading the version
-    -- map could not place); the RECORDED gameVersion stays the bare slug, which later
-    -- code compares against a pool key. Absent or raising degrades to the slug.
+    -- The printed version also shows a reading that could not be placed. The stored `gameVersion`
+    -- stays the plain name, which other code compares.
     local versionToken = guardedString(self, "GameVersionToken", true) or gameVersion
 
     local order, grouped = {}, {}
@@ -1595,8 +1395,7 @@ function BBB:RunCapabilityProbe()
         token(id.projectId), dataKey, faction))
     self:Print(BBB.FormatLabel("PROBE_GENERATION",
         "auction generation: %s (IsUsingLegacyAuctionClient: %s)", generation, evidence))
-    -- The second craft block prints right after the first: the checklist pastes "the
-    -- two craft blocks", comparable only side by side. Resolved once, before the loop.
+    -- Printed right after the first craft block, because the two are read together.
     local craft = craftReadOut(self)
     local craftCells = {}
     for _, key in ipairs(CRAFT_READ_OUT_CELLS) do
@@ -1610,11 +1409,10 @@ function BBB:RunCapabilityProbe()
             craftEmitted = true
         end
     end
-    -- The record stores the read-out either way, so it is printed either way.
+    -- Stored either way, so printed either way.
     if not craftEmitted then emitCells(self, "craftread", craftCells) end
 
-    -- The listener's own rows and anything it caught, printed even when empty:
-    -- "nothing was blocked" is itself evidence.
+    -- Printed even when empty: "nothing was blocked" is an answer too.
     local blockedCells = {}
     for _, name in ipairs(PROTECTION_EVENTS) do
         blockedCells[#blockedCells + 1] = name .. "=" .. ((armed and armed[name]) or "unreadable")
@@ -1624,8 +1422,7 @@ function BBB:RunCapabilityProbe()
     end
     emitCells(self, "protection", blockedCells)
 
-    -- The Forever block, last and contiguous: the owner pastes it alone into the
-    -- tracking issue. Resolved once, printed and stored.
+    -- Last and in one piece, so that it can be copied alone.
     local forever = foreverReadOut()
     local foreverCells = {}
     for _, key in ipairs(FOREVER_READ_OUT_CELLS) do
@@ -1633,7 +1430,6 @@ function BBB:RunCapabilityProbe()
     end
     emitCells(self, "forever", foreverCells)
 
-    -- The loot sightings block, on WoW Forever alone.
     local sightings = nil
     if guardedString(self, "GetGameVersion") == "forever" then
         sightings = Loot.readOut()
@@ -1654,19 +1450,15 @@ function BBB:RunCapabilityProbe()
         systems = systems,
         rowCount = rowCount,
         droppedRows = droppedRows > 0 and droppedRows or nil,
-        -- The read-outs, stored as the cells that were PRINTED so the transcript and
-        -- the file agree; own keys because `rowCount` bills descriptors only.
+        -- Under keys of their own, because `rowCount` counts only descriptors.
         craftread = craft,
         forever = forever,
         sightings = sightings,
-        -- The LIVE table, even when empty: SavedVariables serialize what the record
-        -- references at flush time, so refusals the listener appends after this run
-        -- still reach disk without a second run.
+        -- The live table, so that later refusals reach the saved file too.
         blocked = blocked,
     })
 
-    -- SavedVariables flush only on /reload, logout or quit, so the line says what
-    -- puts the record on disk.
+    -- SavedVariables are written only on /reload, logout or exit.
     self:Print(stored
         and BBB.LocaleLabel("PROBE_RECORDED",
             "Copy the lines above into the probe result file; /reload"
@@ -1677,11 +1469,10 @@ function BBB:RunCapabilityProbe()
 end
 
 -- ── The post run recorder (`/bbb probe run`) ────────────────────────────────
--- Retail and WoW Forever: what the game says around the posting lane's call, one line an
--- event, timed from the recording's first line, for one paste. Nothing is registered until
--- `on`; `off` unregisters and clears, and a reload starts it off and empty. The lane marks
--- its call through BBB.ProbeRunMark, published only while recording, and reads nothing back.
--- The lines live in this table alone, never in a saved one.
+--
+-- What the game says around a post, one timed line per event. Nothing is registered before `on`,
+-- and the lines are never saved. The post lane marks its call through `BBB.ProbeRunMark`, which
+-- exists only while recording.
 local Run = {
     MAX_LINES = 120,
     MAX_ARGS = 4,
@@ -1703,7 +1494,7 @@ local Run = {
         ADDON_ACTION_FORBIDDEN = "forbidden", PLAYER_ENTERING_WORLD = "world",
         BAG_UPDATE_DELAYED = "bags",
     },
-    -- The lines that end on the carried count of the item the lane's call named.
+    -- Lines that end with how many of the posted item the bags still hold.
     COUNTED = {
         AUCTION_MULTISELL_START = true, AUCTION_MULTISELL_UPDATE = true,
         AUCTION_MULTISELL_FAILURE = true, AUCTION_HOUSE_AUCTION_CREATED = true,
@@ -1716,8 +1507,8 @@ local Run = {
     unknown = {},
 }
 
--- A payload value as a token, `secret` where the client marks it so: nothing but `type`
--- touches it before the predicate has cleared it.
+-- Only `type` may touch the value before `PlainValue` has cleared it: a secret raises in any other
+-- use.
 function Run.cell(value)
     if type(value) == "nil" then return token(nil) end
     local plain = value
@@ -1726,7 +1517,7 @@ function Run.cell(value)
     return token(plain)
 end
 
--- A finite plain number, or nil.
+-- A finite plain number, or nil for anything else, a secret included.
 function Run.number(value)
     if type(value) ~= "number" then return nil end
     local plain = value
@@ -1743,8 +1534,7 @@ function Run.now()
     return Run.number(value)
 end
 
--- How many of `itemId` the carried bags hold, through the container reader the rest of the
--- addon reads with. Raw: its caller contains it.
+-- May raise; its caller contains it.
 function Run.carried(itemId)
     local C = BBB.Containers
     local api = C.readApi()
@@ -1759,8 +1549,7 @@ function Run.carried(itemId)
     return total
 end
 
--- `bags N` for the item the lane's last call named, read now; `bags ?` before any call or
--- where the read failed.
+-- `?` before any call, or where the bags could not be read.
 function Run.bagsCell()
     if Run.itemId == nil then return "bags ?" end
     local ok, count = pcall(Run.carried, Run.itemId)
@@ -1784,8 +1573,7 @@ function Run.log(name, cells, counted)
     end
 end
 
--- A created auction's id is not printed: whether the player's own list names it yet is,
--- beside how many the recording has heard.
+-- Prints whether the player's own list names the new auction yet, not its id.
 function Run.createdCell(id)
     local plain = Run.number(id)
     if plain == nil then
@@ -1831,9 +1619,8 @@ function Run.onEvent(_, event, ...)
     pcall(Run.heard, event, ...)
 end
 
--- What the lane's call answered, as plain facts: `ok=` (false where it raised or was
--- refused), the lane's refusal word, whether the game asked for a second press, and whether it
--- answered nothing.
+-- `ok` is false where the call raised or was refused; `confirm` means the game asked for a second
+-- press.
 function Run.answer(ok, result)
     local cells = { "ok=" .. Run.cell(ok) }
     if type(result) == "string" then
@@ -1848,8 +1635,8 @@ function Run.answer(ok, result)
     return cells
 end
 
--- The lane's two marks: `("call", itemId, quantity)` just before its post call and
--- `("answered", ok, result)` just after; every line between them is tagged `in call`.
+-- `("call", itemId, quantity)` just before the post and `("answered", ok, result)` just after;
+-- lines in between are tagged `in call`.
 function Run.mark(kind, first, second)
     if not Run.on then return end
     if kind == "call" then
@@ -1863,7 +1650,7 @@ function Run.mark(kind, first, second)
     end
 end
 
--- The one function the lane calls. It answers nothing and never raises into the lane.
+-- The post lane calls this, so it must never raise.
 function Run.marker(...)
     pcall(Run.mark, ...)
 end
@@ -1915,8 +1702,6 @@ function Run.stop(self)
     Run.say(self, "off")
 end
 
--- One header line (the addon, the client, whether the press of several is armed, the clock,
--- what the ring holds and dropped), then the lines packed as the probe packs its cells.
 function Run.print(self)
     if not Run.on then return Run.say(self, "off") end
     if #Run.lines == 0 then return Run.say(self, "on · empty") end
@@ -1929,9 +1714,8 @@ function Run.print(self)
     emitCells(self, "run", Run.lines)
 end
 
---- `/bbb probe run` (`word` ""), `run on` and `run off`, on Retail and WoW Forever; one line
---- elsewhere, registering nothing. False for any other word, so the command list answers it.
---- Never raises.
+--- `/bbb probe run`, `run on` and `run off`. False for any other word, so that the command list
+--- answers it.
 function BBB:ProbeRunCommand(word)
     if word ~= "" and word ~= "on" and word ~= "off" then return false end
     local read, offered = pcall(self.AHPostRetailOrForever, self)
@@ -1945,8 +1729,7 @@ function BBB:ProbeRunCommand(word)
     return true
 end
 
--- A copy of the descriptor table the probe runs (a transcribed list could not falsify
--- what it copies, and the live one would hand a caller the probe's own rows to edit).
+-- A copy, so that a caller cannot change the rows the probe runs.
 BBB._seams.CapabilityProbeDescriptors = function()
     local function copy(value)
         if type(value) ~= "table" then return value end

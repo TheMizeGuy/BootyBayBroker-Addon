@@ -1,92 +1,62 @@
--- MoveAdapter.lua — the warehouse family's write half (spec 07 §9.6): one
--- player-confirmed container move, the six revalidation inputs re-read inside the click,
--- and the settle wait between one confirmation and the next. Registers `move` in
--- Actions.lua's registry and renders nothing.
---
--- A move is a server round trip: a second move issued in the first one's frame would
--- revalidate against pre-move state and swap. So nothing here schedules a call, and this
--- file's one continuation, the move list's run, starts from a click and advances only on
--- each stack's own settle events.
+-- Moves stacks between the bags and the bank, one at a time. The server answers each move later, so
+-- a second one made at once would check old slots and swap stacks. Nothing here runs on a timer:
+-- the move list's run starts from a click and goes on only when the client reports each stack.
 
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
 local ActionKit = BBB.ActionKit
 
--- ── Tunables ────────────────────────────────────────────────────────────────
--- Each is `X or default`, so a test can pin it and a second load keeps the first value.
-
--- How long a settle wait stands before the adapter stops waiting for a client that
--- never reported.
+-- How long to wait for the client to report a move.
 BBB.MOVE_SETTLE_SECONDS = BBB.MOVE_SETTLE_SECONDS or 10
 
--- How many container slots one endpoint walk may read: a poisoned slot-count global is
--- a refused walk rather than a frozen client.
+-- A broken slot count then ends the read instead of freezing the client.
 BBB.MOVE_MAX_SLOTS_SCANNED = BBB.MOVE_MAX_SLOTS_SCANNED or 4096
 
--- How many move edges the loop check reads before it stops looking. The plan's own
--- ceiling is 200 action tasks and 2,000 solver moves, so this is the larger of the
--- two rather than a number of its own.
+-- A task list holds at most 200 action tasks and 2,000 planned moves.
 BBB.MOVE_MAX_EDGES = BBB.MOVE_MAX_EDGES or 2200
 
--- ── Closed vocabularies ─────────────────────────────────────────────────────
---
--- Every refusal is also a member of the wire's `task_blocked` set: a word no receipt
--- could carry renders as nothing.
+-- Each word needs a sentence in `REFUSAL_TEXT` and must be in
+-- `BBB.WORKFLOW_RECEIPT_REASON_CODES.task_blocked`, or have a row in `MOVE_WIRE_REASONS`.
 
 local REFUSALS = {
-    -- The plan side: the choke refused the task, or the plan disagrees with itself.
     "plan_stale", "schema_unsupported", "validation_failed", "plan_inconsistent",
     "wrong_realm", "wrong_character",
-    -- The family side.
     "adapter_disabled", "adapter_unsupported", "in_combat", "locally_ignored",
     "player_locked",
-    -- The six revalidation inputs.
     "variant_mismatch", "item_absent", "qty_short", "slot_locked",
     "destination_full", "destination_rejects_item",
-    -- The endpoints this client cannot perform at all.
     "destination_unsupported", "house_closed",
-    -- The call itself. `cursor_busy` is the cursor the PLAYER was holding before
-    -- anything was picked up (nothing is put back); `cursor_stuck` is what our own
-    -- pickup left there, which the commit does put back.
+    -- `cursor_busy`: the player was already holding something, which nothing here puts back.
+    -- `cursor_stuck`: our own pickup stayed on the cursor, and the commit puts it back.
     "action_forbidden", "action_blocked", "client_refused", "cursor_busy",
     "cursor_stuck", "revalidation_diff",
 }
 BBB.MOVE_REFUSALS = REFUSALS
 
--- The words only a LOCAL move (Warehouse.lua's rules) can answer, kept out of `REFUSALS`
--- because that list is held to the wire's `task_blocked` set and a local move writes no
--- receipt (`planOrigin`). `rule_satisfied`: the bags already hold what the rule asks;
--- `run_active`: a second press while a move list is still running.
+-- Only a move from the player's own rules (Warehouse.lua) answers these. Kept apart because such a
+-- move sends no receipt, and `REFUSALS` holds only words a receipt can carry.
 BBB.MOVE_LOCAL_REFUSALS = { "rule_satisfied", "run_active" }
 
--- The wire word a refusal is REPORTED as, where it is not the refusal word itself.
--- Every other member of `REFUSALS` is its own member of the wire's `task_blocked`
--- set; `cursor_busy` has no wire word of its own, and an occupied cursor is exactly
--- what the wire's `cursor_stuck` records, so the site hears that while the player
--- reads a sentence that is true about their own cursor.
+-- Words the receipt format lacks, and what is sent instead.
 BBB.MOVE_WIRE_REASONS = { cursor_busy = "cursor_stuck", player_locked = "locally_ignored" }
 
 local REFUSAL_SET = {}
 for _, reason in ipairs(REFUSALS) do REFUSAL_SET[reason] = true end
 for _, reason in ipairs(BBB.MOVE_LOCAL_REFUSALS) do REFUSAL_SET[reason] = true end
 
--- What the observation window can conclude. `unknown` is FIRST CLASS: a client
--- that neither reported the batch nor refused the call has told us nothing, and
--- collapsing that into `failed` would mint a false negative on the one lane where
--- the stack may well have arrived.
+-- `unknown`: the client neither reported the move nor refused it, so the stack may have arrived.
+-- Never report that as `failed`.
 BBB.MOVE_OUTCOMES = { "confirmed", "failed", "unknown" }
 
--- The four locations this adapter can actually address. `guild_bank` is absent by
--- design and is not an omission: it reaches the wire only with `guidedManual` set,
--- and this file refuses it with its own word so the surface can say why.
+-- No `guild_bank`: a move there is the player's to make by hand, and it is refused with its own
+-- word.
 BBB.MOVE_PERFORMABLE_ENDPOINTS = { "bags", "bank", "reagent_bank", "warband_bank" }
 
 local PERFORMABLE = {}
 for _, name in ipairs(BBB.MOVE_PERFORMABLE_ENDPOINTS) do PERFORMABLE[name] = true end
 
--- Our refusal to spec 01's closed diff vocabulary, which the diff panel renders. A code
--- with no diff meaning maps to nothing rather than to a near miss.
+-- A refusal missing here shows no difference to the player.
 local DIFF_OF_REFUSAL = {
     variant_mismatch = "item_changed",
     item_absent = "item_changed",
@@ -107,15 +77,11 @@ local DIFF_OF_REFUSAL = {
     rule_satisfied = "qty_changed",
 }
 
--- ── Small helpers ───────────────────────────────────────────────────────────
-
 local function callable(value)
     return type(value) == "function"
 end
 
--- A protected read. Returns ok plus the value and never a raise: every path here
--- is reached from a click handler the client does not wrap, so an unguarded raise
--- would reach Blizzard's own frame dispatch.
+-- These reads run inside a click handler, where an error would reach Blizzard's own frame code.
 local function guarded(fn, ...)
     if not callable(fn) then return false, nil end
     local ok, a, b, c = pcall(fn, ...)
@@ -124,9 +90,7 @@ local function guarded(fn, ...)
 end
 
 local function refuse(reason, detail)
-    -- Unreachable while every call site passes a literal from the set; it guards the
-    -- edit that adds a refusal and forgets the vocabulary, whose token would render as
-    -- nothing.
+    -- Catches a new refusal word that was not added to the list.
     if not REFUSAL_SET[reason] then reason = "client_refused" end
     return nil, reason, detail
 end
@@ -134,24 +98,18 @@ end
 local diffFor = ActionKit.diffFor(DIFF_OF_REFUSAL)
 local field = ActionKit.field
 
--- A protected call is legal only out of combat, and an unreadable predicate is a
--- fight: guessing otherwise runs a call the client refuses with nothing to say so.
+-- Called with "closed", so an unreadable combat state counts as being in combat.
 local inCombat = ActionKit.inCombat
 
--- A clockless client's settle wait never times out: the direction that cannot re-arm
--- a button early.
+-- Without a clock a settle wait never times out, so a button is never armed early.
 local serverNow = ActionKit.serverNow
 
--- ── The endpoints, resolved to containers by callability ────────────────────
+-- ── The places a move can name ──────────────────────────────────────────────
 --
--- Every container read here is Containers.lua's (`readApi`, `slotCountOf`, `readSlot`,
--- the carried and bank maps). The read pair only: the two calls that move a stack are
--- resolved inside `commit` and named nowhere else (the movement guard admits a movement
--- symbol only inside a function named `commit`), so an idle panel, a dry run or a
--- revalidation cannot reach a container write.
+-- Only reads here. The calls that move a stack are named inside `commit` alone, which a source
+-- check enforces.
 
--- The reagent bank (-3) sits below `Containers.containerIndex`'s floor (the main bank at
--- -1, which keeps every other walk off it), so this walk states its own floor.
+-- The reagent bank is container -3, below the floor `Containers.containerIndex` allows.
 local REAGENT_BANK_FLOOR = -3
 
 local function boundedIndex(value, floor)
@@ -161,16 +119,12 @@ local function boundedIndex(value, floor)
     return n
 end
 
--- The account-wide bank's tabs, or nil where this client has none. Derived by
--- callability through the namespace's own published list, exactly as the location
--- capture derives it: a client with no `C_Bank`, no `Account` bank type, or an
--- empty purchased-tab list simply has no warband destination.
+-- The warband bank's tabs, or nil where this client has none.
 local function warbandContainers()
     local bank = _G.C_Bank
     if type(bank) ~= "table" or not callable(bank.FetchPurchasedBankTabIDs) then
         return nil
     end
-    -- The namespace's type at both depths, like the `_G.C_Bank` read two lines up.
     local bankEnum = _G.Enum
     local bankTypes = type(bankEnum) == "table" and bankEnum.BankType or nil
     local bankType = type(bankTypes) == "table" and bankTypes.Account or nil
@@ -186,9 +140,8 @@ local function warbandContainers()
     return out
 end
 
--- The containers an endpoint names on this client, or nil plus the refusal:
--- `destination_unsupported` where the client has no such place, `house_closed` where its
--- window is shut, so a Classic player is never told to open a bank they do not have.
+-- Answers the readable containers, or nil and the refusal: `destination_unsupported` where this
+-- client has no such place, `house_closed` where the bank is only shut.
 function BBB:MoveEndpoint(name)
     if not PERFORMABLE[name] then return nil, "destination_unsupported" end
     local api = BBB.Containers.readApi()
@@ -209,9 +162,7 @@ function BBB:MoveEndpoint(name)
         if containers == nil then return nil, "destination_unsupported" end
     end
 
-    -- Readability is the session, read through the client's own answer rather than
-    -- through a belief of ours: a bank container reports zero slots until the
-    -- player opens the bank, which is the same signal the location sweep uses.
+    -- A bank container has zero slots until the player opens the bank.
     local readable = {}
     for _, bag in ipairs(containers) do
         if BBB.Containers.slotCountOf(api, bag, BBB.MOVE_MAX_SLOTS_SCANNED) > 0 then
@@ -222,14 +173,9 @@ function BBB:MoveEndpoint(name)
     return readable
 end
 
--- ── Reading the source and the destination ──────────────────────────────────
-
--- One public entry's slot reads, shared across its whole call tree: a run's settle, the
--- next stack's prepare and the click's re-check walk the same containers several times
--- over, and inside one synchronous handler nothing moves a slot but this file's own
--- write, which drops the shared reads first (`commit`). Closed when the entry that
--- opened it returns or raises, so a read in a later frame is always the client's.
--- Records and endpoint stocks read inside a scope are shared: callers never write them.
+-- Slot reads shared by one public entry, which walks the same containers several times. Safe
+-- because nothing moves a slot within one handler except `commit`, which drops the reads first.
+-- Callers must not write to a shared record.
 local readScope = nil
 
 local function readSlot(api, bag, slot, into)
@@ -246,21 +192,20 @@ local function readSlot(api, bag, slot, into)
         held = record or (unreadable and "unreadable") or false
         byBag[slot] = held
     end
-    -- An unreadable slot keeps its second answer: it is no free slot.
+    -- An unreadable slot is not a free one.
     if held == "unreadable" then return nil, true end
     return held or nil
 end
 
--- The entry that opened the scope, read by the protected call that runs it: PUC 5.1's
--- xpcall hands no arguments on, and every entry here takes `(self, one)`.
+-- Kept here because `xpcall` in Lua 5.1 passes no arguments on.
 local scopeEntry = {}
 
 local function runScopeEntry()
     return scopeEntry.fn(scopeEntry.self, scopeEntry.arg)
 end
 
--- A fault keeps the frames it was raised in: the re-raise below starts the stack the
--- client's error handler reads again, so the inner frames ride in the message.
+-- `closeReadScope` raises the error again, which would lose the inner frames, so they travel in the
+-- message.
 local function keepTrace(fault)
     if type(fault) ~= "string" then return fault end
     local stack = rawget(_G, "debugstack")
@@ -284,8 +229,7 @@ local function closeReadScope(ok, ...)
     return ...
 end
 
--- Run `fn(self, arg)` with the reads shared; inside an open scope it simply runs, so
--- only the entry that opened it pays for the protected call.
+-- Inside an open scope `fn` simply runs.
 local function inReadScope(fn, self, arg)
     if readScope ~= nil then return fn(self, arg) end
     readScope = {}
@@ -293,10 +237,8 @@ local function inReadScope(fn, self, arg)
     return closeReadScope(xpcall(runScopeEntry, keepTrace))
 end
 
--- The best source slot for `key`: the largest matching stack that satisfies the move on
--- its own (one confirmation is one call on one slot, never split across two). A plan
--- task's route asks for its next stack through `routeStack` instead. A stack the player
--- holds is never a source; the third answer is the largest of them.
+-- For a rule's move: the largest stack that covers `qty` alone, the largest at all, and the largest
+-- the player locked, which is never moved.
 local function anchorSlot(api, containers, key, qty, reserved)
     local best, seen, kept = nil, nil, nil
     for _, bag in ipairs(containers) do
@@ -317,13 +259,10 @@ local function anchorSlot(api, containers, key, qty, reserved)
     return best, seen, kept
 end
 
--- The stack ceiling for a merge, or nil where the item data will not say; nil makes only
--- a free slot a destination, since an overflowing merge leaves the remainder on the
--- cursor (`cursor_stuck`).
+-- Nil where the item data is not known. Then only a free slot will do, because an overfull merge
+-- leaves the rest on the cursor.
 local function stackCeiling(link)
     if type(link) ~= "string" then return nil end
-    -- The namespace's TYPE before its first index: a truthy non-table in `_G.C_Item`
-    -- raises on the index rather than falling through.
     local ns = _G.C_Item
     local getter = (type(ns) == "table" and ns.GetItemInfo) or _G.GetItemInfo
     if not callable(getter) then return nil end
@@ -336,13 +275,10 @@ end
 
 -- ── Which bags take the item ────────────────────────────────────────────────
 --
--- A free slot is a destination only in a bag that takes the item: a quiver, ammo pouch,
--- soul, herb, enchanting or mining bag, or Retail's reagent bag, takes only its kind,
--- and a drop there leaves the stack on the cursor. A bag whose kind cannot be read is an
--- ordinary one; a special bag whose match cannot be proved is skipped.
+-- A quiver, a soul, herb or mining bag and Retail's reagent bag take only their own kind, and a
+-- drop there leaves the stack on the cursor. A special bag is used only when the match is certain.
 
--- Bitwise AND of two non-negative whole numbers: the client's `bit` library where it
--- has one, arithmetic otherwise.
+-- Bitwise AND, for a client without the `bit` library.
 local function band(a, b)
     local lib = rawget(_G, "bit")
     if type(lib) == "table" and callable(lib.band) then
@@ -357,8 +293,7 @@ local function band(a, b)
     return result
 end
 
--- A container's kind: 0 for an ordinary bag, the client's family bits otherwise, or
--- nil where the read raised.
+-- 0 for an ordinary bag, the client's family bits for a special one, nil where the read raised.
 local function containerFamily(bag)
     local ns = _G.C_Container
     local reader = (type(ns) == "table" and callable(ns.GetContainerNumFreeSlots))
@@ -371,8 +306,7 @@ local function containerFamily(bag)
     return math.floor(family)
 end
 
--- The item's kind bits (0 for an item no special bag takes), or nil where the client
--- will not say.
+-- 0 for an item no special bag takes, nil where the client will not say.
 local function itemFamily(itemId)
     local ns = _G.C_Item
     local reader = (type(ns) == "table" and callable(ns.GetItemFamily)) and ns.GetItemFamily
@@ -384,8 +318,7 @@ local function itemFamily(itemId)
     return math.floor(family)
 end
 
--- Whether the item is a crafting reagent, the one kind Retail's reagent bag takes:
--- the item data's seventeenth answer, or nil where the client will not say.
+-- The only kind Retail's reagent bag takes: the seventeenth value of `GetItemInfo`.
 local function craftingReagent(itemId)
     local ns = _G.C_Item
     local getter = (type(ns) == "table" and ns.GetItemInfo) or _G.GetItemInfo
@@ -395,7 +328,6 @@ local function craftingReagent(itemId)
     return answer[18] == true
 end
 
--- Whether a free slot in `bag` can take `key`'s item.
 local function bagTakes(bag, key)
     local itemId = type(key) == "string" and tonumber(key:match("^i:(%d+)")) or nil
     if bag == BBB.Containers.reagentBagIndex() then return craftingReagent(itemId) == true end
@@ -406,20 +338,18 @@ local function bagTakes(bag, key)
     return kind ~= nil and kind > 0 and band(kind, family) ~= 0
 end
 
---- Whether a free slot in the carried `bag` can take `itemId`: for a press that looks for a place for
---- what it will bring before it acts (DestroyLocal.lua).
+--- For a press that must find room before it acts (DestroyLocal.lua).
 function BBB.MoveBagTakes(bag, itemId) return bagTakes(bag, "i:" .. tostring(itemId)) == true end
 
--- A free slot, or a stack of the same key with room for the whole quantity. A free slot
--- always wins, and with `requireFree` (a split, which cannot swap) it is the only
--- answer. A merge answer carries its occupant's `key` and `count`, so the click
--- re-checks the stack it chose rather than only the coordinates.
+-- A free slot, else a stack of the same key with room for all of it. A split needs a free slot
+-- (`requireFree`). A merge answers the stack's `key` and `count` too, so the click can check that
+-- it is still the same stack.
 local function destinationSlot(api, containers, key, qty, exclude, requireFree)
     local merge
     local scratch = {}
     for _, bag in ipairs(containers) do
         local slots = BBB.Containers.slotCountOf(api, bag, BBB.MOVE_MAX_SLOTS_SCANNED)
-        -- Asked once per bag, and only where the bag has a free slot to offer.
+        -- Asked once per bag, and only when it has a free slot.
         local takes = nil
         for slot = 1, slots do
             local skip = exclude and exclude.bag == bag and exclude.slot == slot
@@ -442,7 +372,7 @@ local function destinationSlot(api, containers, key, qty, exclude, requireFree)
     return merge
 end
 
--- Missing item links and unreadable slots do not prove a departure.
+-- Nil where a slot or its link cannot be read: that must not look like a stack that left.
 local function endpointCount(api, containers, key)
     local total, scratch = 0, {}
     local id = tonumber(key:match("^i:(%d+)"))
@@ -461,8 +391,7 @@ local function endpointCount(api, containers, key)
     return total
 end
 
--- How much of `key` an endpoint can give: the units in stacks the player does not hold,
--- then the units in stacks they do.
+-- Units in unlocked stacks, then units in stacks the player locked.
 local function movableCount(api, containers, key)
     local free, kept, scratch = 0, 0, {}
     for _, bag in ipairs(containers) do
@@ -481,16 +410,13 @@ local function movableCount(api, containers, key)
     return free, kept
 end
 
--- What a route may take of the source and still keep its floor: units the player holds
--- stay, so they count toward the floor and never toward the move.
+-- Locked units stay put, so they count toward the amount to keep and never toward the move.
 local function routeRoom(free, kept, reserved)
     return math.min(free, free + kept - reserved)
 end
 
---- What an endpoint holds, as a read: per variant-strict key its total, largest stack and
---- stack count; per base item id the keys that carry it and their sum; and how many
---- slots stand empty. Nil plus the endpoint's refusal where the place cannot be read.
---- Warehouse.lua's rules read the same walk the move is checked against.
+--- Totals per variant key and per base item id, and the empty slots; nil and the refusal where the
+--- place cannot be read. Warehouse.lua's rules use it.
 local function endpointStock(self, name)
     local containers, reason = self:MoveEndpoint(name)
     if containers == nil then return nil, reason end
@@ -553,17 +479,15 @@ function BBB:MoveEndpointStock(name)
     return stock, reason
 end
 
--- ── The plan side ───────────────────────────────────────────────────────────
-
 local planState = ActionKit.planState
 local actionFor = ActionKit.actionFor
 local locallyIgnored = ActionKit.locallyIgnored
 local taskRecord = ActionKit.taskRecord
 
--- ── What a plan move has already moved, kept across a reload ────────────────
+-- ── What a task's move has already moved, kept across a reload ─────────────
 --
--- The site may revise a task before it hears the last result. Carry the count
--- only for the same task and route, including the source's reservation.
+-- The website may revise a task before it hears the last result. The count carries over only for
+-- the same task and route.
 local function progressStore(create)
     return ActionKit.progressStore("moveProgress", create)
 end
@@ -616,7 +540,7 @@ local function beginStack(self, prepared, pending)
         taskSyncAllowed = pending.taskSyncAllowed }
 end
 
--- The resident plan's task revisions by uid; nil where no plan answers.
+-- Nil where no task list is loaded.
 local function planRevisions(self)
     if not callable(self.WorkflowTasks) then return nil end
     local ok, tasks = pcall(self.WorkflowTasks, self)
@@ -631,8 +555,8 @@ local function planRevisions(self)
     return out
 end
 
--- A lagging plan can omit a route and bring it back. Reserve room before
--- the call, retaining every pending stack and the resident plan's counts.
+-- An older task list can drop a route and a later one bring it back, so many are kept. A stack
+-- still in flight is never dropped to make room.
 local MAX_KEPT_ROUTES = 2000
 
 local function keylessStack(pending)
@@ -650,8 +574,8 @@ local function keylessAction(self, uid, entry, revision)
     if ok and type(action) == "table" and action.kind == "move" then return action end
 end
 
--- Older entries omit the plan's base. Keep it locally, capped at the
--- request in case the plan already acknowledges the stack.
+-- Entries from an older build lack what the task list had already counted. Capped at the request,
+-- because the list may include this stack by now.
 local function localTotal(self, uid, entry, record, planned, added)
     local legacy = keylessAction(self, uid, entry, record and record.revision)
     if legacy then planned = plannedQty(record) end
@@ -659,8 +583,8 @@ local function localTotal(self, uid, entry, record, planned, added)
     return legacy and math.min(legacy.qty, total) or total
 end
 
--- The whole stack protects against a second move. Only proven units captured
--- under this grant can be included in the next cumulative receipt.
+-- Counts a stack still in flight as moved, so it is never moved twice. Receipts report proven units
+-- alone.
 local function movedSoFar(uid, record, action)
     local entry = progressEntry(uid, record and record.revision, routeKey(action))
     local pending = entry and entry.pending
@@ -674,8 +598,8 @@ local function progressSlot(self, uid, revision, resolving)
     local current = store[uid]
     if type(current) == "table" and current.pending ~= nil
         and not (resolving and resolving[current.pending]) then
-        -- A revalidated newer revision can replace an unidentifiable
-        -- pre-upgrade record on success. None of its units transfer.
+        -- A newer revision may replace an older build's record that cannot be matched to a stack.
+        -- None of its units carry over.
         if keylessStack(current.pending) and current.route == nil and current.collectionGeneration == nil
             and type(current.revision) == "number" and type(revision) == "number"
             and revision > current.revision then return uid end
@@ -704,7 +628,7 @@ local function writeProgress(self, uid, entry, slot)
     store[uid] = entry
 end
 
--- The reading applies to the original task even if its plan has expired.
+-- Books to the original task, even if its task list has expired.
 local function bookStack(self, uid, entry, counted, credit)
     local pending = entry.pending
     local record = taskRecord(self, uid)
@@ -725,18 +649,15 @@ local function bookStack(self, uid, entry, counted, credit)
     return before, entry.reportedQty
 end
 
--- A kept stack is read where its settle no longer can be: at the logout, on both places as they
--- read then; at the first world after a /reload, where a shut bank reads nothing; and at the next
--- commit once the plan no longer carries its task. Read on both places, one that left whole is
--- confirmed, one that left in part books that part, and one that never left is dropped as failed.
--- Read on one, what left it (or reached it) is booked under an unknown result and the stack
--- presumed landed whole, the lane's rule for a lost stack.
+-- A stack is kept when the session or the task ends before its move is settled. Read at both
+-- places, it is booked as whole, as the part that left, or as failed. Read at only one, because the
+-- bank is shut, the result is unknown and the route counts the whole stack as moved.
 
--- What a kept stack's places read now against the counts it was kept with: "flight" (the slot it
--- left still locked, so the server has not answered), "landed", "part" (both moved by the same
--- units, fewer than the stack), "unmoved" (neither, both read), "unproven" (nothing moved on the
--- one place read) or "moved"; nil where neither place reads. Second, the units every place read
--- agrees moved, up to the stack.
+-- - `flight`: its slot is still locked, so the server has not answered.
+-- - `landed`, `part`: both places moved by the same units, all of the stack or fewer.
+-- - `unmoved`: neither moved, both read; `unproven`: the same, but only one was read.
+-- - `moved`: anything else. Nil where neither place could be read.
+-- The second answer is the units that all places read agree on.
 local function stackReading(pending)
     if type(pending) ~= "table" or type(pending.key) ~= "string" then return nil end
     local qty = wholeCount(pending.qty)
@@ -766,7 +687,7 @@ local function stackReading(pending)
     return "moved", math.max(0, math.min(qty, left or qty, arrived or qty))
 end
 
--- A lost settle reports only the units seen to move, under the original stamps.
+-- Reports only the units seen to move, under the original task's stamps.
 local function resolveStack(self, uid, entry, reading, credit)
     local pending = entry.pending
     local counted = (reading == "part" or reading == "unmoved") and credit or wholeCount(pending.qty)
@@ -788,8 +709,8 @@ local function resolveStack(self, uid, entry, reading, credit)
     end
 end
 
--- Older records kept just the slot, take and two counts. A matching live
--- task can supply the endpoints, never a receipt grant for that attempt.
+-- An older build's record lacks the item and the places. A matching task supplies them, but never
+-- the right to send a receipt.
 local function stackIdentity(self, uid, entry, revision)
     local pending = entry.pending
     local action = keylessAction(self, uid, entry, revision)
@@ -798,8 +719,8 @@ local function stackIdentity(self, uid, entry, revision)
         bag = pending.bag, slot = pending.slot, source = pending.source, destination = pending.destination }
 end
 
--- A guided drag has no commit. Remember the pre-drag evidence so its bag
--- event can never answer an older attempt, even for another route.
+-- A drag by hand has no commit. The reading from before it is kept, so its bag event cannot answer
+-- an older attempt.
 local beforeDrag = setmetatable({}, { __mode = "k" })
 
 local function resolveKeptStacks(self, held, nextKey, preparing, carried)
@@ -838,9 +759,7 @@ local function resolveKeptStacks(self, held, nextKey, preparing, carried)
     return true
 end
 
--- A plan task's route: its quantity, what has landed, and what it still wants. Nil
--- for a task that has landed in full, which is not moved again: the plan resident
--- until the next sync still lists it, and that plan is what is out of date.
+-- Nil once the task has fully landed: the task list still names it until the next one arrives.
 local function planRoute(self, uid, qty, action)
     local record = taskRecord(self, uid)
     local done = movedSoFar(uid, record, action)
@@ -848,11 +767,9 @@ local function planRoute(self, uid, qty, action)
     return { total = qty, done = done, remaining = qty - done }
 end
 
--- The next stack of a plan route: the largest stack of `key` at the source, and how many
--- of it this confirmation moves (what the route still wants, or the whole stack). The
--- source keeps `reserved` under everything it holds of the key. Answers the stack and
--- its take (nil where short or absent), then the largest stack and the source's units in
--- stacks the player does not hold and in those they do.
+-- The largest stack and how many of it to move, both nil when the route cannot be covered; then the
+-- largest stack anyway, and the unlocked and locked units. The source keeps `reserved` over all it
+-- holds.
 local function routeStack(api, containers, key, remaining, reserved)
     local largest = anchorSlot(api, containers, key, 1, 0)
     local free, kept = movableCount(api, containers, key)
@@ -863,12 +780,11 @@ local function routeStack(api, containers, key, remaining, reserved)
     return largest, math.min(remaining, largest.count), largest, free, kept
 end
 
--- ── The local side: the player's own warehouse rules ────────────────────────
+-- ── The player's own warehouse rules ────────────────────────────────────────
 --
--- A move can also come from an in-game rule ("keep 20 in bags, rest to bank"), resolved
--- through `BBB:WarehouseLocalAction` and re-derived from the live containers at prepare
--- and again inside the click. It writes no receipt: the receipt lane is evidence about
--- the plan's tasks, and `planOrigin` is the gate every receipt below passes.
+-- A move can also come from a rule such as "keep 20 in bags, rest to bank". It is worked out from
+-- the live bags, once at prepare and again in the click, and sends no receipt, because receipts are
+-- about task-list moves.
 local LOCAL_REFUSALS = {
     rule_satisfied = "rule_satisfied",
     rule_gone = "rule_satisfied",
@@ -888,30 +804,27 @@ local function localActionFor(self, key)
     return action
 end
 
--- The action a request names: the plan's task by uid, or a local rule's move by its
--- key. ONE resolver so prepare and the click's re-check cannot read two routes.
+-- Used by both prepare and the click's re-check, so they cannot read two different routes.
 local function resolveAction(self, request)
     if type(request) ~= "table" then return nil, "validation_failed" end
     if type(request.localKey) == "string" then return localActionFor(self, request.localKey) end
     return actionFor(self, request.taskUid, "move")
 end
 
--- Whether a prepared record is the plan's, and so may speak on the receipt lane.
+-- Only a task list's move may send receipts.
 local function planOrigin(prepared)
     return type(prepared) == "table" and prepared.origin ~= "local"
 end
 
--- ── The loop refusal, computed once per plan ────────────────────────────────
+-- ── Refusing a task list that moves an item back and forth ─────────────────
 --
--- Memoized on the plan sequence: a verdict carried across a sync would answer about a
--- move set this client no longer holds.
+-- Kept per task list, or a verdict would outlive the list it is about.
 local loopVerdict = { sequence = nil, ok = true }
 
 local function edgeKey(itemKey, from, to)
     return itemKey .. "|" .. from .. ">" .. to
 end
 
--- One guarded identity read, nil where the client will not say.
 local function ownValue(self, method)
     if not callable(self[method]) then return nil end
     local ok, value = pcall(self[method], self)
@@ -919,12 +832,9 @@ local function ownValue(self, method)
     return nil
 end
 
--- Whether a logistics section's governed scope takes in this character. The site
--- promises loop freedom only inside one scope, and one device's plan carries a section
--- for every realm and alt it serves. The game version is compared first (a realm key
--- names none: Era and MoP Classic share realm names), then the market through
--- `MatchesWorkflowScope` with its region, then the character by name. A section whose
--- scope cannot be read is counted, the direction that refuses more.
+-- One task list holds sections for every realm and character, and only the moves within one are
+-- free of loops. The game version is compared first, because Era and MoP Classic share realm names.
+-- A section that cannot be read counts as ours, which refuses more.
 local function sectionTakesUs(self, scope, player, region)
     if type(scope) ~= "table" then return true end
     local own = ownValue(self, "WorkflowScopeGameVersion")
@@ -950,19 +860,14 @@ local function sectionTakesUs(self, scope, player, region)
     return true
 end
 
---- Whether a logistics section's governed `scope` takes in THIS character, by the
---- loop check's own predicate (`sectionTakesUs`). Published for the plan's other
---- reader of its sections, the Warehouse note, so the note and the loop check agree
---- on whose section is whose.
+--- Shared with the Warehouse note, so both agree on whose section is whose.
 function BBB:MoveSectionTakesUs(scope)
     return sectionTakesUs(self, scope, ownValue(self, "GetPlayerName"),
         ownValue(self, "GetCharacterRegion"))
 end
 
--- Every move edge this plan carries for this character, from both sources: the action
--- tasks the choke hands out, and the solver's `moves[]` in the sections that take this
--- character in (`character` nil for a warband or guild bank every character reaches),
--- read through Logistics.lua's validated reader rather than a second one.
+-- From the tasks and from the planned moves in this character's sections. A move without a
+-- character is for a bank every character reaches.
 local function collectEdges(self, state)
     local edges, count = {}, 0
     local budget = math.max(1, math.floor(BBB.StoredBound(BBB.MOVE_MAX_EDGES, 2200)))
@@ -1011,15 +916,11 @@ local function collectEdges(self, state)
     return edges
 end
 
--- Whether this plan's move set is self-consistent. False for a plan carrying both
--- `A -> B` and `B -> A` for one item key, which is the client-side loop refusal:
--- the whole set is refused before anything is performed. Answers whether the set
--- is consistent, and where it is not the reason word `plan_inconsistent`.
+-- Answers false and `plan_inconsistent` when one item moves both A to B and B to A: then no move of
+-- the list is made.
 function BBB:MovePlanVerdict()
-    -- The edge walk reads every move task through the plan choke, and the choke's
-    -- adapter gate answers `not_loaded` until this family has taken its registry
-    -- slot — so a verdict asked before anything else would see an empty move set
-    -- and answer "consistent" about a plan it never read.
+    -- Until the family is registered the task check answers `not_loaded`, and the list would look
+    -- empty and consistent.
     self:MoveEnsureAdapter()
     local state = planState(self)
     if state == nil then return false, "plan_stale" end
@@ -1038,9 +939,8 @@ end
 
 -- ── The settle wait ─────────────────────────────────────────────────────────
 --
--- Armed only while a move is in flight, on a private unnamed frame: AceEvent binds one
--- callback per (addon, event), so a fan-out registration would replace Bags.lua's. The
--- handler clears a flag and performs nothing; the next move is the player's.
+-- On its own frame: AceEvent keeps one callback per addon and event, so registering through it
+-- would replace the one in Bags.lua.
 local settle = nil
 local settleFrame = nil
 local settleArmed = false
@@ -1053,10 +953,8 @@ local function disarmSettle()
     settleArmed = false
 end
 
--- Has every slot the move addressed stopped reporting locked? Asked on the lock
--- transitions and again on the delayed sweep: the client fires the lock transitions
--- first and the sweep last, but a sweep is also what any OTHER bag activity closes, so
--- a sweep counts as this move's only once this reading says its slots are free.
+-- `BAG_UPDATE_DELAYED` also fires for other bag activity, so it counts as this move's only once its
+-- slots are unlocked.
 local function locksCleared()
     if settle == nil then return false end
     local api = BBB.Containers.readApi()
@@ -1069,10 +967,7 @@ local function locksCleared()
     return true
 end
 
--- The one observation both listeners make: the batch reported. Each makes it itself,
--- since the client dispatches one event to two frames in an undocumented order. A
--- closing sweep is this move's report only once the slots it addressed are unlocked:
--- one heard while the stack is still locked would settle an unanswered move as failed.
+-- Called by both listeners, because the client does not say which frame hears an event first.
 local function observeSettle(event)
     if settle == nil then return end
     if event == "BAG_UPDATE_DELAYED" or event == "ITEM_LOCK_CHANGED" then
@@ -1098,9 +993,8 @@ local function armSettle(self, prepared, slots)
         settleFrame = frame
     end
     if settleArmed then return end
-    -- One `pcall` per registration: `RegisterEvent` raises on an event the client
-    -- does not publish, and a client with no lock event still settles through the
-    -- timeout below rather than holding the button forever.
+    -- One `pcall` each: `RegisterEvent` raises on an event the client does not know. Without them
+    -- the wait ends by its timeout.
     pcall(settleFrame.RegisterEvent, settleFrame, "ITEM_LOCK_CHANGED")
     pcall(settleFrame.RegisterEvent, settleFrame, "BAG_UPDATE_DELAYED")
     settleArmed = true
@@ -1110,11 +1004,8 @@ local function settleDone(self)
     return ActionKit.settleDone(self, settle, BBB.MOVE_SETTLE_SECONDS)
 end
 
--- The move list's run, declared here because the arming question reads it: a run
--- still working through its stacks owns the containers until it ends, and no other
--- confirmation may arm over it. `runIssuing` is the run's own window, the few lines
--- in which it prepares and commits its next stack itself. The run's machinery is
--- below `commit`.
+-- The move list's run. While it is live no other move may be armed; `runIssuing` is set while the
+-- run itself prepares and commits a stack.
 local run = nil
 local runIssuing = false
 
@@ -1122,16 +1013,14 @@ local function runLive()
     return run ~= nil and (run.status == "running" or run.status == "stopping")
 end
 
--- Whether a confirmation may be armed right now. Answers that, and where it is
--- not, the reason word — `slot_locked` while a move is still in flight.
+-- Answers false and `slot_locked` while a move or a run is under way.
 function BBB:MoveArmable()
     if not settleDone(self) then return false, "slot_locked" end
     if runLive() and not runIssuing then return false, "slot_locked" end
     return true
 end
 
---- The move still in flight, or nil. A read, and the only route a surface has to
---- the outstanding attempt's own facts.
+--- The move still in flight, or nil.
 function BBB:MovePending()
     if settle == nil then return nil end
     return {
@@ -1141,13 +1030,12 @@ function BBB:MovePending()
     }
 end
 
--- ── The session latch ───────────────────────────────────────────────────────
+-- ── Switched off for this session after a client refusal ───────────────────
 --
--- Per session and per client; the registry persists the matching mechanism degrade so
--- the surface offers guided manual rather than a button that does nothing.
+-- `degrade` saves it as well, so the page offers the drag by hand instead of a dead button.
 local latched = false
 
---- Clear the latch. The "try the button again" affordance, and nothing else.
+--- The player's own "try the button again".
 function BBB:MoveClearLatch()
     latched = false
     return true
@@ -1162,7 +1050,6 @@ end
 
 local receipt = ActionKit.receipt
 
--- A receipt about a PLAN task, and never about a local move (`planOrigin`).
 local function planReceipt(self, prepared, event, details)
     if not planOrigin(prepared) then return false end
     if not ActionKit.canReportPending(self, prepared.pendingStack or prepared.guidedStack) then return false end
@@ -1177,9 +1064,7 @@ end
 
 -- ── describe: capability only ───────────────────────────────────────────────
 
---- What this family can do on this client right now. Pure client reads, never a
---- number and never a server request, so `/bbb verify` and an idle panel may call
---- it at any time.
+--- Asks the server nothing.
 function BBB:MoveDescribe()
     self:MoveEnsureAdapter()
     if not callable(self.ActionFamilyEnabled) then
@@ -1200,9 +1085,7 @@ end
 
 -- ── dryRun: the idle verdict, as a closed code ──────────────────────────────
 
---- The idle verdict for a task. Local reads only — no server request, no protected
---- call, no commit — and it answers a member of `BBB.ACTION_DRY_RUN_CODES`, never
---- a number: a verdict carrying a figure would make an idle panel a price surface.
+--- Answers a member of `BBB.ACTION_DRY_RUN_CODES`, from local reads alone.
 function BBB:MoveDryRun(task)
     local uid = type(task) == "table" and task.taskUid or task
     if type(uid) ~= "string" then return "no_task" end
@@ -1244,17 +1127,14 @@ function BBB:MoveDryRun(task)
     return "ready"
 end
 
--- ── The six revalidation inputs ─────────────────────────────────────────────
+-- ── The checks before a move ────────────────────────────────────────────────
 --
--- ONE function, for `prepare`'s fingerprint and `commit`'s re-derivation: the anchor
--- slot's key, its count less `reservedQty`, its lock, a free destination slot, the plan
--- still answering the task, and the warband bank accepting the item. `request` is
--- `{ taskUid }` for the plan's move and `{ localKey }` for a rule's.
+-- One function for prepare and for the click, so both check the same things. `previous` is the
+-- prepared record, given in the click.
 local function revalidate(self, request, previous)
     local action, reason = resolveAction(self, request)
-    -- Input 5: the plan (or the rule) still answers this move.
     if action == nil then return refuse(reason, diffFor(reason)) end
-    -- The skip list is about task list rows: a rule the player wrote still moves its item.
+    -- The skip list is for task-list rows; the player's own rule still moves its item.
     if type(request.localKey) ~= "string" and locallyIgnored(self, action) then
         return refuse("locally_ignored", diffFor("locally_ignored"))
     end
@@ -1262,9 +1142,7 @@ local function revalidate(self, request, previous)
     local api = BBB.Containers.readApi()
     if api == nil then return refuse("adapter_unsupported") end
 
-    -- The two endpoints refuse differently: a `to` this client cannot address is
-    -- `destination_unsupported`, a `from` is `adapter_unsupported` (the player is not
-    -- sent looking the wrong way); a shut window is `house_closed` on either side.
+    -- A source this client lacks gets another word, or the player would look at the destination.
     local from, fromReason = self:MoveEndpoint(action.from)
     if from == nil then
         if fromReason == "destination_unsupported" then fromReason = "adapter_unsupported" end
@@ -1273,25 +1151,21 @@ local function revalidate(self, request, previous)
     local to, toReason = self:MoveEndpoint(action.to)
     if to == nil then return refuse(toReason, diffFor(toReason)) end
 
-    -- `reservedQty` is the floor the source keeps, never a discount on the move: the
-    -- compiler's `qty` is already net of it, so the guard is `count − reservedQty >= qty`.
+    -- `reservedQty` stays at the source. The task's `qty` already allows for it, so never subtract
+    -- it from the move.
     local qty = math.max(1, math.floor(tonumber(action.qty) or 1))
     local reserved = math.max(0, math.floor(tonumber(action.reservedQty) or 0))
 
-    -- A plan task is a route: it still wants its quantity less what has landed, and one
-    -- landed in full refuses as the stale plan it is. A rule's `qty` is already its next
-    -- stack's share of the rule's live `want`.
+    -- A task that has fully landed is refused as out of date. A rule's `qty` is already its next
+    -- stack.
     local route = nil
     if type(request.localKey) ~= "string" then
         route = planRoute(self, request.taskUid, qty, action)
         if route == nil then return refuse("plan_stale", diffFor("plan_stale")) end
     end
 
-    -- Inputs 1, 2 and 3, at the SLOT the confirmation was armed against where there
-    -- is one. That order matters: the task's item may still exist elsewhere in the
-    -- bag while the slot the player was SHOWN now holds something else, and moving
-    -- the other stack is not what they confirmed. Searching first would report that
-    -- as "not there" or, worse, silently substitute a neighbouring stack.
+    -- Checked at the slot the player was shown. The item may still lie elsewhere, but moving that
+    -- stack is not what they confirmed.
     local source
     if previous and previous.source then
         local live = readSlot(api, previous.source.bag, previous.source.slot)
@@ -1300,17 +1174,14 @@ local function revalidate(self, request, previous)
                 field("item", previous.source.key, live and live.key or nil, "item"),
             }))
         end
-        -- Input 3: the slot is not locked. A locked slot is a stack the server has
-        -- not finished answering for, and the client refuses a locked item anyway.
+        -- The server has not answered for a locked slot yet.
         if live.locked then
             return refuse("slot_locked", diffFor("slot_locked", {
                 field("qty", previous.source.count, live.count, "qty"),
             }))
         end
         if route ~= nil then
-            -- The route moves what the player CONFIRMED from this stack and not a
-            -- figure re-chosen inside the click, and the source still keeps its floor
-            -- under everything the route wants.
+            -- Moves what the player confirmed, never an amount chosen again inside the click.
             local take = math.floor(tonumber(previous.qty) or 0)
             if take < 1 then take = math.min(route.remaining, live.count) end
             local free, kept = movableCount(api, from, action.itemKey)
@@ -1336,9 +1207,8 @@ local function revalidate(self, request, previous)
         end
         source = live
     elseif route ~= nil then
-        -- No armed slot yet: the route's next stack. `largest` is there whatever
-        -- the route still wants, so a short route refuses with the numbers rather
-        -- than with "not there", and names the reservation.
+        -- `largest` is answered even for a short route, so the refusal can show numbers instead of
+        -- "not there".
         local found, take, largest, free, kept = routeStack(api, from, action.itemKey,
             route.remaining, reserved)
         if found == nil and kept > 0 and free + kept - reserved >= route.remaining then
@@ -1363,10 +1233,7 @@ local function revalidate(self, request, previous)
         end
         source, qty = found, take
     else
-        -- A rule's move with no armed slot yet: the largest stack that can satisfy
-        -- the move on its own. `seen` is the largest matching stack whatever its
-        -- count, so a short stack refuses with the numbers rather than with "not
-        -- there".
+        -- `seen` is the largest stack even when it is short, for the same reason.
         local found, seen, kept = anchorSlot(api, from, action.itemKey, qty, reserved)
         if found == nil and kept ~= nil and kept.count - reserved >= qty then
             return refuse("player_locked", diffFor("player_locked", {
@@ -1378,9 +1245,8 @@ local function revalidate(self, request, previous)
                 return refuse("item_absent",
                     diffFor("item_absent", { field("item", action.itemKey, nil, "item") }))
             end
-            -- The stack is there and it is short. The refusal NAMES the
-            -- reservation, so a player is not told they are short of stock they
-            -- can see.
+            -- Names the amount kept back, so the player is not told to be short of stock they can
+            -- see.
             return refuse("qty_short", diffFor("qty_short", {
                 field("qty", qty, math.max(0, (seen and seen.count or 0) - reserved), "qty"),
                 field("reserved", reserved, reserved, "qty"),
@@ -1394,9 +1260,8 @@ local function revalidate(self, request, previous)
         source = found
     end
 
-    -- Input 6, for a warband destination only, one code for every way it fails (the
-    -- player's fix is the same): without it the client bounces the item with no reason
-    -- code and the receipt claims a move that never happened.
+    -- Without this check the client returns the item silently and we would report a move that never
+    -- happened.
     if action.to == "warband_bank" then
         local allowed, why = self:MoveWarbandAllows(action, source)
         if not allowed then
@@ -1405,8 +1270,8 @@ local function revalidate(self, request, previous)
         end
     end
 
-    -- A merge onto a stack held since the arm is the lock's refusal, never a full bag:
-    -- the re-chosen destination below would skip it and answer destination_full.
+    -- The stack to merge into was locked since. Said here, because the search below would skip it
+    -- and answer `destination_full`.
     local shown = previous and previous.destination or nil
     if type(shown) == "table" and not shown.free
         and BBB.Containers.playerHeld(shown.bag, shown.slot) then
@@ -1415,7 +1280,6 @@ local function revalidate(self, request, previous)
         }))
     end
 
-    -- Input 4: a free slot, or a stack of the same key with room for all of it.
     local split = source.count > qty
     local destination = destinationSlot(api, to, action.itemKey, qty, source, split)
     if destination == nil then
@@ -1439,9 +1303,8 @@ local function revalidate(self, request, previous)
     }
 end
 
--- Whether the account-wide bank accepts this item, and why not: `bind_unverified` (the
--- bind class is a server inference, not a fact to move on), `call_absent` (the failure
--- it guards is silent, so an absent call refuses) or `client_refused`.
+-- Answers false and why. An absent call refuses too, because the failure it guards against is
+-- silent.
 function BBB:MoveWarbandAllows(action, source)
     if type(action) == "table" and action.bindUnverified == true then
         return false, "bind_unverified"
@@ -1450,7 +1313,6 @@ function BBB:MoveWarbandAllows(action, source)
     if type(bank) ~= "table" or not callable(bank.IsItemAllowedInBankType) then
         return false, "call_absent"
     end
-    -- The namespace's type at both depths, like the `_G.C_Bank` read two lines up.
     local bankEnum = _G.Enum
     local bankTypes = type(bankEnum) == "table" and bankEnum.BankType or nil
     local bankType = type(bankTypes) == "table" and bankTypes.Account or nil
@@ -1459,9 +1321,8 @@ function BBB:MoveWarbandAllows(action, source)
     if type(location) ~= "table" or not callable(location.CreateFromBagAndSlot) then
         return false, "call_absent"
     end
-    -- A static METHOD defined with a colon on every branch (Blizzard_ObjectAPI's
-    -- ItemLocation.lua): the table goes in as `self`, or the bag lands in `self` and
-    -- the handle names the wrong slot.
+    -- A method: without `location` as its first argument the bag lands in `self` and the handle
+    -- names the wrong slot.
     local okHandle, handle = guarded(location.CreateFromBagAndSlot, location,
         source.bag, source.slot)
     if not okHandle or handle == nil then return false, "call_absent" end
@@ -1473,13 +1334,9 @@ end
 
 -- ── prepare: the full live revalidation ─────────────────────────────────────
 
--- Everything a confirmation needs. Reads only; `MoveCommit` runs the same six checks
--- again inside the click. `request` is `{ taskUid, taskRevision? }` for the plan's move
--- or `{ localKey }` for a warehouse rule's. Answers the prepared record, or a
--- `BBB.MOVE_REFUSALS` / `BBB.MOVE_LOCAL_REFUSALS` member and, where an input moved, the
--- diff. A local record carries `origin = "local"`, its `localKey` and the rule's `want`,
--- and no plan sequence or task; a plan record's `qty` is this stack's, and
--- `requestedQty` and `remaining` are its task's route.
+-- `request` is `{ taskUid }` for a task or `{ localKey }` for a rule. Answers the prepared record,
+-- or nil, the refusal and what changed. For a task `qty` is this stack's, `requestedQty` and
+-- `remaining` the whole route's; a rule's record has `origin = "local"` and `want`.
 local function prepareMove(self, request)
     local localKey = type(request) == "table" and request.localKey or nil
     local uid = type(request) == "table" and request.taskUid or request
@@ -1553,8 +1410,7 @@ local function prepareMove(self, request)
         deviceRef = stamps.deviceRef,
         itemKey = resolved.itemKey,
         qty = resolved.qty,
-        -- The route this stack belongs to: the task's own quantity, and what it still
-        -- wanted before this stack.
+        -- The task's whole amount, and what it still wanted before this stack.
         requestedQty = resolved.route and resolved.route.total or nil,
         remaining = resolved.route and resolved.route.remaining or nil,
         reservedQty = resolved.reservedQty,
@@ -1579,9 +1435,7 @@ function BBB:MovePrepare(request)
     return inReadScope(prepareMove, self, request)
 end
 
--- With the bank shut a move out of the bags is judged on the bags alone, where every lock
--- stands: the stacks not held fall short of what the route still wants and the held ones
--- would make it up.
+-- With the bank shut only the bags can be read, and every lock is on a stack in the bags.
 local function heldOnlyInBags(self, taskUid)
     if not callable(self.WorkflowTaskIdentity) then return false end
     local ok, identity = pcall(self.WorkflowTaskIdentity, self, taskUid)
@@ -1613,10 +1467,8 @@ local function heldOnly(self, taskUids)
     return out
 end
 
---- Whether the lock alone refuses a plan move: the stacks not held cannot cover its
---- route, read on the bags alone while the bank is shut. The Warehouse list reads it and
---- leaves the row out. Given a list of task uids, the set of those it refuses, every route
---- read over one walk.
+--- Whether the item lock alone refuses a task's move; the Warehouse list hides such rows. Given a
+--- list of uids, answers the set.
 function BBB:MoveHeldOnly(taskUid)
     if type(taskUid) == "table" then return inReadScope(heldOnly, self, taskUid) end
     if type(taskUid) ~= "string" then return false end
@@ -1630,12 +1482,11 @@ local function commitRefusal(self, prepared, reason, diff)
     return ActionKit.commitRefusal(prepared, reason, diff or diffFor(reason), "moved", latched)
 end
 
--- Only OUR call's refusal latches the family (ActionKit.refusalVerdict).
+-- Only a refusal of our own call switches the family off.
 local refusalVerdict = ActionKit.refusalVerdict
 
--- THE ONE FUNCTION IN THIS FILE THAT NAMES A CONTAINER WRITE, and it is named
--- `commit` because that is the only frame the shipped movement guard admits one
--- in. Everything above prepares this call and everything below observes it.
+-- The only function that may name a call that moves an item; a source check looks for the name
+-- `commit`.
 local function commit(self, prepared)
     if type(prepared) ~= "table" then
         return commitRefusal(self, nil, "validation_failed")
@@ -1648,8 +1499,7 @@ local function commit(self, prepared)
             return ActionKit.commitRefusal(prepared, "plan_stale", diffFor("plan_stale"), "moved", latched)
         end
     end
-    -- The kill switches, first and every time. A family switched off between the
-    -- arm and the click performs nothing, and the receipt says which switch it was.
+    -- A family may have been switched off since the arm.
     local row = self:MoveDescribe()
     if not row.available then
         return commitRefusal(self, prepared,
@@ -1660,8 +1510,7 @@ local function commit(self, prepared)
     if not self:MoveArmable() then return commitRefusal(self, prepared, "slot_locked") end
     local request
     if prepared.origin == "local" then
-        -- A rule's move is not the plan's, so the plan's loop check has nothing to
-        -- say about it: a rule moves each item one way (Warehouse.lua).
+        -- A rule moves each item one way only, so the loop check does not apply.
         request = { localKey = prepared.localKey }
     else
         local consistent, loopReason = self:MovePlanVerdict()
@@ -1672,9 +1521,7 @@ local function commit(self, prepared)
     local resolved, reason, diff = revalidate(self, request, prepared)
     if resolved == nil then return commitRefusal(self, prepared, reason, diff) end
 
-    -- The destination the player was shown, re-checked rather than re-chosen: a
-    -- slot that filled between the arm and the click is a difference to show, not
-    -- a neighbouring slot to substitute.
+    -- The destination the player was shown is checked, not chosen again.
     local live, liveUnreadable = readSlot(resolved.api, prepared.destination.bag,
         prepared.destination.slot)
     if prepared.destination.free and (live ~= nil or liveUnreadable) then
@@ -1686,9 +1533,8 @@ local function commit(self, prepared)
             diffFor("slot_locked", { field("qty", resolved.qty, 0, "qty") }))
     end
 
-    -- A merge destination is a specific stack, so its occupant's key and room are
-    -- re-checked: a replaced stack would be swapped, and an overgrown one would strand
-    -- the remainder while the result reported the whole quantity moved.
+    -- A different stack there would be swapped, and a fuller one would leave the rest on the
+    -- cursor.
     if not prepared.destination.free then
         local liveKey = live and live.key or nil
         if liveKey ~= prepared.destination.key then
@@ -1697,10 +1543,7 @@ local function commit(self, prepared)
                     field("item", prepared.destination.key, liveKey, "item"),
                 }))
         end
-        -- Re-read the ceiling from the LIVE slot rather than carrying the prepared
-        -- one: the room is the item's fact and this is the final revalidation. An
-        -- unreadable ceiling refuses, which is the same fail-closed direction
-        -- `destinationSlot` takes when the item data will not answer at all.
+        -- Read again from the live slot; an unknown limit refuses.
         local ceiling = stackCeiling(live.link)
         if ceiling == nil or live.count + resolved.qty > ceiling then
             return commitRefusal(self, prepared, "destination_full",
@@ -1710,28 +1553,21 @@ local function commit(self, prepared)
         end
     end
 
-    -- Neither the stack picked up nor a stack it would merge into may be one the player
-    -- holds.
     if BBB.Containers.playerHeld(resolved.source.bag, resolved.source.slot)
         or (not prepared.destination.free and BBB.Containers.playerHeld(
             prepared.destination.bag, prepared.destination.slot)) then
         return commitRefusal(self, prepared, "player_locked")
     end
 
-    -- The cursor has to be empty before a pickup: a cursor already holding
-    -- something means the next drop places THAT, and the stack this task named
-    -- never moves. It is the PLAYER's item and nothing here puts it back, so the
-    -- refusal is `cursor_busy` — `cursor_stuck`'s sentence says the cursor was
-    -- cleared, which is true only of the post-pickup check below. A spell waiting
-    -- for its target counts too: the client would cast it on the stack picked up.
+    -- A drop would place what the player is already holding, so it stays theirs: `cursor_busy`, not
+    -- `cursor_stuck`, whose sentence says it was put back. A spell waiting for a target counts too,
+    -- because the client would cast it on the stack.
     local okHeld, carriedKind = guarded(_G.GetCursorInfo)
     if (okHeld and carriedKind ~= nil) or BBB.Containers.cursorVerdict() == "cursor_busy" then
         return commitRefusal(self, prepared, "cursor_busy")
     end
 
-    -- The WRITE pair, resolved here and nowhere else. Selected by callability on
-    -- the same namespace the reads came from, so one client shape cannot answer its
-    -- reads modern and its writes pre-10.0.
+    -- Taken from the same namespace as the reads, so one client's shapes are never mixed.
     local api = resolved.api
     local pickup, split, call
     if api.modern then
@@ -1750,7 +1586,7 @@ local function commit(self, prepared)
         return commitRefusal(self, prepared, "adapter_unsupported")
     end
 
-    -- Resolve earlier attempts before this move can change the same counts.
+    -- Earlier attempts are settled first, because this move changes the counts they are judged by.
     if not resolveKeptStacks(self, nil, resolved.itemKey) then
         return commitRefusal(self, prepared, "slot_locked")
     end
@@ -1787,8 +1623,7 @@ local function commit(self, prepared)
         if okToken then token = armed end
     end
 
-    -- The call chain: whole stack is a pickup, a partial is a split, and both end
-    -- in the drop. Two calls, one confirmation, one stack. Every read after them is live.
+    -- Pick up or split, then drop. The shared reads end here: everything after is read live.
     readScope = nil
     if resolved.split then
         guarded(split, resolved.source.bag, resolved.source.slot, resolved.qty)
@@ -1814,9 +1649,8 @@ local function commit(self, prepared)
         return commitRefusal(self, prepared, refused)
     end
 
-    -- Did the pickup actually take? A cursor the client never filled means the
-    -- drop below would place nothing, and reporting that as a move is the silent
-    -- failure the whole observation half exists to prevent.
+    -- An empty cursor means that nothing was picked up, and the drop would report a move that never
+    -- happened.
     local carried
     if callable(_G.GetCursorInfo) then
         local okCursor, kind = guarded(_G.GetCursorInfo)
@@ -1875,20 +1709,15 @@ local function commit(self, prepared)
     }
 end
 
--- Perform ONE move, from a real `OnClick` only: no timer, event or OnUpdate in this file
--- reaches it. Re-runs all six inputs first and stops on any difference with zero
--- container calls. Answers `{ ok, taskUid, moved, call, refusal, guided }`.
+-- Call it from a real `OnClick`. The one other caller is the move list's run, which a click
+-- started. Answers `{ ok, taskUid, moved, call, refusal, guided }`.
 function BBB:MoveCommit(prepared)
     return inReadScope(commit, self, prepared)
 end
 
--- ── The click that reaches it ───────────────────────────────────────────────
-
---- Bind a confirm control to this family's commit: the surface owns the button's look
---- and arming, this file what its click does. Bound to the commit directly rather than
---- through `BBB:CommitAction`: `move` ships `player-executes`, so the registry refuses
---- its arm, and the settle wait is what holds a second move. `context.onResult`, when
---- present, is handed the click's answer (a client ignores an OnClick's return).
+--- Not through `BBB:CommitAction`: `move` ships as `player-executes`, so the registry would refuse
+--- to arm it. The settle wait holds back a second move. `context.onResult` gets the answer, because
+--- the client ignores what an OnClick returns.
 function BBB:MoveBindCommit(button, context)
     if type(button) ~= "table" or not callable(button.SetScript) then return false end
     if type(context) ~= "table" then return false end
@@ -1900,23 +1729,19 @@ function BBB:MoveBindCommit(button, context)
     return true
 end
 
--- ── The move list: ONE press, each next stack on the last one's settle ───────
+-- ── The move list: one press, then each stack when the last one lands ──────
 --
--- At the bank one press runs the whole move list, a continuation beside the item lock's
--- put-back, because a container move needs no hardware event of its own. It keeps the
--- per-stack press's rules: one move at a time (the next is prepared and committed only
--- after the last batch reported), no timer (it advances only on ITEM_LOCK_CHANGED /
--- BAG_UPDATE_DELAYED on a private frame, and a client gone quiet leaves it waiting), and
--- a stop on any change (each stack is prepared afresh and compared with what the press
--- reviewed). `startRun` is reachable only from the OnClick `MoveRunBindCommit` installs,
--- and a refused stack latches the family inside `commit` and ends the run.
+-- A container move needs no click of its own, so one press at the bank may run the reviewed list.
+-- Each stack is prepared afresh and compared with what the player reviewed; any difference, refusal
+-- or fight ends the run. It goes on only from bag events, never from a timer, so a silent client
+-- leaves it waiting.
 local RUN_EVENTS = { "ITEM_LOCK_CHANGED", "BAG_UPDATE_DELAYED", "BANKFRAME_CLOSED",
     "PLAYER_REGEN_DISABLED" }
 local runFrame = nil
 local runRegistered = false
 local observeRun -- the run frame's handler, defined below `startRun`
 
--- The run as a reader sees it: a copy, never the live table.
+-- A copy, never the live table.
 local function runSnapshot()
     if run == nil then return nil end
     local steps = {}
@@ -1963,7 +1788,6 @@ local function registerRun(on)
     return true
 end
 
--- End the run, once, and say so to the press that began it.
 local function endRun(status, reason, diff)
     if not runLive() then return false end
     run.status, run.reason, run.diff = status, reason, diff
@@ -1972,17 +1796,13 @@ local function endRun(status, reason, diff)
     return true
 end
 
--- The request a step is prepared from: the rule's move by key, the plan's by uid.
 local function stepRequest(step)
     if step.localKey ~= nil then return { localKey = step.localKey } end
     return { taskUid = step.taskUid }
 end
 
--- What moved between the list the player reviewed and the move the step now
--- prepares, or nil. Every step is compared on how many it still WANTS along its
--- route — the reviewed figure less what this run has already moved — because that is
--- the number the player agreed to: a rule's live `want`, and a plan task's quantity
--- less what has landed (`remaining`; a record without one is a single stack).
+-- Compares what the step still wants with the reviewed amount less what this run has moved: that is
+-- what the player agreed to.
 local function stepDrift(step, prepared)
     if prepared.itemKey ~= step.itemKey then
         return diffFor("variant_mismatch", { field("item", step.itemKey, prepared.itemKey, "item") })
@@ -2002,8 +1822,7 @@ local function stepDrift(step, prepared)
     return nil
 end
 
--- Prepare, check and commit the current step's next stack. Answers the commit's own
--- answer, or a refusal answer where the step could not go.
+-- Answers the commit's answer or a refusal.
 local function issue(self)
     local step = run.steps[run.index]
     runIssuing = true
@@ -2019,7 +1838,6 @@ local function issue(self)
         return { ok = false, moved = 0, refusal = { reason = "revalidation_diff", diff = drift } }
     end
     runIssuing = true
-    -- Through the one public commit, the same door every press uses.
     local okCommit, answer = pcall(self.MoveCommit, self, prepared)
     runIssuing = false
     if not okCommit then answer = nil end
@@ -2035,7 +1853,7 @@ local function issue(self)
     return answer
 end
 
--- The one path that begins a run, and it is reached only from the OnClick below.
+-- Reached only from the OnClick below.
 local function startRun(self, context)
     if runLive() then
         return { ok = false, moved = 0, refusal = { reason = "run_active",
@@ -2047,8 +1865,7 @@ local function startRun(self, context)
             and (type(step.localKey) == "string" or type(step.taskUid) == "string") then
             local qty = math.max(0, math.floor(tonumber(step.qty) or 0))
             if qty > 0 then
-                -- How many stacks the reviewed row said it was, so a surface counts the
-                -- run's steps as the player reviewed them. Display only.
+                -- Display only: how many stacks the reviewed row showed.
                 local stacks = math.floor(tonumber(step.stacks) or 1)
                 steps[#steps + 1] = {
                     key = step.key, localKey = step.localKey, taskUid = step.taskUid,
@@ -2074,19 +1891,10 @@ local function startRun(self, context)
     return issue(self)
 end
 
---- Bind a press to the move list. The surface owns the press's look and its
---- review; this file owns what its click DOES: begin the run, commit the first
---- stack inside that click, and continue on each stack's own settle.
----
---- `context.steps` is the list the player REVIEWED, in order: each
---- `{ key, itemKey, from, to, qty, stacks?, localKey | taskUid }`, where `qty` is how
---- many that row moves in all: a rule's route, or what a plan task still wants
---- (`BBB:MoveProgress`), and `stacks` how many stacks the row said that was (display
---- only).
---- `context.onResult(answer)` hears the click's own answer (the first stack's
---- commit), `context.onStep(state)` each stack issued and settled, and
---- `context.onEnd(state)` the run's end: `status` "done" or "stopped", and a stop's
---- `reason` word and `diff`.
+--- `context.steps` is the reviewed list in order: `{ key, itemKey, from, to, qty, stacks?, localKey
+--- | taskUid }`, where `qty` is all the row still has to move (for a task, `BBB:MoveProgress`).
+--- `onResult(answer)` hears the first stack, `onStep(state)` each stack issued and settled, and
+--- `onEnd(state)` the end, with `status` "done" or "stopped" and a stop's `reason` and `diff`.
 function BBB:MoveRunBindCommit(button, context)
     if type(button) ~= "table" or not callable(button.SetScript) then return false end
     if type(context) ~= "table" then return false end
@@ -2098,15 +1906,13 @@ function BBB:MoveRunBindCommit(button, context)
     return true
 end
 
---- The run, as it stands: nil before the first one, then its last state — `status`
---- ("running", "stopping", "done", "stopped"), how many stacks and items moved, the
---- step it is on, and a stop's reason and difference.
+--- Nil before the first run, then its latest state.
 function BBB:MoveRunState()
     return runSnapshot()
 end
 
---- The player's own Stop. The stack already with the game still lands and is
---- recorded; nothing after it is issued. Answers whether there was a run to stop.
+--- The stack already with the game still lands and is recorded. Answers whether there was a run to
+--- stop.
 function BBB:MoveRunStop()
     if run == nil or run.status ~= "running" then return false end
     if run.current == nil then return endRun("stopped", "player_stopped") end
@@ -2114,32 +1920,24 @@ function BBB:MoveRunStop()
     return true
 end
 
--- The run's observation: the handler its private frame calls, and nothing else
--- calls it. It settles the stack in flight once the client has reported it, and only
--- then — while a click began this run and nothing has stopped it — prepares and
--- commits the next. A file-local, so no other file can reach it: the suite drives it
--- exactly as the client does, by firing the events.
+-- Settles the stack in flight once the client has reported it, then issues the next.
 observeRun = function(self, event)
     if not runLive() then return false end
     observeSettle(event)
-    -- A shut bank is remembered: the stack in flight can no longer be read back out
-    -- of it, and the sentence the run ends on is "open your bank", not "unknown".
+    -- Remembered, because the stack in flight can no longer be read there and the run should end on
+    -- "open your bank".
     if event == "BANKFRAME_CLOSED" then run.bankClosed = true end
-    -- The client reports a stack's LOCK inside the very call that moved it: an event
-    -- heard while the run is issuing is its own move starting, never a settle.
+    -- The client reports the lock inside the call that moves the stack, so an event heard here is
+    -- our own move starting.
     if runIssuing then return false end
-    -- A stack's report is the end of its own sweep: BAG_UPDATE_DELAYED with every slot it
-    -- touched unlocked again. A stack issued inside one sweep's events is followed in the
-    -- same dispatch by the rest of that sweep, which must not settle it; the client holds
-    -- the stack's own slots locked until the server has answered for them.
+    -- The rest of the last stack's events may arrive after the next one was issued. They must not
+    -- settle it, and its slots stay locked until the server answers.
     if run.current ~= nil then
         if event == "BAG_UPDATE_DELAYED" and locksCleared() then run.reported = true end
-        -- The run's own reading is the one it settles on, and the settle wait is told
-        -- so, since another listener may have marked it off the previous sweep.
+        -- Another listener may have marked the wait from the last stack's events.
         if run.reported and settle ~= nil then settle.reported = true end
     end
-    -- Combat ends the run: nothing more is issued, and the stack already with the
-    -- game is still settled and counted below.
+    -- Nothing more is issued in a fight; the stack already with the game is still counted.
     if event == "PLAYER_REGEN_DISABLED" or inCombat("closed") then
         if run.status ~= "stopping" then
             run.status = "stopping"
@@ -2161,8 +1959,7 @@ observeRun = function(self, event)
         local step = run.steps[run.index]
         run.moved = run.moved + moved
         run.stacks = run.stacks + 1
-        -- A rule's route and a plan task's alike run until they want nothing more:
-        -- the site sends a plan task as one route over as many stacks as it takes.
+        -- One row may take several stacks.
         step.remaining = math.max(0, step.remaining - moved)
         if step.remaining <= 0 then
             run.completed = run.completed + 1
@@ -2174,8 +1971,6 @@ observeRun = function(self, event)
         return endRun("stopped", run.reason or "player_stopped")
     end
     if run.index > #run.steps then return endRun("done") end
-    -- A shut bank ends the run before anything else is asked of it, with the
-    -- sentence the step would have given.
     if event == "BANKFRAME_CLOSED" then return endRun("stopped", "house_closed") end
     issue(self)
     return true
@@ -2183,10 +1978,9 @@ end
 
 -- ── observe: what the client actually did ───────────────────────────────────
 
--- The outcome of the move `prepared` named, by bag diff of both endpoints against the
--- readings `prepare` took: a move publishes no success event. `unknown` while the client
--- settles is not failure. The only state touched is the settle wait's read-time expiry.
--- Answers a `BBB.MOVE_OUTCOMES` member and `{ moved, sourceDelta, destinationDelta }`.
+-- A move has no success event, so both places are counted again and compared with the counts from
+-- before. Answers the outcome and `{ moved, sourceDelta, destinationDelta }`; `unknown` while the
+-- client has not reported yet.
 local function observeMove(self, prepared)
     if type(prepared) ~= "table" then return "unknown" end
     local api = BBB.Containers.readApi()
@@ -2212,9 +2006,7 @@ local function observeMove(self, prepared)
         return "confirmed", detail
     end
     if destinationDelta == 0 and sourceDelta == 0 then
-        -- Nothing moved and nothing was refused. `failed` presumes an observed
-        -- refusal; this is "the client did nothing and did not say why", which is
-        -- a different sentence to the player.
+        -- Nothing moved: `failed` once the client has reported, `unknown` if it never did.
         return settle ~= nil and settle.timedOut and "unknown" or "failed", detail
     end
     return "unknown", detail
@@ -2224,10 +2016,7 @@ function BBB:MoveObserve(prepared)
     return inReadScope(observeMove, self, prepared)
 end
 
--- Close the outstanding move and record what the client did. Called by the
--- surface AFTER the settle, never by a timer: the receipt is a statement about a
--- move the player made, and nothing here begins the next one. Answers the outcome
--- word it recorded.
+-- Records what the client did. Call it after the settle.
 local function settleMove(self, prepared)
     if type(prepared) ~= "table" then return "unknown" end
     local outcome, detail = self:MoveObserve(prepared)
@@ -2239,9 +2028,7 @@ local function settleMove(self, prepared)
         end
         return outcome, detail
     end
-    -- Still in flight: the window has not closed, so there is nothing to record
-    -- yet. Answering here rather than emitting an `unknown` result is what keeps
-    -- one confirmation to one result row.
+    -- Still in flight: recording now would give one confirmation two results.
     if outcome == "unknown" and settle ~= nil and not settle.reported
         and not settle.timedOut then
         return outcome, detail
@@ -2256,22 +2043,18 @@ local function settleMove(self, prepared)
         payload = { result = outcome, progress = { qty = moved } },
     }
     if outcome == "failed" then details.reasonCode = "interrupted" end
-    -- A plan task's running total, and whether this stack is the one that reached it
-    -- (the progress block above). The wire keeps `progress_qty = max(stored,
-    -- reported)`, so a stack reports the TOTAL after it rather than its own size: two
-    -- stacks of 20 reported as "20" and "20" would leave the site at 20. A record with
-    -- no route (one built before the route existed) completes on its one stack.
+    -- The website keeps the largest number reported, so each stack reports the task's running total
+    -- and not its own size.
     local reached = outcome == "confirmed"
     local wanted = math.floor(tonumber(prepared.requestedQty) or 0)
-    -- A stack the server made only part of: both places moved by the same units, fewer than
-    -- the stack, and those landed. Booked as they are, so the route offers the rest.
+    -- The server moved only part of the stack: that part is booked and the route offers the rest.
     local part = outcome == "unknown" and type(detail) == "table"
         and detail.sourceDelta == detail.destinationDelta
         and moved > 0 and moved < (tonumber(prepared.qty) or 0)
     local entry = prepared.moveEntry
     if entry and entry.pending ~= attempt then return outcome, detail end
     if (outcome == "confirmed" or part) and planOrigin(prepared) and wanted > 0 then
-        -- A guided move can reach its settle without a successful addon call.
+        -- A drag by hand settles without a commit of ours.
         if not entry then
             if not resolveKeptStacks(self, nil, prepared.itemKey) then return "unknown", detail end
             entry = beginStack(self, prepared, attempt)
@@ -2286,8 +2069,7 @@ local function settleMove(self, prepared)
         entry.pending = nil
     end
     planReceipt(self, prepared, "action_result_observed", details)
-    -- ONCE, on the stack that reached the task's quantity: a stack short of it is
-    -- progress, and one after it is not a second completion.
+    -- Once, on the stack that reaches the task's amount.
     if reached then
         planReceipt(self, prepared, "task_completed", {
             planSequence = prepared.planSequence,
@@ -2307,16 +2089,14 @@ end
 
 -- ── A stack the session ends on ─────────────────────────────────────────────
 
---- PLAYER_LOGOUT, which a /reload fires too, through the Collectors fan-out ahead of the
---- saved-data budget: every kept stack, the one in flight included, is read where its settle no
---- longer can be.
+--- `/reload` fires `PLAYER_LOGOUT` too. The last chance to read a stack still in flight.
 function BBB:OnMoveLogout()
     local prepared = settle ~= nil and settle.prepared or nil
     inReadScope(resolveKeptStacks, self, type(prepared) == "table" and prepared.pendingStack or nil)
 end
 
--- Cold bags may still be arriving. Only stacks carried into this login
--- belong to its first sweep, never a fresh call made before the sweep.
+-- At a fresh login the bags may still be arriving, so wait for the first `BAG_UPDATE_DELAYED`. Only
+-- stacks kept from the last session are read then, never one moved since.
 local function onWorldEntered(frame, _, _, reloading)
     pcall(frame.UnregisterEvent, frame, "PLAYER_ENTERING_WORLD")
     local store = progressStore(false)
@@ -2353,11 +2133,8 @@ do
     end
 end
 
---- What a plan move task has moved and what it asks for: `{ qty, requestedQty }`, or
---- nil for a task the resident plan does not carry. `qty` counts a stack still in
---- flight or whose settle was lost, as the route itself does. A READ, and the move
---- list's source for how much of a task is still to move whether or not the bank is
---- open to prepare against.
+--- `{ qty, requestedQty }`, or nil for a task the list does not hold. `qty` counts a stack still in
+--- flight. Works with the bank shut.
 function BBB:MoveProgress(taskUid)
     if type(taskUid) ~= "string" then return nil end
     self:MoveEnsureAdapter()
@@ -2375,10 +2152,8 @@ function BBB:MoveProgress(taskUid)
     }
 end
 
--- ── The rendered words ──────────────────────────────────────────────────────
---
--- One-line functions because `Locales\enUS.lua` loads after this file; each keeps its
--- literal key beside its fallback, the shape `test_locales.lua`'s scanner reads.
+-- Functions, because `Locales\enUS.lua` loads after this file. Keep the literal key beside its
+-- fallback: a test scans for that shape.
 
 local REFUSAL_TEXT = {
     plan_stale = function()
@@ -2475,7 +2250,6 @@ local REFUSAL_TEXT = {
         return label("MOVE_REFUSAL_REVALIDATION_DIFF",
             "something changed since this was checked; look at the difference first.")
     end,
-    -- The two words only a local move answers (`BBB.MOVE_LOCAL_REFUSALS`).
     rule_satisfied = function()
         return label("MOVE_REFUSAL_RULE_SATISFIED",
             "your bags already hold what this rule asks for.")
@@ -2486,48 +2260,31 @@ local REFUSAL_TEXT = {
     end,
 }
 
---- The player-facing sentence for a refusal, or nil for a token outside the closed
---- set. Nil rather than the token itself: a row reading `qty_short` is a typo
---- shipped to a player, and one reading nothing is a typo caught in a test.
+--- Nil for an unknown word, so no raw token reaches the player.
 function BBB:MoveRefusalText(reason)
     local entry = type(reason) == "string" and REFUSAL_TEXT[reason] or nil
     if not entry then return nil end
     return entry()
 end
 
---- What to tell a player whose client refused the call. Guided manual is the
---- shipped fallback rather than an error state: this addon identifies, values,
---- orders and verifies, and the player performs the drag in Blizzard's own UI.
+--- Shown when the client refuses the call: the player drags the stack and this file checks it.
 function BBB:MoveGuidedText()
     return label("MOVE_GUIDED_DRAG",
         "drag the stack yourself and this list moves on once the stack is in place.")
 end
 
--- ── The registry entry ──────────────────────────────────────────────────────
---
--- Registered lazily, on the first question asked of this family: the registry is
--- per-session and `RegisterActionAdapter` asserts a nil slot, so a load-time claim would
--- refuse every later registration for it. The entry is thin: this file's own entry
--- points carry the checks, the call chain and the settle.
 local registered = {}
 
---- Register the move family with `Actions.lua` if it is not already there.
---- Idempotent and never raises. Published so `/bbb verify` and the surface can ask
---- for the family's row without performing anything.
 function BBB:MoveEnsureAdapter()
     return ActionKit.ensureFamily(self, "move", function()
         return {
             family = "move",
-            -- The family's own third vote, under the registry's master and per-family
-            -- switches: the logistics surface's kill switch also takes this family
-            -- down, because a switched-off surface must not leave a live commit behind.
+            -- The logistics switch takes this family down too.
             enabled = function() return BBB.LOGISTICS_ENABLED ~= false end,
             describe = function() return BBB:MoveDescribe() end,
             dryRun = function(task) return BBB:MoveDryRun(task) end,
             prepare = function(request) return BBB:MovePrepare(request) end,
-            -- Nothing is configured on a secure frame for this family: the container
-            -- calls are ordinary calls from our own OnClick, so the arm is bookkeeping
-            -- the registry owns and this answers that it has nothing of its own to do.
+            -- No secure frame is involved, so there is nothing to set up.
             arm = function() return true end,
             commit = function(prepared) return BBB:MoveCommit(prepared) end,
             observe = function(prepared) return BBB:MoveObserve(prepared) end,

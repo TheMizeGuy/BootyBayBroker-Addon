@@ -1,28 +1,18 @@
--- CraftOverlayModern.lua — cost, sell value and profit inside the modern profession
--- window (Blizzard_Professions' ProfessionsFrame, shared by Retail and WoW Forever).
--- The window adapter half of the overlay; the reads, money, words, widgets and the
--- Forever capture nudge (`BBB:CraftKnownNudge`) are CraftOverlay.lua's, reached through
--- `BBB:CraftOverlayRegister`. Draws one compact figure per learnt row of the pooled
--- recipe list (re-derived on every row hand-over, so a recycled row never shows its last
--- recipe), a detail block in the first free place on the schematic form or on a shelf beside
--- the window, and under it, where there is room, the strip: the craft that comes next, the
--- profession's best recipes and the way to those left to learn (CraftOverlayNext.lua).
--- Read-only toward Blizzard (CraftOverlay.lua's taint rule): only `hooksecurefunc`,
--- `HookScript` and Blizzard's own callback registries; what it keeps about a Blizzard
--- frame lives here in weak-keyed tables. A press opens this addon's own window: the client is
--- never asked to open a recipe, which would shut the window the player stands in. No price is
--- read here.
+-- Cost, sell value and profit inside the modern profession window (`ProfessionsFrame`, on Retail
+-- and WoW Forever). To keep the game's code untainted, use only `hooksecurefunc`, `HookScript` and
+-- its callback registries here, and keep notes about its frames in weak-keyed tables, never on the
+-- frames.
 
 local _, BBB = ...
 
--- The Blizzard addon the window lives in (LoadOnDemand on both clients).
+-- Loaded on demand, on both clients.
 local BLIZZARD_ADDON = "Blizzard_Professions"
 
 -- ── Small guards ────────────────────────────────────────────────────────────
 
 local function callable(value) return type(value) == "function" end
 
--- A method call on a Blizzard object, contained: answers `ok, result`.
+-- Calls a method of a game object; answers `ok, result` and never raises.
 local function call(object, method, ...)
     if type(object) ~= "table" then return false end
     local fn = object[method]
@@ -30,8 +20,7 @@ local function call(object, method, ...)
     return pcall(fn, object, ...)
 end
 
--- A method's numeric answer, or nil for anything that is not a real number or that the
--- client answered as a secret.
+-- The client may answer a secret value, which raises in any comparison, hence `BBB.PlainValue`.
 local function number(object, method, ...)
     local ok, value = call(object, method, ...)
     value = ok and tonumber(BBB.PlainValue(value)) or nil
@@ -73,15 +62,14 @@ local function overlaps(a, b)
     return a.left < b.right and a.right > b.left and a.bottom < b.top and a.top > b.bottom
 end
 
--- The regions (`method` "GetRegions") or the frames ("GetChildren") a frame of the game's holds.
 local function contents(frame, method)
     if not callable(frame[method]) then return {} end
     local ok, list = pcall(function() return { frame[method](frame) } end)
     return ok and list or {}
 end
 
--- What else stands on one of the game's material rows, as rectangles: another addon can hang a
--- figure of its own there, reaching past the row's edge.
+-- Adds the rectangles of whatever stands on a material row: another addon can hang a figure there
+-- that reaches past the row's edge.
 local function rowExtras(row, into)
     for _, method in ipairs({ "GetRegions", "GetChildren" }) do
         for _, region in ipairs(contents(row, method)) do
@@ -92,9 +80,9 @@ local function rowExtras(row, into)
 end
 
 -- ── The window off the screen ───────────────────────────────────────────────
--- Another addon may keep ProfessionsFrame shown and out of sight (at alpha 0, moved off the
--- screen): nothing is painted into it then, and on Retail and WoW Forever a script on a frame
--- of ours reads it every SECONDS while it stays shown and paints once it is back.
+--
+-- Another addon may keep `ProfessionsFrame` shown but out of sight (alpha 0, or moved off the
+-- screen). Nothing is painted then, and a frame of ours checks every SECONDS until it is back.
 local HOST = { SECONDS = 0.25 }
 
 function HOST.frame() return rawget(_G, "ProfessionsFrame") end
@@ -105,7 +93,7 @@ function HOST.modern()
     return ok and (version == "retail" or version == "forever")
 end
 
--- Whether a paint may draw now; a window that answers no shown reading keeps its figures.
+-- Whether a paint may draw now. True as well for a window that does not read as shown.
 function HOST.drawable()
     local window = HOST.frame()
     if type(window) ~= "table" or not HOST.modern() or not isShown(window) then return true end
@@ -141,9 +129,8 @@ function HOST.watch()
     end)
 end
 
--- A region's whole string width through UI.TextWidth where the kit is loaded (a modern
--- client answers GetStringWidth with the width a bounded region was cut to), else the
--- region's own read; nil where neither answers a number.
+-- Measured through `UI.TextWidth` where it is loaded: a modern client's `GetStringWidth` answers
+-- the width a bounded region was cut to, not the whole string's.
 local function stringWidth(region)
     if type(region) ~= "table" then return nil end
     local measure = type(BBB.UI) == "table" and BBB.UI.TextWidth or nil
@@ -158,8 +145,7 @@ end
 
 -- ── What a row or the form shows ────────────────────────────────────────────
 
--- A list element's data: a tree node answers it through GetData, a flat list hands
--- over the table itself.
+-- A tree node answers its data through `GetData`; a flat list hands over the data itself.
 local function elementDataOf(elementData)
     if type(elementData) ~= "table" then return nil end
     if callable(elementData.GetData) then
@@ -179,9 +165,8 @@ local function recipeInfoOf(recipeID)
     return nil
 end
 
--- A ranked recipe (Retail) is listed at its first rank while the row and the form show
--- the highest rank learnt (`Professions.GetHighestLearnedRecipe` walks `nextRecipeID`);
--- the same walk here, through the read API, so the figure is that rank's.
+-- Retail lists a ranked recipe at its first rank, while the row and the form show the highest rank
+-- learnt. This walks `nextRecipeID` to that rank, as the game does.
 local RANK_STEPS = 8
 
 local function shownRecipeID(info)
@@ -197,8 +182,7 @@ local function shownRecipeID(info)
     return id
 end
 
--- `level` is the recipe level the form shows (Retail's RecipeLevelDropdown), read
--- off the form; the list rows pass none and read the default level.
+-- `level` is the recipe level chosen on Retail's form; list rows pass none and get the default.
 local function readRecipe(recipeID, level)
     if recipeID == nil or not callable(BBB.CraftReadRecipe) then return nil end
     local opts = level ~= nil and { recipeLevel = level } or nil
@@ -207,15 +191,14 @@ local function readRecipe(recipeID, level)
     return nil
 end
 
--- The crafting menu's recipe index, filled from the list on screen where no window
--- event reached it (Forever). The core decides whether a walk is owed and throttles.
+-- On Forever no window event fills the crafting menu's recipe index, so the list on screen does.
+-- The core decides whether a walk is due and limits how often.
 local function nudge()
     if callable(BBB.CraftKnownNudge) then pcall(BBB.CraftKnownNudge, BBB) end
 end
 
--- The same, one frame on and only if `region` is still shown: Forever flashes its
--- crafting page before the overview replaces it, and a walk then would read no list and
--- spend the core's once-a-second allowance the profession click needs.
+-- Waits a frame, because Forever flashes its crafting page before the overview replaces it. A walk
+-- then would read no list and use up the core's once-a-second allowance.
 local nudging = setmetatable({}, { __mode = "k" })
 
 local function nudgeWhileShown(region)
@@ -232,17 +215,17 @@ local function nudgeWhileShown(region)
 end
 
 -- ── The recipe list ─────────────────────────────────────────────────────────
--- The row template's Init narrows `Label` to what the row leaves beside its icon and
--- `Count`, so a long name takes the row and the figure does not show rather than sit
--- over it.
+--
+-- The game narrows `Label` to what its icon and `Count` leave, so a long name fills the row and the
+-- figure is then left out.
 
 local ROW = { INSET = 4, GAP = 8, LOCK_GAP = 2, LABEL_LEFT = 21, END = 70, GROUND = 0.6,
-    -- The game's own parts of a row (ProfessionsRecipeListRecipeTemplate).
+    -- The game's own parts of a row.
     PARTS = { "SkillUps", "LockedIcon", "Label", "Count", "SelectedOverlay", "HighlightOverlay" } }
 local CELL_OPTS = { height = 14 }
 
--- Row frames that were ever given a cell, so a category or divider row taken from
--- the same pool is cleared and never handed one.
+-- Rows that were ever given a cell. Category and divider rows come from the same pool: they are
+-- cleared, and never given one.
 local celled = setmetatable({}, { __mode = "k" })
 
 local function rowCell(frame, create)
@@ -263,9 +246,8 @@ local function placeCell(cell, frame)
     end
 end
 
--- How wide a figure may be on this row without touching the game's own words:
--- measured where the client places things, else from the template's own offsets.
--- nil where neither can be read (the figure is then shown as it is).
+-- How wide a figure may be without touching the game's words, from measured positions or else from
+-- the template's offsets. nil where neither can be read, and the figure then shows in full.
 local function rowRoom(frame)
     local label, count = part(frame, "Label"), part(frame, "Count")
     local lock = part(frame, "LockedIcon")
@@ -293,15 +275,14 @@ local function rowRoom(frame)
     return right - used - ROW.GAP
 end
 
--- What a region answers to one of its own getters, or nil.
 local function askPlain(region, method)
     if not callable(region[method]) then return nil end
     local ok, answer = pcall(region[method], region)
     return ok and BBB.PlainValue(answer) or nil
 end
 
--- Whether a region draws in the row's last END units. One as wide as the row is a skin's ground,
--- unless it is words set at that end; words not yet written draw nothing.
+-- Whether a region draws in the row's last END units. One nearly as wide as the row is a skin's
+-- background, unless it is text aligned to that end.
 local function writesAt(region, row)
     local rect = rectOf(region)
     if rect == nil or rect.right <= rect.left then return false end
@@ -314,8 +295,8 @@ local function writesAt(region, row)
     return rect.right > row.right - ROW.END and rect.left < row.right
 end
 
--- Whether something neither the game's nor ours (`own`) is drawn there by `frame`'s regions, or by
--- those of a frame it holds, `deep` levels down.
+-- Whether a region that is neither the game's nor ours (`own`) draws at the row's end, searching
+-- child frames `deep` levels down.
 local function endTaken(frame, row, own, deep)
     for _, region in ipairs(contents(frame, "GetRegions")) do
         if type(region) == "table" and not own[region] and isVisible(region) and writesAt(region, row) then
@@ -331,7 +312,7 @@ local function endTaken(frame, row, own, deep)
     return false
 end
 
--- Whether another addon writes at the row's right end, where our figure would lie over its own.
+-- Whether another addon writes at the row's right end, where our figure would cover it.
 local function rowTaken(frame, cell)
     local row = rectOf(frame)
     if row == nil then return false end
@@ -343,8 +324,7 @@ local function rowTaken(frame, cell)
     return endTaken(frame, row, own, 2)
 end
 
--- One row as the paint needs it: the frame, and the learnt recipe it shows, its record and the
--- difficulty the client gives it (none for a category, a divider, padding or an unlearnt recipe).
+-- Only `frame` is set for a category, a divider, padding or an unlearnt recipe.
 local function rowEntry(frame, elementData)
     local entry = { frame = frame }
     local data = elementDataOf(elementData)
@@ -355,11 +335,9 @@ local function rowEntry(frame, elementData)
     return entry
 end
 
--- A row with a figure hands it to its own hover, which says it where the row had no room
--- or the block is switched off (`CraftOverlayRowEnter`): a post-hook only. The game's
--- row initializer sets the row's OnEnter anew on every initialization, which drops the
--- hook, so a script is hooked again whenever its handler is no longer the one this hook
--- left in place; a hook an earlier pass left behind says nothing.
+-- The game sets a row's OnEnter anew each time it initializes the row, which drops our hook. So a
+-- script is hooked again whenever its handler is not the one our hook left, and a hook from an
+-- earlier pass stays silent.
 local hovered = setmetatable({}, { __mode = "k" })
 local HOVER_SCRIPTS = {
     { script = "OnEnter", says = "CraftOverlayRowEnter" },
@@ -395,7 +373,7 @@ local function hoverRow(frame, model, drawn)
     end
 end
 
--- What the open window's recipes can still teach, read once a paint.
+-- What the open window's recipes can still teach, read once per paint.
 local function teachingOf(paint)
     if paint.teaching == nil then
         local ok, answer = false, nil
@@ -407,8 +385,7 @@ local function teachingOf(paint)
     return paint.teaching or nil
 end
 
--- Two phases, as the core asks: every row's money first, then every row's words. Rows
--- the player switched off are not worked out.
+-- The core needs every row's money worked out before any row's words.
 local function drawRows(paint, entries)
     local teaching = teachingOf(paint)
     for _, entry in ipairs(entries) do
@@ -423,9 +400,8 @@ local function drawRows(paint, entries)
             if model then
                 placeCell(cell, entry.frame)
                 hover = model
-                -- The core sizes the cell's own frame to the words it shows; those with no
-                -- room beside the row's go on the row's hover instead, the chance first, and all
-                -- of them where another addon writes at that end.
+                -- Words that find no room go on the row's hover instead, and all of them do where
+                -- another addon writes at that end.
                 if rowTaken(entry.frame, cell) then
                     cell:Clear()
                 else
@@ -446,8 +422,7 @@ local function newPaint()
     return nil
 end
 
--- A search or a long scroll hands many rows over in one frame: they share that frame's paint,
--- and a pass over the whole list starts afresh.
+-- A search or a long scroll hands over many rows in one frame, and they share that frame's paint.
 local rowPaint = { at = nil, paint = nil }
 
 local function framePaint()
@@ -462,9 +437,8 @@ local function framePaint()
     return rowPaint.paint
 end
 
--- Every row on screen, in one paint, and the list's keeper armed on an addon frame
--- under the list. The cells carry no age, so the list asks for the retraction only,
--- never the 1 s tick (the detail block, which names ages, keeps that).
+-- The cells show no age, so the list arms only the removal of figures whose prices end, not the 1 s
+-- tick.
 local function paintList(box)
     if not HOST.drawable() then
         if isVisible(box) then nudge() end
@@ -487,16 +461,15 @@ local function paintList(box)
     if isVisible(box) then nudge() end
 end
 
--- One pass per frame at most, whatever number of rows the list handed over in it, and one more
--- once they have stood LATE seconds: another addon may write on them after that frame. Rows handed
--- over while that one is due mark the list, and it then arms the next: one timer at a time, and the
--- last look within two LATEs of the last row.
+-- At most one pass per frame, and one more LATE seconds on, because another addon may write on the
+-- rows after that frame. Rows that arrive while the later pass is due make it arm one more, so only
+-- one such timer runs at a time.
 local LATE = 0.5
 local pending = setmetatable({}, { __mode = "k" })
--- box -> 1 while a later look is due, 2 where rows have come since it was armed.
+-- box -> 1 while a later pass is due, 2 when rows have come since it was armed.
 local settling = setmetatable({}, { __mode = "k" })
 
--- The list painted `delay` seconds on, then `done()`; false where the client has no timer.
+-- Paints the list `delay` seconds on, after `done()`; false where the client has no timer.
 local function passAfter(delay, box, done)
     local timers = rawget(_G, "C_Timer")
     local after = type(timers) == "table" and timers.After or nil
@@ -530,9 +503,8 @@ local function schedulePass(box)
     lookLater(box)
 end
 
--- A row handed a (possibly different) element: its own figure at once, so a
--- recycled row never shows the last recipe's, then one pass over the whole list for
--- the figures to stand together and the keeper to be armed.
+-- Draws this row at once, so a recycled row never shows its last recipe's figure, then schedules a
+-- pass over the whole list.
 local oneRow = {}
 
 local function onRowInitialized(box, frame, elementData)
@@ -548,16 +520,15 @@ end
 
 -- ── The selected recipe ─────────────────────────────────────────────────────
 
--- The block's width and the PAD kept inside its holder on every side. 250 holds the
--- longest translated source line at a normal age (ruRU) and still fits Forever's form.
+-- 250 holds the longest translated source line (ruRU) and still fits Forever's form.
 local BLOCK_WIDTH = 250
 local PAD = 6
 local MARGIN = 10
 local SCAN_STEP = 6
 
--- The regions of Blizzard's form (the schematic template on both clients) a block
--- must not cover. The generic child scan below catches the rest where the client
--- answers it; a checkbox's words hang off it as its `Text`/`text`.
+-- Parts of the game's form that the block must not cover. `occupants` also scans the form's
+-- children, which finds the rest where the client answers. A checkbox's words hang off it as `Text`
+-- or `text`.
 local FORM_PARTS = {
     "OutputIcon", "OutputText", "OutputSubText", "Description", "RequiredTools",
     "RecraftingOutputText", "RecraftingRequiredTools", "RecraftingDescription",
@@ -570,8 +541,7 @@ local FORM_PARTS = {
 local LABEL_KEYS = { "Text", "text", "Label" }
 local REAGENT_PARTS = { "Reagents", "OptionalReagents", "FinishingReagents" }
 
--- form -> { recipeID, dirty, height, where } — what the form was last
--- given, and how its block was last laid.
+-- form -> { recipeID, dirty, height, where, ... }; `dirty` asks for the block to be placed again.
 local forms = setmetatable({}, { __mode = "k" })
 -- form -> { holder, block, shelf } | false
 local holders = setmetatable({}, { __mode = "k" })
@@ -585,18 +555,14 @@ local function formState(form)
     return state
 end
 
--- The shelf, shown only when the block hangs outside the window, where the world behind
--- it would otherwise show through: the client's own tooltip frame where its atlases
--- answer, so it reads as one of the game's floating panels beside its window; else a
--- plain dark panel with a thin edge.
+-- The backing shown only when the block hangs outside the window, where the game world would show
+-- through. It uses the client's tooltip art, or a plain dark panel where that is missing.
 local SHELF_BG = { 0.06, 0.05, 0.04, 0.94 }
 local SHELF_EDGE = { 0.42, 0.36, 0.24, 1 }
--- Inside the client's tooltip frame the block keeps the tooltip's own text inset.
 local SHELF_ART_PAD = 10
 
--- Blizzard_SharedXML's TooltipDefaultLayout: each piece, its atlas, and its two anchors
--- (a corner at its own corner of the holder, an edge between two corners, the centre
--- between the outer corners and 4 units into them).
+-- Copies `TooltipDefaultLayout` from the game's Blizzard_SharedXML. A point is { point, relative
+-- piece or nil for the holder, relative point, x, y }.
 local TOOLTIP_ART = {
     { key = "TopLeftCorner", atlas = "Tooltip-NineSlice-CornerTopLeft",
         points = { { "TOPLEFT", nil, "TOPLEFT" } } },
@@ -631,8 +597,8 @@ local function shelfTexture(holder, color, layer)
     return texture
 end
 
--- One edge one physical pixel thick through the theme's hairline where the addon's
--- window kit is loaded, in the shelf's own colour; one unit where it is not.
+-- One physical pixel thick through the theme's hairline where the window kit is loaded, else one
+-- unit.
 local function shelfEdge(holder, from, to, axis)
     local ui = BBB.UI
     local theme = type(ui) == "table" and type(ui.Theme) == "table" and ui.Theme or nil
@@ -665,7 +631,6 @@ local function atlasKnown(name)
     return ok and type(info) == "table"
 end
 
--- The tint the client gives its tooltip's centre, where it publishes one.
 local function tooltipGround(texture)
     local color = rawget(_G, "TOOLTIP_DEFAULT_BACKGROUND_COLOR")
     if type(color) ~= "table" or not callable(color.GetRGB) then return end
@@ -675,8 +640,7 @@ local function tooltipGround(texture)
     end
 end
 
--- The client's tooltip frame as nine textures on the holder, or nil where any of its
--- atlases is missing (a piece made before the miss stays hidden, never shown).
+-- nil where any atlas is missing: half a frame is never shown.
 local function tooltipShelf(holder)
     for _, piece in ipairs(TOOLTIP_ART) do
         if not atlasKnown(piece.atlas) then return nil end
@@ -723,8 +687,8 @@ local function showShelf(held, on)
     for _, texture in ipairs(held.shelf) do call(texture, on and "Show" or "Hide") end
 end
 
--- The holder and its block for `form`, built once: an unnamed addon frame under the
--- form, so it shows and hides with the crafting page, and the core's block inside it.
+-- Parented to the form, so it shows and hides with the crafting page. `false` in `holders` marks a
+-- build that failed and is not tried again.
 local function detailHolder(form)
     local held = holders[form]
     if held ~= nil then return held or nil end
@@ -746,7 +710,6 @@ local function detailHolder(form)
     return held
 end
 
--- The holder's size round a block `height` tall, with the block `pad` in from its edge.
 local function padHolder(held, height, pad)
     held.w, held.h = BLOCK_WIDTH + 2 * pad, height + 2 * pad
     call(held.holder, "SetSize", held.w, held.h)
@@ -756,11 +719,9 @@ local function padHolder(held, height, pad)
     end
 end
 
--- Everything Blizzard's form is showing, as rectangles: its known parts and their
--- words, and whatever else the client lists as its children or regions, less the
--- art the whole form wears (a background, the nine-slice), the holder itself and any
--- region `skip` names (its words still count). Answers them and how many shown regions
--- answered no rectangle.
+-- Rectangles of everything the form shows, without `holder`, the regions in `skip` (their words
+-- still count) and anything covering 60% of the form, which is background art. Also answers how
+-- many shown regions gave no rectangle.
 local function occupants(form, holder, formRect, skip)
     local out, seen, unread = {}, {}, 0
     local area = (formRect.right - formRect.left) * (formRect.top - formRect.bottom)
@@ -796,8 +757,6 @@ local function occupants(form, holder, formRect, skip)
     return out, unread
 end
 
--- The shown material containers' extent: their left, top and right, and the lowest
--- bottom among them.
 local function reagentExtent(form)
     local extent = nil
     for _, key in ipairs(REAGENT_PARTS) do
@@ -818,7 +777,7 @@ local function reagentExtent(form)
     return extent
 end
 
--- The game's window, and the tabs that stand on its right edge (Forever's profession tabs).
+-- The window and the tabs on its right edge (Forever's profession tabs).
 function HOST.withTabs()
     local window = HOST.frame()
     local out, tabs = { window }, { part(window, "ProfessionsOverviewTab") }
@@ -829,8 +788,7 @@ function HOST.withTabs()
     return out
 end
 
--- Where the shelf goes when the form has no room: right of the window and of any
--- tab hung on its right edge, level with the form's top.
+-- Right of the window and of any tab on its edge.
 local function outsideLeft(formRect)
     local edge = formRect.right
     for _, frame in ipairs(HOST.withTabs()) do
@@ -840,19 +798,18 @@ local function outsideLeft(formRect)
     return edge + 4
 end
 
--- The offset is kept, so the holder's rectangle is the form's and it, read from nothing of
--- the addon's own.
+-- The offset is kept so that `stripRoom` can work out the holder's place from the form's.
 local function anchorHolder(held, form, x, y)
     held.x, held.y = x, y
     call(held.holder, "ClearAllPoints")
     call(held.holder, "SetPoint", "TOPLEFT", form, "TOPLEFT", x, y)
 end
 
--- Place the holder for a block `height` tall at the first free place: under Retail's
--- quality panel, below the materials, beside them, down the form's right side, else the
--- shelf outside the window. `reach` "named" / "inside" stops after the three named places /
--- the scan (answering nil); unmeasured, below the materials. `beside` is the materials'
--- cells' rectangles, which the block keeps clear of. Answers the place's name.
+-- Places the holder at the first free spot: under Retail's quality panel, below the materials,
+-- beside them, down the form's right side, else on the shelf outside the window. Answers the spot's
+-- name. `reach` "named" stops after the first three and "inside" before the shelf, both answering
+-- nil. `beside` holds the material cells' rectangles, to keep clear of. A form that cannot be
+-- measured gets a place below the materials.
 local function placeHolder(form, held, height, reach, beside)
     local width = BLOCK_WIDTH + 2 * PAD
     local tall = height + 2 * PAD
@@ -931,19 +888,18 @@ local function placeHolder(form, held, height, reach, beside)
     return "default"
 end
 
--- Lay `detail` and find it a place: a named place, then down the form's right side, else
--- the shelf. The block keeps every figure's source and age wherever it lands, so a block
--- with no room inside moves rather than shrinks. Answers the height laid and the place.
+-- The block keeps every figure's source and age, so with no room inside it moves out rather than
+-- shrinks. Answers the height and the place.
 local function fitBlock(form, held, detail, beside)
     local height = held.block:SetDetail(detail)
     return height, placeHolder(form, held, height, nil, beside)
 end
 
 -- ── The selected recipe's materials ─────────────────────────────────────────
--- Each material's cost stands beside its own row of the game's list where every row has
--- free room to its right, in one column that ends at the block's money column; where one
--- has none (a second column of rows, a form not yet measured), or the cost is not whole
--- and so names no age for them, the block lists them with each one's own source and age.
+--
+-- Each material's cost stands beside its own row in the game's list. Where any row has no free room
+-- to its right, or the cost is incomplete, the block lists the materials instead, each with its own
+-- source and age.
 
 -- No gap of its own: the game's row ends six units past its name's box.
 local PART_GAP = 0
@@ -968,7 +924,7 @@ local function clearParts()
     end
 end
 
--- The material rows the form shows, each with the items its slot takes.
+-- The material rows on the form, each with the set of item ids its slot takes.
 local function materialRows(form)
     local out = {}
     local ok, slots = call(form, "GetSlots")
@@ -990,7 +946,7 @@ local function materialRows(form)
     return out
 end
 
--- What the cells last laid said, so a repaint that changes no word measures nothing.
+-- Lets a repaint that changes no word skip the measuring.
 local function partsKey(parts)
     local words = {}
     for index, model in ipairs(parts) do
@@ -1000,8 +956,8 @@ local function partsKey(parts)
     return table.concat(words, "|")
 end
 
--- Every material matched to its row and that row measured: `{ cell, slot, rect, model }`
--- each, or nil where one has no row, no cell or no rectangle.
+-- Answers `{ cell, slot, rect, model }` for each material, or nil when any one has no row, cell or
+-- rectangle.
 local function matchParts(rows, parts)
     local claimed, out = {}, {}
     for _, model in ipairs(parts) do
@@ -1021,8 +977,8 @@ local function matchParts(rows, parts)
     return out
 end
 
--- Draw `detail`'s materials beside their rows; answers the cells' rectangles, or nil
--- with no cell shown where they have no room there.
+-- Draws the materials beside their rows and answers the cells' rectangles; nil, with every cell
+-- cleared, where they do not all fit.
 local function layParts(form, held, state, detail)
     local parts = type(detail) == "table" and detail.costed == true and detail.parts or nil
     if type(parts) ~= "table" or #parts == 0 then
@@ -1032,8 +988,8 @@ local function layParts(form, held, state, detail)
     end
     local key = partsKey(parts)
     if not state.dirty and state.partsKey == key and state.parts ~= nil then
-        -- The game, or another addon, can move the rows with no event this file hears (a
-        -- description that loads late): each row's place against the form says whether.
+        -- The game or another addon can move the rows without an event we hear (a description that
+        -- loads late), so compare each row's place on the form.
         local formLeft, formTop = number(form, "GetLeft"), number(form, "GetTop")
         for _, entry in ipairs(state.parts) do
             local left, top = number(entry.slot, "GetLeft"), number(entry.slot, "GetTop")
@@ -1045,14 +1001,13 @@ local function layParts(form, held, state, detail)
         end
     end
     if not state.dirty and state.partsKey == key then
-        -- The same words in the same places: only what a hover says may have aged.
+        -- Same words, same places: only the ages on the hover may have changed.
         for index, entry in ipairs(state.parts or {}) do entry.cell:Refresh(parts[index]) end
         return state.partRects
     end
     clearParts()
     state.partsKey, state.parts, state.partRects = key, nil, nil
-    -- The cells are laid afresh, wherever the block last stood: it is placed again
-    -- round what they take now.
+    -- The block must be placed again around the new cells.
     state.dirty = true
     local formRect = rectOf(form)
     local rows = formRect and materialRows(form) or nil
@@ -1064,8 +1019,8 @@ local function layParts(form, held, state, detail)
         if needed > width then width = needed end
     end
     local extent = reagentExtent(form)
-    -- The game's rows stand inside containers as wide as their headings, so a container
-    -- is no obstacle here: the rows themselves are, a second column of them included.
+    -- A row's container is as wide as its heading, so it is no obstacle here; the rows themselves
+    -- are.
     local containers = {}
     for _, name in ipairs(REAGENT_PARTS) do
         local container = part(form, name)
@@ -1104,8 +1059,7 @@ local function layParts(form, held, state, detail)
     return rects
 end
 
--- The cells' rectangles as they stand now: the stored ones are where they were laid, and
--- the window may have moved since.
+-- Read afresh, because the window may have moved since the cells were laid.
 local function cellRects(state, laid)
     if laid == nil then return nil end
     local out = {}
@@ -1117,8 +1071,7 @@ local function cellRects(state, laid)
     return out
 end
 
--- The recipe level the form shows, read through the form's own getter (Retail's
--- recipe-level dropdown; nil on Forever, which has no levels).
+-- nil on Forever, which has no recipe levels.
 local function formLevel(form)
     local ok, level = call(form, "GetCurrentRecipeLevel")
     level = ok and tonumber(level) or nil
@@ -1127,14 +1080,11 @@ local function formLevel(form)
 end
 
 -- ── The strip ───────────────────────────────────────────────────────────────
--- Under the selected recipe's block, the craft that comes next, then up to three of the open
--- profession's known recipes with the most profit per craft, as many as the form has room for
--- there (FOOT clear under the last), or all of them where the block stands on its shelf; the
--- block's place is decided first and never moved for it. Which recipes is settled by a walk over
--- the ids the window's list is built from, PER_TURN a frame and never in a paint, again when the
--- line, the basis or the list changes or the last walk is REFRESH seconds old; a paint prices only
--- the KEEP it kept, through its own memo, so the strip's figures are the rows' own and stand or
--- fall with the block's.
+--
+-- Under the block: the next craft, then the open profession's known recipes with the most profit
+-- per craft. Ranking walks the window's whole list, PER_TURN ids a frame and never inside a paint;
+-- a paint prices only the KEEP best again, so the strip's figures match the rows'. FOOT is the
+-- space kept clear under the last line.
 
 local BEST = { LINES = 3, KEEP = 6, PER_TURN = 25, MOST = 600, REFRESH = 60, NARROW = 180, FOOT = 6,
     INSIDE = { details = true, below = true, beside = true, right = true } }
@@ -1148,8 +1098,8 @@ local function clockNow()
     return at
 end
 
--- The recipe ids the open window's list is built from, its search and filters applied, at
--- most MOST, and a signature that changes when they do.
+-- The recipe ids in the window's list, with its search and filters applied, and a signature that
+-- changes when they do.
 local function bestCandidates()
     local api = rawget(_G, "C_TradeSkillUI")
     if type(api) ~= "table" then return {}, "" end
@@ -1177,9 +1127,8 @@ local function bestOrder(a, b)
     return (tonumber(a.recipeID) or 0) < (tonumber(b.recipeID) or 0)
 end
 
--- One turn of a walk: up to PER_TURN ids read and priced through the walk's own paint,
--- each learnt recipe once at the rank its row shows, the best KEEP kept; the next turn a
--- frame on, and the form painted once the walk ends.
+-- One turn of the walk. Several ranks of a recipe lead to the same shown id, so `seen` counts it
+-- once. A changed `epoch` means a newer walk has replaced this one.
 local function bestTurn(form, best, epoch)
     if best.epoch ~= epoch then return end
     local walk = best.walk
@@ -1219,7 +1168,7 @@ local function bestTurn(form, best, epoch)
     if callable(BEST.paint) then pcall(BEST.paint, form) end
 end
 
--- The walk's next turn, a frame on; false where the client has no timer.
+-- false where the client has no timer.
 function BEST.after(form, best, epoch)
     local timers = rawget(_G, "C_Timer")
     local after = type(timers) == "table" and timers.After or nil
@@ -1229,7 +1178,6 @@ function BEST.after(form, best, epoch)
     end))
 end
 
--- Start a walk over `ids` for `key`, unless one for it runs already.
 local function bestWalk(form, best, key, line, ids)
     if best.running and best.walk ~= nil and best.walk.key == key then return end
     local paint = newPaint()
@@ -1244,9 +1192,7 @@ local function bestWalk(form, best, key, line, ids)
     end
 end
 
--- The ids this paint prices for the strip: the last walk's, a new walk started where none
--- has run for the window's line, the paint's basis and the list, or the last is stale. The
--- last walk's stand while a new one runs for the same line; another line's, never.
+-- The last walk's ids stand while a new walk runs for the same profession, never for another.
 local function bestRanked(form, state, paint)
     local best = state.best
     if best == nil then
@@ -1269,8 +1215,7 @@ local function bestRanked(form, state, paint)
     return best.ranked or {}
 end
 
--- This paint's lines: the ranked recipes priced through its own memo, best first, at most
--- LINES, without the recipe `named` a line above them names already.
+-- `named` is the recipe that a line above already names.
 local function bestLines(form, state, paint, named)
     local lines = {}
     for _, id in ipairs(bestRanked(form, state, paint)) do
@@ -1283,11 +1228,10 @@ local function bestLines(form, state, paint, named)
     return lines
 end
 
--- Where the strip may stand under the holder: the most lines, up to `count`, that lie inside the
--- form, each with a band clear of everything on it and of the materials' cells at least NARROW
--- wide, and with none the heading alone where `alone`. Answers `{ lines, width, reach }`: `width`
--- what every band has clear within the block's own, `reach[i]` how far line i's runs on toward the
--- form's margin, where every shown region of the form answered its measures; or nil.
+-- How many of `count` lines fit under the holder, each in a band at least NARROW wide that is clear
+-- of the form's parts and the material cells. nil where none fits, unless `alone` allows the
+-- heading by itself. Answers `{ lines, width, reach }`: `width` is clear on every line, and
+-- `reach[i]` is how far line i alone may run, set only when every shown region could be measured.
 local function stripRoom(form, held, strip, count, beside, alone)
     local formRect = rectOf(form)
     if formRect == nil or held.x == nil or held.y == nil or held.w == nil then return nil end
@@ -1295,7 +1239,7 @@ local function stripRoom(form, held, strip, count, beside, alone)
     if left < formRect.left + MARGIN then return nil end
     local taken, unread = occupants(form, held.holder, formRect)
     for _, rect in ipairs(beside or {}) do taken[#taken + 1] = rect end
-    -- How wide the band between two heights under the holder runs clear, short of the margin.
+    -- The clear width between two depths below the holder.
     local function band(from, to)
         local right = formRect.right - MARGIN
         for _, other in ipairs(taken) do
@@ -1321,13 +1265,12 @@ local function stripRoom(form, held, strip, count, beside, alone)
     return room
 end
 
--- A press of the strip: this addon's window on the page it leads to, off the game's window and
--- the profession tabs on its edge.
+-- Opens this addon's own window beside the game's. Never ask the client to open a recipe: that
+-- would shut the window the player stands in.
 function BEST.pick(model)
     if callable(BBB.CraftOverlayGo) then pcall(BBB.CraftOverlayGo, BBB, model.go, model.key, HOST.withTabs()) end
 end
 
--- The holder's strip, built once; nil where the client cannot build it.
 function BEST.strip(held)
     if held.best ~= nil then return held.best or nil end
     held.best = false
@@ -1337,10 +1280,8 @@ function BEST.strip(held)
     return held.best or nil
 end
 
--- The strip under the block, where the paint shows it: the craft that comes next, then the best
--- recipes, as many as there is room for, and last, in room nothing else wants, the way in to a
--- route, which with nothing priced leads to a page that has none. It hangs PAD under the block, in
--- the form and on the shelf, which grows by it.
+-- `leads.way` comes last, so it takes only room nothing else wants, and only when prices are
+-- usable: without them it leads to an empty page. On the shelf, the holder grows to fit the strip.
 local function drawStrip(form, held, state, paint, beside)
     local strip = BEST.strip(held)
     if strip == nil then return end
@@ -1380,8 +1321,8 @@ local function drawStrip(form, held, state, paint, beside)
     end
 end
 
--- Draw the selected recipe's block, and re-place it where the form's layout may have
--- moved (a new recipe, a changed allocation, a resize) or the block's height changed.
+-- Places the block again only when the form's layout may have moved (`dirty`) the block's height
+-- changed, or the material cells came or went.
 local function paintForm(form)
     if not HOST.drawable() then
         formState(form).dirty = true
@@ -1420,9 +1361,8 @@ local function paintForm(form)
 end
 BEST.paint = paintForm
 
--- One repaint of the form on the next frame, whatever number asked for it in this one: an
--- allocation is reported while Blizzard's quality dialog still stands over the rows, and
--- the dialog hides only after its callback returns.
+-- Waits a frame, because the game reports an allocation while its quality dialog still covers the
+-- rows and hides the dialog only after its callback returns.
 local formPending = setmetatable({}, { __mode = "k" })
 
 local function scheduleForm(form)
@@ -1445,9 +1385,8 @@ local function scheduleForm(form)
     end
 end
 
--- The game fills a recipe's description after Init where its data was not cached, and
--- lays the form out again with no event this file hears: the form is laid again shortly
--- after each Init, twice, for the recipe it then shows.
+-- The game fills in an uncached description after Init and lays the form out again with no event we
+-- hear, so the form is painted twice more after each Init.
 local SETTLE_AFTER = { 0.5, 2 }
 
 local function settleForm(form)
@@ -1466,9 +1405,8 @@ local function settleForm(form)
     end
 end
 
--- Whether the form, its Init finished, shows a recraft. Blizzard's Init decides that from
--- more than its arguments and stores it as the form's `isRecraft`; a client without that
--- field answers through the transaction's own `IsRecraft`.
+-- The game's Init decides this from more than its arguments and stores it as `isRecraft`. A client
+-- without that field answers through the transaction.
 local function formRecrafting(form)
     local stored = form.isRecraft
     if stored ~= nil then return stored == true end
@@ -1482,8 +1420,8 @@ local function onFormInit(form, info, isRecraftOverride)
     local state = formState(form)
     state.recipeID = nil
     state.dirty = true
-    -- A recraft shows a crafted item being remade, not a craft from the listed
-    -- materials: nothing is drawn over it.
+    -- A recraft remakes a crafted item, not a craft from the listed materials, so nothing is drawn
+    -- over it.
     if type(info) == "table" and info.isRecraft ~= true and isRecraftOverride ~= true
         and not formRecrafting(form) then
         state.recipeID = shownRecipeID(info)
@@ -1496,7 +1434,7 @@ local function onFormResized(form)
     local state = forms[form]
     local held = holders[form]
     if not state or not held or state.height <= 0 then return end
-    -- Where no material figure is drawn the block is only placed again, as it was.
+    -- No material figures are drawn on this client, so the block only needs placing again.
     if BBB.FIRST_OPEN ~= true then
         state.height, state.where = fitBlock(form, held, held.block.detail)
         state.dirty = false
@@ -1508,11 +1446,10 @@ end
 
 -- ── Hooks ───────────────────────────────────────────────────────────────────
 
--- Every Blizzard object hooked, so nothing is hooked twice (the core offers an addon
--- until an install answers true; a second offer, or a re-registration, finds these).
+-- Guards against hooking twice: the core offers an addon again until an install answers true.
 local hooked = setmetatable({}, { __mode = "k" })
 
--- A callback event's name off the mixin's generated table (the frame carries a copy).
+-- Read off the mixin's generated event table, or off the frame's own copy.
 local function eventName(mixinName, object, name)
     local mixin = rawget(_G, mixinName)
     local events = type(mixin) == "table" and mixin.Event or nil
@@ -1529,15 +1466,14 @@ local function hookList(box)
     if hooked[box] then return true end
     local event = eventName("ScrollBoxListMixin", box, "OnInitializedFrame")
     if event == nil or not callable(box.RegisterCallback) then return false end
-    -- The registration's owner is a table of ours: the registry keeps one callback
-    -- per owner and event, and this is the only one.
+    -- The registry keeps one callback per owner and event, so the owner is a table of ours.
     local owner = {}
     local ok = pcall(box.RegisterCallback, box, event, function(_, frame, elementData)
         onRowInitialized(box, frame, elementData)
     end, owner)
     if not ok then return false end
     hooked[box] = true
-    -- The rows already on screen: the window was open before the hook went in.
+    -- The window may have been open before the hook went in.
     paintList(box)
     return true
 end
@@ -1546,9 +1482,8 @@ local function hookForm(form)
     if hooked[form] then return true end
     local hook = rawget(_G, "hooksecurefunc")
     if not callable(hook) or not callable(form.Init) then return false end
-    -- Contained: a fault of ours never surfaces inside Blizzard's own Init. Another addon's
-    -- post-hook may run after this one and draw on the rows, so the form is laid once
-    -- more on the next frame.
+    -- `pcall` keeps a fault of ours out of the game's Init. Another addon's hook may run after this
+    -- one and draw on the rows, so the form is painted again on the next frame.
     local ok = pcall(hook, form, "Init", function(self, info, isRecraftOverride)
         pcall(onFormInit, self, info, isRecraftOverride)
         if BBB.FIRST_OPEN == true and type(info) == "table" then
@@ -1575,7 +1510,7 @@ local function hookForm(form)
             pcall(onFormResized, self)
         end)
     end
-    -- The recipe already on the form, where the window was open before the hook.
+    -- The window may have been open before the hook went in.
     local okInfo, info = call(form, "GetRecipeInfo")
     if okInfo and type(info) == "table" then
         pcall(onFormInit, form, info, nil)
@@ -1584,9 +1519,8 @@ local function hookForm(form)
     return true
 end
 
--- The crafting page coming back into view (Forever's overview hands the window back
--- to it on a profession click): one list pass (which nudges the index while the list
--- is still on screen a frame later) and the form re-placed.
+-- Forever's overview hands the window back to the crafting page on a profession click, so the page
+-- coming into view repaints both the list and the form.
 local function hookPage(page, box, form)
     if hooked[page] then return true end
     if not callable(page.HookScript) then return false end
@@ -1596,7 +1530,8 @@ local function hookPage(page, box, form)
         if type(form) == "table" and hooked[form] then
             formState(form).dirty = true
             pcall(paintForm, form)
-            -- Once more when the page's layout has settled: a lay refused now stays so.
+            -- Again once the page's layout has settled: figures that found no room now would stay
+            -- out.
             if BBB.FIRST_OPEN == true then pcall(scheduleForm, form) end
         end
     end)
@@ -1619,8 +1554,7 @@ local function install(_, addonName)
     return any
 end
 
--- The list and the form painted now, where they are on screen and hooked; the form alone for
--- `only` "form".
+-- `only` "form" leaves the list alone.
 local function repaint(_, only)
     local page = part(rawget(_G, "ProfessionsFrame"), "CraftingPage")
     local box = part(part(page, "RecipeList"), "ScrollBox")
@@ -1631,9 +1565,9 @@ end
 HOST.repaint = repaint
 
 -- ── The capture hooks alone ─────────────────────────────────────────────────
--- With `BBB.CRAFT_OVERLAY_ENABLED` off nothing is painted, but on WoW Forever the list
--- showing is the crafting menu's only cue to fill its recipe index, so the list's
--- hand-over callback and the page's OnShow still ask for the nudge.
+--
+-- With `BBB.CRAFT_OVERLAY_ENABLED` off nothing is painted. On WoW Forever the list showing is still
+-- the only cue to fill the crafting menu's recipe index, so these hooks ask for that.
 
 local captureHooked = setmetatable({}, { __mode = "k" })
 
@@ -1668,7 +1602,7 @@ local function capture(_, addonName)
             any = true
         end
     end
-    -- The list already on screen when the hook went in.
+    -- The list may have been on screen before the hook went in.
     if any then nudgeWhileShown(box) end
     return any
 end

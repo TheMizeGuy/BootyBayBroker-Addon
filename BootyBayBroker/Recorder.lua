@@ -1,79 +1,53 @@
--- Recorder.lua — `/bbb record`, the in-client evidence recorder.
---
--- The in-client checklist needs, per step: which client function was called, with what
--- arguments, which events followed and how long after, and what the client said in
--- chat; a mail row also carries the inbox as the client answered then (`mail`, and
--- `evmail` from the event that followed). `/bbb record on`, perform the step,
--- `/bbb record dump`, paste the block back.
---
--- Its own file because Probe.lua may not NAME a restricted call anywhere, while a
--- post-hook recorder must name each symbol it hooks. This file's rule instead
--- (test_action_recorder.lua, comments included, with negative controls): every
--- restricted name lives inside a double-quoted string literal, at least one an
--- argument of the client's hook installer, and none is ever a call site. At runtime a
--- stub under every restricted name must never fire across a full session.
---
--- A secure post-hook runs AFTER the client's call with the same arguments and cannot
--- block, alter or make it. It never sees return values, hand-typed calls, or a call
--- that RAISED; those gaps are recorded (`ret` reads `unobserved`), never guessed.
--- The install block names one symbol per line on purpose (a loop over names would put
--- them outside a hook argument); each family installs in its own pcall.
---
--- The store is the only place holding verbatim client values: a ring of
--- MAX_RECORD_ROWS, a byte cap on every field, a `dropped` counter. Local, uploads
--- nothing, joins no consent lane, absent from the help list.
+-- `/bbb record`: writes down which client calls are made, with what arguments, and which events
+-- follow. It only observes, and the record stays on this computer.
 
 local _, BBB = ...
 
 -- ── Bounds ──────────────────────────────────────────────────────────────────
--- File-locals, so nothing off-disk can widen them. The store's shape is
--- `docs/specs/economy-suite/08-harness-verification-release.md` § 5.1b.
+--
+-- File locals, so that nothing read from disk can widen them.
 local MAX_RECORD_ROWS = 200
 local MAX_CALL_BYTES = 40
 local MAX_ARGS_BYTES = 160
 local MAX_RET_BYTES = 160
 local MAX_EVENT_BYTES = 80
--- One rendered argument's cap, so one huge argument cannot crowd out the rest.
+-- So that one huge argument cannot crowd out the rest.
 local MAX_ARG_BYTES = 40
--- Arguments rendered before an ellipsis (`arity` still states the count).
+-- Arguments shown before an ellipsis; `arity` still states the count.
 local MAX_ARGS_RENDERED = 8
--- One inbox reading (`mail`, `evmail`), and a sender's and a subject's share of it,
--- small enough that the counts after them are never cut.
+-- One inbox reading, with a sender's and a subject's share small enough that the counts after them
+-- are never cut.
 local MAX_MAIL_BYTES = 120
 local MAX_MAIL_SENDER_BYTES = 20
 local MAX_MAIL_SUBJECT_BYTES = 34
 
--- One chat line's ceiling in bytes; cells pack up to it, the row number leading every
--- line.
+-- Bytes in one chat line; the row number leads every line.
 local RECORD_LINE_MAX = 150
 local SEPARATOR = " · "
 
--- What a post-hook can say about a return value: "cannot see" differs from "answered
--- nothing".
+-- A post-hook cannot see what the call returned, which differs from "returned nothing".
 local RET_UNOBSERVED = "unobserved"
 
 -- ── Session state ───────────────────────────────────────────────────────────
--- `rows` is the LIVE table the stored record references, so an append reaches
--- SavedVariables at the next flush.
+--
+-- The stored record points at `rows` itself, so later rows reach SavedVariables too.
 local rows = {}
 local dropped = 0
 local recording = false
--- Whether a session was OPENED this login: a dump with none sends the owner to `on`,
--- while a session that recorded nothing still prints its block ("no hooked symbol
--- fired" is an observation).
+-- Tells "never started" from a session in which no hooked call was made, which is also an answer.
 local sessionOpened = false
 local recordStore = nil
 local startedAt = nil
 local startedFrame = nil
--- Hooks cannot be removed, so `off` stops RECORDING and every hook checks the flag
--- first.
+-- Hooks cannot be removed, so `off` only clears `recording`, which every hook checks first.
 local hooksInstalled = false
 local recorderFrame = nil
 local eventsArmed = false
 
 -- ── Reading the client without trusting it ──────────────────────────────────
--- Every read is pcall'd: `_G` and namespaces can carry another addon's metatable, and
--- the slash handler is not wrapped.
+--
+-- Every read is pcall'd: another addon's metatable can sit on `_G` or a namespace, and nothing
+-- catches an error in the slash handler.
 
 local function readGlobal(name)
     return _G[name]
@@ -89,8 +63,7 @@ local function readMember(container, key)
     return container[key]
 end
 
---- Whether `name` is a callable global, asked before every install: the hook installer
---- raises on a non-function, and Blizzard has withdrawn auction APIs before.
+--- Asked before every install, because the hook installer raises on anything but a function.
 local function hookableGlobal(name)
     return type(globalValue(name)) == "function"
 end
@@ -102,14 +75,10 @@ local function memberFunction(container, key)
     return value
 end
 
---- The namespace half: a modern client publishes its write surfaces as members, not
---- globals.
 local function hookableMember(container, key)
     return memberFunction(container, key) ~= nil
 end
 
---- A client-answered string, capped and stripped of `|`, through BBB.SafeEcho with a
---- local fallback.
 local function safe(text, limit)
     if type(BBB.SafeEcho) == "function" then
         local ok, value = pcall(BBB.SafeEcho, text, limit)
@@ -120,8 +89,8 @@ local function safe(text, limit)
     return plain
 end
 
--- What a SECRET value renders as (Retail 12.x): a secret raises on comparison,
--- arithmetic and string work, so the client's predicate is asked first.
+-- A secret raises on comparison, arithmetic and string work, so the client's predicate is asked
+-- first.
 local SECRET_TOKEN = "secret"
 
 local function isSecret(value)
@@ -132,8 +101,7 @@ local function isSecret(value)
     return not ok or secret == true
 end
 
---- A client-answered value as a stable, untranslated token, diffable across runs and
---- locales.
+--- Never translated, so that recordings from different runs and languages can be compared.
 local function token(value)
     if value == nil then return "nil" end
     if isSecret(value) then return SECRET_TOKEN end
@@ -144,7 +112,7 @@ local function token(value)
         if value ~= value then return "nan" end
         if value == math.huge then return "inf" end
         if value == -math.huge then return "-inf" end
-        -- `%d` is a C cast on 5.1-family VMs, so only int32 values take it.
+        -- `%d` is a C cast in Lua 5.1, so only int32 values take it.
         if value == math.floor(value) and value >= -2147483648 and value <= 2147483647 then
             return ("%d"):format(value)
         end
@@ -155,13 +123,11 @@ local function token(value)
         if text == "" then return "empty" end
         return text
     end
-    -- A table, function or userdata renders as its KIND (`tostring` gives an address
-    -- that differs between runs).
+    -- `tostring` would give an address that differs between runs.
     return kind
 end
 
---- The frame clock, the only sub-second one: offsets within a session are measured
---- here; the wall clock stamps only its start.
+--- The only clock finer than a second; the server clock dates only the start.
 local function frameClock()
     local get = globalValue("GetTime")
     if type(get) ~= "function" then return nil end
@@ -176,15 +142,15 @@ local function elapsed()
     return now - startedFrame
 end
 
---- Seconds to one decimal, for every RENDERED offset, so runs diff line for line.
 local function tenths(seconds)
     return ("%.1f"):format(math.floor((tonumber(seconds) or 0) * 10 + 0.5) / 10)
 end
 
 -- ── The inbox reading ───────────────────────────────────────────────────────
+--
 -- `pend:<command pending> held:<mails held> total:<mails the character has>`, then
--- `m<index>:sender/subject/money/cod/items/read` for one mail. `/` joins the header
--- because `|` is a chat escape and `safe` strips it. A read that raised says `raised`.
+-- `m<index>:sender/subject/money/cod/items/read` for one mail. Joined with `/`, because `|` is a
+-- chat escape that `safe` strips.
 
 local READ_RAISED = "raised"
 
@@ -204,13 +170,12 @@ local function inboxCounts()
     return token(held), token(total)
 end
 
---- Whether a take call's first argument can name a mail.
 local function mailIndex(value)
     return type(value) == "number" and not isSecret(value) and value == math.floor(value)
         and value >= 1 and value <= 2147483647
 end
 
---- GetInboxHeaderInfo's cells 3, 4, 5, 6, 8 and 9; `none` where it answers nothing.
+--- `none` where the client answers nothing for the mail.
 local function headerCell(index)
     local key = "m" .. token(index) .. ":"
     local read = globalValue("GetInboxHeaderInfo")
@@ -226,8 +191,6 @@ local function headerCell(index)
     return key .. "none"
 end
 
---- The inbox as the client answers it now, with mail `index`'s header where one is
---- named.
 local function mailReading(index)
     local held, total = inboxCounts()
     local text = "pend:" .. commandPending() .. " held:" .. held .. " total:" .. total
@@ -237,8 +200,7 @@ end
 
 -- ── The ring ────────────────────────────────────────────────────────────────
 
---- Append one row, dropping the OLDEST when full (unlike the probe's refusal list): a
---- checklist step wants the rows closest to its outcome.
+--- Drops the oldest row when full: the rows closest to the outcome matter most.
 local function appendRow(row)
     if #rows >= MAX_RECORD_ROWS then
         table.remove(rows, 1)
@@ -248,7 +210,6 @@ local function appendRow(row)
     rows[#rows + 1] = row
 end
 
---- Render up to MAX_ARGS_RENDERED arguments, joined, capped.
 local function joinArgs(count, ...)
     local parts = {}
     for i = 1, count do
@@ -261,8 +222,7 @@ local function joinArgs(count, ...)
     return safe(table.concat(parts, ","), MAX_ARGS_BYTES)
 end
 
---- One observed call. Runs inside the CLIENT'S call frame, so it must not raise:
---- every read is local, every string goes through `safe`, the flag test is first.
+--- Runs inside the client's own call, so it must not raise.
 local function recordCall(call, ...)
     if not recording then return nil end
     local arity = select("#", ...)
@@ -277,15 +237,14 @@ local function recordCall(call, ...)
     return row
 end
 
---- A closure per symbol: a post-hook is never told which function it is hooked to.
+--- One closure per symbol: a post-hook is not told which function it is hooked to.
 local function noteFor(call)
     return function(...)
         recordCall(call, ...)
     end
 end
 
---- A mail symbol's closure: the row also reads the inbox as the call left it, and the
---- header of the mail a take's first argument names.
+--- Also reads the inbox as the call left it.
 local function mailNoteFor(call)
     return function(...)
         local row = recordCall(call, ...)
@@ -294,17 +253,16 @@ local function mailNoteFor(call)
 end
 
 -- ── The event half ──────────────────────────────────────────────────────────
--- A bounded watch list on a private frame, armed only while recording. The protection
--- refusals are absent: Probe.lua owns the session's one listener, which this file
--- arms and reads at dump time.
+--
+-- Protection refusals are not listed: Probe.lua owns the session's one listener for them.
 local WATCHED_EVENTS = {
     "AUCTION_HOUSE_AUCTION_CREATED",
     "AUCTION_MULTISELL_START",
     "AUCTION_MULTISELL_UPDATE",
     "AUCTION_MULTISELL_FAILURE",
     "AUCTION_OWNED_LIST_UPDATE",
-    -- The owned list's round trip and the throttle traffic around it, which tell a lost
-    -- query from an early answer.
+    -- The owned list's round trip and the throttle events around it, which tell a lost query from
+    -- an early answer.
     "OWNED_AUCTIONS_UPDATED",
     "AUCTION_CANCELED",
     "AUCTION_HOUSE_AUCTIONS_EXPIRED",
@@ -324,7 +282,7 @@ local WATCHED_EVENTS = {
     "CHAT_MSG_SYSTEM",
 }
 
--- Watched too, and each one's row or stamp also reads the inbox and its first mail.
+-- Each of these also reads the inbox and its first mail.
 local MAIL_EVENTS = {
     "MAIL_SHOW",
     "MAIL_CLOSED",
@@ -345,17 +303,10 @@ for _, name in ipairs(MAIL_EVENTS) do
     WATCHED_EVENTS[#WATCHED_EVENTS + 1] = name
 end
 
--- Retail and WoW Forever: the loot window, every other event the loot session hears and the
--- casts the loot sightings capture reads (Sightings.lua), watched beside the list above. A
--- LOOT_READY or LOOT_OPENED takes a row of its own whose `args` carries, after the event's
--- payload (and at LOOT_READY `inst:<in an instance>/<its kind> grp:<members>/<loot
--- method>`), a reading of every slot made inside the event: `s<slot>:<type>/<link read: L
--- or ->/<pairs>/<first source's GUID type>:<its quantity>/<count>/<locked>/<quest>`, then
--- `/<item id>.<bonus count>.<first bonus>` for a link read. Each event in OWN takes a row
--- of its own too, in the order it came. The GUID, a link, a chat line and a name are never
--- kept: a link only as its item's id and version, a line or a name only as whether it
--- reads plain. The loot session's own credits (BBB:LootSessionListen) take rows called
--- `LS`.
+-- Retail and WoW Forever. Each event in `OWN` takes a row of its own. The row of one in `READS`
+-- also holds `s<slot>:<type>/<link read: L or ->/<pairs>/<first source's GUID type>:<its
+-- quantity>/<count>/<locked>/<quest>` for every slot, read inside the event, then the item for a
+-- link that was read. GUIDs, links, chat lines and names are never kept.
 local Loot = {
     EVENTS = { "LOOT_READY", "LOOT_OPENED", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_LOOT",
         "LOOT_SLOT_CLEARED", "LOOT_SLOT_CHANGED", "LOOT_CLOSED", "START_LOOT_ROLL",
@@ -368,9 +319,9 @@ local Loot = {
         CHAT_MSG_MONEY = true, CHAT_MSG_LOOT = true, BAG_UPDATE = true, PLAYER_MONEY = true,
         ENCOUNTER_LOOT_RECEIVED = true, SHOW_LOOT_TOAST = true },
     MAX_SLOTS = 64,
-    -- An item link's fields: the id, the bonus count, the first bonus.
+    -- Positions of the item id, the bonus count and the first bonus in an item link.
     ITEM_FIELD = 1, BONUS_COUNT_FIELD = 13, FIRST_BONUS_FIELD = 14,
-    -- The call a credit's row names; no event stamps it.
+    -- The `call` of a loot session credit's row; no event stamps such a row.
     CREDIT = "LS",
     armed = false,
     listening = false,
@@ -383,7 +334,7 @@ function Loot.onLootClient()
     return ok and (answer == "retail" or answer == "forever")
 end
 
--- A getter's returns, packed with their count `n`, or nil where it is absent or raised.
+-- Nil where the getter is absent or raised.
 function Loot.pack(ok, ...)
     if not ok then return nil end
     local results = { n = select("#", ...) }
@@ -397,13 +348,11 @@ function Loot.call(name, ...)
     return Loot.pack(pcall(f, ...))
 end
 
--- A getter's first answer as a token: `raised` where it is absent or raised.
 function Loot.first(results)
     if results == nil then return READ_RAISED end
     return token(results[1])
 end
 
--- A yes or no the client answered, as 1 or 0.
 function Loot.flag(value)
     if isSecret(value) then return SECRET_TOKEN end
     if value == true then return "1" end
@@ -411,16 +360,15 @@ function Loot.flag(value)
     return token(value)
 end
 
--- A chat line's text or its sender, as whether it reads plain; never the words.
+-- Whether a chat line or a name can be read, never its words.
 function Loot.said(value)
     if isSecret(value) then return SECRET_TOKEN end
     if type(value) == "string" then return "plain" end
     return token(value)
 end
 
--- An item link as `<item id>.<bonus count>.<first bonus>`, never the link: `0` for a field
--- the link leaves empty, `?` for one that is not a whole number, `other` for a link that
--- names no item.
+-- `<item id>.<bonus count>.<first bonus>`: `0` for an empty field, `?` for one that is no whole
+-- number, `other` for a link that names no item.
 function Loot.itemOf(link)
     if isSecret(link) then return SECRET_TOKEN end
     if type(link) ~= "string" then return token(link) end
@@ -472,7 +420,6 @@ function Loot.slot(slot)
     return cell
 end
 
--- Every slot of the open loot window, as the client answers inside the event.
 function Loot.reading()
     local count = Loot.call("GetNumLootItems")
     if count == nil then return "loot:" .. READ_RAISED end
@@ -483,8 +430,6 @@ function Loot.reading()
     return table.concat(cells, " ")
 end
 
--- Whether the player is in an instance and of what kind, and the group's size and loot
--- method, as LOOT_READY finds them.
 function Loot.place()
     local inside = Loot.call("IsInInstance")
     local where = READ_RAISED
@@ -497,7 +442,6 @@ function Loot.place()
         .. (method and token(method[1]) or token(nil))
 end
 
--- A roll's item and count as the client answers them for its id.
 function Loot.roll(rollID)
     if isSecret(rollID) then return SECRET_TOKEN end
     local link = Loot.call("GetLootRollItemLink", rollID)
@@ -505,7 +449,7 @@ function Loot.roll(rollID)
     return Loot.itemOf(link and link[1]) .. "/" .. (info and token(info[3]) or READ_RAISED)
 end
 
--- What an event's row keeps of its payload where it is not every argument as it came.
+-- What an event's row keeps instead of its plain arguments.
 Loot.ARGS = {
     LOOT_READY = function(...)
         return joinArgs(select("#", ...), ...) .. " " .. Loot.place()
@@ -537,7 +481,6 @@ Loot.ARGS = {
     end,
 }
 
--- One loot session credit (`fn(kind, ...)` of BBB:LootSessionListen) on a row of its own.
 function Loot.onCredit(kind, ...)
     if not recording then return end
     local count = select("#", ...)
@@ -552,17 +495,16 @@ function Loot.onCredit(kind, ...)
     })
 end
 
--- The listener is held for the session: it cannot be taken back, so it checks the flag.
+-- The listener cannot be taken back, so it stays for the session and checks the flag.
 function Loot.listen(self)
     if Loot.listening or type(self.LootSessionListen) ~= "function" then return end
     local ok, held = pcall(self.LootSessionListen, self, Loot.onCredit)
     Loot.listening = ok and held == true
 end
 
---- One observed event. It stamps the newest row if that row has no event yet (the
---- first event after a call explains it) and is not a loot session credit; otherwise it
---- takes its own row. A mail event's stamp is `evmail`, so the row's own `mail`
---- reading survives beside it.
+--- The first event after a call most likely explains it, so it is stamped on that call's row; any
+--- later one takes its own row. A mail event stamps `evmail`, which leaves the row's own `mail`
+--- reading in place.
 local function recordEvent(event, ...)
     if not recording then return end
     local now = elapsed()
@@ -605,8 +547,7 @@ local function onRecorderEvent(_, event, ...)
     recordEvent(event, ...)
 end
 
---- The private frame, created once. Without CreateFrame the event column is lost and
---- the call transcript kept.
+--- Without `CreateFrame` only the events are lost.
 local function ensureFrame()
     if recorderFrame then return recorderFrame end
     local create = globalValue("CreateFrame")
@@ -623,7 +564,7 @@ end
 local function armEvents()
     local frame = ensureFrame()
     if not frame or type(frame.RegisterEvent) ~= "function" then return false end
-    -- Each registration in its OWN pcall: an event a flavor does not publish raises.
+    -- Each on its own: registering an event the client does not know raises.
     for _, name in ipairs(WATCHED_EVENTS) do
         pcall(frame.RegisterEvent, frame, name)
     end
@@ -657,8 +598,9 @@ local function disarmEvents()
 end
 
 -- ── The hooks ───────────────────────────────────────────────────────────────
--- One line per symbol, named only as an argument of the hook installer, grouped by
--- family.
+--
+-- Each symbol is named only inside a double-quoted string and only to hook it, never to call it. A
+-- test checks this over the whole file, comments included.
 
 local function installLegacyAuctionHooks()
     if hookableGlobal("PostAuction") then
@@ -720,8 +662,8 @@ local function installModernAuctionHooks()
     if hookableMember(house, "QueryOwnedAuctions") then
         hooksecurefunc(house, "QueryOwnedAuctions", noteFor("C_AuctionHouse.QueryOwnedAuctions"))
     end
-    -- The legacy client's bare-global spellings too: the generation is a RUNTIME
-    -- property, so both are hooked rather than picked by flavor.
+    -- The bare global spellings too, because which auction house a client runs is known only at run
+    -- time.
     if hookableGlobal("StartCommoditiesPurchase") then
         hooksecurefunc("StartCommoditiesPurchase", noteFor("StartCommoditiesPurchase"))
     end
@@ -820,7 +762,7 @@ local function installTradeSkillHooks()
     if hookableMember(trade, "CraftRecipe") then
         hooksecurefunc(trade, "CraftRecipe", noteFor("C_TradeSkillUI.CraftRecipe"))
     end
-    -- The destroy family's modern route (live and Forever).
+    -- How Retail and WoW Forever break an item down into materials.
     if hookableMember(trade, "CraftSalvage") then
         hooksecurefunc(trade, "CraftSalvage", noteFor("C_TradeSkillUI.CraftSalvage"))
     end
@@ -848,7 +790,6 @@ local INSTALLERS = {
     installBankHooks,
 }
 
---- Install every family's hooks, once per session; the recording flag gates them.
 local function installHooks()
     if hooksInstalled then return end
     for _, install in ipairs(INSTALLERS) do
@@ -859,8 +800,7 @@ end
 
 -- ── The record ──────────────────────────────────────────────────────────────
 
---- One of this addon's own accessors as a string, success flag read first (pcall's
---- failure value is also a string).
+--- The success flag is read first, because pcall's error message is a string too.
 local function guardedString(self, method, ...)
     local f = self[method]
     if type(f) ~= "function" then return nil end
@@ -878,7 +818,6 @@ local function guardedNumber(self, method)
     return value
 end
 
---- The identity block that attributes a transcript to a client, as one string.
 local function identityText(self)
     local version, iface = nil, nil
     local info = globalValue("GetBuildInfo")
@@ -894,7 +833,7 @@ local function identityText(self)
             iface = tonumber(tocVersion)
         end
     end
-    -- With no realm known the data key would carry the realm placeholder.
+    -- With no realm known the data key would carry a placeholder.
     local key
     if type(self.KnownRealmKey) == "function" and guardedString(self, "KnownRealmKey") == nil then
         key = BBB.LocaleLabel("STATUS_REALM_UNKNOWN", "realm unknown")
@@ -907,8 +846,8 @@ local function identityText(self)
         token(globalValue("WOW_PROJECT_ID")), key)
 end
 
--- Replace the stored record, never append. Rows are stored BY REFERENCE, so later
--- appends land in the persisted record. False where no database could be reached.
+-- Replaces the stored record and points it at the live `rows`. False where no database could be
+-- reached.
 local function storeRecord(self, build)
     recordStore = nil
     if type(self.GlobalTable) ~= "function" then return false end
@@ -923,9 +862,7 @@ local function storeRecord(self, build)
     return true
 end
 
--- Pack `name=value` cells into lines of at most RECORD_LINE_MAX bytes, the row number
--- leading each. A cell wider than the budget is cut on screen; the stored field keeps
--- its own cap.
+-- A cell wider than the line is cut on screen only.
 local function emitRow(self, index, cells)
     local prefix = "  " .. BBB.FormatLabel("RECORD_ROW", "%d %s", index, "")
     local budget = RECORD_LINE_MAX - #prefix
@@ -964,8 +901,7 @@ end
 -- ── The three verbs ─────────────────────────────────────────────────────────
 
 local function startRecording(self)
-    -- Without the secure post-hook nothing can be recorded: fail VISIBLY and point to
-    -- the checklist's fallback.
+    -- Without the post-hook nothing can be recorded, so say so and name the manual way.
     if type(globalValue("hooksecurefunc")) ~= "function" then
         self:Print(BBB.LocaleLabel("RECORD_UNSUPPORTED",
             "Unsupported: this client publishes no secure"
@@ -990,7 +926,7 @@ local function startRecording(self)
     local build = identityText(self)
     local stored = storeRecord(self, build)
     installHooks()
-    -- Arm Probe.lua's one protection listener, read back at dump time.
+    -- Read back when the recording is printed.
     if type(self.ArmProtectionListener) == "function" then
         pcall(self.ArmProtectionListener, self)
     end
@@ -1027,10 +963,8 @@ local function dumpRecording(self)
         emitRow(self, index, rowCells(row))
     end
 
-    -- The refusal channel, read rather than owned, printed either way. FLOORED at this
-    -- session's start: the channel spans the login, and a refusal from before `record
-    -- on` is not this step's. A FULL record says it cannot tell, rather than claiming
-    -- a clean step.
+    -- Refusals from before this recording are left out. A full refusal list says it cannot tell
+    -- instead of claiming there was none.
     local refusal, full = nil, false
     if type(self.LastProtectionRefusal) == "function" then
         local ok, seen, saturated = pcall(self.LastProtectionRefusal, self, startedFrame)
@@ -1050,8 +984,7 @@ local function dumpRecording(self)
             "The game refused nothing in this recording."))
     end
 
-    -- SavedVariables flush only on /reload, logout or quit, so the line says what puts
-    -- the record on disk.
+    -- SavedVariables are written only on /reload, logout or exit.
     self:Print(recordStore
         and BBB.LocaleLabel("RECORD_STORED",
             "Copy the lines above into the checklist step; /reload or"
@@ -1060,8 +993,7 @@ local function dumpRecording(self)
             "This client could not store the record, so the dump is the only copy."))
 end
 
--- `/bbb record on|off|dump`. `arg` arrives whitespace-stripped (possibly empty, never
--- nil); anything else prints usage. Never raises (the slash handler is not wrapped).
+-- `arg` has no spaces and is never nil.
 function BBB:RunActionRecorder(arg)
     if arg == "on" then
         startRecording(self)

@@ -1,6 +1,6 @@
--- CraftOverlayTrainer.lua — WoW Forever only: a gold mark on the trainer's rows the held leveling route
--- needs, a green profit where a craft earns and no route is held, and the rest on the row's hover.
--- Read-only toward Blizzard (CraftOverlay.lua's taint rule): post-hooks, and frames of ours alone.
+-- WoW Forever's trainer window: marks the lessons the leveling route needs, or without a route
+-- shows a craft's profit, and adds to a row's hover. Read-only toward Blizzard, so that its window
+-- stays untainted: post-hooks, and frames of ours alone.
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
@@ -8,11 +8,10 @@ local label = BBB.LocaleLabel
 local O = {
     ADDON = "Blizzard_TrainerUI", PAINTER = "ClassTrainerFrame_InitServiceButton",
     PREF = "tooltip.recipe",
-    -- The mark over the icon's lower right corner, and how strong its sign is for a later lesson: the
-    -- plate behind it stays solid, so it reads on any icon.
+    -- `LATER` is the mark's opacity for a lesson not available yet.
     PLATE = 18, GLYPH = 14, HANG = 4, LATER = 0.55,
-    -- The figure under the price: its place from the row's right edge and middle, the space kept
-    -- to the requirement's words, and where those start and wrap in the game's row.
+    -- `WORDS_LEFT` and `WORDS_WIDTH` are the requirement text's place in the game's row, for when
+    -- it cannot be measured.
     INSET = 8, DROP = -8, GAP = 8, WORDS_LEFT = 48, WORDS_WIDTH = 240,
     MAX = 2 ^ 52,
     rows = setmetatable({}, { __mode = "k" }), frame = nil, paint = nil, due = false,
@@ -20,7 +19,6 @@ local O = {
 
 local function callable(value) return type(value) == "function" end
 
--- One of our own functions, contained: nil where it is absent or raises.
 function O.ask(name, ...)
     local fn = BBB[name]
     if not callable(fn) then return nil end
@@ -29,7 +27,6 @@ function O.ask(name, ...)
     return a, b, c
 end
 
--- A method call on a Blizzard object, contained: `ok, result`, the result read plainly.
 function O.call(object, method, ...)
     if type(object) ~= "table" then return false end
     local fn = object[method]
@@ -57,8 +54,7 @@ end
 
 -- ── One paint ───────────────────────────────────────────────────────────────
 
--- What the rows of one paint share: what the route needs, and the memo their figures are read
--- through, where the player has recipe figures switched on and the tooltip prices they hang under.
+-- `bought` counts every material as bought, never as made.
 function O.newPaint()
     local paint = { needs = O.ask("TrainerNeeds"), drew = false }
     if O.ask("RecipeTooltipOffered") == true and O.ask("PreferenceUsable", O.PREF) == true
@@ -72,7 +68,7 @@ function O.newPaint()
     return paint
 end
 
--- The rows the game hands over in one frame share that frame's paint.
+-- The game fills all the rows in one frame, so they share one paint.
 function O.framePaint()
     local clock = rawget(_G, "GetTime")
     local ok, at = false, nil
@@ -82,8 +78,8 @@ function O.framePaint()
     return O.paint
 end
 
--- What a listed lesson is worth learning for: `{ from, to }` for a recipe the route needs; what the
--- route needs, with its `ceiling`, for the rank past that; or nil. A new profession is never one.
+-- `{ from, to }` for a recipe the route needs, the whole of `needs` for the rank past its ceiling,
+-- else nil. Learning a new profession never counts.
 function O.needOf(service, paint)
     local needs = paint.needs
     if needs == nil or needs.state ~= "route" or service.line ~= needs.line or service.profession
@@ -95,8 +91,7 @@ function O.needOf(service, paint)
     return (service.rank == needs.rank or service.rank == needs.nextRank) and needs or nil
 end
 
--- What one craft of a lesson's recipe earns (CraftRowMath's answer, its `profit` whole), or nil
--- where it makes no item, a price is missing or no price source is open.
+-- nil where the recipe makes no item, a price is missing or no price source is open.
 function O.sumsOf(service, paint)
     if paint.memo == nil or service.spell == nil then return nil end
     local row = O.ask("LevelingBookRow", service.spell)
@@ -151,8 +146,8 @@ function O.drawMark(button, held, need, bright)
     O.call(frame, "Show")
 end
 
--- How wide a figure may be on this row without touching the requirement's words, which wrap to a
--- second line under the price where they are longer than their box; nil where nothing measures.
+-- Room left for a figure under the price, or nil where nothing can be measured. A requirement
+-- longer than its box wraps into that place, so it leaves none.
 function O.room(button)
     local words = type(button.subText) == "table" and button.subText or nil
     local used = 0
@@ -169,7 +164,7 @@ function O.room(button)
     return right - O.INSET - left - used - O.GAP
 end
 
--- The profit, or the word alone where the amount has no room: a bare row reads as one to skip.
+-- Falls back to the word alone: a row with no figure reads as a lesson that earns nothing.
 function O.drawFigure(button, held, sums)
     if sums == nil and held.cell == nil then return false end
     held.cell = held.cell or O.ask("CraftOverlayRowCell", button,
@@ -186,8 +181,8 @@ function O.drawFigure(button, held, sums)
         or held.cell:SetFigure({ text = label("CRAFT_FIGURE_PROFIT", "Profit"), tone = "profit" }, room)
 end
 
--- One row as this paint has it: the route's mark, or with no route held the profit of a recipe
--- that earns; neither where the lesson is known, or while the route is being worked out.
+-- The profit shows only once it is certain that no route is held (`state == "none"`), not while one
+-- is still being worked out.
 function O.draw(button, paint)
     local held = O.rows[button]
     if held == nil then
@@ -214,8 +209,7 @@ function O.moneyText(copper)
     return type(text) == "string" and text or nil
 end
 
--- The camp station a lesson's recipe is made at: `{ name, held, figure }`, `held` where the
--- character carries its item, `figure` the item's price where one is known; nil for none.
+-- `held` where the character carries the station's item. `figure` is its price, where one is known.
 function O.stationOf(service, paint)
     local line = O.ask("LevelingBookLine", service.line)
     local recipe = type(line) == "table" and type(line.bySpell) == "table" and line.bySpell[service.spell] or nil
@@ -230,8 +224,7 @@ function O.stationOf(service, paint)
     return out
 end
 
--- How soon one craft's profit pays for the lesson, its station included where that is still to
--- buy; nil at no profit, for a lesson that costs nothing or a station with no price.
+-- nil for a free lesson, a craft that earns nothing, or a station to buy that has no price.
 function O.paybackText(service, sums, station)
     local buys = station ~= nil and not station.held
     if buys and station.figure == nil then return nil end
@@ -249,8 +242,7 @@ function O.paybackText(service, sums, station)
     return BBB.FormatLabel("TRAINER_HOVER_WITH_STATION", "%s, %s included", text, station.name)
 end
 
---- What a row's hover adds under the game's tooltip, as `{ role, text, figure }` lines of the
---- shared tooltip writer: empty for a lesson with nothing to say.
+--- Lines of `{ role, text, figure }` for the shared tooltip writer.
 function O.linesOf(service, paint)
     local out = {}
     local function put(role, text, figure)
@@ -265,7 +257,7 @@ function O.linesOf(service, paint)
     elseif need ~= nil then
         put("title", BBB.FormatLabel("TRAINER_HOVER_ROUTE", "Your route needs it from %d to %d.", need.from, need.to))
     end
-    -- Prices, on the key the player holds them back for (Tooltip.lua's).
+    -- Prices wait for the key that the player chose for them in the tooltip settings.
     if paint.memo ~= nil and service.spell ~= nil and service.kind ~= "used"
         and O.ask("TooltipKeyHeld") == true then
         local dated = {}
@@ -278,19 +270,18 @@ function O.linesOf(service, paint)
         end
         local sums = O.sumsOf(service, paint)
         if sums ~= nil then
+            put("pair", label("TOOLTIP_RECIPE_COST", "cost per craft"), O.moneyText(sums.cost))
             local words = sums.profit >= 0 and label("TOOLTIP_RECIPE_PROFIT", "profit per craft")
                 or label("TOOLTIP_RECIPE_LOSS", "loss per craft")
-            if sums.sale == "vendor" then
-                words = BBB.FormatLabel("CRAFT_FIGURE_BASIS_AGED", "%s · %s", words,
-                    label("CRAFT_FIGURE_TO_VENDOR", "to a vendor"))
-            end
+            local way = BBB.CraftSaleWord(sums)
+            if way ~= nil then words = BBB.FormatLabel("CRAFT_FIGURE_BASIS_AGED", "%s · %s", words, way) end
             put("pair", words, O.moneyText(math.abs(sums.profit)))
             put("pair", O.paybackText(service, sums, station))
             for _, part in ipairs(sums.parts) do dated[#dated + 1] = part end
         end
         if #dated > 0 then
             put("note", (O.ask("CraftOldestText", { parts = dated, sale = sums and sums.sale,
-                valueFigure = sums and sums.valueFigure }, true)))
+                valueFigure = sums and sums.valueFigure, dustFigure = sums and sums.dustFigure }, true)))
         end
     end
     if #out == 1 then return {} end
@@ -302,7 +293,6 @@ function O.tooltip()
     return type(tip) == "table" and tip or nil
 end
 
--- The frame a tooltip stands for now, or nil.
 function O.ownerOf(tip)
     if not callable(tip.GetOwner) then return nil end
     local ok, owner = pcall(tip.GetOwner, tip)
@@ -310,7 +300,7 @@ function O.ownerOf(tip)
     return type(owner) == "table" and owner or nil
 end
 
--- What the hover of a row says now, and the same as one text to tell a change by.
+-- The second value is the same lines as one string, to tell whether they changed.
 function O.wordsOf(button)
     local ok, index = O.call(button, "GetID")
     local service = ok and O.ask("LevelingTrainerService", index) or nil
@@ -319,8 +309,7 @@ function O.wordsOf(button)
     return lines, table.concat(all, "\n")
 end
 
--- The game filled its tooltip, or filled it again: ours go under its own lines where a trainer's row
--- owns it.
+-- The game fills its tooltip again and again, so ours are added at each fill.
 function O.onTooltip(tip)
     local write = type(BBB.UI) == "table" and BBB.UI.TooltipLine or nil
     local button = tip == O.tooltip() and callable(write) and O.ownerOf(tip) or nil
@@ -331,8 +320,8 @@ function O.onTooltip(tip)
     for _, line in ipairs(lines) do write(tip, line[1], line[2], line[3]) end
 end
 
--- A row under a resting pointer whose hover would say something else by now: the game fills its
--- tooltip again, as its own row painter does, and ours are under it once.
+-- Has the game fill the tooltip again, as its own row painter does, when the lines under a resting
+-- pointer have changed.
 function O.sayLate(button, held)
     local tip = O.tooltip()
     if held.said == nil or tip == nil then return end
@@ -346,7 +335,7 @@ end
 
 -- ── Following the window ────────────────────────────────────────────────────
 
---- Every row on screen again, in one paint, with the retraction armed where a figure shows.
+--- Also arms the check that takes the figures back when their price source closes.
 function O.repaint()
     O.frame = nil
     local paint = O.framePaint()
@@ -370,15 +359,13 @@ function O.schedule()
     if not (callable(BBB.ClientAfter) and BBB.ClientAfter(0, run)) then run() end
 end
 
--- The game filled a row: ours at once, so a recycled row never keeps the last lesson's, then one
--- pass over them all for the keeper.
+-- Draw at once, so a recycled row never keeps the last lesson's mark; then one pass over all rows.
 function O.onRow(button)
     if type(button) ~= "table" then return end
     O.draw(button, O.framePaint())
     O.schedule()
 end
 
--- The key tooltip prices may wait for went down or up: a row under the pointer says them or not.
 function O.watchKey()
     local create = rawget(_G, "CreateFrame")
     local ok, frame = pcall(create or error, "Frame")
@@ -397,7 +384,8 @@ function O.install()
     local processor, enum = rawget(_G, "TooltipDataProcessor"), rawget(_G, "Enum")
     local types = type(enum) == "table" and enum.TooltipDataType or nil
     if type(processor) == "table" and callable(processor.AddTooltipPostCall) and type(types) == "table" then
-        -- A lesson reads as the spell it teaches, or as the item that spell makes.
+        -- The client shows a lesson's tooltip as the spell it teaches or as the item that spell
+        -- makes.
         for _, kind in ipairs({ types.Spell or false, types.Item or false }) do
             if kind then pcall(processor.AddTooltipPostCall, kind, O.onTooltip) end
         end

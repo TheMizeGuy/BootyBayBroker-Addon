@@ -1,15 +1,6 @@
--- LevelingView.lua — WoW Forever's Leveling section, the window's sidebar row under
--- Crafting: the cheapest route found from this character's skill to the skill the player
--- chose (the rank trained until they choose one), one row per step in skill order, the route's
--- materials beneath (or the selected step's detail), and a bar of two presses: Shop missing,
--- which hands off to the shopping list, and the craft family's own press for the current step
--- (CraftAdapter.lua makes the call). It draws
--- what Leveling.lua's view model holds and nothing else: no price read and no client write
--- of its own; its one store write is the player's target, through LevelingObserve.lua. Every figure is a figure of that
--- model, priced through the paint's own memo; one stamp (the oldest price) names the
--- derived figures, and the detail names each unit figure's own source and age. Loaded on
--- WoW Forever alone, after Crafting.lua, whose kit (`BBB:CraftPaneKit`) draws its pane
--- like the Recipes detail.
+-- WoW Forever's Leveling section: the cheapest crafting route for a profession, its materials, and
+-- the Shop missing and Craft presses. It draws what Leveling.lua's view model holds and reads no
+-- price itself.
 
 local _, BBB = ...
 
@@ -19,15 +10,13 @@ local UI = BBB.UI
 -- Captured as functions: this file loads before Locales\enUS.lua.
 local label = BBB.LocaleLabel
 
--- Everything this view holds between paints. The model owns the route; this holds
--- only which profession and step are on screen and what the last press said.
+-- What the page keeps between paints; the route itself is the model's.
 local V = {
     line = nil, selected = nil, reveal = true, said = nil, shown = false, drawn = false,
-    low = false, vm = nil, filled = nil, filledFigures = nil, tight = false, where = {},
+    low = false, vm = nil, filled = nil, filledFigures = nil, tight = false, where = { page = true },
     openPick = true,
 }
 
--- The pane's measures, from Crafting's own (PANE, DETAIL) and the theme's tokens.
 local M = {
     HEAD = 22, LINE = 18, PITCH = 20, PAD = 8, GAP = 2, MD = 8,
     BAR_WIDTH = 120, BAR_LEAST = 60, BAR_HEIGHT = 8, CHOOSER_MIN = 120, CHOOSER_MAX = 200, OPTIONS_LEAST = 32,
@@ -35,7 +24,7 @@ local M = {
     ROOMY_ROWS = 5, SHORT_ROWS = 3, DETAIL_LINES = 14, MATERIALS = 8, NAME_GAP = 8,
     BAR_ROOMY = 40, BAR_NARROW = 30, NAME_BYTES = 40, STEPPER = 84, STEP_GAP = 4, STEP = 5,
     BODY_MIN = 120, MAT_ROWS = 8, MAT_LEAST = 3, LIST_GAP = 4, LEAVE = 20, LEAVE_GLYPH = 10,
-    ITEM_PRESSES = 3, TREE_STEP = 12, RANK = 75,
+    ITEM_PRESSES = 3, TREE_STEP = 12, RANK = 75, STATUS = 80,
 }
 
 local function callable(value) return type(value) == "function" end
@@ -71,7 +60,7 @@ local function widthOf(region)
     return ok and tonumber(width) or 0
 end
 
--- The client's word (a profession, a recipe, an item), sanitized once.
+-- For a name the client gives: sanitized before it is drawn.
 local function safe(text, bytes)
     if type(text) ~= "string" or text == "" then return nil end
     if callable(BBB.SafeEcho) then return BBB.SafeEcho(text, bytes or 480) end
@@ -84,8 +73,7 @@ local function itemName(id)
     return ok and safe(name) or ""
 end
 
--- Money inside a sentence, in the small face's coins (never over the number face's);
--- an amount that comes out ahead carries its minus.
+-- Money inside a sentence, with coins sized for the small face.
 local function inlineMoney(copper)
     if type(copper) ~= "number" or not callable(BBB.FormatMoneyIcons)
         or not callable(UI.CompactMoney) then
@@ -99,7 +87,6 @@ local function inlineMoney(copper)
     return text
 end
 
--- A figure line's money, signed where the amount is below zero.
 local function signedValue(region, copper)
     if type(copper) == "number" and copper < 0 and callable(region.SetSignedCopper) then
         region:SetSignedCopper(copper)
@@ -132,8 +119,9 @@ local function paintInk(region, token)
 end
 
 -- ── The model, asked at call time ───────────────────────────────────────────
--- Leveling.lua is another file; a build without it, or a call that raises, shows the
--- no-profession state rather than a half-drawn tab.
+--
+-- A missing Leveling.lua, or a call that raises, shows the no-profession state rather than a
+-- half-drawn page.
 local function ask(name, ...)
     local fn = BBB[name]
     if not callable(fn) then return nil end
@@ -150,8 +138,8 @@ function W.span(from, to)
     return BBB.FormatLabel("CRAFT_LEVEL_SPAN", "%d – %d", whole(from), whole(to))
 end
 
--- Expected crafts to the nearest whole, never under the step's points: the model's own
--- count, which every line of the step's detail is worked from.
+-- The model's own count first, because the step's other figures are worked from it. Never fewer
+-- than the step's points.
 function W.crafts(step)
     if tonumber(step.craftsShown) ~= nil then return whole(step.craftsShown) end
     local n = whole(step.crafts)
@@ -160,13 +148,11 @@ function W.crafts(step)
     return n
 end
 
--- A material's name, held over needed.
 function W.held(name, have, need)
     return BBB.FormatLabel("CRAFT_REAGENT_LINE", "%s  %d / %d", name, whole(have), whole(need))
 end
 
--- One material line's words: held over needed, behind the warn glyph where the bags hold
--- too few. Answers the text and whether short.
+-- Also answers whether the bags hold too few.
 function W.material(name, have, need)
     have, need = whole(have), whole(need)
     local text = W.held(name, have, need)
@@ -174,8 +160,8 @@ function W.material(name, have, need)
     return warnGlyph() .. " " .. text, true
 end
 
--- A material's unit price before its source and age: "5s 68c each · updated 3 m ago";
--- `named` puts the figure's own name before its age ("each · min buyout · updated …").
+-- A unit price with its source and age: "5s 68c each · updated 3 m ago". `named` adds which price
+-- it is.
 function W.each(figure, named)
     local each = safe(V.kit.eachText(BBB, figure)) or ""
     local word = named and W.figureWord(figure.basis) or nil
@@ -189,16 +175,14 @@ function W.each(figure, named)
     return unit .. " " .. each
 end
 
--- A merchant's price another character was asked, in the words that give up whose reading it is
--- before the merchant's name; nil for any other figure.
+-- A merchant's price another character saw, with that said first; nil for any other figure.
 function W.sharedShort(figure)
     if figure.basis ~= "vendor" or not figure.shared or not callable(BBB.CraftFigureAgeText) then return nil end
     return (safe(BBB:CraftFigureAgeText(figure)))
 end
 
--- The shorter words a material's source steps down to where its line cannot hold it whole: the
--- unit price over its source with no "each" lead, then over the bare age the materials' Updated
--- column says. Nil where the figure has no age.
+-- Shorter and shorter words for a line too narrow for the whole source; nil where the figure has no
+-- age.
 function W.eachForms(figure, named)
     local age = safe(BBB:CraftFigureText(figure, true))
     if age == nil then return nil end
@@ -212,8 +196,7 @@ function W.eachForms(figure, named)
     return forms
 end
 
--- A one-off's "each" source over the money column's unit price, then its bare age alone, the
--- merchant's name before it where the price is another character's reading.
+-- The same for a one-off purchase, whose unit price stands in the money column.
 function W.eachTextForms(figure)
     local full, bare = safe(V.kit.eachText(BBB, figure)), W.age(figure)
     if full == nil or bare == nil then return nil end
@@ -222,12 +205,11 @@ function W.eachTextForms(figure)
     return forms
 end
 
--- Whether a recipe item's price is what a merchant asks: one that binds has no other.
+-- A recipe that binds has only a merchant's price.
 function W.merchantAsks(vm, learn)
     return vm.figures == true and type(learn.figure) == "table" and learn.figure.basis == "vendor"
 end
 
--- What priced a figure, in the source words the tooltip uses.
 function W.figureWord(basis)
     if basis == "market" then return label("UI_SOURCE_MARKET", "market value") end
     if basis == "buyout" then return label("UI_SOURCE_MIN_BUYOUT", "min buyout") end
@@ -235,24 +217,20 @@ function W.figureWord(basis)
     return nil
 end
 
--- The same as a hover's label beside the figure.
 function W.figureName(basis)
     if basis == "market" then return label("MARKET_COL_MARKET", "Market value") end
     if basis == "buyout" then return label("MARKET_COL_BUYOUT", "Min buyout") end
     return label("CRAFT_LEVEL_HOVER_VENDOR", "Vendor")
 end
 
--- Whether a step's material is priced by the other auction figure than the page's rule
--- (an exception the player set, or a figure the rule fell back to).
+-- Priced by the other auction figure than the page's rule: the player's exception, or a fallback.
 function W.otherFigure(vm, entry)
     local all = type(vm.basis) == "table" and vm.basis.all or nil
     local basis = entry.basis or (type(entry.figure) == "table" and entry.figure.basis) or nil
     return all ~= nil and (basis == "market" or basis == "buyout") and basis ~= all
 end
 
--- A figure's source and age for the materials' Updated column, in the bare form the
--- Market's Updated column takes ("19 m ago", "your scan · 19 m ago", a named player's scan);
--- a merchant's price by its visit's bare age. None where it has no stamp.
+-- A figure's age for the Updated column; nil where it has no stamp.
 function W.age(figure)
     if figure.basis ~= "vendor" then
         if type(figure.quote) ~= "table" or not callable(BBB.PriceAgeText) then return nil end
@@ -288,7 +266,7 @@ function W.steps(n)
     return BBB.FormatLabel("CRAFT_LEVEL_STEPS", "%s steps", count(n))
 end
 
--- Seconds of casting as a span ("3 h 27 m"), a minute at least; nil for none.
+-- A minute at least; nil for none.
 function W.casting(seconds)
     seconds = tonumber(seconds)
     if seconds == nil or seconds ~= seconds or seconds <= 0 or not callable(BBB.AgeSpanText) then
@@ -298,19 +276,16 @@ function W.casting(seconds)
     return ok and type(text) == "string" and text ~= "" and text or nil
 end
 
--- What the current step's held materials cover, in crafts.
 function W.covers(n)
     if whole(n) == 1 then return label("CRAFT_LEVEL_HELD_COVERS_ONE", "You hold enough for 1 craft") end
     return BBB.FormatLabel("CRAFT_LEVEL_HELD_COVERS", "You hold enough for %s crafts", count(n))
 end
 
--- The current step's crafts made since the line's last point.
 function W.sincePoint(step)
     if whole(step.made) == 1 then return label("CRAFT_LEVEL_MADE_SINCE_ONE", "1 made since the last point") end
     return BBB.FormatLabel("CRAFT_LEVEL_MADE_SINCE", "%s made since the last point", count(step.made))
 end
 
--- A tool the route makes at an earlier step, named with that step's place.
 function W.toolMade(tool)
     return BBB.FormatLabel("CRAFT_LEVEL_TOOL_MADE_AT", "%s: made at step %d", itemName(tool.item),
         whole(tool.at))
@@ -326,7 +301,6 @@ function W.nPoints(n)
     return BBB.FormatLabel("CRAFT_LEVEL_N_POINTS", "%s points", count(n))
 end
 
--- Two or three names in one phrase; never a catalogue.
 function W.names(ids)
     local names = {}
     for index = 1, math.min(3, #(ids or {})) do names[index] = itemName(ids[index]) end
@@ -365,8 +339,7 @@ end
 
 -- ── Recipes behind a standing or Merchant's Favor, and the ranks' fees ───────
 
--- The standing a reputation asks and the faction, in the client's own words (both
--- sanitized), or nil where the client named either not.
+-- The standing and the faction in the client's own words, or nil where it did not name both.
 function V.needWords(need)
     if type(need) ~= "table" then return nil end
     local standing, faction = safe(need.label, M.NAME_BYTES), safe(need.name, M.NAME_BYTES)
@@ -374,19 +347,17 @@ function V.needWords(need)
     return standing, faction
 end
 
--- "Needs Honored with Timbermaw Hold", or the bare clause where the client named neither.
 function V.needText(need)
     local standing, faction = V.needWords(need)
     if standing == nil then return label("CRAFT_LEVEL_NEEDS_REPUTATION", "Needs more reputation") end
     return BBB.FormatLabel("CRAFT_LEVEL_NEEDS_STANDING", "Needs %s with %s", standing, faction)
 end
 
--- A count of Merchant's Favor, in tokens.
+-- Merchant's Favor is a count of tokens, not money.
 function V.favorText(n)
     return BBB.FormatLabel("CRAFT_LEVEL_FAVOR_COST", "%s Merchant's Favor", count(n))
 end
 
--- Where a trainer's fee was seen, and how long ago; `shared` where another character saw it.
 function W.seen(at, shared)
     local age = nil
     if callable(BBB.ScanAgeText) then
@@ -396,6 +367,12 @@ function W.seen(at, shared)
     if age == nil then return nil end
     if shared then return BBB.FormatLabel("TRAINER_FEE_SEEN_BY_OTHER", "seen by another character · %s", age) end
     return BBB.FormatLabel("CRAFT_LEVEL_SEEN_AT_TRAINER", "seen at a trainer · %s", age)
+end
+
+-- The same with the age alone after it, for a line that says trainer already and is short of room.
+function W.seenForms(at, shared)
+    local seen = W.seen(at, shared)
+    return seen ~= nil and { seen, BBB:ScanAgeText(at) } or nil
 end
 
 function W.profession(vm)
@@ -410,18 +387,17 @@ function W.recipe(step)
     return name or ""
 end
 
--- What the rank past `at` asks where no trainer teaches it: the book to read or that a quest gives
--- it, as a sentence of its own; nil where the next rank is trained.
+-- For a rank no trainer teaches: the book or the quest that gives it. nil where it is trained.
 function W.rankSentence(vm, at)
     return UI.OpenOnCapital(ask("LevelingRankWords", vm.line, whole(at)))
 end
 
 -- The line under the heading, drawn only to warn of what the page does not show: with no
--- figures, that the route is kept and why; otherwise the first two of the rank ceiling,
--- the first gap, the steps that need a tool nothing prices and what is left out for a
--- missing price. A guessed step says so on its own mark and hover and on the card's fee
--- line, and recipes waiting for a trainer on the card's hover. Nothing to warn about draws
--- nothing.
+-- figures, that the route is kept and why; otherwise the first two of the next rank (at the
+-- end of the one trained, or once a trainer would teach it), the first gap, the steps that
+-- need a tool nothing prices and what is left out for a missing price. A guessed step says
+-- so on its own mark and hover and on the card's fee line, and recipes waiting for a trainer
+-- on the card's hover. Nothing to warn about draws nothing.
 function W.banner(vm)
     if not vm.figures then
         return label("CRAFT_LEVEL_BANNER_NO_FIGURES", "Route kept from your last prices.") .. " "
@@ -433,6 +409,8 @@ function W.banner(vm)
         and (tonumber(vm.skill) or 0) >= (tonumber(vm.maxRank) or 0) then
         parts[#parts + 1] = W.rankSentence(vm, vm.maxRank)
             or BBB.FormatLabel("CRAFT_LEVEL_RANK_CEILING", "Train the next rank to pass %d.", whole(vm.skill))
+    elseif vm.rankOpen then
+        parts[#parts + 1] = W.nextRank(vm, vm.maxRank)
     end
     if vm.firstGap ~= nil then parts[#parts + 1] = W.gap(vm.firstGap) end
     if #parts < 2 then parts[#parts + 1] = W.toolsUnpriced(vm.toolsUnpriced) end
@@ -442,7 +420,7 @@ function W.banner(vm)
     return table.concat(parts, " ", 1, math.min(2, #parts))
 end
 
--- Where nothing the route needs is left to buy and some of it is still in the mail.
+-- Nothing is left to buy and some of it is still in the mail.
 function W.mail(vm)
     local mats = type(vm.materials) == "table" and vm.materials.rows or {}
     local waiting = false
@@ -454,7 +432,6 @@ function W.mail(vm)
     return label("CRAFT_LEVEL_COLLECT_MAIL", "Collect your mail.")
 end
 
--- The recipes no trainer has listed yet, for the card's hover; nil for none.
 function W.trainerWait(vm)
     local out = vm.leftOut
     local trainer = type(out) == "table" and whole(out.trainer) or 0
@@ -468,7 +445,6 @@ function W.trainerWait(vm)
     return nil
 end
 
--- The steps that need a tool nothing prices, naming the tools.
 function W.toolsUnpriced(out)
     if type(out) ~= "table" or (tonumber(out.steps) or 0) <= 0 then return nil end
     local names = W.names(out.items)
@@ -481,7 +457,6 @@ function W.toolsUnpriced(out)
         count(out.steps), names)
 end
 
--- The recipes left out because a material has no price, naming what has none.
 function W.leftOut(out)
     if type(out) ~= "table" or (tonumber(out.count) or 0) <= 0 then return nil end
     local names = W.names(out.items)
@@ -493,8 +468,7 @@ function W.leftOut(out)
         count(out.count), names)
 end
 
--- The list state's title, and a clause only where the title alone does not say what
--- keeps the route away.
+-- The list's title where it has no route, and a reason only where the title does not say it.
 function W.state(vm, state)
     local name = W.profession(vm)
     if state == "unread" then
@@ -506,7 +480,6 @@ function W.state(vm, state)
         return label("CRAFT_LEVEL_SOLVING_TITLE", "Working out your route"),
             solving.combat and label("CRAFT_LEVEL_SOLVING_COMBAT", "Paused in combat.") or nil
     elseif state == "gap_only" then
-        -- "None" restates the title; veins, a missing price and a recipe left out say why.
         local gap = vm.firstGap
         local why = type(gap) == "table" and (gap.why or gap.gapWhy) or nil
         return BBB.FormatLabel("CRAFT_LEVEL_GAP_TITLE", "Nothing to craft from %d",
@@ -514,7 +487,6 @@ function W.state(vm, state)
             (why == "veins" or why == "unpriced" or why == "left_out" or why == "standing")
                 and W.gap(gap) or nil
     elseif state == "at_cap" then
-        -- The head already says the profession and its skill at the cap.
         return label("CRAFT_LEVEL_AT_CAP_TITLE", "Nothing left to level"), nil
     elseif state == "nothing_priced" then
         local names = W.names(vm.leftOut and vm.leftOut.items)
@@ -529,7 +501,6 @@ function W.state(vm, state)
     return label("CRAFT_LEVEL_NONE_TITLE", "Nothing to level by crafting"), nil
 end
 
--- What keeps the prices away, or what brings them.
 function W.noPrices()
     local cause = nil
     if callable(BBB.CraftNoFiguresLapsedCause) then
@@ -550,13 +521,18 @@ function W.noPrices()
             "Your prices expired; scan the auction house again.")
     elseif cause == "delivered" or cause == "no_scan" then
         return label("CRAFT_LEVEL_NO_PRICES_DELIVERY", "Prices arrive from the desktop app.")
+    elseif cause == "shut" then
+        return label("CRAFT_OVERLAY_NO_PRICES_NO_SCAN", "No market prices yet.")
+    elseif cause == "lapsed_shut" then
+        return label("CRAFT_OVERLAY_NO_PRICES_LAPSED", "Your prices have expired.")
     end
     return label("CRAFT_LEVEL_NO_PRICES_SCAN", "Scan the auction house.")
 end
 
 -- ── The Status marks ────────────────────────────────────────────────────────
 -- One per row, the first that applies: Train rank (Read book or Do quest where no trainer teaches
--- it), Needs tool, Learn (seen, from a skill still ahead or not, or a guess), Buy recipe, Place
+-- it), Needs tool, Learn (seen, from a skill still ahead or not, a guess, or from a recipe item of his in the
+-- bank or the mail), Buy recipe, Place
 -- station, Known; a gap row's muted mark has no word. "Ready" is the Queue tab's word for a craft
 -- the bags cover, so a known step here says Known, the current one included, and so does the one
 -- cast of a cooldown recipe, which the route holds only while it is ready.
@@ -573,6 +549,10 @@ local MARK = {
     learnAt = { state = "info",
         word = function(step)
             return BBB.FormatLabel("CRAFT_LEVEL_MARK_LEARN_AT", "Learn at %d", whole(step.learn.skill))
+        end },
+    learnFrom = { state = "info",
+        word = function(step)
+            return label("CRAFT_LEVEL_MARK_LEARN", "Learn") .. BBB.JoinSeparator() .. BBB.CraftHeldText(step.learn.place)
         end },
     unseen = { state = "warn",
         word = function() return label("CRAFT_LEVEL_MARK_LEARN", "Learn") end },
@@ -592,7 +572,7 @@ local function atRankCeiling(vm)
     return rank < target and skill >= rank
 end
 
--- How the rank a step owes is had where no trainer teaches it: "book" or "quest"; else nil.
+-- "book" or "quest" for a rank no trainer teaches, else nil.
 function V.rankHow(vm, step)
     return (ask("LevelingRankSource", vm.line, type(step.rank) == "table" and step.rank.at or vm.maxRank))
 end
@@ -605,10 +585,11 @@ local function markOf(vm, step)
     for _, mark in ipairs(type(step.marks) == "table" and step.marks or {}) do
         if mark == "learn" then
             local learn = step.learn
-            -- A recipe item already in the bags is learned, not bought.
+            -- A recipe item he has already is learned, not bought.
             if type(learn) == "table" and learn.kind == "scroll" and not learn.held then
                 return "scroll"
             end
+            if type(learn) == "table" and learn.place ~= nil then return "learnFrom" end
             if type(learn) == "table" and learn.seen == false then return "unseen" end
             if type(learn) == "table" and learn.kind == "trainer" and learn.seen
                 and (tonumber(learn.skill) or 0) > (tonumber(vm.skill) or 0) then
@@ -623,9 +604,8 @@ local function markOf(vm, step)
     return "unseen"
 end
 
---- What `step` of a route asks before its craft, in the Status column's own word ("Learn", "Buy
---- recipe", "Needs tool"); `vm` the page's model or a BBB:LevelingBannerRoute answer. nil for a step
---- that can be crafted now, and for a gap.
+--- The Status word for what a step needs before it can be crafted; nil for a step that is ready and
+--- for a gap. `vm` is the page's model or a `BBB:LevelingBannerRoute` answer.
 function BBB:LevelingStepWord(vm, step)
     local key = markOf(vm, step)
     local mark = key ~= "known" and MARK[key] or nil
@@ -633,11 +613,10 @@ function BBB:LevelingStepWord(vm, step)
 end
 
 -- ── The list's columns ──────────────────────────────────────────────────────
--- One order, the route's own: nothing sorts. Chance drops first, then Crafts, then
--- Status, then Cost; Skill and Recipe never drop. A paint with no figures lays the set
--- without Cost.
+--
+-- Rows keep the route's order. In a narrow list the column with the highest `priority` drops first.
 local LEVEL_COLUMNS = {
-    -- The step's leave-out press stands over this cell, the same place on every row.
+    -- Holds the step's leave-out press.
     { key = "leave", cell = "text", width = M.LEAVE, sortable = false },
     { key = "span", titleKey = "CRAFT_LEVEL_COL_SKILL", titleFallback = "Skill", cell = "text",
         width = 60, sample = "300 – 300", justify = "RIGHT", sortable = false, required = true },
@@ -649,18 +628,16 @@ local LEVEL_COLUMNS = {
         cell = "badge", width = 76, sample = "! 100 – 100%", priority = 5, sortable = false },
     { key = "cost", titleKey = "CRAFT_LEVEL_COL_COST", titleFallback = "Cost", cell = "money",
         priority = 2, sortable = false },
-    { key = "status", titleId = "STATUS", cell = "badge", width = 80, priority = 3,
+    { key = "status", titleId = "STATUS", cell = "badge", width = M.STATUS, priority = 3,
         lead = true, sortable = false },
 }
 BBB.CRAFT_LEVEL_COLUMNS = LEVEL_COLUMNS
 
--- The set one fill hands the list: Cost only while it has figures, and each badge
--- column widened to its widest word. Memoized, so a fill that moves nothing hands the
--- list the set it holds.
+-- Kept by width, so a fill that changes nothing hands the list the set it already has.
 local laidSets = {}
 
--- The recipe's floor rises to its longest name (past the row's icon), up to RECIPE_MAX, so
--- a narrow list gives up Chance, then Crafts, before it cuts a step's name.
+-- The recipe column's floor rises to its longest name, up to this, so a narrow list drops Chance
+-- and Crafts before it cuts a name.
 local RECIPE_MAX = 220
 
 local function columnsFor(figures, chanceWidth, statusWidth, nameWidth)
@@ -692,29 +669,39 @@ local function columnsFor(figures, chanceWidth, statusWidth, nameWidth)
     return out
 end
 
--- The steps' columns at the list's width: Status as wide as "Learn at 45" asks only where it stands
--- whole and costs no other column, else as wide as "Learn", which every such row then says.
+-- The marks whose longer word the rows say, by the set the list is laid with: "Learn · In your mail" gives way
+-- before "Learn at 45" does.
+V.LONGER = { wide = { learnFrom = true, learnAt = true }, skill = { learnAt = true }, plain = {} }
+
+-- The steps' columns at the list's width: the first of the provider's sets, from the longest Status words to the
+-- bare "Learn", that lays Status whole and costs no other column. The rows then say that set's words.
 function V.stepSet(list, provider, width)
-    local wide, plain = provider.wide, provider.plain
-    provider.skillSaid = true
-    if wide == nil or wide == plain or not callable(UI.ListShownFor) then return wide or provider.columns end
-    local shown, laid = UI.ListShownFor(list, wide, width)
-    local without = UI.ListShownFor(list, plain, width)
-    local fits = true
-    for key in pairs(shown and without or {}) do
-        if not shown[key] then fits = false end
-    end
-    for _, column in ipairs(wide) do
-        if column.key == "status" and laid ~= nil and laid.status ~= nil and laid.status < column.width then
-            fits = false
+    local plain, without = provider.plain, nil
+    provider.longer = V.LONGER.plain
+    if plain == nil then return provider.columns end
+    for _, which in ipairs({ "wide", "skill" }) do
+        local set, fits = provider[which], true
+        if set ~= nil and set ~= plain and callable(UI.ListShownFor) then
+            local shown, laid = UI.ListShownFor(list, set, width)
+            without = without or UI.ListShownFor(list, plain, width) or {}
+            for key in pairs(shown and without or {}) do
+                if not shown[key] then fits = false end
+            end
+            for _, column in ipairs(set) do
+                if column.key == "status" and laid ~= nil and laid.status ~= nil and laid.status < column.width then
+                    fits = false
+                end
+            end
+        end
+        if set ~= nil and fits then
+            provider.longer = V.LONGER[which]
+            return set
         end
     end
-    if fits then return wide end
-    provider.skillSaid = false
     return plain
 end
 
--- The list sized to a new width, which it lays itself at a frame on: that choice made again.
+-- After a resize the choice is made again.
 function V.stepRelay(list, width)
     local provider = V.provider
     if provider == nil then return end
@@ -726,15 +713,15 @@ function V.stepRelay(list, width)
 end
 
 -- ── The provider ────────────────────────────────────────────────────────────
--- Every string a bind reads is written at the fill; `bind` only binds, and a hover
--- writes lines formatted then too.
+--
+-- Every string is written at the fill; `bind` formats nothing.
 local function makeProvider()
     local provider = {
         columns = LEVEL_COLUMNS,
         cache = UI.RowCache(LEVEL_COLUMNS),
         rows = {}, index = {}, money = {}, crafts = {},
         chanceTone = {}, chanceWord = {}, mark = {}, hover = {}, trip = {},
-        endsAt = nil, endsSpaced = nil, endsTight = nil,
+        endsAt = nil, endsSpaced = nil, endsTight = nil, longer = V.LONGER.plain,
     }
 
     function provider:count() return #self.index end
@@ -762,15 +749,12 @@ local function makeProvider()
         if cell ~= nil then
             if step.gap then cell:SetUntrusted(nil) else cell:BindCount(self.crafts[id]) end
         end
-        -- A badge takes its tone with no word, then the word's resolver built at the
-        -- fill: a bind that formats nothing.
         cell = cells.chance
         if cell ~= nil then
             local tone = self.chanceTone[id]
             cell:SetState(tone or "muted")
             if tone == nil then
-                -- No mark where the chance is not a long shot: every word starts at one
-                -- x past the empty slot.
+                -- Clear the mark but keep its empty slot, so every word starts at one x.
                 if cell.glyph then cell.glyph:Clear() end
                 call(cell.glyphMark, "Hide")
             end
@@ -779,13 +763,13 @@ local function makeProvider()
         cell = cells.cost
         if cell ~= nil then
             local value = self.money[id]
-            -- The mark of the step the gold ends on goes with it: a pooled cell takes its ink back.
+            -- Cells are reused: one that showed the step the gold ends on gets its ink back.
             if cell.levelEnds and id ~= self.endsAt then
                 cell.levelEnds = nil
                 call(cell, "SetInk", "text.hi")
             end
-            -- A step that comes out ahead (held stock charged at what a vendor pays,
-            -- its product sold back for more) is signed, never the missing mark.
+            -- A step can come out ahead, because held materials count at a vendor's price: show the
+            -- sign, never the missing mark.
             if id == self.endsAt then
                 cell.levelEnds = true
                 cell:SetResolver(cell._tight and self.endsTight or self.endsSpaced)
@@ -808,7 +792,7 @@ local function makeProvider()
             else
                 cell:SetState(spec.state, nil, nil, spec.status)
                 local word = self.markWord[id]
-                if word ~= nil and not self.skillSaid then word = MARK.learn.word end
+                if word ~= nil and not self.longer[self.mark[id]] then word = MARK.learn.word end
                 if cell.text then cell.text:SetResolver(word or spec.word) end
             end
         end
@@ -849,8 +833,7 @@ local function makeProvider()
     return provider
 end
 
--- What To buy leaves out as nobody has seen its price: trainers' fees, or costs where a rank's book
--- (`book`) is among them; nil for none.
+-- Costs that To buy leaves out because nobody has seen them. `book`: a rank's book is among them.
 function W.unseen(n, book)
     if n == 1 then
         return book and label("CRAFT_LEVEL_ONE_OFF_UNSEEN_BOOK_ONE", "plus 1 cost not known yet")
@@ -862,8 +845,7 @@ function W.unseen(n, book)
     return nil
 end
 
--- The oldest of the figures a step's own cost is worked from (its materials, the recipe
--- item it buys, its rank's book, its station), in the card's stamp words; nil for none.
+-- The age of the oldest price behind the step's cost; nil for none.
 function W.stepStamp(step)
     if not callable(BBB.CraftOldestText) then return nil end
     local parts = {}
@@ -881,13 +863,27 @@ function W.stepStamp(step)
     for _, tool in ipairs(type(step.tools) == "table" and step.tools or {}) do
         if type(tool.figure) == "table" then parts[#parts + 1] = { figure = tool.figure } end
     end
+    local makes = type(step.makes) == "table" and step.makes or {}
+    if type(makes.dust) == "table" and whole(makes.left) > 0 then parts[#parts + 1] = { figure = makes.dust } end
     if #parts == 0 then return nil end
     local ok, text = pcall(BBB.CraftOldestText, BBB, { parts = parts }, true)
     return ok and text or nil
 end
 
--- The hover lines of one row, as flat triples (kind, text, figure); `gold`, the copper carried,
--- on the step it ends on, with `need`, what the route takes by that step's end.
+-- A step's material as a hover's flat triples, onto `out`: held over needed with its total, then its
+-- unit price with its source and age.
+function W.materialHover(out, vm, entry)
+    local n, text = #out, W.material(itemName(entry.item), entry.have, entry.need)
+    if vm.figures and type(entry.figure) == "table" and V.kit then
+        out[n + 1], out[n + 2], out[n + 3] = "pair", text, inlineMoney(entry.total) or false
+        out[n + 4], out[n + 5], out[n + 6] = "age", W.each(entry.figure, W.otherFigure(vm, entry)), false
+    else
+        out[n + 1], out[n + 2], out[n + 3] = "text", text, false
+    end
+end
+
+-- Flat triples (kind, text, figure). `gold` is the copper carried, given on the step it runs out
+-- at; `need` is the route's cost up to that step's end.
 local function hoverFor(vm, step, gold, need)
     local out = {}
     local function put(kind, a, b)
@@ -955,9 +951,13 @@ local function hoverFor(vm, step, gold, need)
             "No trainer has shown you this yet: skill %d is a guess and"
             .. " its fee is not counted.", whole(learn.skill)))
     elseif type(learn) == "table" and learn.kind == "scroll" and learn.held then
-        -- In the bags: learned, not bought, as the detail says.
+        -- His already: learned, not bought, as the detail says.
         local scroll = itemName(learn.item)
-        put("text", BBB.FormatLabel("CRAFT_LEVEL_USE_RECIPE", "Use %s from your bags", scroll))
+        if learn.place == nil then
+            put("text", BBB.FormatLabel("CRAFT_LEVEL_USE_RECIPE", "Use %s from your bags", scroll))
+        else
+            put("pair", scroll, BBB.CraftHeldText(learn.place))
+        end
         if tonumber(learn.level) ~= nil then
             put("text", BBB.FormatLabel("CRAFT_LEVEL_HOW_LEVEL", "%s needs character level %d.", scroll,
                 whole(learn.level)))
@@ -998,13 +998,7 @@ local function hoverFor(vm, step, gold, need)
         put("text", W.toolMade(tool))
     end
     for _, entry in ipairs(type(step.materials) == "table" and step.materials or {}) do
-        local text = W.material(itemName(entry.item), entry.have, entry.need)
-        if vm.figures and type(entry.figure) == "table" and V.kit then
-            put("pair", text, inlineMoney(entry.total))
-            put("age", W.each(entry.figure, W.otherFigure(vm, entry)))
-        else
-            put("text", text)
-        end
+        W.materialHover(out, vm, entry)
     end
     local runner = step.runnerUp
     if type(runner) == "table" then
@@ -1028,23 +1022,20 @@ end
 
 -- ── The gold to bring ───────────────────────────────────────────────────────
 
--- The copper this character carries, or nil where the client does not say.
 function V.gold()
     local copper = BBB.PlainValue(BBB.ClientCall(rawget(_G, "GetMoney")))
     if type(copper) ~= "number" or copper ~= copper or copper < 0 then return nil end
     return math.floor(copper)
 end
 
--- What the route still asks in cash, kept while its model stands: its materials at the auction
--- house (`auction`) and from merchants (`merchant`), spares included, and the trainers' fees seen
--- (`fees`), together `all`; and each step's share of it (`steps`, by the step's place), an item's
--- spares shared out as the steps buy it.
+-- What the route still costs in cash, spares included, kept while its model stands. `steps[k]` is
+-- step k's share.
 function V.cashOf(vm)
     local held = V.cashHeld
     if held ~= nil and held.vm == vm then return held end
     local steps = type(vm.steps) == "table" and vm.steps or {}
     local out = { vm = vm, auction = 0, merchant = 0, fees = 0, all = 0, steps = {} }
-    -- What no step claims is paid by the last one crafted.
+    -- Whatever no step claims falls to the last step crafted.
     local uses, last = {}, #steps
     while last > 1 and steps[last].gap do last = last - 1 end
     for k, step in ipairs(steps) do
@@ -1068,7 +1059,7 @@ function V.cashOf(vm)
         if row.oneOff or #list == 0 then
             share(tonumber(row.at) or last, total)
         else
-            -- By the units bought so far, the last step that takes the item ending on the whole.
+            -- Split by units; the last step takes the remainder, so the shares add up.
             local units, given = 0, 0
             for i, use in ipairs(list) do
                 units = units + use.short
@@ -1084,9 +1075,8 @@ function V.cashOf(vm)
     return out
 end
 
--- The place of the step the gold carried ends on, that gold, and the cash of the steps up to its
--- end: the first step whose cash, with every step's before it, comes to more; nil where the gold
--- covers the route, or nothing says.
+-- The step at which the gold carried runs out, that gold, and the cash needed through that step.
+-- nil where the gold covers the route or is unknown.
 function V.goldEnds(vm)
     if vm.figures ~= true or type(vm.materials) ~= "table" then return nil end
     local gold, cash = V.gold(), V.cashOf(vm)
@@ -1099,7 +1089,7 @@ function V.goldEnds(vm)
     return nil
 end
 
--- That step's Cost behind the short mark, in each of the list's two money forms.
+-- In the list's two money forms, spaced and tight.
 function V.endsWords(copper)
     local function form(tight)
         local text = UI.MONEY_MISSING or ""
@@ -1115,7 +1105,6 @@ function V.endsWords(copper)
     return function() return spaced end, function() return tight end
 end
 
--- Fill the provider from one view model: every string once, here.
 local function fillProvider(provider, vm)
     local steps = vm ~= nil and vm.state == "route" and type(vm.steps) == "table" and vm.steps
         or {}
@@ -1129,7 +1118,8 @@ local function fillProvider(provider, vm)
     if #steps > 0 then endsAt, gold, need = V.goldEnds(vm) end
     provider.endsAt = endsAt
     local figures = vm ~= nil and vm.figures == true
-    local chanceWords, markWords, shortWords = {}, {}, {}
+    -- The Status words of the list's sets (V.stepSet); `skill` only where a pattern's place is among them.
+    local chanceWords, words, elsewhere = {}, { wide = {}, skill = {}, plain = {} }, false
     for i = 1, #steps do
         local step = steps[i]
         cache:Set(i, "span", W.span(step.from, step.to))
@@ -1161,10 +1151,12 @@ local function fillProvider(provider, vm)
         provider.mark[i] = mark
         provider.trip[i] = V.tripOf(vm, step)
         if MARK[mark] ~= nil then
-            local word = MARK[mark].word(step)
-            markWords[#markWords + 1] = word
-            shortWords[#shortWords + 1] = mark == "learnAt" and MARK.learn.word() or word
-            if mark == "learnAt" then provider.markWord[i] = function() return word end end
+            local word, longer = MARK[mark].word(step), V.LONGER.wide[mark]
+            elsewhere = elsewhere or mark == "learnFrom"
+            for which, says in pairs(V.LONGER) do
+                table.insert(words[which], longer and not says[mark] and MARK.learn.word() or word)
+            end
+            if longer then provider.markWord[i] = function() return word end end
         end
         provider.hover[i] = hoverFor(vm, step)
         provider.index[i] = i
@@ -1173,11 +1165,11 @@ local function fillProvider(provider, vm)
     for i = #steps + 1, #provider.index do provider.index[i] = nil end
     local kit = V.kit
     local chanceWidth = kit and kit.badgeWidth(BBB, chanceWords) or nil
-    -- Status at its own words only: the materials' Priced by takes its width where its
-    -- words fit, never the other way, so the alignment never costs the steps a column.
-    local statusWidth = kit and kit.badgeWidth(BBB, markWords) or nil
-    local plainWidth = kit and kit.badgeWidth(BBB, shortWords) or nil
-    -- The longest name, measured in the cells' face past the row's icon and its gap.
+    -- At its own words only: the materials list follows this width and never the other way, so
+    -- lining the two up costs the steps no column.
+    local widths = {}
+    if not elsewhere then words.skill = nil end
+    for which, list in pairs(kit and words or {}) do widths[which] = kit.badgeWidth(BBB, list) end
     local nameWidth, probe = nil, V.probe
     if probe ~= nil and #steps > 0 then
         local widest = 0
@@ -1189,18 +1181,20 @@ local function fillProvider(provider, vm)
         probe:Clear()
         if widest > 0 then nameWidth = math.ceil(widest) + M.ROW + 4 end
     end
-    provider.wide = columnsFor(figures, chanceWidth, statusWidth, nameWidth)
-    provider.plain = columnsFor(figures, chanceWidth, plainWidth, nameWidth)
-    provider.columns = provider.wide
+    for which in pairs(V.LONGER) do
+        -- A word past the widest the column is ever laid (columnsFor) stands on the hover alone.
+        local width = widths[which]
+        local over = width ~= nil and width > 2 * M.STATUS and width ~= widths.plain
+        provider[which] = words[which] and not over and columnsFor(figures, chanceWidth, width, nameWidth) or nil
+    end
+    provider.columns = provider.wide or provider.skill or provider.plain
 end
 
 -- ── The route's materials ───────────────────────────────────────────────────
--- One row per item the route buys or takes from the bags, in the model's order: nothing
--- sorts. Updated drops first, then Priced by; the figures a row multiplies out from (held
--- over needed, spare, each, total) never drop, and neither the two counts nor their heads are
--- cut: where the window is too narrow Have / Need gives way to the page's Have, then Spare's head
--- (it has no shorter word) and Have's give way to the counts, before the item's name. Priced by stands last, as Status does in the steps
--- above, so Total ends where their Cost does wherever Priced by's words fit Status.
+--
+-- The counts and the money never drop and are never cut: in a narrow window the column heads give
+-- way first, then the item's name. Priced by stands last, as Status does above, so Total lines up
+-- with Cost.
 V.MAT_COLUMNS = {
     { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 120, sortable = false },
     { key = "have", titleKey = "CRAFT_LEVEL_COL_HAVE_NEED", titleFallback = "Have / Need",
@@ -1222,8 +1216,7 @@ V.BASES = { "market", "buyout", "vendor" }
 V.MERCHANT_FIRST = { "vendor", "market", "buyout" }
 V.matSets = {}
 
--- The widest of Priced by's three words in the cells' face: the column keeps one width
--- whichever figures price the rows, so a press never moves it.
+-- One width for all three words, so a change of pricing never moves the column.
 function V.basisNeed()
     local probe = V.probe
     if probe == nil then return nil end
@@ -1237,8 +1230,7 @@ function V.basisNeed()
     return widest > 0 and (math.ceil(widest) + 2) or nil
 end
 
--- What a column's head needs across: its words in the face the list draws a caption in, so a
--- head that stands whole now asks for nothing more; nil where it cannot say.
+-- The width a column's head needs to stand whole; nil where it cannot say.
 function V.headNeed(column)
     local probe = V.headProbe
     if probe == nil then return nil end
@@ -1254,11 +1246,8 @@ function V.headNeed(column)
     return width > 0 and math.ceil(width) or nil
 end
 
--- The set one fill hands the list: Have / Need and Updated at their widest words, Priced by
--- at its widest word or the steps' Status less the panel's inset, each money column fitted
--- to its largest figure, the item at its longest name. `heads`: "full" (nil) holds each count
--- column's head, "short" holds Have in place of Have / Need, "spare" Have alone, "counts" the
--- counts alone. Memoized like the steps' sets.
+-- `heads` says which count columns keep a whole head: "full" (or nil) both, "short" both with Have
+-- for Have / Need, "spare" only Have, "counts" neither.
 function V.matColumnsFor(haveWidth, basisWidth, most, nameWidth, ageWidth, spareWidth, heads)
     local status = nil
     for _, column in ipairs(V.provider and V.provider.columns or {}) do
@@ -1275,19 +1264,16 @@ function V.matColumnsFor(haveWidth, basisWidth, most, nameWidth, ageWidth, spare
         local column, wider = V.MAT_COLUMNS[index], {}
         for k, value in pairs(column) do wider[k] = value end
         if column.key == "item" and nameWidth ~= nil and nameWidth > column.min then
-            -- The longest name's floor, as the steps' recipe keeps: Updated, then Priced by,
-            -- give way before a name is cut.
             wider.min = math.min(nameWidth, RECIPE_MAX)
         elseif column.key == "have" and haveWidth ~= nil then
             if heads ~= "full" then
                 wider.titleId, wider.titleKey, wider.titleFallback = "HAVE", nil, nil
             end
-            -- The counts' own width, and its head's while held, are the least it is ever cut to.
+            -- `figure` is the least the list may cut the column to.
             local floor = math.max(haveWidth, heads ~= "counts" and V.headNeed(wider) or 0)
             wider.figure = floor
             if floor > column.width then wider.width = floor end
         elseif column.key == "spare" and haveWidth ~= nil then
-            -- Measured rows: the widest margin drawn, or none, and its head.
             local headHeld = heads == "full" or heads == "short"
             local floor = math.max(spareWidth or 0, headHeld and V.headNeed(wider) or 0)
             wider.figure = floor > 0 and floor or nil
@@ -1308,9 +1294,8 @@ function V.matColumnsFor(haveWidth, basisWidth, most, nameWidth, ageWidth, spare
     return out
 end
 
--- Whether `set` lays at `width` with each column that never drops, and that the player
--- has not hidden from `list`, at its floor: the count columns at their heads, every name whole,
--- the money in the compact form the list takes where the spaced one would cut a column.
+-- Whether every column that never drops fits at its floor, with hidden columns left out and money
+-- in its compact form.
 function V.matFits(list, set, width)
     width = tonumber(width)
     if width == nil or width <= 0 or not callable(UI.ListDeclaredWidth) then return true end
@@ -1328,9 +1313,7 @@ function V.matFits(list, set, width)
     return not ok or type(need) ~= "number" or need <= width
 end
 
--- The set for the materials list at `width`: every head held, Have / Need giving way to Have
--- where the full heads would cut a name, then Spare's head, which has no shorter word, and Have's
--- where even that would.
+-- The fullest heads that fit.
 function V.matSetFor(list, args, width)
     local set
     for _, heads in ipairs({ "full", "short", "spare", "counts" }) do
@@ -1340,7 +1323,6 @@ function V.matSetFor(list, args, width)
     return set
 end
 
--- The list laid at a new width: the heads chosen again where that width moves the choice.
 function V.matRelay(list, width)
     local provider = V.matProvider
     local args = provider ~= nil and provider.matArgs or nil
@@ -1352,7 +1334,7 @@ function V.matRelay(list, width)
     end
 end
 
--- A row's id is its item, which a re-price that reorders the rows keeps.
+-- A row's id is its item, so a re-price that reorders the rows keeps it.
 function V.makeMatProvider()
     local provider = {
         columns = V.MAT_COLUMNS,
@@ -1366,7 +1348,7 @@ function V.makeMatProvider()
     function provider:idIsStable() return true end
     function provider:indexOfId(id) return self.at[id] end
 
-    -- A pooled cell takes its row's ink on every bind (rule L1 lifts the muted one).
+    -- Cells are reused, so every bind sets the ink again.
     local function ink(cell, token)
         if callable(cell.SetInk) then cell:SetInk(token) else paintInk(cell, token) end
     end
@@ -1386,14 +1368,14 @@ function V.makeMatProvider()
         local cells = row.cells
         if cells == nil or id == nil then return end
         local cache, entry = self.cache, self.byId[id]
-        -- A row the bags fully cover recedes into the muted ink.
+        -- A row the bags fully cover is muted.
         local low = self.covered[id]
         local cell = cells.item
         if cell ~= nil and callable(cell.BindItem) then cell:BindItem(entry.item, cache:Get(id, "item")) end
         cell = cells.basis
         if cell ~= nil then
             cell:SetUntrusted(cache:Get(id, "basis"))
-            -- An item priced apart from the rest stands out in the info hue.
+            -- An item priced apart from the rest stands out.
             if self.changed[id] then
                 ink(cell, "text.mid")
                 paintInk(cell, "info")
@@ -1447,9 +1429,8 @@ function V.makeMatProvider()
     return provider
 end
 
--- One row's hover: each auction figure it holds (market value, then min buyout, the
--- switch's own order), or its merchant's price first and then the auction figure the
--- other rule would take, each with its source and age, and what its spare is for.
+-- Every price the item has, each with its source and age; a merchant's first where that is the one
+-- used.
 function V.matHover(row)
     local out = {}
     local function put(kind, a, b)
@@ -1462,8 +1443,7 @@ function V.matHover(row)
             local figure = held[index]
             if type(figure) == "table" and figure.basis == basis then
                 put("pair", W.figureName(basis), inlineMoney(figure.copper))
-                -- The pair has named the merchant: a list price has no day, and one another
-                -- character was asked says so in his place, in the whole words a hover has room for.
+                -- A merchant's list price has no day. One that another character saw says so.
                 local age = figure.shared and W.age(figure) or nil
                 if age ~= nil then
                     put("age", label("TRAINER_FEE_BY_OTHER", "seen by another character")
@@ -1478,8 +1458,7 @@ function V.matHover(row)
         put("text", BBB.FormatLabel("CRAFT_LEVEL_SPARE_HOVER",
             "%s spare for bad luck, enough 9 times out of 10.", count(row.spare)))
     end
-    -- The units in carried stacks the player locked: held, so counted in Have, but no stock
-    -- the Craft press takes.
+    -- Stacks the player locked count in Have, but the Craft press cannot use them.
     if whole(row.locked) > 0 then
         local words = label("ITEM_LOCK_REASON", "Locked")
         if callable(BBB.ItemLockMark) then words = BBB.ItemLockMark(words) end
@@ -1488,7 +1467,6 @@ function V.matHover(row)
     return out
 end
 
--- Fill the materials' provider from one view model (its rows, or none): every string once.
 function V.fillMaterials(provider, vm)
     local mats = type(vm) == "table" and vm.figures == true and type(vm.materials) == "table"
         and vm.materials or nil
@@ -1538,7 +1516,6 @@ function V.fillMaterials(provider, vm)
         provider.index[i], provider.byId[id], provider.at[id] = id, row, i
     end
     for i = #rows + 1, #provider.index do provider.index[i] = nil end
-    -- The words in the cells' face, as the steps measure their names.
     local nameWidth, haveWidth, ageWidth, spareWidth, probe = nil, nil, nil, nil, V.probe
     if probe ~= nil and #rows > 0 then
         local longest, widest, oldest, margin = 0, 0, 0, 0
@@ -1564,8 +1541,7 @@ function V.fillMaterials(provider, vm)
             end
         end
         probe:Clear()
-        -- A name starts past the icon, which the list sizes to its row less 4, and the small
-        -- gap after it (UI.ItemCell's NameInset): the row's height in all.
+        -- The icon and its gap take the row's height in all.
         if longest > 0 then nameWidth = math.ceil(longest) + M.ROW end
         if widest > 0 then haveWidth = math.ceil(widest) + 2 end
         if oldest > 0 then ageWidth = math.ceil(oldest) + 2 end
@@ -1593,7 +1569,7 @@ local function hideTip(owner)
     pcall(tip.Hide, tip)
 end
 
--- A hover over `frame` writing `lines` (flat triples, as a row's) under `title`.
+-- `linesFn` answers flat triples, as a row's hover does.
 local function hoverOn(frame, title, linesFn)
     if type(frame) ~= "table" then return end
     local wire = frame.HookScript or frame.SetScript
@@ -1626,7 +1602,6 @@ end
 
 -- ── Building ────────────────────────────────────────────────────────────────
 
--- One figure line, its regions hung on `owner` under `prefix` so the frame walk reads it.
 local function figureRow(kit, owner, host, prefix)
     local row = kit.figureLine(host, kit.PANE.MONEY_HEIGHT, kit.PANE.NAME_WIDTH)
     owner[prefix .. "Line"] = row.line
@@ -1637,29 +1612,32 @@ local function figureRow(kit, owner, host, prefix)
 end
 
 -- Lay figure rows at one name width and one money width: the money column's right
--- edge is one x down a column. Latched per row.
+-- edge is one x down a column. A row's last words end where what stands at its right end begins
+-- (its press, and before that the count of V.placeMore). Latched per row.
 local function layRows(rows, nameWidth, valueWidth)
     local gap = M.NAME_GAP
     for _, row in ipairs(rows) do
+        local last = row.more or row.press
         if row.nameWidth ~= nameWidth or row.valueLaid ~= valueWidth or row.spanLaid ~= row.spans
-            or row.pressLaid ~= row.press then
-            row.nameWidth, row.valueLaid, row.spanLaid, row.pressLaid = nameWidth, valueWidth, row.spans,
-                row.press
+            or row.lastLaid ~= last then
+            row.nameWidth, row.valueLaid, row.spanLaid, row.lastLaid = nameWidth, valueWidth, row.spans, last
             local line = row.line
             call(row.name, "ClearAllPoints")
             call(row.name, "SetPoint", "LEFT", line, "LEFT", 0, 0)
-            if row.spans then
-                call(row.name, "SetPoint", "RIGHT", line, "RIGHT", 0, 0)
-            else
+            if not row.spans then
                 call(row.name, "SetWidth", nameWidth)
+            elseif last ~= nil then
+                call(row.name, "SetPoint", "RIGHT", last, "LEFT", -M.MD, 0)
+            else
+                call(row.name, "SetPoint", "RIGHT", line, "RIGHT", 0, 0)
             end
             call(row.value, "ClearAllPoints")
             call(row.value, "SetPoint", "LEFT", line, "LEFT", nameWidth + gap, 0)
             call(row.value, "SetWidth", valueWidth)
             call(row.source, "ClearAllPoints")
             call(row.source, "SetPoint", "LEFT", line, "LEFT", nameWidth + 2 * gap + valueWidth, 0)
-            if row.press ~= nil then
-                call(row.source, "SetPoint", "RIGHT", row.press, "LEFT", -M.MD, 0)
+            if last ~= nil then
+                call(row.source, "SetPoint", "RIGHT", last, "LEFT", -M.MD, 0)
             else
                 call(row.source, "SetPoint", "RIGHT", line, "RIGHT", 0, 0)
             end
@@ -1667,7 +1645,6 @@ local function layRows(rows, nameWidth, valueWidth)
     end
 end
 
--- The widest name a set of shown rows carries, as the column lays it.
 local function measureRows(rows)
     local names = 0
     for _, row in ipairs(rows) do
@@ -1679,9 +1656,7 @@ local function measureRows(rows)
     return math.ceil(names) + 4
 end
 
--- The card the chosen tab opens into: the card's own ground, lit from above, square on
--- top with no lip and rounded at its foot, as a list's header band with a tab row on it
--- is, so the tab and the card are one surface with no light seam between them.
+-- Square on top and without a light edge, so the chosen tab and the card read as one surface.
 local function cardGround(host)
     local material, theme = UI.Material, UI.Theme
     local recipe = type(theme) == "table" and callable(theme.material) and theme.material("card")
@@ -1708,8 +1683,6 @@ local function buildSummary(kit, pane, host)
     if stack == nil then return nil end
     local sh = stack:Host()
 
-    -- The head: the profession (a chooser where there are two or more), and from the
-    -- right edge the skill bar, the skill and the rank's ceiling.
     local head = UI.Frame(sh, { height = M.HEAD })
     summary.head = head
     stack:Add(head, { height = M.HEAD })
@@ -1730,14 +1703,11 @@ local function buildSummary(kit, pane, host)
     end
     summary.name = UI.Label(head, { font = "head", color = "text.head",
         point = { "LEFT", head, "LEFT", 0, 0 } })
-    -- The route's options, beside the profession: a menu of what is left out and bought
-    -- ready-made, and of every choice V.ROUTE_OPTIONS holds.
     summary.options = UI.Button(head, { kind = "secondary", fit = true, height = M.HEAD,
         key = "CRAFT_LEVEL_ROUTE_OPTIONS", fallback = "Route options",
         point = { "LEFT", head, "LEFT", 0, 0 }, onClick = function() V.toggleOptions() end })
     setShown(summary.options, false)
-    -- The step banner's switch beside Route options, where the head has room for it whole
-    -- (`V.layoutHead`); its entry in the menu stays at every width.
+    -- Shown only where the head has room for it whole. The Route options menu always has it too.
     summary.bannerCheck = callable(UI.CheckBox) and UI.CheckBox(head, { row = true, fit = true,
         faceRoom = true, height = M.HEAD, key = "CRAFT_LEVEL_BANNER_CHECK", fallback = "Step banner",
         point = { "LEFT", head, "LEFT", 0, 0 }, onToggle = function(on) V.setBanner(on) end }) or nil
@@ -1753,8 +1723,7 @@ local function buildSummary(kit, pane, host)
         or nil
     summary.skill = UI.Label(head, { font = "num", color = "text.hi", justify = "RIGHT",
         point = { "RIGHT", head, "RIGHT", -(M.BAR_WIDTH + M.MD), 0 } })
-    -- The skill the route ends at, where "/ cap" stood: typed, or stepped to the next
-    -- multiple of five.
+    -- The skill the route ends at; a step snaps to the next multiple of five.
     summary.target = callable(UI.Stepper) and UI.Stepper(head, {
         min = 1, max = 300, step = M.STEP, snap = true, fit = true, value = 300,
         width = M.STEPPER, height = M.HEAD,
@@ -1769,21 +1738,22 @@ local function buildSummary(kit, pane, host)
     end
     summary.trained = UI.Label(head, { font = "small", color = "text.low", justify = "RIGHT",
         point = { "RIGHT", head, "RIGHT", -(M.BAR_WIDTH + 2 * M.MD + 60), 0 } })
-    -- Where "trained to" stands while the route ends at the rank trained: one press plans on.
+    -- Until the route ends at the cap: one press takes it on to the next rank's end, the next to the one after.
     summary.onward = UI.Button(head, { kind = "ghost", size = "sm", font = "small", fit = true,
         point = { "RIGHT", head, "RIGHT", -(M.BAR_WIDTH + 2 * M.MD + 60), 0 },
-        onClick = function() V.setTarget(V.nextRank, true) end })
+        onClick = function(press)
+            V.finishTarget()
+            V.setTarget(V.nextRank, true)
+            if callable(UI.RefreshTooltip) then UI.RefreshTooltip(press) end
+        end })
     if summary.onward ~= nil then
         summary.onward:SetWords(function()
             return V.nextRank ~= nil and BBB.FormatLabel("CRAFT_LEVEL_TO_RANK", "to %d", V.nextRank) or ""
         end)
-        summary.onward._hintFn = function()
-            return label("CRAFT_LEVEL_TO_RANK_HINT", "Extends the route to the end of the next rank.")
-        end
+        summary.onward._hintFn = function() return V.onwardHint() end
         setShown(summary.onward, false)
     end
 
-    -- The gold to bring, then the expected cost, each with the words beside it.
     local figures = UI.Frame(sh, { height = 2 * M.LINE + M.GAP })
     summary.figures = figures
     summary.rows = {
@@ -1802,7 +1772,7 @@ local function buildSummary(kit, pane, host)
     function figures:ContentHeight() return V.figuresHeight or 0 end
     stack:Add(figures, { measure = true })
 
-    -- A slow tally under the totals, behind the warn mark; a calm one is on the hover.
+    -- A slow tally warns here; a calm one stands only on the hover.
     local foot = UI.Frame(sh)
     summary.foot = foot
     foot.mark = callable(UI.Badge) and UI.Badge(foot, { width = M.MARK,
@@ -1821,7 +1791,6 @@ local function buildSummary(kit, pane, host)
     end
     stack:Add(foot, { measure = true })
 
-    -- Where the money goes, line by line, and what else the route has to say, on its hover.
     call(summary, "SetMouseMotionEnabled", true)
     hoverOn(summary, function()
         return V.figuresOn and label("CRAFT_LEVEL_TOTALS_HOVER", "Where the cost goes") or nil
@@ -1858,7 +1827,7 @@ local function buildNotice(host)
                 "Takes that route; your queue and lists stay as they are.")
         end
     end
-    -- Keep your route: left of Switch, so Switch keeps its place.
+    -- Keep your route. Left of Switch, so that Switch keeps its place.
     notice.decline = callable(UI.IconButton) and UI.IconButton(notice, { glyph = "close", size = M.LEAVE,
         glyphSize = M.LEAVE_GLYPH, tooltipFn = V.declineHint,
         onClick = function() V.declineOffer() end }) or nil
@@ -1890,8 +1859,7 @@ local function buildDetail(kit, pane, host)
     local stack = panel.stack
     if stack == nil then return nil end
     local dh = stack:Host()
-    -- As tall as the materials' head, so the panel's title stands still when a step is
-    -- picked or let go.
+    -- As tall as the materials' head, so the title stands still when a step is picked or let go.
     local head = UI.Frame(dh, { height = M.HEAD })
     panel.head = head
     panel.meta = UI.Label(head, { font = "small", color = "text.mid", justify = "RIGHT",
@@ -1903,7 +1871,6 @@ local function buildDetail(kit, pane, host)
         key = "CRAFT_LEVEL_ALL_MATERIALS", fallback = "All materials",
         point = { "RIGHT", head, "RIGHT", 0, 0 }, onClick = function() V.allMaterials() end })
     setShown(panel.all, false)
-    -- The current step's own Shop missing, left of All materials (V.shopStepFor).
     panel.shopStep = UI.Button(head, { kind = "ghost", height = M.HEAD, fit = true,
         key = "CRAFT_LEVEL_SHOP_STEP", fallback = "Shop step",
         point = { "RIGHT", head, "RIGHT", 0, 0 }, onClick = function() V.shopMissing("step") end })
@@ -1913,34 +1880,28 @@ local function buildDetail(kit, pane, host)
     panel.lineRows = {}
     for index = 1, M.DETAIL_LINES do
         local row = figureRow(kit, panel, dh, "line" .. index)
-        -- A line that names one item answers over its name with that item's tooltip.
         row.hover = callable(UI.ItemHover) and UI.ItemHover(row.line, { height = M.LINE,
             point = { { "LEFT", row.name, "LEFT", 0, 0 }, { "RIGHT", row.name, "RIGHT", 0, 0 } } })
             or nil
         panel["line" .. index .. "Hover"] = row.hover
         panel.lineRows[index] = row
-        -- Held, so a line that carries a press can stand at the press's height (`V.fitPressLine`).
+        -- Kept, because `V.fitPressLine` changes its height.
         row.spec = { height = M.LINE }
         stack:Add(row.line, row.spec)
     end
     panel.where = V.buildWhere(kit, dh)
-    -- A side craft's Buy it and a bought material's Make it, laid on their lines at a paint.
+    panel.more = V.buildMore(dh)
     panel.presses = { buy = {}, make = {} }
     for index = 1, M.ITEM_PRESSES do
         panel.presses.buy[index] = V.itemPress(dh, "buy")
         panel.presses.make[index] = V.itemPress(dh, "make")
     end
     function panel:ContentHeight()
+        V.fitDetail(self, pane)
         V.layDetailHead(self)
-        V.fitWhere(self.where)
-        local cap = V.detailCap(pane)
-        for index = 1, #self.lineRows do
-            local row = self.lineRows[index]
-            setShown(row.line, row.shown == true and index <= cap)
-        end
         local height = self.stack:Reflow()
-        -- Beside a route with materials the panel keeps at least their height, so the steps
-        -- above stand still when a step is picked or let go.
+        -- Never shorter than the route's materials, so the steps above stand still when a step is
+        -- picked or let go.
         if (V.matCount or 0) > 0 and height > 0 then
             local rows = V.matCap(pane, 0)
             local mats = 2 * M.PAD + M.HEAD + (rows > 0 and (M.LIST_GAP + M.HEADER + rows * M.ROW) or 0)
@@ -1951,8 +1912,8 @@ local function buildDetail(kit, pane, host)
     return panel
 end
 
--- A head's item, its art and its title, answers a hover with the item's tooltip up to the
--- title's right edge, so the presses beyond it keep their own. The art is the hover's child.
+-- The item's tooltip answers from the art to the title's right edge; the presses beyond it keep
+-- their own.
 function V.headArt(kit, head, title)
     local hover = callable(UI.ItemHover) and UI.ItemHover(head, { height = M.HEAD,
         point = { { "LEFT", head, "LEFT", 0, 0 }, { "RIGHT", title, "RIGHT", 0, 0 } } }) or nil
@@ -1963,8 +1924,6 @@ function V.headArt(kit, head, title)
     return hover, icon
 end
 
--- The route's materials: a head naming what the switch prices (every material, or the one
--- selected) with the switch at its right, over the list.
 V.MAT_EMPTY = { titleResolver = function() return nil end }
 
 function V.buildMaterials(kit, pane, host)
@@ -1982,7 +1941,7 @@ function V.buildMaterials(kit, pane, host)
     panel.title = UI.Label(head, { font = "head", color = "text.head",
         point = { { "LEFT", head, "LEFT", 0, 0 }, { "RIGHT", head, "RIGHT", 0, 0 } } })
     panel.hover, panel.icon = V.headArt(kit, head, panel.title)
-    -- While no material is selected: the items the head counts that the route in view does not use.
+    -- The hover for changed items that the route in view does not use.
     panel.apart = UI.Frame(head, { height = M.HEAD,
         point = { { "LEFT", head, "LEFT", 0, 0 }, { "RIGHT", panel.title, "RIGHT", 0, 0 } } })
     if panel.apart ~= nil then
@@ -2001,7 +1960,7 @@ function V.buildMaterials(kit, pane, host)
         onSelect = function(id) V.chooseBasis(id) end,
     }) or nil
     if panel.chips ~= nil then
-        -- A greyed chip says why in the page's own words, which carry a name.
+        -- The page's own reason comes first, because it can carry a name.
         for _, id in ipairs(V.CHIP_IDS) do
             local chip = panel.chips:Chip(id)
             if chip ~= nil then
@@ -2043,7 +2002,7 @@ local function buildBar(kit, pane, host)
         key = "CRAFT_NEEDS_SHOP", fallback = "Shop missing",
         onClick = function() V.shopMissing() end })
     if bar.shop ~= nil then
-        -- Greyed, it says why in the route's own words, which carry a name or a count.
+        -- The page's own reason comes first, because it can carry a name or a count.
         local reasonOf = bar.shop.Reason
         function bar.shop:Reason()
             if self._levelWhy ~= nil then return self._levelWhy end
@@ -2061,15 +2020,12 @@ local function buildBar(kit, pane, host)
     return bar
 end
 
--- The list's own state: its title and sentence, read through resolvers each paint.
 local EMPTY = {
     titleResolver = function() return V.emptyTitle end,
     becauseResolver = function() return V.emptyBecause end,
 }
 
--- A first solve's state in the list: its title and the work done against the cap, the bar
--- moved in place each paint and the view set again only when its sentence changes (a
--- fight pausing it, or its end).
+-- The state is set again only when its sentence changes; otherwise only the bar moves.
 local WORKING = {
     titleResolver = function() return V.emptyTitle end,
     becauseResolver = function() return V.emptyBecause end,
@@ -2108,7 +2064,7 @@ local function pick(list)
     end
     local provider = V.provider
     local row = ordinal ~= nil and provider ~= nil and provider:RowAtOrdinal(ordinal) or nil
-    -- A click on the selected step lets it go: the route's materials come back.
+    -- A click on the selected step lets it go.
     if (row ~= nil and row.key ~= V.selected) or (row == nil and V.selected ~= nil) then
         V.selected, V.matSelected, V.auto, V.openPick = row and row.key or nil, nil, nil, nil
         V.said = nil
@@ -2145,8 +2101,8 @@ local function build(pane, kit)
     call(V.probe, "Hide")
     V.headProbe = UI.Label(host, { font = "small", hideOnRefusal = false })
     call(V.headProbe, "Hide")
-    -- The card takes the pane's one money form too, and with the bar asks for the compact one where
-    -- only that leaves the prices' age its place beside Expected cost.
+    -- The card asks for the pane's compact money form when only that leaves room for the prices'
+    -- age.
     local cardAndBar = {
         MoneyNeedsTight = function()
             return V.cardNeedsTight == true or call(pane.bar, "MoneyNeedsTight") == true
@@ -2160,8 +2116,8 @@ local function build(pane, kit)
         }) == true
     end)
     V.noteFn = function() return V.note end
-    -- A text size changed under the page: one repaint lays the trip press and the words
-    -- beside it in the new face. Held on V: the broadcast keeps its listeners weakly.
+    -- A changed text size needs one repaint. Held on `V`, because the theme keeps its listeners
+    -- weakly.
     if V.themeListener == nil and callable(UI.OnThemeChange) then
         V.themeListener = { OnThemeChanged = function(_, kind)
             if (kind == nil or kind == "scale") and V.shown then V.schedule() end
@@ -2169,14 +2125,14 @@ local function build(pane, kit)
         pcall(UI.OnThemeChange, V.themeListener)
     end
     V.barContext = {}
-    -- The gold carried decides the step it ends on.
+    -- The gold carried decides which step it runs out at.
     local okPurse, purse = pcall(_G.CreateFrame, "Frame")
     if okPurse and type(purse) == "table" then
         call(purse, "SetScript", "OnEvent", function() if V.shown then V.schedule() end end)
         call(purse, "RegisterEvent", "PLAYER_MONEY")
         V.purse = purse
     end
-    -- A solve runs its turns only while this section shows its profession on screen.
+    -- The model works on a route only while this page shows it.
     ask("LevelingOnScreen", function()
         if V.shown and V.pane ~= nil and V.overviewOn then
             return call(V.pane.overview, "IsVisible") == true and BBB.LEVELING_OVERVIEW or nil
@@ -2208,8 +2164,8 @@ local function barHeight(pane)
     return h
 end
 
--- Whether the pane is too low to stand the steps' five rows beside the card, the bar and the
--- lower panel's least: a low pane gives the steps three rows and the panel no more than its least.
+-- Too low for five step rows beside the card, the bar and the lower panel's least. Such a pane
+-- shows three.
 function V.isLow(pane)
     local height = paneHeight(pane)
     if height <= 0 then return false end
@@ -2221,22 +2177,17 @@ function V.isLow(pane)
         > height - barHeight(pane) - notice - (notice > 0 and 4 or 3) * M.MD
 end
 
--- Place the card's figures and the words beside them, and the head's parts by what fits.
 function V.layoutSummary(pane)
     local summary = pane and pane.summary
     if summary == nil then return end
     local rows, figures = summary.rows, V.figuresOn == true
     local lines = { rows.buy, rows.expected }
-    -- At least the detail's own name floor, so the detail's figure lines end on this
-    -- column's edge unless one of their names is longer still.
+    -- At least the detail's own name floor, so the two cards line up unless a name there is longer.
     local name = math.max(measureRows(lines), V.kit and V.kit.PANE.NAME_WIDTH or 0)
     local width = tonumber(call(summary.figures, "GetWidth")) or 0
-    -- One money column for the card, the measured worst case the list's Cost column
-    -- holds, so a figure keeps its coins whatever their drawn size.
     local function column(tight)
         return callable(UI.MoneyColumnWidth) and UI.MoneyColumnWidth(tight) or 104
     end
-    -- Whether `words` stand whole beside a figure in that money form, in the stamp's own face.
     local function beside(words, tight)
         if words == nil or not figures then return false end
         summary.stamp:SetUntrusted(words)
@@ -2245,8 +2196,7 @@ function V.layoutSummary(pane)
     V.cardNeedsTight = not beside(V.stampText, false) and beside(V.stampText, true)
     local tight = V.tight == true or V.cardNeedsTight
     local money = column(tight)
-    -- The fees nobody has seen beside To buy, where they stand there whole: the hover has them at
-    -- every width. The prices' age beside Expected cost, else on a line of its own under it.
+    -- Fees nobody has seen stand beside To buy only where they fit; the hover always has them.
     rows.buy.source:SetUntrusted(beside(V.unseenText, tight) and V.unseenText or nil)
     local dated = beside(V.stampText, tight)
     rows.expected.source:SetUntrusted(dated and V.stampText or nil)
@@ -2288,7 +2238,7 @@ end
 -- caption (its list stays as wide as its longest word), then the bar, to half of itself and then
 -- whole, then what stands before the skill, then the switch; the skill, its target and Route options
 -- stay. Room is kept for the wider of the two that can stand before the skill, so nothing moves
--- under the pointer as the player steps the end past the rank trained.
+-- under the pointer as the player steps the end up to the cap.
 function V.layoutHead(summary)
     local head = summary.head
     local width = tonumber(call(head, "GetWidth")) or 0
@@ -2298,13 +2248,13 @@ function V.layoutHead(summary)
         or (math.ceil(widthOf(summary.name)) + 4)
     local least = useChooser and math.min(full, V.chooserLeast or full) or full
     local skillW = math.ceil(widthOf(summary.skill)) + 2
-    -- The stepper's own width: it widens where the client's face needs more for the cap.
+    -- The stepper widens itself where the client's face needs more room.
     local stepW = 0
     if V.targetShown then
         local w = tonumber(call(summary.target, "GetWidth")) or 0
         stepW = (w > 0 and w or M.STEPPER) + M.STEP_GAP
     end
-    -- The options press never gives way: it is the one way back to what was left out.
+    -- Never gives way: it holds the way back to what was left out or bought ready-made.
     local options = V.optionsShown == true and summary.options or nil
     local optW = 0
     if options ~= nil then
@@ -2312,13 +2262,12 @@ function V.layoutHead(summary)
         if fit > 0 then call(options, "SetWidth", fit) end
         optW = (tonumber(call(options, "GetWidth")) or fit) + M.MD
     end
-    -- Everything beside the profession's own field.
     local rest = M.MD + optW + skillW + stepW
     local function fits(more) return width <= 0 or least + rest + more <= width end
     local check = options ~= nil and callable(V.bannerEntry) and summary.bannerCheck or nil
     local checkW = check ~= nil and width > 0 and math.ceil(tonumber(call(check, "Measure")) or 0) or 0
     if checkW > 0 then
-        -- A profession named by a label keeps a gap after it, which the switch may not take.
+        -- A profession shown as a label keeps a gap after it, which the switch may not take.
         local more = checkW + M.MD + (useChooser and 0 or M.MD)
         if fits(more) then rest = rest + more else checkW = 0 end
     end
@@ -2328,7 +2277,7 @@ function V.layoutHead(summary)
         if kind == "trained" and V.trainedText ~= nil then
             w = math.ceil(widthOf(part)) + 2
         elseif kind == "onward" and V.nextRank ~= nil then
-            w = tonumber(call(part, "FitWidth")) or 0
+            w = V.onwardRoom(part)
         end
         if w > 0 and fits(M.MD + w) then
             kept = math.max(kept, M.MD + w)
@@ -2340,7 +2289,7 @@ function V.layoutHead(summary)
     if width > 0 then barW = math.min(barW, width - least - rest - M.MD) end
     if barW < M.BAR_LEAST then barW = 0 end
     if barW > 0 then rest = rest + M.MD + barW end
-    -- Past those, the options press keeps its place at a cut word, whole on its hover.
+    -- Too narrow even so: Route options keeps its place with its word cut.
     local over = math.min(least, M.CHOOSER_MIN) + rest - width
     if options ~= nil and width > 0 and over > 0 then
         local cut = math.max(M.OPTIONS_LEAST + M.MD, optW - over)
@@ -2393,12 +2342,8 @@ function V.layoutHead(summary)
     end
 end
 
--- The list's floor: the header and five rows in a roomy pane, three in a low
--- one. Where the card, the notice and the bar leave less, the detail gives way first: to
--- its head and two lines, then its head alone, then all of it (the smallest window at a
--- larger text scale or in a longer language, where the bar takes two rows). Only past
--- that does the list go below its floor, down to the header and one row, so nothing is
--- pushed past the pane's foot.
+-- Where space runs out the lower panel shrinks first: to two lines, to its head, to nothing. Only
+-- then does the list shrink, down to one row, so nothing is pushed past the pane's foot.
 function V.fitListFloor(pane, summaryHeight)
     if V.listSpec == nil then return end
     local floor = M.HEADER + (V.low and M.SHORT_ROWS or M.ROOMY_ROWS) * M.ROW
@@ -2425,7 +2370,6 @@ function V.fitListFloor(pane, summaryHeight)
                 V.detailRoom = -1
             end
         elseif mats then
-            -- The materials give way the same: to one row, then their head and switch alone.
             local body = M.LIST_GAP + M.HEADER
             if room - head - body - V.matRoom * M.ROW >= floor then
                 room = room - head - body - V.matRoom * M.ROW
@@ -2444,9 +2388,8 @@ function V.fitListFloor(pane, summaryHeight)
     if pane.materials ~= nil then setShown(pane.materials, mats and V.matRoom >= 0) end
 end
 
--- The lower panel's least: the route's materials (their head, the list's header and three
--- rows) wherever the route has any, so the card keeps its form when a step is picked or
--- let go; else a step's head and two lines.
+-- The least the lower panel takes. Where the route has materials it is theirs, so the card keeps
+-- its form when a step is picked.
 function V.lowerFloor()
     local rows = V.matCount or 0
     if rows > 0 then
@@ -2455,9 +2398,8 @@ function V.lowerFloor()
     return 2 * M.PAD + M.HEAD + 2 * M.PITCH
 end
 
--- How many material rows the pane leaves room for: never under what the list's floor left
--- them (or `least`), never more than eight or than the route has, and three in a low
--- pane.
+-- The material rows that fit: eight at most, three in a low pane, and never fewer than the list's
+-- floor left them (or `least`).
 function V.matCap(pane, least)
     local cap = math.min(V.matCount or 0, M.MAT_ROWS)
     local height = paneHeight(pane)
@@ -2480,7 +2422,8 @@ end
 
 -- How many detail lines the pane leaves room for: never under what the list's floor left
 -- it (two, or none where the detail gave way to its head), never more than it has; the
--- list keeps its floor and the card, the notice and the bar their heights.
+-- list keeps its floor and the card, the notice and the bar their heights. A line set aside
+-- (`row.aside`) is counted by none of this.
 function V.detailCap(pane)
     local lines = V.detailLines or 0
     local height = paneHeight(pane)
@@ -2496,13 +2439,19 @@ function V.detailCap(pane)
         - (2 * M.PAD + M.HEAD))
     local least = V.detailRoom == 0 and 0 or 2
     if cap < least then cap = least end
-    -- In a low pane the detail keeps two lines; the rest goes to the steps.
     if V.low and cap > 2 then cap = 2 end
     -- Beside a route with materials the panel keeps their height anyway (ContentHeight),
-    -- so the lines that height holds cost the steps nothing.
-    if (V.matCount or 0) > 0 and V.detailRoom ~= 0 and not V.detailCut then
+    -- so the lines that height holds cost the steps nothing: down to one whose source is cut.
+    if (V.matCount or 0) > 0 and V.detailRoom ~= 0 then
         local rows = V.matCap(pane, 0)
         local held = rows > 0 and V.linesIn(pane, M.LIST_GAP + M.HEADER + rows * M.ROW) or 0
+        if V.detailCut then
+            local before = 0
+            for index = 1, V.detailCut - 1 do
+                if not V.detailRows[index].aside then before = before + 1 end
+            end
+            held = math.min(held, before)
+        end
         if held > cap then cap = held end
     end
     if cap > lines then cap = lines end
@@ -2511,8 +2460,6 @@ end
 
 -- ── Painting ────────────────────────────────────────────────────────────────
 
--- The bar's context: the total to buy and the sentence after it. A total taken away
--- leaves no figure behind in the bar's own region.
 function V.setContext(bar, total, note)
     if bar == nil or not callable(bar.SetContext) then return end
     local ctx = V.barContext
@@ -2520,7 +2467,7 @@ function V.setContext(bar, total, note)
     ctx.total = total
     ctx.noteResolver, ctx.noteRow = note ~= nil and V.noteFn or nil, true
     bar:SetContext(ctx)
-    -- Neither leaves its last words on a region put away.
+    -- A region that is put away must not keep its last words.
     if total == nil then call(bar.contextTotal, "SetUntrusted", nil) end
     if note == nil then call(bar.contextNote, "SetUntrusted", nil) end
 end
@@ -2532,11 +2479,11 @@ local function clearRow(row)
     if row.value then row.value:SetUntrusted(nil) end
     if row.source then row.source:SetUntrusted(nil) end
     row.shown, row.spans, row.forms, row.formAt, row.markup = false, nil, nil, nil, nil
+    row.material, row.aside, row.more = nil, nil, nil
     setShown(row.line, false)
 end
 
--- Every region that can hold a figure, emptied: the card, the detail, the bar and the
--- list's rows. The route stays the model's.
+-- Empties every region that can hold a figure. The model keeps the route.
 local function clearFigures()
     local pane = V.pane
     if pane == nil then return end
@@ -2552,6 +2499,7 @@ local function clearFigures()
         detail.meta:SetUntrusted(nil)
         V.headItem(detail, nil)
         V.placeWhere(detail, nil)
+        V.whereRow, V.learnRow, V.detailMats = nil, nil, nil
     end
     if pane.notice ~= nil and pane.notice.text ~= nil then pane.notice.text:Clear() end
     V.setContext(pane.bar, nil, nil)
@@ -2572,19 +2520,17 @@ local function clearFigures()
 end
 
 local function leave()
-    -- Shown again, the Craft press is armed anew, stands its dwell and reads its rows afresh.
+    -- Next time the Craft press starts over, with its full delay and fresh rows.
     V.craftRows = nil
     local phase = call(ask("CraftLocalConfirmButton", V.LANE), "Phase")
     if phase ~= "pending" and phase ~= "blizzard_confirm" then ask("CraftDisarmLocalConfirm", V.LANE) end
     V.selected, V.matSelected, V.said, V.reveal = nil, nil, nil, true
-    -- Opened again, the page stands on the route's current step; a Learn row's trainer is
-    -- looked for again, so its rows are filled again.
-    if V.tripGone ~= nil then V.filled = nil end
-    V.openPick, V.tripGone = true, nil
-    -- A moved cost is said on the visit it is first seen.
+    -- Opened again, the page starts on the current step and looks for the trainer again.
+    if V.nobody ~= nil then V.filled = nil end
+    V.openPick, V.nobody = true, nil
+    -- A moved cost is said only on the visit it is first seen.
     ask("LevelingCostSeen")
     if V.optionsMenu then V.optionsMenu:Close() end
-    -- The selection goes, and the trainer's place with it: selecting the step again asks.
     V.holdWhere(nil, nil)
     local chooser = V.pane and V.pane.summary and V.pane.summary.chooser
     if chooser ~= nil then call(chooser, "Close") end
@@ -2592,8 +2538,6 @@ local function leave()
     V.shown = false
 end
 
--- What the skill bar is asked to fill: the skill's own share. The kit's fill draws at least
--- its two round ends however little is done (UI.ProgressBar).
 function V.barDone(skill, cap)
     return whole(skill)
 end
@@ -2611,6 +2555,37 @@ function V.finishTarget()
     if V.typing(target) then call(target.box, "ClearFocus") end
 end
 
+-- The press that takes the route on, as wide as its widest end: measured once, and again where the face
+-- draws the words on it at another width.
+function V.onwardRoom(press)
+    local now, seen = V.nextRank, V.onwardSeen
+    local own = tonumber(call(press, "FitWidth")) or 0
+    if type(seen) == "table" and seen.cap == V.lastRank and seen[now] == own then return seen.widest end
+    seen = { cap = V.lastRank, widest = own }
+    local at = 0
+    repeat
+        at = math.min(V.lastRank, at + M.RANK)
+        V.nextRank = at
+        call(press, "Refresh")
+        seen[at] = tonumber(call(press, "FitWidth")) or 0
+        seen.widest = math.max(seen.widest, seen[at])
+    until at >= V.lastRank
+    V.nextRank, V.onwardSeen = now, seen
+    call(press, "Refresh")
+    return seen.widest
+end
+
+-- Its hover, with the rank trained where the route already goes past it. An end below that rank is only
+-- put back to it, which is no next rank's.
+function V.onwardHint()
+    local vm = V.vm or {}
+    local rank, target = whole(vm.maxRank), whole(tonumber(vm.target) or vm.cap)
+    if target < rank then return nil end
+    local words = label("CRAFT_LEVEL_TO_RANK_HINT", "Extends the route to the end of the next rank.")
+    if target == rank then return words end
+    return words .. "\n" .. UI.OpenOnCapital(BBB.FormatLabel("CRAFT_LEVEL_TRAINED_TO", "trained to %d", rank))
+end
+
 local function paintHead(vm, profs, others)
     local summary = V.pane.summary
     V.fillChooser(type(profs) == "table" and profs or {}, others or {}, vm.line)
@@ -2622,15 +2597,16 @@ local function paintHead(vm, profs, others)
         if summary.chooser ~= nil then call(summary.chooser, "Close") end
     end
     setShown(summary.chooser, V.chooserShown)
-    -- The target's stepper runs from the next point to the cap; at the cap there is none.
-    local skill, cap = whole(vm.skill), whole(vm.cap)
-    local target = whole(tonumber(vm.target) or cap)
+    -- The target's stepper runs from the next point to the cap; at the cap there is none, nor where nothing
+    -- levels by crafting: the skill stands there beside the rank trained.
+    local none, rank = vm.state == "none", whole(vm.maxRank)
+    local skill, cap = whole(vm.skill), none and rank > 0 and rank or whole(vm.cap)
+    local target = none and cap or whole(tonumber(vm.target) or cap)
     local stepper = summary.target
-    V.targetShown = stepper ~= nil and skill < cap
+    V.targetShown = stepper ~= nil and skill < cap and not none
     if V.targetShown then
         summary.skill:SetUntrusted(BBB.FormatLabel("CRAFT_LEVEL_SKILL_TO", "%s /", count(skill)))
-        -- Never under the player's own cursor: a box being typed in keeps its text and
-        -- commits it when it lets go (UI.Stepper).
+        -- Never while the player types in it: the box commits its text when it loses focus.
         if not V.typing(stepper) then
             V.painting = true
             pcall(stepper.SetRange, stepper, skill + 1, cap)
@@ -2642,25 +2618,24 @@ local function paintHead(vm, profs, others)
             count(cap)))
     end
     setShown(stepper, V.targetShown)
-    -- Before the skill, while a rank is still to train: past the one trained, where that ends; ending
-    -- there, the press that plans on to the next rank's end. Both keep their words whichever stands.
-    local rank = whole(vm.maxRank)
+    -- Before the skill, while a rank is still to train: the press that takes the route on to the next
+    -- rank's end; at the cap, where the one trained ends. Both keep their words whichever stands.
     local more = V.targetShown and rank < cap
     V.trainedText = more and BBB.FormatLabel("CRAFT_LEVEL_TRAINED_TO", "trained to %d", rank) or nil
     summary.trained:SetUntrusted(V.trainedText)
-    V.nextRank = more and math.min(cap, (math.floor(rank / M.RANK) + 1) * M.RANK) or nil
+    V.nextRank = more and math.min(cap, (math.floor(target / M.RANK) + 1) * M.RANK) or nil
+    V.lastRank = cap
     call(summary.onward, "Refresh")
-    V.beforeSkill = (rank < target and "trained") or (rank == target and "onward") or nil
+    V.beforeSkill = target < cap and "onward" or "trained"
     V.barShown = true
     if summary.bar ~= nil then summary.bar:SetProgress(V.barDone(skill, target), target) end
-    -- A preview stores nothing but its end: none of the route's choices are offered there.
-    V.optionsShown = vm.state ~= "at_cap" and vm.state ~= "unread" and not vm.preview
+    -- A preview stores nothing but its end, so it offers no route options.
+    V.optionsShown = vm.state ~= "at_cap" and vm.state ~= "unread" and vm.state ~= "none" and not vm.preview
         and V.optionCount(vm) > 0
     if not V.optionsShown and V.optionsMenu then V.optionsMenu:Close() end
     V.paintBannerCheck()
 end
 
--- The step banner's switch on the page: the menu entry's own state, read at each paint.
 function V.paintBannerCheck()
     local check = V.pane and V.pane.summary and V.pane.summary.bannerCheck
     if check == nil then return end
@@ -2669,17 +2644,15 @@ function V.paintBannerCheck()
     call(check, "SetChecked", on)
 end
 
--- The page's switch writes what the menu entry writes, then shows what that left.
 function V.setBanner(on)
     local entry = callable(V.bannerEntry) and V.bannerEntry() or nil
     if type(entry) == "table" and callable(entry.onToggle) then pcall(entry.onToggle, on == true) end
     V.paintBannerCheck()
 end
 
---- The player's own end for the profession on screen, stored per character; the end a
---- route has without one (the rank trained) stores nothing, so it follows the character
---- until a target is set. `now`: a press of its own, painted in its click; the stepper draws its
---- own value and shares one repaint a frame.
+--- Stores the player's own end for this profession and character. The default end stores nothing,
+--- so it keeps following the rank trained. `now` repaints in the click; the stepper shares one
+--- repaint a frame.
 function V.setTarget(value, now)
     local vm = V.vm
     if V.painting or vm == nil or vm.line == nil then return false end
@@ -2691,9 +2664,8 @@ function V.setTarget(value, now)
     return true
 end
 
--- Where the money goes, as hover lines that add up as they are drawn: what To buy holds (the
--- auction house, merchants, trainers), then what parts it from the expected cost: the spares in it
--- come off, the bags go on, the vendor's pay comes off.
+-- Hover lines that add up: what To buy holds, then what separates it from the expected cost. Spares
+-- come off, held materials go on, a vendor's pay comes off.
 function V.costLines(vm, totals, cash, headline)
     local out = {}
     local function put(kind, name, words)
@@ -2708,20 +2680,23 @@ function V.costLines(vm, totals, cash, headline)
     pair(label("CRAFT_LEVEL_FROM_MERCHANTS", "From merchants"), cash.merchant)
     pair(label("CRAFT_LEVEL_FROM_TRAINERS", "Trainer fees"), cash.fees)
     if V.unseenText ~= nil then put("age", V.unseenText) end
-    -- Recipes bought for Merchant's Favor: tokens beside the gold, never in it.
+    -- Merchant's Favor is tokens, never part of the gold.
     local favor = type(vm.favor) == "table" and whole(vm.favor.count) or 0
     if favor > 0 then
         put("pair", label("CRAFT_LEVEL_FAVOR_RECIPES", "Recipes for Merchant's Favor"), V.favorText(favor))
     end
     local stock, back = tonumber(totals.stock) or 0, tonumber(totals.recoup)
     if type(totals.spend) == "number" then
-        -- To buy less what the expected run still costs in cash: the spares and whole crafts.
+        -- To buy, less the cash the expected run still needs.
         pair(label("CRAFT_LEVEL_SPARES", "Spares for bad luck"),
             cash.all - (totals.spend - stock + (tonumber(totals.fees) or 0)), true)
     end
     pair(label("CRAFT_LEVEL_FROM_BAGS", "From your bags"), stock)
-    pair(label("CRAFT_LEVEL_BACK", "What a vendor pays for what you make"), back, true)
-    -- Signed: on a route that earns even an unlucky run may bring gold in.
+    -- What comes back is a vendor's pay, but for what an enchanter breaks down.
+    local dust = back ~= nil and tonumber(totals.dust) or 0
+    pair(label("CRAFT_LEVEL_BACK", "What a vendor pays for what you make"), (back or 0) - dust, true)
+    pair(label("CRAFT_LEVEL_BACK_DUST", "What disenchanting brings"), dust, true)
+    -- Drawn with its sign: on a route that earns gold, even an unlucky run may bring some in.
     if type(totals.p90) == "number" then
         put("pair", label("CRAFT_LEVEL_NINETY", "Cost if unlucky"), inlineMoney(totals.p90))
     end
@@ -2736,7 +2711,6 @@ function V.costLines(vm, totals, cash, headline)
     return out
 end
 
--- The card's two figures, its hover and the tally, for this paint.
 local function paintCard(vm)
     local summary = V.pane.summary
     local rows = summary.rows
@@ -2756,22 +2730,21 @@ local function paintCard(vm)
             row.shown, row.spans, row.copper = true, nil, copper
         end
         V.unseenText = W.unseen(tonumber(vm.feesUnseen) or 0, (tonumber(vm.booksUnseen) or 0) > 0)
-        -- The gold to bring: what Shop missing writes, a merchant's goods and the fees seen.
         local cash = V.cashOf(vm)
         put(rows.buy, label("CRAFT_LEVEL_TO_BUY", "To buy"), cash.all)
         -- The model's one headline figure: the steps' sum, or the mean where held stock
-        -- makes following the route dearer than the sum. It is net of vendoring what the
-        -- route makes, and says so.
+        -- makes following the route dearer than the sum. It is net of what the route's
+        -- products bring back, and says so.
         local headline = type(totals.expected) == "number" and totals.expected or totals.net
-        put(rows.expected, label("CRAFT_LEVEL_EXPECTED", "Expected cost after vendoring"), headline)
+        put(rows.expected, (tonumber(totals.dust) or 0) > 0
+            and label("CRAFT_LEVEL_EXPECTED_DUST", "Expected cost after resale")
+            or label("CRAFT_LEVEL_EXPECTED", "Expected cost after vendoring"), headline)
         V.cardHover = V.costLines(vm, totals, cash, headline)
         V.cardAuction = V.auctionLine(totals.auction)
         V.cardUnused = V.unusedLine(vm)
     else
         for _, row in pairs(rows) do clearRow(row) end
     end
-    -- The tally: this character's own crafts against what the odds expected. A slow one
-    -- warns on the card; a calm one is only on its hover.
     local tally = vm.tally
     V.footText, V.footSlow, V.cardTally = nil, false, nil
     local tallied = vm.state == "route" or vm.state == "at_cap" or vm.state == "gap_only"
@@ -2794,7 +2767,6 @@ local function paintCard(vm)
     end
 end
 
--- The notice row: a cheaper route on offer, or the reason the held one was replaced.
 local function paintNotice(vm)
     local notice = V.pane.notice
     if notice == nil then return end
@@ -2803,8 +2775,8 @@ local function paintNotice(vm)
     local held = vm.notice
     if vm.state == "route" and type(held) == "table" then
         if held.kind == "offer" and vm.figures and type(held.saves) == "number" then
-            -- Quicker by a minute at least names the time, whatever it saves; else cheaper.
-            -- An offer that is neither says nothing.
+            -- Names the time only from a minute saved. An offer neither quicker nor cheaper says
+            -- nothing.
             local casting = (tonumber(held.quicker) or 0) >= 60 and W.casting(held.quicker) or nil
             local saves = whole(held.saves)
             if casting ~= nil and saves > 0 then
@@ -2897,8 +2869,7 @@ local function paintNotice(vm)
 end
 V.noticeResolver = function() return V.noticeText end
 
--- The route's cost moved since the page was last left, said where no offer or replacement
--- stands: dearer as a warning, cheaper as news, what it was on the hover.
+-- The cost moved since the page was last left. Said only where no offer or replacement is.
 function V.movedClause(vm)
     local moved = vm.moved
     if type(moved) ~= "table" or type(moved.diff) ~= "number" or whole(moved.diff) == 0 then return nil end
@@ -2928,8 +2899,8 @@ function V.declineOffer()
     return declined
 end
 
--- What the route's leftovers bring past a vendor's pay at auction, where that pays more: one
--- muted line on the card's hover under the oldest auction price's age, and none without one.
+-- What the route's products bring at auction beyond a vendor's price; nil where no auction price
+-- has an age.
 function V.auctionLine(auction)
     if type(auction) ~= "table" or type(auction.copper) ~= "number" or auction.copper <= 0
         or auction.oldest == nil or not callable(BBB.CraftOldestText) then
@@ -2942,7 +2913,27 @@ function V.auctionLine(auction)
         .. BBB.JoinSeparator() .. age, false }
 end
 
--- The runner-up's own walk over the whole route: the difference, then one reason for it.
+-- After the figure of what a step makes: how many of it bring that, sold to a vendor or disenchanted, and
+-- what later steps use. A vendor's pay has no age; the dust has its materials'.
+function V.backSource(makes)
+    local left, later = whole(makes.left), whole(makes.usedLater)
+    if type(makes.dust) == "table" then
+        local words = later > 0 and BBB.FormatLabel("CRAFT_LEVEL_DUST_USED",
+            "from disenchanting %d, %d for later steps", left, later)
+            or BBB.FormatLabel("CRAFT_LEVEL_DUST", "from disenchanting %d", left)
+        local ok, age = pcall(BBB.CraftFigureText, BBB, makes.dust, true, true)
+        if not ok or type(age) ~= "string" or age == "" then return words end
+        return words .. BBB.JoinSeparator() .. age
+    end
+    if later > 0 then
+        return BBB.FormatLabel("CRAFT_LEVEL_SOLD_BACK_USED", "selling %d to a vendor, %d for later steps",
+            left, later)
+    end
+    if left == 1 then return label("CRAFT_LEVEL_SOLD_BACK_ONE", "a vendor pays this for 1") end
+    return BBB.FormatLabel("CRAFT_LEVEL_SOLD_BACK", "a vendor pays this for %d", left)
+end
+
+-- The runner-up worked out over the whole route, with one reason for the difference.
 function V.exactSource(exact)
     local lead
     if exact.diff > 0 then
@@ -2956,7 +2947,7 @@ function V.exactSource(exact)
     if exact.why == "materials" then
         why = label("CRAFT_LEVEL_WHY_MATERIALS", "its materials cost more")
     elseif exact.why == "back" then
-        why = label("CRAFT_LEVEL_WHY_BACK", "a vendor pays less for what it makes")
+        why = label("CRAFT_LEVEL_WHY_BACK", "what it makes brings back less")
     elseif exact.why == "fee" then
         why = label("CRAFT_LEVEL_WHY_FEE", "it has a fee or recipe to buy")
     elseif exact.why == "crafts" then
@@ -2969,7 +2960,7 @@ function V.exactSource(exact)
     return lead .. BBB.JoinSeparator() .. why
 end
 
--- A holding the route draws none of, on the card's hover: what forcing it in would cost.
+-- What it would cost to use a held material that the route leaves unused.
 function V.unusedLine(vm)
     local u = vm.unused
     if type(u) ~= "table" or type(u.diff) ~= "number" or whole(u.diff) == 0 then return nil end
@@ -2990,72 +2981,119 @@ function V.unusedLine(vm)
     return { "text", text, false }
 end
 
--- The leftover put first, in the notice row.
 function V.leftoverText(notice)
     return BBB.FormatLabel("CRAFT_LEVEL_LEFTOVER", "Crafting %s first with your %s %s saves %s.",
         W.recipe(notice), count(notice.units), itemName(notice.item),
         inlineMoney(whole(notice.saves)) or "")
 end
 
--- ── Where the trainer stands (FerrymanLink.lua) ─────────────────────────────
+-- ── Where the trainer or the merchant stands (FerrymanLink.lua) ─────────────
+
+-- The skill passed by the rank a step sends the player to train: the one it owes, or on the current step the
+-- one a trainer would teach already (`vm.rankOpen`), unless the step has a way of its own to show, to the
+-- trainer or the merchant it gets its recipe from; nil for none.
+function V.rankDue(vm, step)
+    if type(step.rank) == "table" then return step.rank.at end
+    if not step.current then return nil end
+    local learn = type(step.learn) == "table" and step.learn or {}
+    local open = vm.rankOpen and learn.kind ~= "trainer" and V.soldAt(step) == nil
+    return (atRankCeiling(vm) or open) and vm.maxRank or nil
+end
+
+-- Whether that is a rank he could train by now, while the step crafts on without it.
+function V.rankEarly(vm, step)
+    return type(step.rank) ~= "table" and not atRankCeiling(vm) and V.rankDue(vm, step) ~= nil
+end
 
 -- Whether the step is done at a trainer: a rank to train, or a recipe a trainer teaches.
 function V.trainsAt(vm, step)
     if type(step) ~= "table" or step.gap then return false end
-    if (step.rank ~= nil or (step.current and atRankCeiling(vm))) and V.rankHow(vm, step) == nil then return true end
+    if V.rankDue(vm, step) ~= nil and V.rankHow(vm, step) == nil then return true end
     local learn = step.learn
     return type(learn) == "table" and learn.kind == "trainer"
 end
 
 -- What the step learns at a trainer: the recipe a trainer teaches, and the skill the rank
--- owed there passes.
+-- due there passes.
 function V.serviceOf(vm, step)
-    local learn = step.learn
+    local learn, rank = step.learn, V.rankDue(vm, step)
     local spell = type(learn) == "table" and learn.kind == "trainer" and step.recipe or nil
-    local rank = type(step.rank) == "table" and step.rank.at or nil
-    if rank == nil and step.current and atRankCeiling(vm) then rank = vm.maxRank end
     if rank ~= nil and V.rankHow(vm, step) ~= nil then rank = nil end
     return spell, rank
 end
 
+-- The recipe item the step buys from a merchant, by the route's own count, for his Favor or for his
+-- price; then true for the latter, which the step's cost says with its age.
+function V.soldAt(step)
+    local learn = type(step) == "table" and not step.gap and step.learn or nil
+    if type(learn) ~= "table" or learn.kind ~= "scroll" or learn.held then return nil end
+    if whole(learn.favor) > 0 then return learn.item, false end
+    if type(learn.figure) == "table" and learn.figure.basis == "vendor" then return learn.item, true end
+    return nil
+end
+
+-- Where the held step's trainer stands, or the merchant who sells its recipe item.
+function V.lookUp(held)
+    if held.item ~= nil then return (ask("SellerPlace", held.item)) end
+    return (ask("LearnPlace", held.line, held.spell, held.rank))
+end
+
+-- The place just looked up, or none: the line's words, and what its press can do (BBB:WayThere); no
+-- line for a merchant nobody met. Ferryman names a profession's trainer, not a recipe's, so whether the
+-- page's own lookup (`held.page`) had one of it is remembered for the other rows this visit.
 function V.takePlaceIn(held, place)
-    held.place, held.forms = type(place) == "table" and place or nil, nil
-    if held.place ~= nil then
-        held.forms = { ask("PlaceWhereText", place, 1), ask("PlaceWhereText", place, 2),
-            ask("PlaceWhereText", place, 3) }
-    end
-    -- What the press does: hand Ferryman a trip where it takes one, else set the game's own
-    -- map pin; none where neither can be done.
-    held.travel = nil
-    if held.place ~= nil and ask("TravelOffered") == true then
-        held.travel = "trip"
-    elseif held.place ~= nil and ask("PinOffered") == true then
-        held.travel = "pin"
+    ask("HoldPlace", held, place, held.item == nil and held.line or nil)
+    held.forms = nil
+    if held.place == nil and held.item ~= nil then return end
+    held.forms = ask("PlaceForms", held.place, held.dated)
+    if held.early and held.place ~= nil and held.place.teaches then held.forms = V.rankForms(held.place) end
+    if held.page and held.item == nil and not (held.place ~= nil and held.place.teaches) then
+        local nobody = held.place == nil
+        V.nobody = V.nobody or {}
+        -- Until asked the rows are filled for somebody.
+        if nobody ~= (V.nobody[held.line] == true) then V.filled = nil end
+        V.nobody[held.line] = nobody
     end
 end
 
--- The trainer's place for the selected step: asked once a selection, held while the same
--- step of the same profession stays selected, and dropped with it. The lookup may be
--- another addon's and slow, so no repaint asks it again.
+-- The line's words, longest first, for a rank no step owes yet (`held.early`), which no line of the card says:
+-- "Train rank · Arnok, Orgrimmar · 120 yd".
+function V.rankForms(place)
+    local bare, forms = { name = place.name, zone = place.zone, yards = place.yards }, {}
+    for form = 1, 3 do
+        forms[form] = MARK.rank.word() .. BBB.JoinSeparator() .. (ask("PlaceWhereText", bare, form) or "")
+    end
+    return forms
+end
+
+-- The place for the selected step: asked once a selection, and again once somebody was met, held while
+-- the same step of the same profession stays selected, and dropped with it. The lookup may be another
+-- addon's and slow, so no repaint asks it again.
 function V.holdWhere(vm, step) return V.holdWhereIn(V.where, V.line, vm, step) end
 
--- The same for any holder of a place (`held`), the step banner's included, on profession `line`.
+-- For any holder of a place, the step banner's included.
 function V.holdWhereIn(held, line, vm, step)
-    local key = V.trainsAt(vm, step) and step.key or nil
+    local trains = V.trainsAt(vm, step)
+    local item, dated, spell, rank = nil, nil, nil, nil
+    if trains then spell, rank = V.serviceOf(vm, step) else item, dated = V.soldAt(step) end
+    local key = (trains or item ~= nil) and step.key or nil
     if key == nil then
-        held.key, held.line, held.place, held.forms, held.refused = nil, nil, nil, nil, nil
-        held.spell, held.rank, held.travel = nil, nil, nil
+        held.key, held.line, held.place, held.forms, held.refused, held.item = nil, nil, nil, nil, nil, nil
+        held.spell, held.rank, held.travel, held.told = nil, nil, nil, nil
         return
     end
-    if held.key == key and held.line == line then return end
-    held.key, held.line, held.refused = key, line, nil
-    held.spell, held.rank = V.serviceOf(vm, step)
-    V.takePlaceIn(held, (ask("LearnPlace", line, held.spell, held.rank)))
+    if held.key == key and held.line == line and held.item == item and held.dated == dated
+        and held.spell == spell and held.rank == rank
+        and ask("HeldPlaceOld", held, trains and line or nil) ~= true then
+        return
+    end
+    held.key, held.line, held.item, held.dated, held.refused, held.told = key, line, item, dated, nil, nil
+    held.spell, held.rank, held.early = spell, rank, V.rankEarly(vm, step)
+    V.takePlaceIn(held, V.lookUp(held))
 end
 
--- How many other recipes of the route the trainer the line names was seen to teach, which
--- the character's skill already reaches and it has not learned: what a step makes first among them,
--- as the marks on the trainer's rows have it.
+-- Other recipes of the route that this trainer was seen to teach, within the character's skill and
+-- not learned yet.
 function V.alsoHere(vm, step)
     local place = V.where.place
     local npc = type(place) == "table" and place.teaches == true and place.npcID or nil
@@ -3082,10 +3120,10 @@ function V.alsoHere(vm, step)
     return n
 end
 
--- The detail line the place stands on, which the where frame draws, and under it how many
--- more of the route's recipes that trainer teaches now.
+-- The detail line the place stands on, or whom to ask with none known, which the where frame draws,
+-- and under it how many more of the route's recipes that trainer teaches now.
 function V.addWhere(out, vm, step)
-    if V.where.place == nil then return end
+    if V.where.forms == nil or V.where.forms[1] == nil then return end
     out[#out + 1] = { spans = true, where = true }
     local also = V.alsoHere(vm, step)
     if also == 1 then
@@ -3097,37 +3135,32 @@ function V.addWhere(out, vm, step)
     end
 end
 
--- The press: where again, from where the player now stands, then what its caption said
--- it would do (a trip, or the map pin) where that can still be done.
+-- Look the place up again from where the player now stands, then do what the caption said.
 function V.travel()
+    -- Once the marks are on no row has them to offer.
+    if V.where.travel == "marks" then V.filled = nil end
     V.travelIn(V.where)
+    -- In a card short of lines what the press did is said where the bar's presses say theirs.
+    if V.detailShort and V.where.told ~= nil then
+        V.said, V.saidShop, V.where.told = V.where.told, nil, nil
+    end
     BBB:RefreshLevelingSection()
 end
 
 function V.travelIn(held)
     if held.key == nil then return end
     local said = held.travel
-    V.takePlaceIn(held, (ask("LearnPlace", held.line, held.spell, held.rank)))
+    V.takePlaceIn(held, V.lookUp(held))
     V.goIn(held, said)
 end
 
--- What the press's caption `said` it would do, at `held`'s place as just looked up.
+-- What the press's caption `said` it would do, at `held`'s place as just looked up (BBB:TakeWay):
+-- a refusal on `held.refused`, else what the press did where nothing shows it by itself on `held.told`.
 function V.goIn(held, said)
-    held.refused = nil
-    if held.place ~= nil and said == "trip" and held.travel == "trip" then
-        local taken = ask("TravelTo", held.place, held.place.name)
-        -- nil: no trip offered after all, which is no refusal.
-        if taken == nil then held.travel = ask("PinOffered") == true and "pin" or nil end
-        if taken == false then
-            held.refused = warnGlyph() .. " " .. tostring(ask("TravelRefusedText") or "")
-        end
-    elseif held.place ~= nil and said == "pin" then
-        local pinned = ask("PinPlace", held.place)
-        if pinned == nil then held.travel = nil end
-        if pinned == false then
-            held.refused = warnGlyph() .. " " .. tostring(ask("PinRefusedText", held.place) or "")
-        end
-    end
+    local clause, refused
+    held.travel, clause, refused = ask("TakeWay", said, held.place, held.item == nil and held.line or nil)
+    held.refused = refused and warnGlyph() .. " " .. tostring(clause) or nil
+    held.told = not refused and clause or nil
     if not held.refused then
         if V.said == V.tripRefusal then V.said = nil end
         V.tripRefusal = nil
@@ -3135,31 +3168,37 @@ function V.goIn(held, said)
     end
 end
 
--- The place's words and the press at the right end, laid over the line that holds them.
+-- The place's words and the press at the right end, laid over the line that holds them; over the line
+-- that sends the player to a trainer the press alone, whose hover then has the words (V.fitDetail).
 function V.buildWhere(kit, host)
     local frame = UI.Frame(host, { height = M.LINE + 2 })
     if frame == nil then return nil end
     frame.press = UI.Button(frame, { kind = "ghost", size = "sm", font = "small", fit = true,
         key = "TRAVEL_GO", fallback = "Directions",
         point = { "RIGHT", frame, "RIGHT", 0, 0 }, onClick = function() V.travel() end })
+    if frame.press ~= nil then
+        frame.press._hintFn = function()
+            local hint, asks = BBB.WayHint(V.where.travel), V.whereAside and V.where.forms or {}
+            if hint == nil or asks[1] == nil then return hint or asks[1] end
+            return hint .. "\n" .. asks[1]
+        end
+    end
     local pane = kit.PANE or {}
     frame.text = UI.Label(frame, {
         font = (tonumber(pane.MONEY_HEIGHT) or 0) > (tonumber(pane.REAGENT_HEIGHT) or 0)
             and "body" or "small",
         color = "text.mid",
-        point = { { "LEFT", frame, "LEFT", 0, 0 },
-            { "RIGHT", frame.press or frame, frame.press and "LEFT" or "RIGHT", -M.MD, 0 } },
+        point = { { "LEFT", frame, "LEFT", 0, 0 }, { "RIGHT", frame, "RIGHT", 0, 0 } },
     })
     setShown(frame, false)
     return frame
 end
 
--- The where frame over `row`, the detail line that holds it, or put away with none: a
--- unit taller than the line on each side, so its press stands at a control's height.
+-- The where frame over `row`, the detail line that holds it (or its press alone), or put away with
+-- none: a unit taller than the line on each side, so its press stands at a control's height.
 function V.placeWhere(panel, row)
     local where = panel and panel.where
     if where == nil then return end
-    where.on = row ~= nil
     if row == nil then
         setShown(where, false)
         return
@@ -3172,73 +3211,59 @@ function V.placeWhere(panel, row)
         call(where, "SetPoint", "BOTTOMRIGHT", row.line, "BOTTOMRIGHT", 0, -1)
     end
     setShown(where, true)
-    V.fitWhere(where)
 end
 
--- The press's words for what it will do.
-V.CAPTIONS = {
-    trip = { key = "TRAVEL_GO", fallback = "Directions" },
-    pin = { key = "TRAVEL_PIN", fallback = "Map pin" },
-}
-
--- The refusal's one clause, else the place in the longest of its forms the line holds
--- beside the press: the zone gives way first, then the distance.
-function V.fitWhere(where)
-    if where == nil or not where.on then return end
-    local held = V.where
-    -- The press stands only where it can do what its caption says; the words take its room.
-    local offered = held.travel ~= nil and where.press ~= nil
-    if offered and where.caption ~= held.travel then
-        where.caption = held.travel
-        local caption = V.CAPTIONS[held.travel] or V.CAPTIONS.trip
-        where.press:SetKey(caption.key, caption.fallback)
+-- The where frame's press in the words of what it can do now, or put away where that is nothing.
+-- Measured again at each fit: a face or text size changed in the session moves it.
+function V.fitWay(where)
+    local way = V.where.travel
+    local offered = way ~= nil and where.press ~= nil
+    if offered and where.caption ~= way then
+        where.caption = way
+        where.press:SetKey(BBB.WayCaption(way))
     end
-    if where.offered ~= offered then
-        where.offered = offered
-        setShown(where.press, offered)
+    setShown(where.press, offered)
+    if offered then where.press:FitWidth() end
+    return offered and where.press or nil
+end
+
+-- The last press's one clause, else the place in the longest of its forms the line holds beside what
+-- stands at its right end, `taken` wide. Answers whether that stands whole.
+function V.fitWhere(where, taken)
+    local held = V.where
+    if where.taken ~= taken then
+        where.taken = taken
         call(where.text, "ClearAllPoints")
         call(where.text, "SetPoint", "LEFT", where, "LEFT", 0, 0)
-        if offered then
-            call(where.text, "SetPoint", "RIGHT", where.press, "LEFT", -M.MD, 0)
-        else
-            call(where.text, "SetPoint", "RIGHT", where, "RIGHT", 0, 0)
-        end
+        call(where.text, "SetPoint", "RIGHT", where, "RIGHT", -taken, 0)
     end
-    -- Measured again at each fit: a face or text size changed in the session moves it.
-    if offered then where.press:FitWidth() end
-    if held.refused ~= nil then
-        where.text:SetUntrusted(held.refused)
-        paintInk(where.text, "warn")
-        return
+    paintInk(where.text, held.refused ~= nil and "warn" or "text.mid")
+    local room = V.lineWidth() - taken
+    local clause = held.refused or held.told
+    if clause ~= nil then
+        where.text:SetUntrusted(clause)
+        return room <= 0 or widthOf(where.text) <= room
     end
-    paintInk(where.text, "text.mid")
-    local forms = held.forms
-    if forms == nil then return end
-    local room = (tonumber(call(where, "GetWidth")) or 0)
-        - (offered and ((tonumber(call(where.press, "GetWidth")) or 0) + M.MD) or 0)
-    for index = 1, 3 do
-        local words = forms[index]
-        if words ~= nil then
-            where.text:SetUntrusted(words)
-            if room <= 0 or index == 3 or widthOf(where.text) <= room then return end
-        end
+    for _, words in ipairs(held.forms or {}) do
+        where.text:SetUntrusted(words)
+        if room <= 0 or widthOf(where.text) <= room then return true end
     end
+    return false
 end
 
--- The selected step's lines, in the order the cap cuts them from the bottom.
+-- The most important lines first: a short pane cuts from the bottom.
 local function detailLines(vm, step)
     local kit, out = V.kit, {}
     local figures = vm.figures == true
-    -- `markup` is a source this file composed with a coin in it: the line's own words,
-    -- never a name the client gave.
+    -- `markup` is a source written here with a coin in it, never a name the client gave.
     local function add(text, copper, source, tone, spans, markup)
         out[#out + 1] = { text = text, copper = copper, source = source, tone = tone,
             spans = spans, markup = markup }
     end
-    -- The one item the line just added names, which its hover shows.
+    -- The item the line just added names, for its hover.
     local function about(item) out[#out].item = item end
     if step.gap then
-        -- The line under the heading may already say it, word for word.
+        -- Skip what the line under the heading already says.
         local said = W.gap({ from = step.from, to = step.to, why = step.gapWhy, need = step.gapNeed })
         local banner = V.bannerText
         if said ~= nil and not (type(banner) == "string" and banner:find(said, 1, true)) then
@@ -3251,8 +3276,9 @@ local function detailLines(vm, step)
             .. " point takes about %d crafts.", whole(step.to), whole(step.longShotCrafts)), nil, nil,
             "warn", true)
     end
-    -- A rank owed further on; the one owed now the line under the heading says, unless a
-    -- trainer showed its fee.
+    -- The line under the heading already names a rank owed now, so that rank is listed here only
+    -- with its cost.
+    local early = V.rankEarly(vm, step)
     if step.rank ~= nil or (step.current and atRankCeiling(vm)) then
         local at = whole(type(step.rank) == "table" and step.rank.at or vm.maxRank)
         local rank = type(step.rank) == "table" and step.rank or {}
@@ -3262,8 +3288,13 @@ local function detailLines(vm, step)
             or BBB.FormatLabel("CRAFT_LEVEL_HOW_RANK", "Train the next rank to pass %d.", at)
         if fee ~= nil then
             add(text, fee, seen)
+            out[#out].forms, out[#out].sends = W.seenForms(rank.seen), true
+        elseif rank.place ~= nil then
+            -- Its book is his already, as a recipe item is; what it is for stands on the row's hover.
+            add(itemName(rank.item), nil, BBB.CraftHeldText(rank.place))
+            about(rank.item)
         elseif figures and (type(rank.figure) == "table" or rank.unpriced) then
-            -- Its book is bought like a recipe item; what it is for stands on the row's hover.
+            -- Or bought like one.
             local name = itemName(rank.item)
             text = BBB.FormatLabel("CRAFT_LEVEL_BUY_RECIPE", "Buy %s", name)
             if rank.unpriced then
@@ -3275,6 +3306,7 @@ local function detailLines(vm, step)
             about(rank.item)
         elseif not (atRankCeiling(vm) and at == whole(vm.skill)) then
             add(text, nil, nil, nil, true)
+            out[#out].sends = true
             if rank.item ~= nil then about(rank.item) end
         end
         if rank.short then
@@ -3284,26 +3316,32 @@ local function detailLines(vm, step)
     end
     local learn = step.learn
     local trainerLearn = type(learn) == "table" and learn.kind == "trainer"
-    -- Where the trainer stands, under the line that sends the player there.
-    if not trainerLearn then V.addWhere(out, vm, step) end
+    -- Where the trainer or the merchant stands, under the line that sends the player there.
+    local under = trainerLearn or V.where.item ~= nil
+    if not under and not early then V.addWhere(out, vm, step) end
     if type(learn) == "table" and learn.kind == "trainer" and learn.seen then
         -- A fee is shown only beside where it was seen.
         local seen = W.seen(learn.at, learn.shared)
         add(BBB.FormatLabel("CRAFT_LEVEL_LEARN_TRAINER", "Learn at a trainer from skill %d", whole(learn.skill)),
             (figures and seen ~= nil) and tonumber(learn.fee) or nil, seen)
+        out[#out].forms, out[#out].sends = W.seenForms(learn.at, learn.shared), true
     elseif type(learn) == "table" and learn.kind == "trainer" then
-        add(warnGlyph() .. " " .. BBB.FormatLabel("CRAFT_LEVEL_LEARN_TRAINER", "Learn at a trainer from skill %d",
-            whole(learn.skill)) .. BBB.JoinSeparator() .. label("CRAFT_LEVEL_LEARN_UNSEEN", "no trainer has shown it yet"),
-            nil, nil, "warn", true)
+        add(warnGlyph() .. " " .. BBB.FormatLabel("CRAFT_LEVEL_LEARN_ABOUT", "Learn at a trainer from about skill %d",
+            whole(learn.skill)), nil, nil, "warn", true)
+        out[#out].sends = true
     elseif type(learn) == "table" and learn.kind == "scroll" and learn.held then
-        add(BBB.FormatLabel("CRAFT_LEVEL_USE_RECIPE", "Use %s from your bags", itemName(learn.item)),
-            nil, nil, nil, true)
+        if learn.place == nil then
+            add(BBB.FormatLabel("CRAFT_LEVEL_USE_RECIPE", "Use %s from your bags", itemName(learn.item)),
+                nil, nil, nil, true)
+        else
+            add(itemName(learn.item), nil, BBB.CraftHeldText(learn.place))
+        end
         about(learn.item)
     elseif type(learn) == "table" and learn.kind == "scroll" then
         local name = itemName(learn.item)
         local text = BBB.FormatLabel("CRAFT_LEVEL_BUY_RECIPE", "Buy %s", name)
         if whole(learn.favor) > 0 then
-            -- Bought for Merchant's Favor: its tokens, never a gold figure.
+            -- Bought with tokens, so never a gold figure.
             add(text, nil, V.favorText(learn.favor))
         elseif learn.bop and not W.merchantAsks(vm, learn) then
             add(text, nil, label("CRAFT_LEVEL_BOUND_RECIPE", "binds when picked up: no auction"
@@ -3317,12 +3355,14 @@ local function detailLines(vm, step)
         end
         about(learn.item)
     end
-    if trainerLearn then V.addWhere(out, vm, step) end
+    if under then V.addWhere(out, vm, step) end
     local station = step.station
     if type(station) == "table" then
         local name = itemName(station.item)
         local text = BBB.FormatLabel("CRAFT_LEVEL_PLACE_STATION", "Place %s", name)
-        if figures and type(station.figure) == "table" then
+        if station.place ~= nil then
+            add(text, nil, BBB.CraftHeldText(station.place))
+        elseif figures and type(station.figure) == "table" then
             add(text, station.figure.copper, kit.eachText(BBB, station.figure))
             out[#out].forms = W.eachTextForms(station.figure)
         else
@@ -3331,11 +3371,13 @@ local function detailLines(vm, step)
         end
         about(station.item)
     end
-    -- Each tool the step needs and the character holds none of: its price on the step the
-    -- route counts it in, the warn mark where nothing prices it, and the bare need elsewhere.
+    -- Each tool the step needs and the character does not carry: where one of his lies, its price on the step
+    -- the route counts it in, the warn mark where nothing prices it, and the bare need elsewhere.
     for _, tool in ipairs(type(step.tools) == "table" and step.tools or {}) do
         local text = BBB.FormatLabel("CRAFT_LEVEL_NEEDS_TOOL", "Needs: %s", itemName(tool.item))
-        if figures and type(tool.figure) == "table" then
+        if tool.place ~= nil then
+            add(text, nil, BBB.CraftHeldText(tool.place))
+        elseif figures and type(tool.figure) == "table" then
             add(text, tool.figure.copper, kit.eachText(BBB, tool.figure))
             out[#out].forms = W.eachTextForms(tool.figure)
         elseif figures and tool.unpriced then
@@ -3351,7 +3393,7 @@ local function detailLines(vm, step)
         add(W.toolMade(tool), nil, nil, nil, true)
         about(tool.item)
     end
-    -- What to make first, in the order to make it: the queue takes only what is known.
+    -- What to make first, in the order to make it.
     for _, side in ipairs(type(step.sideCrafts) == "table" and step.sideCrafts or {}) do
         local name = safe(side.name, M.NAME_BYTES * 2) or itemName(side.item)
         -- Another profession's recipe, or a conversion, is named by what it makes.
@@ -3361,13 +3403,13 @@ local function detailLines(vm, step)
         end
         local text = BBB.FormatLabel("CRAFT_LEVEL_MAKE_FIRST", "Make %s first", name)
         local crafts = W.aboutCrafts(side.queueCrafts)
-        -- Whole casts can make more than the step takes: what is over, said once.
+        -- Whole casts can make more than the step takes.
         if whole(side.left) > 0 then
             crafts = BBB.FormatLabel("CRAFT_LEVEL_MAKE_LEFT", "%s · %d left over", crafts, whole(side.left))
         end
         local other = safe(side.lineName, M.NAME_BYTES)
         if type(side.use) == "table" then
-            -- The game's own conversion, made by the item's own Use.
+            -- A conversion is made by using the item, not by a craft.
             add(text, nil, BBB.FormatLabel("CRAFT_LEVEL_MAKE_FROM", "from %s %s", count(side.use.qty),
                 itemName(side.use.item)))
         elseif side.known and other ~= nil then
@@ -3381,7 +3423,6 @@ local function detailLines(vm, step)
         about(side.item)
         if side.buyable then out[#out].press = { kind = "buy", item = side.item } end
     end
-    -- The materials, the largest shortfall first, then by need.
     local materials = {}
     for _, entry in ipairs(type(step.materials) == "table" and step.materials or {}) do
         materials[#materials + 1] = entry
@@ -3393,14 +3434,14 @@ local function detailLines(vm, step)
         if na ~= nb then return na > nb end
         return (tonumber(a.item) or 0) < (tonumber(b.item) or 0)
     end)
+    out.materials = materials
     for index = 1, math.min(M.MATERIALS, #materials) do
         local entry = materials[index]
         local name = itemName(entry.item)
         local text, short = W.material(name, entry.have, entry.need)
         local tone = short and "short" or nil
         if figures and type(entry.figure) == "table" then
-            -- The line's total in the money column, as the lines above and below hold
-            -- theirs; the unit price leads its source.
+            -- The unit price leads the source, so the money column holds totals on every line.
             add(text, entry.total, nil, tone, nil, W.each(entry.figure, W.otherFigure(vm, entry)))
             out[#out].forms = W.eachForms(entry.figure, W.otherFigure(vm, entry))
         elseif figures and not short then
@@ -3411,34 +3452,35 @@ local function detailLines(vm, step)
             add(text, nil, nil, tone, true)
         end
         about(entry.item)
+        out[#out].material = true
         if figures and V.boughtSet(vm)[entry.item] then
             out[#out].press = { kind = "make", item = entry.item }
         end
     end
-    -- What the route knows of this step and shows nowhere else, under its materials.
+    -- A rank that could be trained by now waits under the materials, the way first: the craft needs neither, and
+    -- the line under the heading says to train it.
+    if early then
+        V.addWhere(out, vm, step)
+        local fee, _, at = ask("LevelingRankFact", vm.line, math.floor(whole(vm.maxRank) / M.RANK) + 1)
+        local seen = W.seen(at)
+        if figures and seen ~= nil and type(fee) == "number" then
+            add(label("CRAFT_LEVEL_FEE", "Fee"), fee, seen)
+            out[#out].forms = W.seenForms(at)
+        end
+    end
     if step.current and tonumber(step.covers) ~= nil then add(W.covers(step.covers), nil, nil, nil, true) end
     if step.slow and W.casting(step.seconds) ~= nil then
         add(BBB.FormatLabel("CRAFT_LEVEL_CASTING", "%s crafting", W.casting(step.seconds)), nil, nil, nil,
             true)
     end
     local makes = step.makes
-    -- A product no vendor pays for draws no line.
+    -- A product that brings nothing back draws no line.
     if type(makes) == "table" and (tonumber(makes.sell) or 0) > 0 then
         local made = whole(makes.made)
         local text = made == 1 and label("CRAFT_LEVEL_MAKES_ONE", "Makes 1")
             or BBB.FormatLabel("CRAFT_LEVEL_MAKES", "Makes about %d", made)
         if figures and type(makes.recoup) == "number" and whole(makes.left) > 0 then
-            local left, later = whole(makes.left), whole(makes.usedLater)
-            local source
-            if later > 0 then
-                source = BBB.FormatLabel("CRAFT_LEVEL_SOLD_BACK_USED",
-                    "selling %d to a vendor, %d for later steps", left, later)
-            elseif left == 1 then
-                source = label("CRAFT_LEVEL_SOLD_BACK_ONE", "a vendor pays this for 1")
-            else
-                source = BBB.FormatLabel("CRAFT_LEVEL_SOLD_BACK", "a vendor pays this for %d", left)
-            end
-            add(text, makes.recoup, source)
+            add(text, makes.recoup, V.backSource(makes))
         else
             add(text, nil, nil, nil, true)
         end
@@ -3447,7 +3489,7 @@ local function detailLines(vm, step)
     if type(runner) == "table" then
         local text = BBB.FormatLabel("CRAFT_LEVEL_NEXT_BEST", "Next best: %s",
             safe(runner.name, M.NAME_BYTES * 2) or "")
-        -- The model's own walk of it over the whole route, once it lands.
+        -- The exact comparison over the whole route, once the model has worked it out.
         local exact = figures and type(runner.exact) == "table" and type(runner.exact.diff) == "number"
             and runner.exact or nil
         if exact ~= nil then
@@ -3479,10 +3521,8 @@ function V.headItem(panel, itemId)
     V.layDetailHead(panel)
 end
 
--- The detail's head from its right end: "All materials" wherever the route has materials
--- to go back to, "Shop step" where it is offered, then the meta, then the title. Where the three do not share the line the
--- meta gives way whole, never cut, and the title takes its room. Laid again at each
--- reflow, so a resize holds the same rule.
+-- From the right: All materials, Shop step, the meta, the title. Where they do not all fit the meta
+-- goes whole and is never cut.
 function V.layDetailHead(panel)
     local title, meta, head = panel.title, panel.meta, panel.head
     local inset = panel.headInset or 0
@@ -3502,8 +3542,15 @@ function V.layDetailHead(panel)
             allW = allW + (tonumber(call(shopStep, "GetWidth")) or 0) + M.MD
         end
     end
+    -- The count of what the card leaves out, where no line of it holds that (V.placeMore), in the meta's place.
+    if V.moreOnHead then
+        call(panel.more, "SetParent", head)
+        call(panel.more, "ClearAllPoints")
+        call(panel.more, "SetPoint", "RIGHT", head, "RIGHT", -allW, 0)
+        allW = allW + (tonumber(call(panel.more, "GetWidth")) or 0) + M.MD
+    end
     local width = tonumber(call(head, "GetWidth")) or 0
-    local metaW = widthOf(meta)
+    local metaW = V.moreOnHead and 0 or widthOf(meta)
     metaW = metaW > 0 and (math.ceil(metaW) + 2) or 0
     if metaW > 0 and width > 0
         and inset + math.ceil(widthOf(title)) + 2 + M.MD + metaW + allW > width then
@@ -3523,13 +3570,12 @@ local function paintDetail(vm, step)
     if panel == nil then return end
     local kit = V.kit
     for _, row in ipairs(panel.lineRows) do clearRow(row) end
-    V.detailRows = nil
+    V.detailRows, V.whereRow, V.learnRow, V.detailMats = nil, nil, nil, nil
     V.placePresses(panel, nil)
     V.holdWhere(vm, step)
     V.shopStepOn, V.shopStepHint = V.shopStepFor(vm, step)
-    -- The model walks the selected step's runner-up in its own turns, never here.
+    -- The model works out the selected step's runner-up in turns of its own, never here.
     ask("LevelingStepSelected", vm.line, step ~= nil and not step.gap and step.key or nil)
-    -- With no step selected the detail is put away: nothing stands in for it.
     if step == nil then
         panel.title:SetUntrusted(nil)
         panel.meta:SetUntrusted(nil)
@@ -3551,10 +3597,14 @@ local function paintDetail(vm, step)
         V.headItem(panel, step.output)
     end
     local lines = detailLines(vm, step)
-    local laid, whereRow = {}, nil
+    local laid = {}
+    V.detailMats = lines.materials
     for index = 1, math.min(#lines, #panel.lineRows) do
         local entry, row = lines[index], panel.lineRows[index]
-        if entry.where then whereRow = row end
+        -- The line over whom to ask, where the panel sets that one aside (V.fitDetail).
+        if entry.sends and V.whereRow == nil then V.learnRow = row end
+        if entry.where then V.whereRow = row end
+        row.material = entry.material
         row.name:SetUntrusted(entry.text)
         if entry.tone == "warn" then
             paintInk(row.name, "warn")
@@ -3582,51 +3632,158 @@ local function paintDetail(vm, step)
     V.detailLines = #laid
     V.detailRows, V.detailNeed = laid, measureRows(laid)
     V.layDetail()
-    V.placeWhere(panel, whereRow)
 end
 
--- The detail's figure lines at the card's name width and money column, so the two
--- stacked cards share the money column's right edge; a step with a longer name widens
--- its own column rather than cutting the name. The kit's own layout where the card draws
--- no figure.
+-- ── What the card shows of the step's lines ─────────────────────────────────
+
+-- "+1 more" at the end of the card's last line; its hover says the materials it counts.
+function V.buildMore(host)
+    local more = UI.Frame(host, { height = M.LINE })
+    if more == nil then return nil end
+    more.text = UI.Label(more, { font = "small", color = "text.mid", justify = "RIGHT",
+        point = { { "LEFT", more, "LEFT", 0, 0 }, { "RIGHT", more, "RIGHT", 0, 0 } } })
+    call(more, "SetMouseMotionEnabled", true)
+    hoverOn(more, nil, function()
+        local lines, mats = {}, V.detailMats or {}
+        for index = #mats - (more.left or 0) + 1, #mats do W.materialHover(lines, V.vm, mats[index]) end
+        return lines
+    end)
+    setShown(more, false)
+    return more
+end
+
+-- THE CARD SHOWS THE FIRST OF ITS LINES, as many as the pane has room for (V.detailCap), and leaves no
+-- material out without a word. Where a line would be cut, whom to ask, with nobody known to lead to, is
+-- set aside, and its press stands at the end of the line that sends the player there, where that
+-- line's words stand whole beside it. What the card still cannot hold, its last line counts.
+function V.fitDetail(panel, pane)
+    local where, own, over = panel.where, V.whereRow, V.learnRow
+    local press = own ~= nil and V.fitWay(where) or nil
+    for _, row in ipairs(panel.lineRows) do row.more, row.aside = nil, nil end
+    V.detailShort = V.detailCap(pane) < (V.detailLines or 0)
+    local aside = V.detailShort and own ~= nil and over ~= nil and V.where.place == nil
+        and V.where.item == nil and V.where.told == nil
+    if aside and press ~= nil then
+        over.press = press
+        aside = V.standsWhole(over)
+    end
+    if over ~= nil then over.press = aside and press or nil end
+    if own ~= nil then own.aside, own.press = aside or nil, not aside and press or nil end
+    V.whereAside = aside
+    local at = own
+    if aside then at = press ~= nil and over or nil end
+    V.placeWhere(panel, at)
+    if aside then where.text:SetUntrusted(nil) end
+    local left, last, held = V.detailCap(pane), nil, 0
+    for _, row in ipairs(panel.lineRows) do
+        local stands = row.shown == true and not row.aside and left > 0
+        if stands then
+            left, last = left - 1, row
+            if row.material then held = held + 1 end
+        end
+        setShown(row.line, stands)
+    end
+    local cut = #(V.detailMats or {}) - held
+    V.placeMore(panel, last, cut)
+    -- The columns again beside what now stands at a line's end, and once more when it has gone.
+    local moved = aside or cut > 0
+    if moved or V.detailMoved then V.layDetail() end
+    V.detailMoved = moved
+    if own ~= nil and not aside then V.fitWhere(where, V.pressRoom(own)) end
+end
+
+-- How many materials the card leaves out, `left`, at the end of its last line `row`, before that
+-- line's press; on the head where no line stands, or none whose words stand whole beside it.
+function V.placeMore(panel, row, left)
+    local more = panel.more
+    if more == nil then return end
+    more.left, V.moreOnHead = left, false
+    setShown(more, left > 0)
+    if left <= 0 then return end
+    more.text:SetUntrusted(BBB.FormatLabel("UI_LAUNCHER_COOLDOWN_MORE", "+%d more", left))
+    call(more, "SetWidth", math.ceil(widthOf(more.text)) + 2)
+    if row ~= nil then
+        row.more = more
+        if not V.standsWhole(row) then row.more, row = nil, nil end
+    end
+    V.moreOnHead = row == nil
+    if row == nil then return end
+    call(more, "SetParent", row.line)
+    call(more, "ClearAllPoints")
+    if row.press ~= nil then
+        call(more, "SetPoint", "RIGHT", row.press, "LEFT", -M.MD, 0)
+    else
+        call(more, "SetPoint", "RIGHT", row.line, "RIGHT", 0, 0)
+    end
+end
+
+-- How wide the card's lines are, the head's own width: one not shown yet has none.
+function V.lineWidth()
+    return tonumber(call(V.pane.detail.head, "GetWidth")) or 0
+end
+
+-- Whether a line's words stand whole beside what stands at its right end (V.pressRoom), its source in
+-- the shortest words it has.
+function V.standsWhole(row)
+    local width, taken = V.lineWidth(), V.pressRoom(row)
+    if width <= 0 then return true end
+    if row == V.whereRow then return V.fitWhere(V.pane.detail.where, taken) end
+    if row.spans then return widthOf(row.name) + taken <= width end
+    local names, money = V.ownColumns(V.detailRows)
+    return V.fitSource(row, width - names - 2 * M.NAME_GAP - money - taken)
+end
+
+-- The detail's own two columns: its names, no wider than the kit's cap, and its money column only
+-- as wide as the figures it holds; the kit's own where the card draws no figure.
+function V.ownColumns(laid)
+    if V.cardName == nil then return math.max(V.kit.PANE.NAME_WIDTH, V.detailNeed or 0), 120 end
+    local figures = 0
+    for _, each in ipairs(laid) do
+        if not each.spans then figures = math.max(figures, widthOf(each.value)) end
+    end
+    return math.min(V.detailNeed or 0, V.kit.PANE.NAME_MAX or math.huge), math.ceil(figures)
+end
+
+-- Uses the card's columns, so the money lines up across the two. A longer name widens the column
+-- here rather than being cut.
 function V.layDetail()
     local laid = V.detailRows
     V.detailCut = false
     if laid == nil or #laid == 0 then return end
     if V.cardName == nil then
         V.kit.PANE.layNames(laid, nil)
+        for _, row in ipairs(laid) do
+            row.nameWidth = nil
+            local last = row.more or row.press
+            if last ~= nil then
+                call(row.spans and row.name or row.source, "SetPoint", "RIGHT", last, "LEFT", -M.MD, 0)
+            end
+        end
         return
     end
     local name = math.max(V.cardName, V.detailNeed or 0)
-    -- Each source is measured whole first: a wider line takes back what a narrower one gave up.
+    -- Start from the whole words: a wider line can hold again what a narrower one gave up.
     for _, row in ipairs(laid) do
         if row.forms ~= nil and row.formAt ~= 1 then
             row.formAt = 1
             V.setSource(row, row.forms[1])
         end
     end
-    -- A source the shared edge would cut (a narrow pane, a longer language) takes the
-    -- detail's own columns: its names, and its money column only as wide as the figures
-    -- it holds, so the sources keep the rest.
+    -- Where the shared columns would cut a source, the detail uses its own: its names, and money
+    -- only as wide as its figures.
     local width = tonumber(call(laid[1].line, "GetWidth")) or 0
     if width > 0 then
         local room = width - name - 2 * M.NAME_GAP - V.cardMoney
         for _, row in ipairs(laid) do
             if not row.spans and widthOf(row.source) > room - V.pressRoom(row) then
-                local figures = 0
-                for _, each in ipairs(laid) do
-                    if not each.spans then figures = math.max(figures, widthOf(each.value)) end
-                end
-                -- Names no wider than the kit's cap, as its own layout lays them.
-                local cap = V.kit.PANE.NAME_MAX or name
-                local names, money = math.min(V.detailNeed or name, cap), math.ceil(figures)
+                local names, money = V.ownColumns(laid)
                 layRows(laid, names, money)
-                -- A source still cut steps down to its shorter words; one cut even so draws no line
-                -- past the detail's floor.
+                -- A source still cut steps down to its shorter words; from the first one cut even
+                -- so the card draws no line past the detail's floor (V.detailCap).
                 local left = width - names - 2 * M.NAME_GAP - money
-                for _, each in ipairs(laid) do
+                for index, each in ipairs(laid) do
                     if not each.spans and not V.fitSource(each, left - V.pressRoom(each)) then
-                        V.detailCut = true
+                        V.detailCut = V.detailCut or index
                     end
                 end
                 return
@@ -3636,8 +3793,6 @@ function V.layDetail()
     layRows(laid, name, V.cardMoney)
 end
 
--- A detail line's source: words this file composed with a coin in them (`row.markup`) through
--- the label's resolver, else plain.
 function V.setSource(row, words)
     if row.markup then
         row.source:SetResolver(function() return words end)
@@ -3646,8 +3801,7 @@ function V.setSource(row, words)
     end
 end
 
--- A source its line cannot hold whole steps down its shorter words (`row.forms`, the whole
--- first) to the first that fits in `room`; answers whether the one it stands at fits.
+-- Also answers whether the words it ends on fit.
 function V.fitSource(row, room)
     local forms = row.forms
     if forms == nil then return widthOf(row.source) <= room end
@@ -3667,15 +3821,15 @@ local function greyWith(press, why)
     if why ~= nil then press:SetUIEnabled(false) else press:SetReason(nil) end
 end
 
--- Why Shop missing is drawn not ready over `vm`, or nil, and its hover, in the page's words: the
--- page's bar and the step banner ask the same.
+-- Why Shop missing is greyed, or nil, and its hover. The step banner asks the same.
 function V.shopWhy(vm, listName)
     local shop = type(vm.shop) == "table" and vm.shop or {}
     local short, merchant = tonumber(shop.short) or 0, whole(shop.merchant)
-    -- With no figure which items the route buys or makes is not known: the press waits for prices.
+    -- Without prices it is not known which items the route buys and which it makes.
     local shopWhy = vm.state == "route" and vm.figures ~= true
         and label("CRAFT_LEVEL_NEEDS_PRICES", "the route needs prices first.") or nil
-    -- Nothing short, yet lines the press wrote want more than the route does: it lowers them.
+    -- Nothing is short, but lines this press wrote ask for more than the route needs now: it lowers
+    -- them.
     local lowers = (vm.state == "route" and shopWhy == nil and short <= 0)
         and whole(ask("LevelingShopLowers", vm.line, listName)) or 0
     if vm.state ~= "route" then
@@ -3710,9 +3864,8 @@ function V.shopWhy(vm, listName)
     return shopWhy, hint
 end
 
--- The detail's Shop step and its hover: offered on the route's current step, whatever span
--- Route options keeps, where it would add a material the step still needs to the list or
--- raise a line short of it. It only adds: no line is lowered or removed.
+-- Shop step: offered on the current step alone, and only where it would add or raise a line. It
+-- never lowers one.
 function V.shopStepFor(vm, step)
     if type(vm) ~= "table" or vm.preview or vm.state ~= "route" or vm.figures ~= true
         or type(step) ~= "table" or step.gap or not step.current or type(vm.shop) ~= "table"
@@ -3729,10 +3882,9 @@ local function paintBar(vm, current, shown)
     local bar = V.pane.bar
     if bar == nil then return end
     setShown(bar, shown)
-    -- A preview crafts nothing: the Craft place is put away there.
     V.showCraft(shown and not vm.preview)
     if not shown then
-        -- A bar put away keeps no total and no sentence behind it.
+        -- A hidden bar keeps no old total.
         if V.barContext.total ~= nil or V.barContext.noteResolver ~= nil then
             V.setContext(bar, nil, nil)
         end
@@ -3747,14 +3899,14 @@ local function paintBar(vm, current, shown)
         shopWhy, V.shopHint = V.shopWhy(vm, V.listName(vm))
         if V.shopMoved then shopWhy = shopWhy or label("UI_CONFIRM_NOT_READY", "ready in a moment.") end
         greyWith(bar.shop, shopWhy)
-        -- What the last Shop missing said stands while the count and total it was said over do.
+        -- The last answer stands while the count and the total it was given for do.
         local saidShop = V.saidShop
         if saidShop ~= nil and (saidShop.short ~= tonumber(shop.short)
             or saidShop.buy ~= tonumber(shop.buy)) then
             V.said, V.saidShop = nil, nil
         end
-        -- The whole route's total is the card's To buy. Over part of the route the bar names what
-        -- the press adds, and a sentence after a press follows that total, set off by the join.
+        -- The card already shows the whole route's total, so the bar shows one only where the press
+        -- buys a part.
         local total = shop.span ~= nil and vm.figures and tonumber(shop.buy) or nil
         if total ~= nil and total <= 0 then total = nil end
         local note = V.said or (V.PAGE.missed and W.openedNothing()) or nil
@@ -3766,7 +3918,6 @@ local function paintBar(vm, current, shown)
     if not ok then error(err, 0) end
 end
 
--- The bar's note where Shop missing buys part of the route: the span, and a merchant's share.
 function W.spanNote(span, merchant)
     if span == "step" then
         if merchant == 1 then
@@ -3789,37 +3940,32 @@ function W.spanNote(span, merchant)
     return label("CRAFT_LEVEL_SHOP_NOTE_RANK", "to buy up to the next rank, incl. spares")
 end
 
--- What the player does once the game refused the craft to addons, for the page and the banner.
 function W.byHand()
     return label("CRAFT_LEVEL_CRAFT_BY_HAND", "craft it in the profession window.")
 end
 
--- What the step banner says of the next rank, which opens the points past the one trained: the book
--- or the quest that gives it, else to train it.
 function W.nextRank(vm, trained)
     return W.rankSentence(vm, trained)
         or BBB.FormatLabel("CRAFT_LEVEL_HOW_RANK", "Train the next rank to pass %d.", whole(trained))
 end
 
--- What stands on the line once the press that opens a profession's window opened none.
+-- Said after a press that should have opened a profession's window opened none.
 function W.openedNothing()
     local text = ask("CraftRefusalText", "house_closed")
     if type(text) == "string" and callable(UI.OpenOnCapital) then return UI.OpenOnCapital(text) end
     return text
 end
 
--- The same for a profession never opened here, where no craft waits on it: where the player opens it.
+-- The same for a profession never opened here.
 function W.openByHand(vm)
     return BBB.FormatLabel("CRAFT_LEVEL_UNREAD_BY_HAND", "In the Professions window, click %s.",
         W.profession(vm))
 end
 
--- The profession's own list name ("Tailoring route"), within the list's bytes.
 function V.listName(vm)
     return BBB:LevelingShopListName(W.profession(vm))
 end
 
--- Whether the player has a list by the profession's route name.
 function V.listExists(vm)
     local lists = ask("ShoppingLocalLists")
     local name = V.listName(vm):lower()
@@ -3853,9 +3999,8 @@ local function reveal(list, ordinal)
     call(list, "RevealId", ordinal)
 end
 
--- The press under "Open Tailoring once": the list's state draws it while it can open that window
--- (BBB:ProfessionOpenAction), under the Craft place's own switch. Answers the sentence that stands
--- beside it once a click opened none.
+-- The press under "Open Tailoring once", where this client can open that window. Answers the
+-- sentence for a click that opened none.
 function V.opensUnread(vm, state)
     EMPTY.action = nil
     if state ~= "unread" or BBB.LEVELING_CRAFT_PRESS_ENABLED ~= true
@@ -3869,8 +4014,7 @@ function V.opensUnread(vm, state)
     return missed and W.openByHand(vm) or nil
 end
 
--- The list: its rows (refilled only when the model handed a new route or its figures
--- came or went), its state for a state with no route, and the selection.
+-- Refilled only when the route, its figures, the stamp or the step the gold ends on changed.
 local function paintList(vm, state, title, because)
     local pane, provider = V.pane, V.provider
     local list = pane.list
@@ -3884,7 +4028,6 @@ local function paintList(vm, state, title, because)
             V.filled, V.filledFigures = false, nil
         end
     else
-        -- The step the gold carried ends on is a figure of the row's too.
         local at, gold = V.goldEnds(vm)
         local ends = at ~= nil and (at .. ":" .. gold) or nil
         if V.filled ~= vm or V.filledFigures ~= figures or V.filledStamp ~= V.stampText
@@ -3899,8 +4042,7 @@ local function paintList(vm, state, title, because)
     list:SetProvider(provider)
     V.paintPutBack(vm, route)
     if not route then return nil end
-    -- Opened, the page stands on the route's current step, as the step banner opens it; a
-    -- step already chosen, and a preview, keep what they have.
+    -- On opening, select the current step, unless a step is already chosen or this is a preview.
     if V.openPick then
         V.openPick = nil
         if V.selected == nil and not vm.preview then
@@ -3911,12 +4053,9 @@ local function paintList(vm, state, title, because)
             end
         end
     end
-    -- The selection: kept by its key; else, where a new end moved the step's own end (the
-    -- key carries it), the step of the same recipe from the same skill; else, where the step
-    -- left the route (finished, or solved away), the route's current step; the route's
-    -- materials stand alone under the list only by the player's All materials. Where the
-    -- route has none (no figures), the first step that is not a gap stands there instead,
-    -- and goes once they come back unless the player chose a step.
+    -- Keep the selection by its key. A new end changes the last step's key, so next try the same
+    -- recipe from the same skill, then the current step. While there are no materials to show, the
+    -- first step that is not a gap is selected instead.
     local mats = figures and type(vm.materials) == "table"
     local auto = V.auto ~= nil and V.selected == V.auto
     if mats and auto then V.selected, auto = nil, false end
@@ -3957,8 +4096,7 @@ local function paintList(vm, state, title, because)
     return chosen
 end
 
--- The materials' rows for this paint, refilled only when the model handed a new view model
--- or the stamp moved; with no route or no figures the list holds nothing.
+-- Refilled only for a new model or a moved stamp.
 function V.matFill(vm)
     local provider, panel = V.matProvider, V.pane and V.pane.materials
     if provider == nil or panel == nil then return end
@@ -3970,7 +4108,6 @@ function V.matFill(vm)
     call(panel.list, "SetProvider", provider)
 end
 
--- The selected material, kept by its item: the switch is that item's while it stands.
 function V.matRow()
     local provider = V.matProvider
     local ordinal = provider ~= nil and provider:OrdinalFor(V.matSelected) or nil
@@ -3990,8 +4127,6 @@ function V.pickMaterial(list)
     end
 end
 
--- The route's materials under the list: the rows, the head naming what the switch
--- prices, and the switch.
 function V.paintMaterials(vm, wanted)
     local panel = V.pane and V.pane.materials
     if panel == nil then return end
@@ -4015,7 +4150,7 @@ function V.paintMaterials(vm, wanted)
             pcall(list.SetSelection, list, id ~= nil and { id } or {})
             V.mirroring = nil
         end
-        -- A selected row a re-price moved stays in sight; the player's own scroll is left.
+        -- Follow a selected row that a re-price moved, but leave the player's own scroll alone.
         local index = id ~= nil and provider:indexOfId(id) or nil
         if index ~= nil and (id ~= V.matRevealed or index ~= V.matRevealedAt) then
             call(list, "RevealId", id)
@@ -4041,7 +4176,6 @@ function V.paintMaterials(vm, wanted)
     V.layMatHead(panel, row and row.item or nil)
 end
 
--- The items priced apart that no row of the route in view is, as hover lines; nil for none.
 function V.offRouteLines(basis, provider)
     local lines = nil
     for _, item in ipairs(basis ~= nil and type(basis.apart) == "table" and basis.apart or {}) do
@@ -4055,11 +4189,9 @@ function V.offRouteLines(basis, provider)
     return lines
 end
 
--- The switch for every material (its rule lit while no item differs, neither while some
--- do) or for the selected one (the player's own choice for it lit, whatever figure priced
--- it; the other greyed, with why, only where pressing it could not change what prices the
--- item, and never the rule's chip while the item is set apart, since that press takes the
--- item back). A model with no pricing word offers none.
+-- For every material, or for the selected one. A choice is greyed only where it could change
+-- nothing, and never the page's rule while the item is set apart, because that press takes the item
+-- back.
 function V.paintChips(panel, basis, row)
     local chips = panel.chips
     if chips == nil then return end
@@ -4100,7 +4232,6 @@ function V.paintChips(panel, basis, row)
     chips:Select(lit, true)
 end
 
--- The head's title from the icon (a selected material's) to the switch.
 function V.layMatHead(panel, item)
     if panel.hover ~= nil then panel.hover:SetItem(item) end
     local icon, head = panel.icon, panel.head
@@ -4118,9 +4249,8 @@ function V.layMatHead(panel, item)
     call(panel.title, "SetPoint", "RIGHT", head, "RIGHT", -right, 0)
 end
 
--- The page opens on the profession whose window is open: once a window, so a profession the
--- player then picks here stands while that window does. One opened to make a part of the step on
--- the page is that step's own.
+-- Opens on the profession whose window is open, once per window, so a later choice here stands. A
+-- window opened to make a part of the current step does not count.
 function V.arrive()
     local open, child = ask("CraftOpenLineNames")
     if type(open) ~= "string" then
@@ -4142,8 +4272,7 @@ function V.arrive()
     end
 end
 
--- Among the character's professions the one whose window it opened last, by the recipes each
--- window left (CraftQueue.lua's index), else the first.
+-- The profession whose window this character opened last, else the first.
 function V.openedLast(profs)
     local ok, db = false, nil
     if callable(BBB.CharacterDb) then ok, db = pcall(BBB.CharacterDb, false) end
@@ -4157,8 +4286,8 @@ function V.openedLast(profs)
     return line
 end
 
--- The end the player gave a preview is the route's first end once the profession is learned, never
--- a later one.
+-- An end set on a preview becomes the route's first end once the profession is learned, and never
+-- replaces one.
 function V.keepPlannedEnd(line)
     local planned = tonumber((ask("LevelingRouteOption", line, "previewEnd"))) or 0
     if planned <= 0 then return end
@@ -4168,12 +4297,14 @@ function V.keepPlannedEnd(line)
     ask("LevelingSetRouteOption", line, "previewEnd", 0)
 end
 
--- One paint of the section: the banner, the counts and whether a figure was drawn.
+-- Answers the banner, the counts and whether a figure was drawn.
 local function paintShown(ctx)
     local pane = V.pane
+    -- Somebody met since the rows were filled: what their presses offer is worked out again.
+    local met = ask("PeopleMetSerial")
+    if V.met ~= met then V.met, V.nobody, V.filled = met, nil, nil end
     local profs = ask("LevelingProfessions")
     if type(profs) ~= "table" then profs = {} end
-    -- The book's professions not learned yet, offered under the chooser as previews.
     local others = V.othersOf()
     if V.wantsOverview(profs) then return V.paintOverview(ctx, profs, others) end
     V.leaveOverview()
@@ -4204,7 +4335,6 @@ local function paintShown(ctx)
     V.vm = vm
     local summary = pane.summary
     V.summaryShown = vm ~= nil and summary ~= nil
-    -- No profession learned: the chooser alone, to plan one.
     if vm == nil and #others > 0 then V.summaryShown = V.headOnly(profs, others, V.NOT_LEARNED) end
     setShown(summary, V.summaryShown)
     local banner, meta, title, because = nil, nil, nil, nil
@@ -4218,7 +4348,7 @@ local function paintShown(ctx)
     end
     if state == "route" then
         banner = W.banner(vm)
-        -- The crafts the rows show, so the column adds up to the count.
+        -- Adds up the crafts as the rows show them, so the column matches the count.
         local steps, crafts = 0, 0
         for _, step in ipairs(vm.steps) do
             if not step.gap then
@@ -4239,7 +4369,6 @@ local function paintShown(ctx)
     because = V.opensUnread(vm, state) or because
     V.bannerText = banner
     local chosen = paintList(vm, state, title, because)
-    -- Under the list: the selected step's detail, else the route's materials.
     V.matFill(state == "route" and vm or nil)
     if state == "route" then
         V.detailWanted = chosen ~= nil
@@ -4251,14 +4380,14 @@ local function paintShown(ctx)
             for _, row in ipairs(pane.detail.lineRows) do clearRow(row) end
             V.headItem(pane.detail, nil)
             V.detailLines, V.detailRows = 0, nil
+            V.whereRow, V.learnRow, V.detailMats = nil, nil, nil
             V.placeWhere(pane.detail, nil)
         end
         V.detailWanted, V.materialsWanted = false, false
         setShown(pane.detail, false)
     end
     V.paintMaterials(vm, V.materialsWanted)
-    -- The row the player is on: a gap where the skill sits in one, and then nothing
-    -- is crafted, as the model refuses it.
+    -- The current row can be a gap, and then nothing is crafted.
     local current = state == "route" and vm.steps[1] or nil
     paintBar(vm or {}, current, state == "route")
     call(pane, "Reflow")
@@ -4282,19 +4411,13 @@ local function paint(_, ctx)
 end
 
 -- ── The route's options ─────────────────────────────────────────────────────
--- What the player leaves out of the route and buys ready-made, and every other choice the
--- route takes, in one menu under the Route options press. A choice is one entry here:
--- `option`, its key in LevelingObserve.lua's registry (BBB:LevelingRegisterRouteOption);
--- `kind` "flag" (a check, true or false) or "word" (a title, then one radio for each of
--- its `words`, each a `value` with its own words); and its words, a locale `key` with its
--- `fallback` written side by side, the pair the locale suite reads. A press stores it for
--- the profession on the page and repaints; a choice registered as one that solves moves the
--- route's mark, and the route is solved again.
+--
+-- One entry per choice: `option` is its key in LevelingObserve.lua's registry; `kind` is "flag" (a
+-- check) or "word" (a title, then one radio for each of `words`). Keep `key` and `fallback` side by
+-- side: the locale tests read them as a pair.
 V.ROUTE_OPTIONS = {}
 
--- The route's pace and the green rule (Leveling.lua). A choice's `hint` answers its hover:
--- the chosen pace's, what the route on the page costs and casts against Balanced once both
--- are known; the green rule's, how many green points the route holds, on or off.
+-- `hint` answers the entry's hover.
 V.ROUTE_OPTIONS[#V.ROUTE_OPTIONS + 1] = { option = "pace", kind = "word",
     key = "CRAFT_LEVEL_OPT_PACE", fallback = "Pace",
     hint = function(vm, value) return V.paceHint(vm, value) end,
@@ -4307,13 +4430,15 @@ V.ROUTE_OPTIONS[#V.ROUTE_OPTIONS + 1] = { option = "noGreen", kind = "flag",
     key = "CRAFT_LEVEL_OPT_NO_GREEN", fallback = "No green recipes",
     hint = function(vm) return V.greenHint(vm) end }
 
--- Recipes a merchant sells for Merchant's Favor: the route may learn one at no gold, its
--- tokens named on the step and the card.
+-- No recipe item from the auction house or a merchant; one the bags hold still counts.
+V.ROUTE_OPTIONS[#V.ROUTE_OPTIONS + 1] = { option = "noRecipes", kind = "flag",
+    key = "CRAFT_LEVEL_OPT_NO_RECIPES", fallback = "No recipes to buy" }
+
+-- The route may then learn recipes sold for Merchant's Favor, at no gold cost.
 V.ROUTE_OPTIONS[#V.ROUTE_OPTIONS + 1] = { option = "favor", kind = "flag",
     key = "CRAFT_LEVEL_OPT_FAVOR", fallback = "Use Merchant's Favor recipes" }
 
--- How far Shop missing buys: it changes the list alone, so no route is solved for it, and it
--- comes after the choices that solve the route.
+-- Changes only the shopping list, so it solves no route and stands after the choices that do.
 V.ROUTE_OPTIONS[#V.ROUTE_OPTIONS + 1] = { option = "shop", kind = "word",
     key = "CRAFT_LEVEL_OPT_SHOP", fallback = "Shop missing buys",
     words = {
@@ -4322,8 +4447,7 @@ V.ROUTE_OPTIONS[#V.ROUTE_OPTIONS + 1] = { option = "shop", kind = "word",
         { value = "step", key = "CRAFT_LEVEL_OPT_SHOP_STEP", fallback = "This step" },
     } }
 
--- The chosen pace's hover: the money and the casting against the Balanced route, or that
--- the two are one route; nothing for a word not chosen or before both are known.
+-- nil for a pace not chosen, and until both routes are known.
 function V.paceHint(vm, value)
     local pace = type(vm) == "table" and vm.pace or nil
     if type(pace) ~= "table" or pace.pace ~= value then return nil end
@@ -4351,19 +4475,16 @@ function V.greenHint(vm)
     return BBB.FormatLabel("CRAFT_LEVEL_GREEN_POINTS", "Green points on the route: %s", count(vm.greenPoints))
 end
 
--- A menu entry's hover from its choice's `hint`, read when the pointer comes.
 function V.entryHint(choice, value)
     if not callable(choice.hint) then return nil end
     return function() return choice.hint(V.vm, value) end
 end
 
--- How many lines the menu would hold beyond its titles.
 function V.optionCount(vm)
     local opts = type(vm) == "table" and type(vm.options) == "table" and vm.options or {}
     return #(opts.struck or {}) + #(opts.bought or {}) + #V.ROUTE_OPTIONS
 end
 
--- The items the route buys ready-made, as a set, for the step's lines.
 function V.boughtSet(vm)
     local set = {}
     local opts = type(vm) == "table" and type(vm.options) == "table" and vm.options or {}
@@ -4380,9 +4501,7 @@ function V.optionEntries(vm)
             text = BBB.FormatLabel("CRAFT_LEVEL_LEFT_OUT_COUNT", "Left out: %d", #struck) }
         for _, entry in ipairs(struck) do
             local spell = entry.recipe
-            local name = safe(entry.name, M.NAME_BYTES * 2) or itemName(entry.output)
-            entries[#entries + 1] = { text = BBB.FormatLabel("CRAFT_LEVEL_PUT_BACK", "Put back %s", name),
-                onPress = function() V.putBack(spell) end }
+            entries[#entries + 1] = { text = V.putBackOne(entry), onPress = function() V.putBack(spell) end }
         end
         if #struck > 1 then
             entries[#entries + 1] = { text = label("CRAFT_LEVEL_PUT_BACK_ALL", "Put back all"),
@@ -4417,7 +4536,8 @@ function V.optionEntries(vm)
             end
         end
     end
-    -- The step banner's switch, the character's own and not this route's: last, apart.
+    -- The step banner's switch belongs to the character and not to this route, so it stands last
+    -- and apart.
     local banner = callable(V.bannerEntry) and V.bannerEntry() or nil
     if type(banner) == "table" then
         if #entries > 0 then entries[#entries + 1] = { kind = "gap" } end
@@ -4443,7 +4563,7 @@ function V.toggleOptions()
     return true
 end
 
--- One press's answer: a refusal is said where the bar's presses say theirs.
+-- A refusal is said in the bar's note.
 function V.afterOption(done, sentence)
     V.said, V.saidShop = nil, nil
     if done == nil and type(sentence) == "string" and sentence ~= "" then V.said = sentence end
@@ -4458,7 +4578,7 @@ function V.setOption(key, value)
     return V.afterOption(done, sentence)
 end
 
--- A recipe back on the route, or (nil) every one the player left out.
+-- nil puts back every recipe left out.
 function V.putBack(spell)
     local vm = V.vm
     if vm == nil or vm.line == nil then return false end
@@ -4473,8 +4593,7 @@ function V.setBuyReady(item, buy)
     return V.afterOption(done, sentence)
 end
 
--- The leave-out press on a step's row: built once a pooled row, laid over the row's Leave
--- cell, shown on a step and never on a gap.
+-- Built once for each reused row.
 V.leaveHint = function() return label("CRAFT_LEVEL_LEAVE_OUT", "Leave out") end
 
 function V.bindLeave(row, step)
@@ -4501,7 +4620,6 @@ function V.bindLeave(row, step)
     end
 end
 
--- One press leaves the row's recipe out of the route, which is solved again without it.
 function V.leaveOut(row)
     local vm, provider = V.vm, V.provider
     local id = type(row) == "table" and callable(row.Id) and row:Id() or nil
@@ -4509,13 +4627,13 @@ function V.leaveOut(row)
     if vm == nil or vm.line == nil or type(step) ~= "table" or step.gap or step.recipe == nil then
         return false
     end
-    -- A selected step left out keeps its key: paintList gives the page to the current step.
+    -- A step left out keeps its key as the selection; `paintList` then moves to the current step.
     local done, _, sentence = ask("LevelingSetStruck", vm.line, step.recipe, true)
     return V.afterOption(done, sentence)
 end
 
--- The leave-out column's head: one press that puts back every recipe left out, drawn only
--- while the route has some. A material bought ready-made is not one: Route options keeps it.
+-- Puts back every recipe left out, and is drawn only while there is one. A material bought
+-- ready-made is not one of them.
 function V.paintPutBack(vm, route)
     local list = V.pane and V.pane.list
     local head = route and list ~= nil and callable(list.HeaderAt) and list:HeaderAt("leave") or nil
@@ -4541,47 +4659,77 @@ function V.paintPutBack(vm, route)
     setShown(press, shown)
 end
 
--- What the press puts back: the one recipe by name, else how many with their names beneath.
+-- A left-out recipe's name, or nil while the client has none to give (itemName would answer the
+-- word for one still loading).
+function V.leftOutName(entry)
+    return safe(entry.name, M.NAME_BYTES * 2)
+        or safe((ask("CraftItemName", entry.output)), M.NAME_BYTES * 2)
+end
+
+function V.putBackOne(entry)
+    local name = V.leftOutName(entry)
+    if name == nil then return label("CRAFT_LEVEL_PUT_BACK_ONE", "Put back 1 recipe") end
+    return BBB.FormatLabel("CRAFT_LEVEL_PUT_BACK", "Put back %s", name)
+end
+
 function V.putBackHint()
     local struck = V.putBackStruck or {}
     if #struck == 0 then return nil end
-    -- A recipe the client cannot name yet is counted and not listed.
+    if #struck == 1 then return V.putBackOne(struck[1]) end
     local names = {}
-    for _, entry in ipairs(struck) do
-        local name = safe(entry.name, M.NAME_BYTES * 2) or itemName(entry.output)
-        if name ~= nil then names[#names + 1] = name end
-    end
-    if #struck == 1 and names[1] ~= nil then
-        return BBB.FormatLabel("CRAFT_LEVEL_PUT_BACK", "Put back %s", names[1])
-    end
+    for _, entry in ipairs(struck) do names[#names + 1] = V.leftOutName(entry) end
     local head = BBB.FormatLabel("CRAFT_LEVEL_PUT_BACK_COUNT", "Put back %d recipes", #struck)
     if names[1] == nil then return head end
     return head .. "\n" .. table.concat(names, "\n")
 end
 
 -- ── A Learn row's Status cell ───────────────────────────────────────────────
--- Where the page can name the step's trainer, the cell is the step's Directions press: the
--- trip or the map pin the detail's press would set, its refusal said where the bar's presses
--- say theirs, and nothing else. Whether it can is read without asking Ferryman; the lookup
--- runs in the click, as the detail's press runs it again in its own.
+-- The cell is the step's Directions press: the trip or the map pin the detail's press would set
+-- where the page can name the step's trainer, else the game's own marks of trainers on the minimap,
+-- what it leaves to say said where the bar's presses say theirs, and nothing else. The rows are filled
+-- without asking Ferryman: it is asked as the pointer comes, and again in the click.
 
--- What the press would do for `step`: "trip" or "pin", or nil where it stands no press.
-function V.tripOf(vm, step)
-    if type(vm) ~= "table" or vm.preview or type(step) ~= "table" or step.gap then return nil end
-    local mark = markOf(vm, step)
-    if (mark ~= "learn" and mark ~= "learnAt" and mark ~= "unseen") or not V.trainsAt(vm, step) then return nil end
-    if V.tripGone ~= nil and V.tripGone[tostring(V.line) .. "|" .. tostring(step.key)] then return nil end
-    local spell, rank = V.serviceOf(vm, step)
-    if ask("LearnPlaceOffered", V.line, spell, rank) ~= true then return nil end
-    if ask("TravelOffered") == true then return "trip" end
-    if ask("PinOffered") == true then return "pin" end
-    return nil
+-- The step a pooled row shows, or nil.
+function V.stepOf(row)
+    local id = type(row) == "table" and callable(row.Id) and row:Id() or nil
+    return id ~= nil and V.provider ~= nil and V.provider:RowAtOrdinal(id) or nil
 end
 
--- The press over the row's Status cell, as tall as the row, built once a pooled row and shown
--- only while the Status column stands. It takes the hover alone and the row hands it the click
--- under the pointer (UI.List's `_cellPress`), so the row keeps the mouse; it draws nothing of
--- its own over the word.
+-- What the press would do for `step`: "trip", "pin" or "marks", or nil where it stands no press. Then
+-- true where a trainer one of the player's characters met teaches it, which asks Ferryman nothing.
+function V.tripOf(vm, step)
+    if type(vm) ~= "table" or vm.preview or type(step) ~= "table" or step.gap then return nil end
+    -- A Learn that is a pattern of the player's own leads nowhere, whoever trains the next rank.
+    local mark, spell, rank = markOf(vm, step), V.serviceOf(vm, step)
+    if spell == nil or (mark ~= "learn" and mark ~= "learnAt" and mark ~= "unseen") then return nil end
+    local offered, seen = ask("LearnPlaceOffered", V.line, spell, rank)
+    if offered and (seen or not (V.nobody ~= nil and V.nobody[V.line])) then
+        return (ask("WayThere", true, V.line)), seen
+    end
+    return (ask("WayThere", nil, V.line))
+end
+
+-- What a click on the row's cell does now, and the step it is for. Where only Ferryman may name
+-- somebody it is asked first, once a visit: no hover promises a way to nobody.
+function V.tripNow(row)
+    local vm, step = V.vm, V.stepOf(row)
+    local way, seen = V.tripOf(vm, step)
+    if way ~= nil and way ~= "marks" and not seen and (V.nobody == nil or V.nobody[V.line] == nil) then
+        V.holdWhereIn({ page = true }, V.line, vm, step)
+        way = V.tripOf(vm, step)
+    end
+    return way, step
+end
+
+-- The hover: what a click would do; with nothing left to do, whom to ask.
+function V.tripHint(row)
+    local way = V.tripNow(row)
+    if way == nil then return (ask("PlaceForms", nil) or {})[1] end
+    return BBB.WayHint(way) or label(BBB.WayCaption(way))
+end
+
+-- Covers the Status cell but takes only the hover. The row hands it the click (`_cellPress`), so
+-- the row keeps the mouse.
 function V.bindTrip(row, trip)
     local cell = row.cells and row.cells.status or nil
     local list = V.pane and V.pane.list
@@ -4592,10 +4740,7 @@ function V.bindTrip(row, trip)
         press = UI.Button(row, { kind = "flat", border = false, material = false, height = M.ROW,
             onClick = function() V.rowTravel(row) end })
         if press ~= nil then
-            press._hintFn = function()
-                local caption = V.CAPTIONS[row.levelTripSaid] or V.CAPTIONS.trip
-                return label(caption.key, caption.fallback)
-            end
+            press._hintFn = function() return V.tripHint(row) end
             if callable(press.SetMouseClickEnabled) then
                 call(press, "SetMouseClickEnabled", false)
                 call(press, "SetMouseMotionEnabled", true)
@@ -4605,7 +4750,6 @@ function V.bindTrip(row, trip)
         row.levelTrip = press
     end
     if press == nil then return end
-    row.levelTripSaid = trip
     if cell ~= nil and press.levelCell ~= cell then
         press.levelCell = cell
         call(press, "ClearAllPoints")
@@ -4616,38 +4760,25 @@ function V.bindTrip(row, trip)
     setShown(press, trip ~= nil and cell ~= nil)
 end
 
--- The click: where the step's trainer stands, from where the player now stands, then the trip
--- or the pin. A row whose lookup finds no place says so in the bar's note, and a row whose
--- lookup finds nothing to do stands no press again this visit.
+-- The click: where the step's trainer stands, from where the player now stands, then what the hover
+-- said, the trip, the pin or the marks, and only that. Where nobody is there after all, or the marks went
+-- on since the rows were filled, the bar's note says whom to ask.
 function V.rowTravel(row)
-    local vm, provider = V.vm, V.provider
-    local id = type(row) == "table" and callable(row.Id) and row:Id() or nil
-    local step = id ~= nil and provider ~= nil and provider:RowAtOrdinal(id) or nil
-    if V.tripOf(vm, step) == nil then return false end
-    local held = {}
-    V.holdWhereIn(held, V.line, vm, step)
-    if held.place == nil or held.travel == nil then
-        V.tripGone = V.tripGone or {}
-        V.tripGone[tostring(V.line) .. "|" .. tostring(step.key)] = true
-        V.filled = nil
-        if held.place == nil then
-            V.said, V.saidShop = warnGlyph() .. " " .. label("TRAVEL_NO_TRAINER",
-                "No trainer found"), nil
-        end
-        BBB:RefreshLevelingSection()
-        return false
+    local way, step = V.tripNow(row)
+    if step == nil then return end
+    local held = { page = true, line = V.line }
+    if way ~= nil and way ~= "marks" then V.holdWhereIn(held, V.line, V.vm, step) end
+    if way == "marks" or held.place ~= nil then V.goIn(held, way) end
+    if held.refused ~= nil then V.tripRefusal = held.refused end
+    local said = held.refused or held.told
+    if held.place == nil then
+        -- Nobody for one row is nobody for all, and marks once on are nothing to offer: filled again.
+        V.filled, said = nil, said or (ask("PlaceForms", nil) or {})[1]
     end
-    V.goIn(held, held.travel)
-    if held.refused ~= nil then
-        V.tripRefusal = held.refused
-        V.said, V.saidShop = held.refused, nil
-    end
+    if said ~= nil then V.said, V.saidShop = said, nil end
     BBB:RefreshLevelingSection()
-    return true
 end
 
--- A small press on a detail line: Buy it on a side craft, Make it on a material bought
--- ready-made.
 V.PRESS_WORDS = {
     buy = { key = "CRAFT_LEVEL_BUY_IT", fallback = "Buy it" },
     make = { key = "CRAFT_LEVEL_MAKE_IT", fallback = "Make it" },
@@ -4672,7 +4803,6 @@ V.makeHint = function()
     return label("CRAFT_LEVEL_MAKE_IT_HINT", "The route may make it again.")
 end
 
--- Each line's press, from the pools, at the line's right end; the rest put away.
 function V.placePresses(panel, lines)
     local pools = panel and panel.presses
     if pools == nil then return end
@@ -4712,8 +4842,7 @@ function V.placePresses(panel, lines)
     end
 end
 
--- A line that carries a press stands as tall as the press, so the press stands inside it;
--- every other line keeps the line's height.
+-- A line with a press grows to the press's height.
 function V.fitPressLine(row, press)
     local spec = row and row.spec
     if spec == nil then return end
@@ -4723,35 +4852,37 @@ function V.fitPressLine(row, press)
     spec.height = height
 end
 
--- What the first `lines` detail lines take past the line's height, for the presses they carry.
+-- The extra height the first `lines` lines take for their presses.
 function V.pressRise(pane, lines)
     local rows = pane and pane.detail and pane.detail.lineRows or {}
     local rise = 0
-    for index = 1, math.min(lines, #rows) do
+    for index = 1, #rows do
+        if lines <= 0 then break end
         local spec = rows[index].spec
-        if spec ~= nil and spec.height > M.LINE then rise = rise + spec.height - M.LINE end
+        if not rows[index].aside then
+            lines = lines - 1
+            if spec ~= nil and spec.height > M.LINE then rise = rise + spec.height - M.LINE end
+        end
     end
     return rise
 end
 
--- The most of the detail's lines, with what their presses take, that `room` holds.
 function V.linesIn(pane, room)
     local lines = math.floor(room / M.PITCH)
     while lines > 0 and lines * M.PITCH + V.pressRise(pane, lines) > room do lines = lines - 1 end
     return lines
 end
 
--- The room a line's press takes from its source.
+-- The room what stands at a line's right end takes from its words: its press, the count.
 function V.pressRoom(row)
-    local press = row.press
-    if press == nil then return 0 end
-    return (tonumber(call(press, "GetWidth")) or 0) + M.MD
+    local room = 0
+    if row.press ~= nil then room = (tonumber(call(row.press, "GetWidth")) or 0) + M.MD end
+    if row.more ~= nil then room = room + (tonumber(call(row.more, "GetWidth")) or 0) + M.MD end
+    return room
 end
 
--- ── The two presses: list edits only, nothing confirmed and no money moved ──
+-- ── The pricing switch and Shop missing ─────────────────────────────────────
 
--- The switch: every material, or the selected one. The model re-prices and works the
--- route out again; the page meanwhile shows its working state.
 function V.chooseBasis(id)
     local vm = V.vm
     if vm == nil or (id ~= "market" and id ~= "buyout") then return false end
@@ -4762,12 +4893,11 @@ function V.chooseBasis(id)
         done, code, sentence = ask("LevelingSetItemBasis", row.item, id)
         if code ~= "cap" then sentence = nil end
     elseif callable(BBB.LevelingSetLineBasis) then
-        -- The profession on the page alone: an item only another one reads keeps its word.
+        -- This profession alone: an item only another one uses keeps its own choice.
         done = ask("LevelingSetLineBasis", vm.line, id)
     else
         done = ask("LevelingSetBasis", id)
     end
-    -- A refusal is said where the presses say theirs, until the switch is pressed again.
     if V.said ~= nil and V.said == V.saidBasis then V.said = nil end
     V.saidBasis = nil
     if done == nil and type(sentence) == "string" and sentence ~= "" then
@@ -4777,7 +4907,6 @@ function V.chooseBasis(id)
     return done ~= nil
 end
 
--- Back from a step, or a material, to every material of the route.
 function V.allMaterials()
     V.selected, V.matSelected, V.said, V.openPick = nil, nil, nil, nil
     V.holdWhere(nil, nil)
@@ -4785,14 +4914,12 @@ function V.allMaterials()
     return true
 end
 
--- `span` "step": the selected step's Shop step, the current step alone whatever span is kept,
--- which only adds.
+-- `span` "step" covers the current step alone, and only adds.
 function V.shopMissing(span)
     local vm = V.vm
     if vm == nil or vm.state ~= "route" then return false end
     local listName = V.listName(vm)
     local listId, added, said = V.shopMissingOn(vm, listName, nil, span)
-    -- What the press says stands while the shopping count and total it was said over do.
     local shop = type(vm.shop) == "table" and vm.shop or {}
     V.saidShop = { short = tonumber(shop.short), buy = tonumber(shop.buy) }
     V.said = said
@@ -4801,9 +4928,8 @@ function V.shopMissing(span)
         return false
     end
     V.bringBanner(vm)
-    -- A press that added nothing stays here and says so; one that added opens the list where
-    -- the player has not hidden Shopping, and what it said is kept for the player's return
-    -- (leaving the section drops it).
+    -- Opens the list only where something was added and Shopping is not hidden. Leaving this
+    -- section clears `V.said`, so it is set again.
     if (tonumber(added) or 0) > 0 and V.kit ~= nil and callable(V.kit.openShoppingOn)
         and not (callable(UI.SectionHidden) and UI.SectionHidden("shopping")) then
         V.kit.openShoppingOn(BBB, listId, nil)
@@ -4814,10 +4940,8 @@ function V.shopMissing(span)
     return true, said
 end
 
--- The page's own Shop missing for `vm`'s profession onto list `listName`, and what the press
--- says of it: `listId, added, said` (`listId` nil where it changed nothing, `added` then the
--- refusal's code and `said` why). Opens nothing: the page's press and the step banner's each say
--- it in their own place; the banner's asks `quietOnly` (BBB:LevelingShopMissing).
+-- Writes the missing materials to the list and answers `listId, added, said`. On a refusal `listId`
+-- is nil, `added` is the code and `said` the reason. Opens nothing.
 function V.shopMissingOn(vm, listName, quietOnly, span)
     local listId, added, sentence, lowered, removed = ask("LevelingShopMissing", vm.line, listName,
         quietOnly, span)
@@ -4866,7 +4990,6 @@ function V.shopMissingOn(vm, listName, quietOnly, span)
     return listId, added, said
 end
 
--- "N crafts of X" for each side craft, joined as the names are.
 function W.sideCrafts(list)
     local parts = {}
     for index = 1, math.min(3, #(list or {})) do
@@ -4892,16 +5015,12 @@ function W.join(parts)
 end
 
 -- ── The Craft press ─────────────────────────────────────────────────────────
--- The craft family's local press (CraftAdapter.lua, lane "leveling") in the bar's primary place,
--- for the route's current step whichever step is selected: its family switch, final check and
--- batch rule are the family's. One click crafts one batch of what the bags cover
--- (BBB:LevelingCraftStep says what, and how many a press asks for), which stands on the craft queue
--- until it is made (BBB:LevelingQueueCraft); where the profession's window is shut and the bags
--- cover a craft the place holds the press that opens it (BBB:CraftOfferOpen). A batch the client
--- can stop is stopped once the step's last point is in (LevelingObserve.lua).
+--
+-- The craft family's local press (CraftAdapter.lua, lane "leveling"), always for the current step,
+-- whichever step is selected. One click crafts one batch of what the bags cover. Where the
+-- profession's window is shut, the press that opens it stands here instead.
 
--- The places the Craft press stands in: the page's bar first, then the step banner
--- (LevelingBanner.lua). `place(press)` stands the Craft press there.
+-- The page's bar first, then the step banner (LevelingBanner.lua).
 V.PAGE = { lane = "leveling", vmOf = function() return V.vm end,
     words = function() return label("CRAFT_LEVEL_CRAFT_NEXT", "Craft next step") end,
     before = function() V.said, V.saidShop = nil, nil end,
@@ -4912,8 +5031,8 @@ V.PAGE = { lane = "leveling", vmOf = function() return V.vm end,
 V.PLACES = { V.PAGE }
 V.LANE = V.PAGE.lane
 
--- Off, neither the page nor the banner has a Craft place, as on a client where the craft family
--- cannot mount: the step is crafted in the game's own window.
+-- False leaves the page and the banner without a Craft press; the step is then crafted in the
+-- game's own window.
 if BBB.LEVELING_CRAFT_PRESS_ENABLED == nil then BBB.LEVELING_CRAFT_PRESS_ENABLED = true end
 
 function V.mountCraft(bar)
@@ -4938,10 +5057,9 @@ function V.mountCraft(bar)
     V.voiceCraft(bar)
     V.bar = bar
     V.placeCraft(press)
-    -- Built while Craft stands on the bar, which is where it learns its place.
+    -- Built while Craft stands on the bar, because that is where it learns its place.
     ask("CraftOpenPress", V.LANE)
-    -- A fight greys the press under its own words; its end paints the page again, as a
-    -- profession window opening or closing does, which moves the rows the press reads.
+    -- The end of a fight, and a profession window opening or closing, change what the press can do.
     if callable(host.SetScript) and callable(host.RegisterEvent) then
         pcall(host.SetScript, host, "OnEvent", function(_, event)
             if event ~= "PLAYER_REGEN_ENABLED" then V.craftRows, V.windowTaken = nil, nil end
@@ -4953,8 +5071,6 @@ function V.mountCraft(bar)
     end
 end
 
--- The Craft press standing as the bar's primary, or none. The craft family stands the one that
--- opens the profession's window there itself, and gives both one width.
 function V.placeCraft(press)
     local bar = V.bar
     if bar == nil or call(bar, "Primary") == press then return end
@@ -4962,8 +5078,8 @@ function V.placeCraft(press)
     bar:SetPrimary(press)
 end
 
--- The Craft place put away where the page has nothing of its own to craft (a preview, or no route
--- on the page), and back with the next paint. A press the game has stays where it is.
+-- Hides the Craft press where there is nothing to craft. One the game is still working on stays
+-- where it is.
 function V.showCraft(shown)
     if V.bar == nil or (V.craftAway == true) == not shown then return end
     local phase = call(ask("CraftLocalConfirmButton", V.LANE), "Phase")
@@ -4976,15 +5092,13 @@ function V.showCraft(shown)
     end
 end
 
--- The bar says a stop of the Craft press in the craft's own words (the adapter's reason
--- line), as the Crafting section's bars do, and while its batch runs what is being made: the one
--- press here that speaks on the bar.
+-- The bar gives the adapter's own reason for a stop and, while a batch runs, what is being made.
 function V.voiceCraft(bar)
     local render = bar.SetState
     if not callable(render) then return end
     bar.SetState = function(self, kind, model)
         if kind == "guided" then
-            -- The game refused the press: what the player does instead, in one place's words.
+            -- The game refused the craft to addons: say how to make it by hand.
             local own = {}
             for key, value in pairs(type(model) == "table" and model or {}) do own[key] = value end
             own.becauseResolver = W.byHand
@@ -5001,8 +5115,8 @@ function V.voiceCraft(bar)
             end
         end
         local answer = render(self, kind, model)
-        -- The game refused the press: another stands for it, which the next paint arms, and Shop
-        -- missing moves into its place, where a second click is not meant for it.
+        -- After a refusal Shop missing moves to where Craft stood. It is not ready for a moment, so
+        -- that the second half of a double click on Craft does not press it.
         if kind == "refused" then
             V.shopMoved = BBB.ClientAfter(tonumber(UI.CONFIRM_SETTLE_SECONDS) or 0.4, function()
                 V.shopMoved = nil
@@ -5014,7 +5128,6 @@ function V.voiceCraft(bar)
     end
 end
 
--- What the step owes before any craft of it, as the greyed press says it, or nil.
 function V.craftWhy(vm, current)
     if vm.state ~= "route" or current == nil then
         return label("CRAFT_LEVEL_QUEUE_NO_ROUTE", "there is no route yet.")
@@ -5039,9 +5152,8 @@ function V.craftWhy(vm, current)
     return nil
 end
 
--- The recipe rows the press reads, by key, kept between paints until something they read
--- moves (the bags, the recipes, a profession window) or the page is left; a key not read is
--- read again at the next paint.
+-- Kept until the bags, the recipes or a profession window change. A key not found is read again at
+-- the next paint.
 function V.craftRow(key)
     local rows = V.craftRows
     if rows == nil then
@@ -5053,21 +5165,18 @@ function V.craftRow(key)
         V.craftRows = rows
     end
     local row = rows[key]
-    -- A row that lacks its station covers no craft: it is read again too, once the player stands by one.
+    -- A row that lacks its station is read again too, in case the player walks up to one.
     if row == nil or row.lacks ~= nil then V.craftRows = nil end
     return row
 end
 
--- The craft family's own request for what the press makes (Crafting.lua's, as the Recipes
--- tab and the queue build it), at the route's crafts, held to the most one press asks for
--- (BBB:LevelingCraftStep). nil where the recipe's row does not read.
+-- nil where the recipe's row cannot be read.
 function V.craftRequest(plan)
     local row = V.craftRow("s:" .. tostring(plan.recipe))
     if row == nil then return nil end
     local request = ask("CraftBomLocalRequest", row, plan.crafts)
     if type(request) ~= "table" then return nil end
-    -- The route's own profession: a row read while no window was open may carry none the
-    -- window will answer to.
+    -- A row read while no window was open may carry no profession.
     request.profession = plan.line or request.profession
     local cap = tonumber(request.castLimit)
     if plan.limit ~= nil and (cap == nil or cap > plan.limit) then request.castLimit = plan.limit end
@@ -5081,8 +5190,6 @@ function V.sameRequest(press, request)
         and held.castLimit == request.castLimit
 end
 
--- What one press makes, on its hover, and those words alone: the request's batch (the route's
--- crafts, held to the bags, this client's ceiling and what one press asks for).
 function V.hintFor(plan, request, current)
     local n = tonumber(request.qty) or 1
     local limit = tonumber(request.castLimit)
@@ -5098,8 +5205,7 @@ function V.hintFor(plan, request, current)
     return BBB.FormatLabel("CRAFT_LEVEL_CRAFT_MAKES", "Makes %s now.", makes), makes
 end
 
--- A place's hover resolvers, made once a place, and how it looks again for a station the character
--- walks up to (BBB:CraftLook).
+-- Made once for each place. `look` checks again for a station the character walks up to.
 function V.placeFns(P)
     if P.hintFn == nil then
         P.hintFn = function() return P.hint end
@@ -5108,8 +5214,6 @@ function V.placeFns(P)
     end
 end
 
--- The press drawn not ready in its place, its reason on its hover. A press the game refused
--- stands as a row that names the player's own move instead, and greys nothing.
 function V.greyCraftIn(P, press, why)
     ask("CraftDisarmLocalConfirm", P.lane)
     V.placeFns(P)
@@ -5117,8 +5221,8 @@ function V.greyCraftIn(P, press, why)
     if callable(press.SetReason) then press:SetReason("CRAFT_PRESS_CRAFT", P.whyFn) end
 end
 
--- The material the bags (`carried`, the paint's own count) hold too little of for one craft of
--- `plan`, as the step's line counts it ("Linen Cloth 12 / 58"); nil where they cover one.
+-- The material too short for even one craft, worded as the step's line has it; nil where the bags
+-- cover one.
 function V.shortOf(plan, step, carried)
     local covered, item = ask("LevelingPlanCovered", plan, carried)
     if covered ~= false then return nil end
@@ -5130,18 +5234,16 @@ function V.shortOf(plan, step, carried)
     return ask("CraftRefusalText", "insufficient_materials")
 end
 
--- Whether the craft waits on nothing but its profession's window, as the press's own check says;
--- a recipe's row that does not read may be waiting on that window too.
+-- Whether only the shut profession window stops the craft. A recipe that cannot be read may be
+-- waiting for it too.
 function V.waitsOnWindow(request)
     if request == nil then return true end
     local _, refusal, _, diff = ask("CraftLocalCanRun", request)
     return refusal == "house_closed" and not (type(diff) == "table" and diff.field == "foreign")
 end
 
--- The press that opens profession `name`'s window standing in place `P`, Craft put away with nothing
--- armed behind it (BBB:CraftOfferOpen, which holds Craft for the settle time as it comes back);
--- false where the window is open, nothing of this character's opens it or the game refused the
--- press. `P.missed` where its last click opened nothing.
+-- Puts the press that opens the profession's window in place of Craft. `P.missed` marks a click
+-- that opened nothing.
 function V.offerOpen(P, name, line)
     call(ask("CraftLocalConfirmButton", P.lane), "Disarm")
     local stands, missed = ask("CraftOfferOpen", P.lane, name, line)
@@ -5149,9 +5251,8 @@ function V.offerOpen(P, name, line)
     return stands == true
 end
 
--- The Craft press of place `P` over `vm`'s current step: the page's bar, or the step banner's
--- (LevelingBanner.lua), each its own lane of the craft adapter and so its own dwell. Answers
--- false where the step owes something the player has to bring or learn first, and why.
+-- Paints one place's Craft press. Each place is a lane of its own and waits its own delay. Answers
+-- false, and why, where the step needs something first.
 function V.paintCraftIn(P, vm, current)
     local press = ask("CraftLocalConfirmButton", P.lane)
     if type(press) ~= "table" then return false end
@@ -5161,10 +5262,11 @@ function V.paintCraftIn(P, vm, current)
     ask("CraftLook", P.look, nil)
     ask("CraftSettleLocalPress", P.lane)
     local phase = call(press, "Phase")
-    -- A press the game has keeps its context: nothing a paint does reaches it.
+    -- The game has this press, so nothing here touches it.
     if phase == "pending" or phase == "blizzard_confirm" then return true end
     P.plan, P.hint, P.making, P.vm = nil, nil, nil, vm
-    -- An outcome nobody saw holds its own profession's press until that route moves under it.
+    -- After a batch whose outcome nobody saw, this profession's press waits until its route
+    -- changes.
     local unseen = V.unknown
     if unseen ~= nil and unseen.line == vm.line then
         if unseen.vm == nil then
@@ -5188,7 +5290,7 @@ function V.paintCraftIn(P, vm, current)
                 or label("CRAFT_LEVEL_QUEUE_NO_ROUTE", "there is no route yet.")
         end
     end
-    -- Too little for one craft is said ahead of a shut window: nothing opens for a dead end.
+    -- Say what is short before offering to open a window that would lead nowhere.
     if owes == nil then owes = V.shortOf(plan, current, carried) end
     if owes ~= nil then
         grey(owes)
@@ -5209,7 +5311,7 @@ function V.paintCraftIn(P, vm, current)
     local name, line = plan.line, plan.craftLine or vm.line
     local open, child = ask("CraftOpenLineNames")
     local shut = open ~= name and child ~= name
-    -- Once the game refused the craft to addons the window is where the player makes it.
+    -- Once the game refused the craft to addons, that window is where the player makes it.
     local byHand = call(press, "Mechanism") == "player-executes"
     if shut and (byHand or V.waitsOnWindow(request)) and V.offerOpen(P, name, line) then return true end
     P.missed = nil
@@ -5222,7 +5324,7 @@ function V.paintCraftIn(P, vm, current)
         return true
     end
     P.hint, P.making = V.hintFor(plan, request, current)
-    -- A stop the click drew over this very request stands until the player acts on it.
+    -- A refusal drawn for this same request stands until the player acts on it.
     if phase == "review" and V.sameRequest(press, request) then return true end
     local armed, refusal, diff = ask("CraftArmLocalConfirm", request, P.lane)
     if armed ~= true then
@@ -5239,8 +5341,7 @@ function V.paintCraft(vm, current)
     if V.bar ~= nil and not V.craftAway then V.paintCraftIn(V.PAGE, vm, current) end
 end
 
--- Inside the press's click, ahead of its commit: what an earlier press of this profession left on
--- the queue goes off it.
+-- Runs inside the click, before the craft: takes off the queue what an earlier press left there.
 function V.craftStepIn(P)
     local vm = P.vmOf ~= nil and P.vmOf() or P.vm
     if vm == nil or vm.state ~= "route" then return end
@@ -5250,9 +5351,8 @@ end
 
 function V.craftStep() return V.craftStepIn(V.PAGE) end
 
--- Inside the click, after the craft's own check and ahead of anything queued or made: the model
--- the press was armed from still current and the step it crafts the one it showed. Where either
--- moved nothing is crafted, and the place paints again from the model as it stands.
+-- Runs inside the click, before anything is queued or made: craft only if the route and the step
+-- are still the ones shown.
 function V.craftHoldsIn(P)
     local plan = P.plan
     local holds = type(plan) == "table" and ask("LevelingCraftCurrent", plan.lineId) == true
@@ -5273,7 +5373,7 @@ function V.samePlan(a, b)
     return true
 end
 
--- Every other place's press drawn not ready while a batch one opened runs: one batch at a time.
+-- One batch at a time: every other place's press is greyed.
 function V.busyOthers(P)
     for _, other in ipairs(V.PLACES) do
         local press = other ~= P and ask("CraftLocalConfirmButton", other.lane) or nil
@@ -5284,9 +5384,8 @@ function V.busyOthers(P)
     end
 end
 
--- Once the commit opened its batch: its crafts, and no more of the step, go on the queue, the step
--- stays in sight, and where the client can stop the batch it is watched for the point that ends its
--- step.
+-- The batch has started: queue its crafts and, where the client can stop a batch, watch for the
+-- point that ends the step.
 function V.afterCraftIn(P, serial, prepared)
     local plan = P.plan
     V.batchLine = plan and plan.lineId or nil
@@ -5300,8 +5399,7 @@ end
 
 function V.afterCraft(serial, prepared) return V.afterCraftIn(V.PAGE, serial, prepared) end
 
--- Once its batch has an outcome, what is left of it goes off the queue, and every other place
--- paints its press again.
+-- Takes what is left of the batch off the queue.
 function V.craftSettledIn(P, result)
     if result == "unknown" and V.batchLine ~= nil then V.unknown = { line = V.batchLine } end
     ask("LevelingTakeQueued", V.batchLine, {})
@@ -5312,13 +5410,13 @@ end
 
 function V.craftSettled(result) return V.craftSettledIn(V.PAGE, result) end
 
--- The first press on a route brings the step banner (LevelingBanner.lua), which knows whether this
--- character wants it; a profession not learned yet has no step to follow.
+-- LevelingBanner.lua knows whether this character wants the banner. A profession not learned yet
+-- has no step to follow.
 function V.bringBanner(vm)
     if type(vm) == "table" and not vm.preview and callable(V.bannerBring) then pcall(V.bannerBring) end
 end
 
--- The clause a stop at the step's end leaves where the press stands, said once.
+-- Said once for each stop.
 function V.noteStop(vm)
     local said = ask("LevelingBatchStopped")
     if type(said) ~= "table" or said.n == V.stopSeen then return end
@@ -5326,7 +5424,7 @@ function V.noteStop(vm)
     if said.line ~= vm.line then return end
     local at = whole(said.at)
     local text
-    -- A book's or a quest's rank the line under the heading says already.
+    -- The line under the heading already says it for a rank that a book or a quest gives.
     if said.why == "rank" and W.rankSentence(vm, at) == nil then
         text = BBB.FormatLabel("CRAFT_LEVEL_STOPPED_RANK", "Crafting stopped at %d: train the next rank.", at)
     elseif said.why == "end" then
@@ -5350,7 +5448,6 @@ function V.takeOffer()
     return took
 end
 
--- The profession the player last chose, kept in the window's own profile table.
 function V.rememberedLine()
     local ok, section = false, nil
     if callable(BBB.ProfileTable) then ok, section = pcall(BBB.ProfileTable, BBB, "ui") end
@@ -5360,10 +5457,9 @@ function V.rememberedLine()
 end
 
 -- ── Every profession, and the ones not learned yet ─────────────────────────
--- The chooser begins with "All professions" where the character has two or more, then its
--- own, then under one heading the book's others, each a preview. The overview is a list of
--- one row a profession: its skill, the end its route runs to and the expected cost of the
--- route held for that end; a row's click opens the profession.
+--
+-- The chooser lists "All professions" where the character has two or more, then its own, then the
+-- others as previews.
 
 V.ALL, V.NOT_LEARNED = "all", "notLearned"
 
@@ -5382,7 +5478,6 @@ function W.preview()
     return label("CRAFT_LEVEL_PREVIEW", "A preview: you have not learned this profession.")
 end
 
--- The book's professions this character has not learned, where the model can plan them.
 function V.othersOf()
     if not callable(BBB.LevelingPreviewModel) then return {} end
     local others = ask("LevelingOtherProfessions")
@@ -5397,7 +5492,6 @@ function V.otherLine(others, line)
     return nil
 end
 
--- The overview stands only where the player chose it.
 function V.wantsOverview(profs)
     return V.overview == true and #profs >= 2 and callable(BBB.LevelingOverview)
         and V.pane.overview ~= nil
@@ -5410,7 +5504,6 @@ function V.leaveOverview()
     setShown(V.pane.list, true)
 end
 
--- The chooser's entries, set again only when they change, with the current choice.
 function V.fillChooser(profs, others, selected)
     local summary = V.pane.summary
     local chooser = summary and summary.chooser
@@ -5461,15 +5554,14 @@ function V.fillChooser(profs, others, selected)
             math.max(M.CHOOSER_MIN, math.ceil(widest) + 2 * M.MD + 20))
     end
     chooser:Select(selected, true)
-    -- The least the closed field needs: its own caption at the list's padding.
+    -- The least the closed field needs: its own caption.
     local own = V.chooserWords and V.chooserWords[selected]
     V.chooserLeast = math.min(V.chooserWidth or M.CHOOSER_MIN,
         math.max(M.CHOOSER_MIN, math.ceil(own or 0) + 2 * M.MD + 20))
     return true
 end
 
--- The heading over the professions not learned takes no press and carries a rule over it;
--- every other pooled row is a choice again.
+-- Rows are reused, so a heading must be turned back into a choice.
 function V.bindChooserRow(row, spec)
     local heading = type(spec) == "table" and spec.heading == true
     if row.levelHeading == heading then return end
@@ -5499,7 +5591,7 @@ function V.showOverview()
     return true
 end
 
--- The card with its head alone: the chooser, nothing of a route.
+-- The card with only the chooser.
 function V.headOnly(profs, others, selected)
     local summary = V.pane.summary
     if summary == nil or not V.fillChooser(profs, others, selected) then return false end
@@ -5530,7 +5622,6 @@ function V.buildOverview(kit, pane, host)
     return list
 end
 
--- A row's id is its profession's line.
 function V.makeOverviewProvider()
     local provider = {
         columns = V.OVERVIEW_COLUMNS, cache = UI.RowCache(V.OVERVIEW_COLUMNS),
@@ -5578,10 +5669,8 @@ function V.makeOverviewProvider()
     return provider
 end
 
--- Fill the overview's provider from the model's rows: every string once. A priced row holds
--- its cost and names its own oldest price on hover; a row with no held route holds the kit's
--- missing mark; one at its cap holds nothing. Answers whether a figure was drawn and the
--- figures behind them, for the page's one stamp.
+-- A row with no held route shows the missing mark; one at its cap shows nothing. Answers whether a
+-- figure was drawn, and the figures for the page's one stamp.
 function V.fillOverview(provider, rows)
     local cache = provider.cache
     cache:InvalidateAll()
@@ -5624,11 +5713,9 @@ function V.pickOverview(list)
     if id ~= nil then BBB:SelectLevelingProfession(id) end
 end
 
--- The overview: the card's head with the chooser, then the list; nothing of a route, no
--- press. Answers the band's words (its meta the one stamp) and whether a figure was drawn.
 function V.paintOverview(ctx, profs, others)
     local pane = V.pane
-    -- A profession's page leaves no figure behind it: the overview's are the only ones held.
+    -- Clear the profession page's figures first.
     if not V.overviewOn then clearFigures() end
     local rows = ask("LevelingOverview", ctx.memo)
     if type(rows) ~= "table" then rows = {} end
@@ -5659,12 +5746,10 @@ function V.paintOverview(ctx, profs, others)
     return nil, stamp, drew
 end
 
--- The page's profession, remembered for the next session unless it is a preview.
 function V.showLine(line, preview)
     if V.line ~= line then
         V.finishTarget()
         V.line, V.selected, V.said, V.reveal, V.openPick = line, nil, nil, true, true
-        -- A selection cleared is a selection changed: the trainer's place goes too.
         V.holdWhere(nil, nil)
     end
     if not preview and V.rememberedLine() ~= line and callable(UI.SaveWindowState) then
@@ -5672,8 +5757,8 @@ function V.showLine(line, preview)
     end
 end
 
---- Show one profession's route (its skill line id) and repaint: one this character has, or
---- one of the book's others as a preview. Answers false for a line that is neither.
+--- Shows a profession's route by its skill line id, learned or as a preview. Answers false for any
+--- other line.
 function BBB:SelectLevelingProfession(line)
     local profs = ask("LevelingProfessions")
     local learned = false
@@ -5681,7 +5766,7 @@ function BBB:SelectLevelingProfession(line)
         if prof.line == line then learned = true end
     end
     if not learned and V.otherLine(V.othersOf(), line) == nil then return false end
-    -- The window open now is met: the profession named here stands over it.
+    -- Counts the open window as handled, so `V.arrive` does not switch away from this choice.
     V.overview, V.windowTaken = false, (ask("CraftOpenLineNames"))
     V.showLine(line, not learned)
     local chooser = V.pane and V.pane.summary and V.pane.summary.chooser
@@ -5690,7 +5775,6 @@ function BBB:SelectLevelingProfession(line)
     return true
 end
 
---- Select one step of the route on screen by its key and repaint, scrolling it into view.
 function BBB:SelectLevelingStep(key)
     V.selected, V.matSelected, V.said, V.reveal, V.auto, V.openPick = key, nil, nil, true, nil, nil
     self:RefreshLevelingSection()
@@ -5698,18 +5782,15 @@ function BBB:SelectLevelingStep(key)
 end
 
 -- ── The section ─────────────────────────────────────────────────────────────
--- Its own page in the window (the sidebar's row under Crafting): the kit's section band
--- (the title, the counts at its right, the warning under it) over the pane. Published
--- so a suite can reach the pane's own build and paint; the section reads its fields at
--- call time.
+--
+-- Its fields are read at call time, so a test can reach the page's own build and paint.
 local SECTION_ID = "leveling"
 
 local SPEC = { id = SECTION_ID, build = build, paint = paint, leave = leave,
     routeOptions = V.ROUTE_OPTIONS }
 BBB.LEVELING_VIEW = SPEC
 
--- One repaint a frame for everything but the player's own press; without a timer the
--- work runs in the call.
+-- One repaint a frame. Without a timer it runs in the call.
 function V.runScheduled()
     V.armed = false
     BBB:RefreshLevelingSection()
@@ -5724,8 +5805,7 @@ function V.schedule()
     return true
 end
 
--- A paint that drew a figure keeps it honest while shown (UI.ArmPriceRetraction: one
--- repaint when the open window ends); one that drew none stands it down.
+-- A page that shows prices repaints when they expire; one without figures needs no timer.
 function V.armRetraction(drew)
     if drew and callable(BBB.CraftNoteFiguresShown) then pcall(BBB.CraftNoteFiguresShown, BBB) end
     local owner = V.container
@@ -5737,9 +5817,8 @@ function V.armRetraction(drew)
     end
 end
 
---- Repaint the section where it is on screen: one bag walk and one price memo for the
---- paint. Off screen it marks itself dirty and repaints on show. A paint that raises
---- clears every figure it held.
+--- One bag walk and one price memo for each paint. Off screen it only marks itself dirty. A paint
+--- that raises clears every figure.
 function BBB:RefreshLevelingSection()
     local container = V.container
     if container == nil or V.pane == nil then return false end
@@ -5751,7 +5830,7 @@ function BBB:RefreshLevelingSection()
     local ctx = V.ctx or {}
     V.ctx = ctx
     ctx.shown = true
-    -- The page's own pricing (market value by default, the player's switch over it).
+    -- The page's own pricing, which the player can switch.
     ctx.memo = ask("LevelingQuoteMemo")
     if ctx.memo == nil and callable(self.CraftQuoteMemo) then ctx.memo = self:CraftQuoteMemo() end
     ctx.carried = callable(self.CraftCarried) and self:CraftCarried() or nil
@@ -5772,10 +5851,10 @@ function BBB:RefreshLevelingSection()
     if win ~= nil and callable(win.ClearSectionState) then
         pcall(win.ClearSectionState, win, SECTION_ID)
     end
-    -- The band may have changed height: the stack first, then the pane at its new size.
+    -- The header's height may have changed, so the outer stack goes first, then the pane.
     call(V.stack, "Reflow")
     call(V.pane, "Reflow")
-    -- A paint may hold a new model the step banner reads.
+    -- A paint may hold a new model that the step banner reads.
     if callable(V.bannerPainted) then pcall(V.bannerPainted) end
     return true
 end
@@ -5807,7 +5886,7 @@ local function buildSection(container, win)
     container.pane = pane
     if pane == nil then return true end
     local kit = BBB:CraftPaneKit(container, SECTION_ID, V.schedule)
-    -- A build that raises is the shell's: it shows the section's error state.
+    -- Not guarded: where a build raises, the window shows the section's error state.
     SPEC.build(pane, kit)
     call(container, "HookScript", "OnShow", function()
         if V.dirty then BBB:RefreshLevelingSection() end
@@ -5821,10 +5900,8 @@ entry.build = function(container, win) return buildSection(container, win) end
 
 entry.activate = function() return BBB:RefreshLevelingSection() end
 
--- New data under the open section: a repaint in place, keeping the selection.
 entry.refresh = function() return BBB:RefreshLevelingSection() end
 
--- The selection and every figure go on the way out; the held route stays the model's.
 entry.deactivate = function()
     pcall(SPEC.leave, BBB)
     if V.container ~= nil and callable(UI.StandDownPriceRetraction) then
@@ -5835,11 +5912,10 @@ end
 
 if callable(UI.RegisterSection) then pcall(UI.RegisterSection, SECTION_ID, entry) end
 
--- ── The step banner's seam ──────────────────────────────────────────────────
--- LevelingBanner.lua takes this at load: the page's own words, marks and presses, so the
--- banner draws and does what the page does and nothing of its own.
+-- ── What the step banner shares ─────────────────────────────────────────────
+--
+-- LevelingBanner.lua takes this at load, so its words and presses are the page's.
 
--- The window opened on this page for profession `line`.
 function V.openPage(line)
     if line ~= nil then pcall(BBB.SelectLevelingProfession, BBB, line) end
     if not (callable(BBB.ShowUIWindow) and BBB:ShowUIWindow() == true) then return false end
@@ -5849,7 +5925,6 @@ function V.openPage(line)
     return ok and id == SECTION_ID
 end
 
--- A Craft press place of the banner's, painted and followed as the page's is.
 function V.addPlace(P)
     V.PLACES[#V.PLACES + 1] = P
     return {
@@ -5863,16 +5938,14 @@ end
 
 BBB._levelingBannerShared = {
     words = W, itemName = itemName, listName = V.listName, shopWhy = V.shopWhy, shopMissing = V.shopMissingOn,
-    trainsAt = V.trainsAt, holdWhere = V.holdWhereIn, travel = V.travelIn, captions = V.CAPTIONS,
+    trainsAt = V.trainsAt, holdWhere = V.holdWhereIn, travel = V.travelIn,
     ink = paintInk, count = count, money = inlineMoney,
     paintCraft = V.paintCraftIn, greyCraft = V.greyCraftIn, offerOpen = V.offerOpen, addPlace = V.addPlace,
     openPage = V.openPage, pageLane = V.LANE,
-    -- The recipe rows the Craft press reads, read afresh at the next paint of either place: the
-    -- banner's press reads them with the page never built, whose own listeners forget them.
+    -- The banner can run with the page never built, and then no listener of the page forgets the
+    -- rows.
     forgetRows = function() V.craftRows = nil end,
-    -- The step's Status word in the page's words where it owes something before its craft (a
-    -- rank, a tool, a recipe, a station), and its state; nil for a known step or a gap. Of the
-    -- current step the rank's own sentence, and the tool by its name.
+    -- The Status word and its state where the step needs something before its craft, else nil.
     mark = function(vm, step)
         local key = markOf(vm, step)
         local tool = step.current and key == "tool" and step.tools[1] or nil
@@ -5885,10 +5958,10 @@ BBB._levelingBannerShared = {
         if mark == nil then return nil end
         return mark.word(step), mark.state
     end,
-    -- The profession the page shows, or showed last this session, then the one it remembers.
+    -- The profession shown now or last this session, then the remembered one.
     pageLine = function() return V.line, V.rememberedLine() end,
     menuEntry = function(fn) V.bannerEntry = fn end,
     onPaint = function(fn) V.bannerPainted = fn end,
-    -- What the first press on a route calls: the banner shown where this character never closed it.
+    -- Called on the first press on a route.
     onFollow = function(fn) V.bannerBring = fn end,
 }

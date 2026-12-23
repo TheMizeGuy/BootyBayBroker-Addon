@@ -1,124 +1,94 @@
--- Ledger.lua — the local, append-only store the economy suite's money evidence lands in,
--- and the ONE admission chokepoint every producer emits through
--- (BBB:RecordLedgerObservation). Producers (the mail-invoice sweep, the auction, vendor,
--- mail and craft adapters) decide WHEN a row exists; this file decides whether it is
--- admissible, and owns the seen-set, overflow, retention, the store's identity, the
--- previous era's rows and standalone mode's local store.
---
--- The rows live in the per-character SavedVariables file (decision 18), a plain global the
--- helper reads through savedvars::read_character_stores. A row is two outer cells (capture
--- ordinal, frozen stamp) plus ONE comma-joined string of thirteen cells, so it costs three
--- constant-table slots. Every cell is a FROZEN capture-time fact: the helper derives its
--- idempotency and observation digests from them verbatim, so nothing here is recomputed
--- from a live clock, and the addon ships no hash primitive (the helper hashes).
---
--- CAPTURE IS LOCAL AND UNCONSENTED; ONLY THE DRAIN IS CONSENTED. An unread invoice is
--- destroyed by use, so observations are always written; the `ledger` grant gates only
--- which rows the helper may read.
+-- The character's own record of trades, in `BootyBayBrokerCharDB`: `BBB:RecordLedgerObservation`
+-- admits every row, and every figure the Ledger and the Dashboard show is summed here. Rows are
+-- written whatever the player shares, because taking a mail destroys its invoice; the sharing
+-- switch decides only which rows the desktop app may read.
 
 local _, BBB = ...
 
 -- ── The per-character SavedVariables file ───────────────────────────────────
 
--- The global the `## SavedVariablesPerCharacter:` line in every TOC names.
+-- Every TOC names this global under `## SavedVariablesPerCharacter:`.
 local LEDGER_SV_GLOBAL = "BootyBayBrokerCharDB"
 
 _G[LEDGER_SV_GLOBAL] = _G[LEDGER_SV_GLOBAL] or {}
 
--- ── Shipped tunables, read at CALL time ─────────────────────────────────────
+-- ── Shipped tunables ────────────────────────────────────────────────────────
 --
--- AppData.lua loads after this file, so each is read through BBB.StoredBound at use and an
--- unreadable override falls back to the shipped value. The switch is read as `~= false`.
+-- `AppData.lua` loads after this file, so read each through `BBB.StoredBound` when it is used.
 
--- The lane's kill switch: off severs capture, storage and the views; on grants nothing.
--- There is no addon-side local-only switch: the helper drains the rows straight from
--- disk, so the lever that keeps a ledger local is the helper's `ledger` consent.
+-- Off stops recording and the views. It is not a "keep my ledger local" switch: the desktop app
+-- reads the file itself, so only its own consent switch can promise that.
 if BBB.LEDGER_ENABLED == nil then BBB.LEDGER_ENABLED = true end
 
--- The shipped queue cap; the structural ceiling below bounds any override.
 BBB.LEDGER_QUEUE_MAX = BBB.LEDGER_QUEUE_MAX or 500
 
--- Standalone mode's local store cap. Never evicted to make room: at the cap a new row is
--- refused and counted; rows leave by age or by the player's own clear.
-BBB.LEDGER_LOCAL_MAX = BBB.LEDGER_LOCAL_MAX or 1000
+-- Rows kept without the desktop app. At the cap a new row is refused and counted; no row is dropped
+-- to make room.
+BBB.LEDGER_LOCAL_MAX = BBB.LEDGER_LOCAL_MAX or 1500
 
--- The share of that cap at which the surfaces warn, before a row is ever refused.
+-- The share of that cap at which the player is warned.
 local LOCAL_WARN_SHARE = 0.8
 
--- The seen-set cap. Above BBB.OWNED_AUCTIONS_MAX (500) on purpose, so a seller at
--- the listing cap cannot evict inside one mailbox cycle and re-mint a sale the
--- server has already booked.
+-- Above `BBB.OWNED_AUCTIONS_MAX` (500), or a seller with that many listings would push identities
+-- out during one mailbox visit and book sales twice.
 BBB.LEDGER_SEEN_OBSERVATIONS_MAX = BBB.LEDGER_SEEN_OBSERVATIONS_MAX or 600
 
--- How long an ACKNOWLEDGED row is kept. An unacknowledged row is never pruned by age: it
--- is the only copy. The standalone local store applies this window to every row.
+-- A row not yet uploaded is never dropped for its age, because it is the only copy. The local
+-- store, which uploads nothing, drops every row past this age.
 BBB.LEDGER_RETAIN_DAYS = BBB.LEDGER_RETAIN_DAYS or 90
 
--- ── Structural ceilings (file-local, deliberately) ──────────────────────────
--- A ceiling published on BBB is one AppData.lua could raise; a tunable may lower the
--- effective cap, nothing may lift it past these.
+-- ── Structural ceilings ─────────────────────────────────────────────────────
+--
+-- File locals, because `AppData.lua` could raise anything published on `BBB`.
 local MAX_LEDGER_ROWS = 1000
 local MAX_LEDGER_SEEN_OBSERVATIONS = 600
 
--- The local store's ceiling: BBB:LedgerSummary walks every row on each paint.
-local MAX_LEDGER_LOCAL_ROWS = 1000
+-- `BBB:LedgerSummary` walks every row on each paint.
+local MAX_LEDGER_LOCAL_ROWS = 1500
 
--- Refused mail sales a full local store keeps waiting to record (noteRefusedInvoice),
--- past one modern inbox's worth of mail.
+-- Mail sales a full local store refused and will try again: more than one modern inbox holds.
 local MAX_LEDGER_LOCAL_REFUSED = 128
 
--- Keyed (invoice) rows the store may hold: the helper's reader bounds `keys` at 512, and a
--- row whose pre-image the reader dropped could not be deduplicated across a reload.
+-- The desktop app reads at most 512 keys, and a row that loses its key can no longer be told from a
+-- second copy of the same sale.
 local MAX_LEDGER_KEYED_ROWS = 512
 
--- Interning-table bounds. `names` is the reader's stated NAMES_MAX; `chars` is
--- generous for a PER-CHARACTER file, which holds one character plus whatever an
--- account rotation left behind.
+-- The desktop app reads at most 512 entries of either table, so stay below that. `chars` holds one
+-- character, plus any a copied file brought.
 local MAX_LEDGER_ITEM_NAMES = 400
+-- The local store's own, which no reader bounds: a mailbox sale whose name finds no room names nothing.
+local MAX_LEDGER_LOCAL_NAMES = 800
 local MAX_LEDGER_CHARACTERS = 64
 
--- Text bounds, in BYTES. The reader admits a 64-UTF-16-unit bare player name; four
--- bytes per unit admits every UTF-8 spelling without teaching this Lua 5.1 client
--- an encoder. The other fields retain their narrower producer contracts.
+-- In bytes: the desktop app takes a name of 64 UTF-16 units, at most four bytes each.
 local MAX_LEDGER_CHARACTER_BYTES = 256
 local MAX_LEDGER_REALM_BYTES = 64
 
--- The pre-image bound, in the reader's UTF-16 units (savedvars.rs holds `keys` and the
--- seen-set to 256), not bytes: Cyrillic spends two bytes a character.
+-- In UTF-16 units, as the desktop app counts, because Cyrillic takes two bytes a character.
 local MAX_LEDGER_PRE_IMAGE_UNITS = 256
 
--- The item name bound, in the reader's own unit (the wire is StoredText(64) in UTF-16
--- units): any byte bound either refuses names the wire carries or admits names the reader
--- drops, and a row whose name index resolves to nothing is dropped whole at the drain.
+-- In UTF-16 units too. The desktop app drops a whole row whose name it cannot hold.
 local MAX_LEDGER_ITEM_NAME_UNITS = 64
 
--- Rows one admission may evict: `table.remove(rows, 1)` is O(n), so an unbounded trim over
--- an overshot store would spend the mailbox turn. Past it the newcomer is refused with
--- `overflow` and counted.
+-- `table.remove(rows, 1)` moves every row, so trimming a store far over its cap at once would stall
+-- the mailbox. Past this many the new row is refused and counted.
 local MAX_LEDGER_EVICTIONS_PER_ADMISSION = 32
 
--- The highest occurrence ordinal an invoice pre-image may carry: the wire's
--- `.min(1).max(64)`, and `Mail.lua`'s MAX_INVOICE_OCCURRENCE. It also bounds the
--- probe that forgets one family of identical sales from the seen-set.
+-- The website's limit too; `MAX_INVOICE_OCCURRENCE` in Mail.lua must match.
 local MAX_INVOICE_OCCURRENCE = 64
 
--- How often the maintenance pass re-walks the rows for retention. The reclamation
--- half is O(1) and runs on every touch; the retention half is a scan and does not
--- need to.
+-- Seconds between age checks, each of which walks every row.
 local LEDGER_RETENTION_INTERVAL = 60
 
 local DAY_SECONDS = 24 * 60 * 60
 
--- The item-id range Postgres int4 and the client agree on. Ids are 1-based on a live
--- client, so 0 is not a small id — it is the absence this store writes as an empty
--- token.
+-- The website stores ids as Postgres int4.
 local PG_INT4_MAX = 2147483647
 
 -- ── The closed vocabularies ─────────────────────────────────────────────────
 --
--- ON-DISK CODES, declared rather than derived, so a reorder of the wire vocabulary never
--- remaps rows already on disk. savedvars.rs (LEDGER_KIND_BY_CODE, LEDGER_BASIS_BY_CODE)
--- and support/ledger_vectors.lua hold the same tables.
+-- These codes are on players' disks, so never renumber one. The desktop app
+-- (`savedvars/character_db/ledger.rs`) and `support/ledger_vectors.lua` hold the same tables.
 
 local LEDGER_KIND_CODES = {
     sale_invoice_observed = 1,
@@ -129,7 +99,7 @@ local LEDGER_KIND_CODES = {
     vendor_purchase_observed = 6,
     mail_sent_observed = 7,
     craft_observed = 8,
-    -- 9 to 12 are the item-flow store's (IF.KIND_CODES), never reused here.
+    -- 9 to 12 belong to the item-flow store (`IF.KIND_CODES`).
     sale_invoice_recovered = 13,
 }
 
@@ -147,8 +117,8 @@ local LEDGER_BASIS_CODES = {
 local LEDGER_BASIS_BY_CODE = {}
 for basis, code in pairs(LEDGER_BASIS_CODES) do LEDGER_BASIS_BY_CODE[code] = basis end
 
--- Which basis each kind may carry, and the default for a kind with exactly one. `basis` is
--- the lane's honesty: an unconfirmed legacy-AH click is booked as an unverified intent.
+-- A basis says how a row is known. A legacy auction house click the game never confirmed is
+-- `confirm_time_unverified`, never `client_event`.
 local LEDGER_BASIS_BY_KIND = {
     sale_invoice_observed = { mail_invoice = true },
     purchase_observed = { client_event = true, confirm_time_unverified = true },
@@ -173,44 +143,38 @@ local LEDGER_DEFAULT_BASIS = {
     sale_invoice_recovered = "mail_history",
 }
 
--- The re-readable kinds, the only ones with a pre-image: an unread invoice answers every
--- session, so without one a /reload would mint a second row for one sale.
+-- An unread invoice answers again every session, so without a stored identity each reload would
+-- book the sale again.
 local LEDGER_OBSERVATION_KEY_KINDS = { sale_invoice_observed = true }
 
--- Which kind carries which frozen cell, in sets of their own so a second re-readable
--- source cannot make one shared table wrong for one of the two questions.
+-- Which kinds carry each optional cell; the desktop app drops a row that breaks this.
 local LEDGER_EXPIRY_EPOCH_KINDS = { sale_invoice_observed = true }
 local LEDGER_OUTPUT_QTY_KINDS = { craft_observed = true }
 
--- Which kind may carry the optional fourteenth cell (the recipe), for the same reason.
 local LEDGER_RECIPE_SPELL_KINDS = { craft_observed = true }
 
--- An auction mail no invoice pass booked, rebuilt from the mail history (MailHistory.lua): no
--- bid, cut, deposit or expiry, a sale's money as the mail carried it, a purchase with no
--- price. Keyed by a pre-image of its own that never joins the seen-set, and written to the
--- upload store only for a helper that composes ledger schema SCHEMA; until then it waits
--- in a store of its own (`recoveredLedger`) that nothing uploads and nothing drops.
+-- An auction mail no invoice was booked for, rebuilt from the mail history: no bid, cut or deposit,
+-- and a purchase has no price. A desktop app older than ledger schema 3 cannot read the kind, so
+-- until then the rows wait in `recoveredLedger`, which nothing uploads.
 local RC = {
     KIND = "sale_invoice_recovered",
     SCHEMA = 3,
     KEY = "recoveredLedger",
     SHAPE = 1,
-    -- How long after its row was booked an auction mail can still be taken: the house keeps
-    -- one thirty days, and a purchase's mail arrives after its row.
+    -- How long after its row was booked an auction mail can still be taken: the house keeps a mail
+    -- thirty days, and a purchase's mail arrives after its row.
     LIFETIME = 31 * DAY_SECONDS,
-    -- The tombstones (`lost`) of rows removed before the mail history marked their mail,
-    -- past which the earliest leaves and raises `lostThrough` instead.
+    -- How many notes of removed rows (`lost`) are kept. Past it the earliest leaves and raises
+    -- `lostThrough` instead.
     TOMBS = 256,
-    -- The count the wire takes on a rebuilt row.
+    -- The most the website takes on such a row.
     MAX_COUNT = 1000000,
 }
--- Rows the waiting store keeps: the mail history's own ceiling. Past it a row is refused
--- and counted, never one evicted.
+-- Past it a new row is refused and counted; none is dropped.
 local MAX_LEDGER_RECOVERED_ROWS = 500
 
--- The flag word's bits, mirroring savedvars.rs's LEDGER_FLAG_* constants. Every
--- one of them is a statement about a MAIL, which is why a vendor diff or a craft
--- writes a zero here rather than inventing a claim it has no evidence for.
+-- Bits of the flag cell, the same as `LEDGER_FLAG_*` in the desktop app. All describe a mail, so
+-- other kinds write 0.
 local LEDGER_FLAG_INBOX_TRUNCATED = 1
 local LEDGER_FLAG_COMMODITY = 2
 local LEDGER_FLAG_CONSIGNMENT_UNREPORTED = 4
@@ -219,11 +183,8 @@ local LEDGER_FLAG_ATTACHED_MONEY_UNREPORTED = 16
 
 -- ── The market's vocabularies ───────────────────────────────────────────────
 --
--- The wire's, not this addon's: GetGameVersion answers the POOL slug, while the ledger and
--- professions lanes are keyed by the wire's FLAVOUR enum, WORKFLOW_FLAVORS. A slug this
--- table cannot place writes NO market rather than the nearest one, and a missing row
--- closes the lane: the helper reads `market.gameVersion` straight off the store and
--- refuses every row of a file whose market it cannot place.
+-- The website's names, not the addon's. A version missing here has no market, and the desktop app
+-- then sends none of the file's rows; never map it to the nearest one.
 local WIRE_FLAVOR_BY_GAME_VERSION = {
     retail = "mainline",
     mists = "mists",
@@ -234,24 +195,20 @@ local WIRE_FLAVOR_BY_GAME_VERSION = {
     ["classic-era"] = "classic_era",
 }
 
--- The special-mode prefix GetUploadRegionKey carries, and the flavour it means. Hardcore
--- has no row: the wire has no member for it, so it keeps `classic_era`.
+-- Hardcore is missing because the website has no name for it; it stays `classic_era`.
 local WIRE_FLAVOR_BY_SPECIAL_MODE = { ["SoD-"] = "sod" }
 
--- The wire's CharacterRegion and Faction enums. CN is absent: a CN client keeps its local
--- ledger and never drains.
+-- CN is missing: such a character keeps a ledger that is never uploaded.
 local LEDGER_MARKET_REGIONS = { US = true, EU = true, KR = true, TW = true }
 local LEDGER_MARKET_FACTIONS = { Alliance = true, Horde = true, Neutral = true }
 
 -- ── Shared value shapes ─────────────────────────────────────────────────────
 
--- The positive-safe-integer shape every ordering token in this family is held to.
 local function validSafeInteger(n)
     return type(n) == "number" and n > 0 and n < 2 ^ 53 and n == math.floor(n)
 end
 
--- A copper figure a cell may carry: a non-negative integer a JSON number represents
--- exactly, the server's own copper bound.
+-- A whole number a JSON number holds exactly, the website's own limit on copper.
 local function validCopper(n)
     return type(n) == "number" and n >= 0 and n < 2 ^ 53 and n == math.floor(n)
 end
@@ -268,9 +225,8 @@ local function boundedText(value, maxBytes)
     return type(value) == "string" and #value > 0 and #value <= maxBytes
 end
 
--- Whether `value` is text the helper's reader will hold: well-formed UTF-8, no NUL, one to
--- `maxUnits` UTF-16 units, as Rust's `bounded_text_ok` reads it. WoW's Lua has no UTF-8
--- library, so sequences are validated while counted.
+-- Whether the desktop app will hold this text: valid UTF-8, no NUL, at most `maxUnits` UTF-16
+-- units. The client's Lua has no UTF-8 library.
 local function continuation(value, index)
     local byte = value:byte(index)
     return byte ~= nil and byte >= 0x80 and byte <= 0xBF
@@ -278,8 +234,7 @@ end
 
 local function wireText(value, maxUnits)
     if type(value) ~= "string" or #value == 0 then return false end
-    -- Four bytes is the most one unit can cost, so a longer string is refused before
-    -- it is walked.
+    -- One unit takes at most four bytes.
     if #value > maxUnits * 4 then return false end
     local units, index, length = 0, 1, #value
     while index <= length do
@@ -321,26 +276,22 @@ local function laneEnabled()
     return switchOn(BBB.LEDGER_ENABLED)
 end
 
--- What the views read off this file, kept between their reads: `records` holds the
--- resident records (summaryRowOf), `n` is the change mark every write a view could read
--- moves (BBB:LedgerRevision), and the rest is the scope the last mark found the stores in.
+-- What the views keep between reads. Raise `n` on every write that can change a figure, or an open
+-- page stays stale (`BBB:LedgerRevision`).
 local views = { n = 0, records = setmetatable({}, { __mode = "k" }) }
 
--- The profit's model and the press record (filled under "Profit", below), declared here so
--- the admission chokepoint can name a purchase's press.
+-- The press record (filled under its own heading, below), declared here so the admission
+-- chokepoint can name a purchase's press.
 local PF = {}
 
--- The character this file belongs to, as the client spells it. It is a REQUIRED
--- cell: the reader drops a row whose `charIdx` resolves to nothing, so a client
--- that cannot name the character cannot file a row at all.
+-- The desktop app drops a row that names no character, so without a name nothing is recorded.
 local function playerName()
     local name = BBB:GetPlayerName()
     if not boundedText(name, MAX_LEDGER_CHARACTER_BYTES) then return nil end
     return name
 end
 
--- One of this addon's own accessors, pcall'd: a raise inside a mailbox sweep would end the
--- sweep. Absent, non-callable and raising all answer nil.
+-- Protected, because an error inside a mailbox sweep would end the sweep.
 local function guardedSelf(self, name, ...)
     local f = self[name]
     if type(f) ~= "function" then return nil end
@@ -349,7 +300,6 @@ local function guardedSelf(self, name, ...)
     return value
 end
 
--- The addon's own clock through the same door: a positive non-NaN number or nil.
 local function addonClock(self)
     local seconds = guardedSelf(self, "ServerNow")
     if type(seconds) ~= "number" or seconds ~= seconds or seconds <= 0 then
@@ -358,31 +308,26 @@ local function addonClock(self)
     return seconds
 end
 
--- ── The one translation into the wire's flavour vocabulary ──────────────────
+-- ── The website's name for this client ──────────────────────────────────────
 --
--- The addon names a client by its POOL slug and an upload region token that may carry a
--- mode prefix (`SoD-US`); the wire names it by FLAVOUR and a bare region code. Published
--- because two lanes send it (the ledger's market and Professions.lua's upload identity),
--- and a second copy of the maps would be a second answer. nil, nil where the client cannot
--- be placed; every caller fails closed.
+-- The one place that turns the addon's version and region token (`SoD-US`) into the website's
+-- flavour and region. Returns nil where the client cannot be placed, and callers must then send
+-- nothing.
 function BBB:UploadFlavorAndRegion()
-    -- A build the interface map cannot place has NO honest flavour: it would
-    -- inherit Era's, which is a claim about a client nobody ran this on.
+    -- An unknown build would read as Classic Era, which is a guess.
     if guardedSelf(self, "UnmappedInterface") then return nil end
 
     local regionKey = guardedSelf(self, "GetUploadRegionKey")
     if type(regionKey) ~= "string" then return nil end
-    -- The upload token is `<prefix><CODE>`; the wire's enum has a member for the
-    -- code alone, so the prefix is split off here and read as a flavour below.
+    -- The token is `<prefix><CODE>`; below, the prefix only chooses the flavour.
     local prefix, region = regionKey:match("^(%a+%-)(%u+)$")
     if not region then prefix, region = "", regionKey end
     if not LEDGER_MARKET_REGIONS[region] then return nil end
 
     local flavor = WIRE_FLAVOR_BY_GAME_VERSION[guardedSelf(self, "GetGameVersion")]
     if not flavor then return nil end
-    -- Forever has only registered plain US/EU upload identities. Preserve the
-    -- scan/character boundary before stripping a mode prefix: normalizing HC-US
-    -- here would open ledger/professions against a market those lanes reject.
+    -- Must run before the prefix is dropped: WoW Forever uploads are US and EU only, and a Hardcore
+    -- character (`HC-US`) would otherwise pass as a normal one.
     if flavor == "forever"
         and guardedSelf(self, "IsCharacterUploadSupported", regionKey) ~= true then
         return nil
@@ -393,7 +338,6 @@ function BBB:UploadFlavorAndRegion()
     return flavor, region
 end
 
--- UploadFlavorAndRegion through `self`, pcall'd: nil where it is absent or raises.
 local function wireFlavorAndRegion(self)
     local resolve = self.UploadFlavorAndRegion
     if type(resolve) ~= "function" then return nil end
@@ -402,10 +346,8 @@ local function wireFlavorAndRegion(self)
     return flavor, region
 end
 
--- The market this file belongs to, in the WIRE's vocabulary, or nil when an axis is
--- unresolved: `market` is required on every wire row, so the whole table fails closed.
--- Only `faction` may be absent (a Pandaren before choosing a side); an unreadable realm is
--- a client still loading, which is waited out.
+-- Nil unless version, region and realm are all known. Only the faction may be missing, as for a
+-- Pandaren who has not chosen one.
 local function marketFor(self)
     local flavor, region = wireFlavorAndRegion(self)
     if flavor == nil then return nil end
@@ -429,8 +371,7 @@ local function sameMarket(a, b)
         and a.realm == b.realm and a.faction == b.faction
 end
 
--- Bridge.lua's ConfirmRulesetKey for a market's region: absent confirms, a raise confirms
--- nothing.
+-- True where Bridge.lua has no such check; false where the check fails.
 local function rulesetConfirms(self, region)
     local confirm = self.ConfirmRulesetKey
     if type(confirm) ~= "function" then return true end
@@ -438,12 +379,10 @@ local function rulesetConfirms(self, region)
     return ok and confirmed == true
 end
 
--- Keep the file's market current, re-derived on every touch: a faction can change under
--- one file (a paid change, a Pandaren choosing a side), and a Classic house is
--- faction-split. Rows already on disk travel with the store's ONE market. A touch that
--- cannot derive a market (a loading screen) leaves it. A `forever` binding is re-checked
--- against the live ruleset first and UNBOUND when the reading does not confirm it, so
--- Hardcore sales never ship under the normal market; a new binding is refused the same way.
+-- Read again on every touch, because a character can change faction and Classic houses are split by
+-- faction. A reading that fails keeps the market held. On WoW Forever the market is cleared, and
+-- none is set, while the live ruleset does not confirm it, so Hardcore sales never go out under the
+-- normal market.
 local function refreshMarket(self, store)
     local held = store.market
     if type(held) == "table" and held.gameVersion == "forever"
@@ -459,8 +398,7 @@ local function refreshMarket(self, store)
     store.market = market
 end
 
--- A fresh copy of the store's market: the live table would let a caller rewrite every
--- row's wire market.
+-- A copy, because the store's one market applies to every row in it.
 local function copyMarket(market)
     if type(market) ~= "table" then return nil end
     return {
@@ -471,11 +409,8 @@ local function copyMarket(market)
     }
 end
 
--- The per-character SavedVariables table, the one accessor GoldSeries.lua and
--- Professions.lua share. Without `create` a missing or non-table global reads as nil,
--- so a reader never creates bookkeeping. With it the table is made and stamped with the
--- file's DB-root svSchema, the twin of Core.lua's `db.global.svSchema`: the helper
--- refuses only a PLAUSIBLE stamp above what it understands.
+-- Without `create` a missing table reads as nil, so a read never makes one. The desktop app refuses
+-- a file whose `svSchema` is newer than it knows.
 local function characterDb(create)
     local db = _G[LEDGER_SV_GLOBAL]
     if type(db) ~= "table" then
@@ -488,32 +423,22 @@ local function characterDb(create)
 end
 BBB.CharacterDb = characterDb
 
--- ── Standalone mode: the store the helper never reads ───────────────────────
+-- ── The local store ─────────────────────────────────────────────────────────
 --
--- An install with no collection generation in force (Bridge.lua BBB:CollectionGeneration):
--- one no desktop app has written, one whose app was never signed in, or an addon manager's
--- placeholder over the app's floor. It records into `BootyBayBrokerCharDB.localLedger`, which
--- nothing uploads: the helper's reader (savedvars.rs parse_character_db_cursor) takes only
--- the `ledger`, `professions` and `itemFlow` fields and skips every sibling whole, a match
--- test_ledger.lua holds. It is the player's own history: never evicted by the budget, refused
--- and counted past its cap, emptied only by age (`maintainLocal`) or the player's clear; a
--- refused MAIL sale waits in `refusedInvoices` to be offered again. Once a generation is in
--- force, new rows go to the generation store and this one stays readable as history. Rows are packed like the
--- generation store's; nothing for the upload (identity, watermark, floor, market) is kept.
+-- While no account is signed in through the desktop app, rows go to `localLedger`, which is never
+-- uploaded or merged. The desktop app reads other keys only. Rows leave by age or by the player's
+-- own clear; once an account is in force the store stays as history.
 local LOCAL_LEDGER_KEY = "localLedger"
 
--- The local store's own shape stamp: a store a newer build wrote is refused rather
--- than written over (the CraftQueue.lua and VendorHistory.lua rule).
+-- A store with another number was written by a newer build and is never written over.
 local LOCAL_LEDGER_SHAPE = 1
 
--- Bridge.lua's BBB:IsStandalone, through guardedSelf so a raise costs no row.
 local function standalone(self)
     return guardedSelf(self, "IsStandalone") == true
 end
 
--- PEEK at the local store without creating it, strict about every table a reader
--- walks for `peekStore`'s reason. `bookkeeping` asks for the seen-set too, which the
--- producers' reads walk and the views do not.
+-- Reads never create the store. `bookkeeping` also requires the seen-set, which the views do not
+-- need.
 local function peekLocal(bookkeeping)
     if not laneEnabled() then return nil end
     local db = characterDb()
@@ -528,11 +453,8 @@ local function peekLocal(bookkeeping)
     return store
 end
 
--- PEEK at the store without creating or rescoping it: the sub-table only when it is a
--- table scoped to the CURRENT generation, so reading never creates bookkeeping. Strict
--- about every table a reader walks (a raise inside an OnShow takes the surface down); a
--- corrupt store reads as empty. With no generation in force the local store answers
--- instead, and the second value says so.
+-- The store in use, without creating or rescoping it, and whether it is the local one. A damaged
+-- store reads as none, because an error inside an `OnShow` would take the page down.
 local function peekStore(self)
     if not laneEnabled() then return nil end
     local generation = self:CollectionGeneration()
@@ -552,9 +474,8 @@ local function peekStore(self)
     return store, false
 end
 
--- Release the store's normal WoW Forever market once the client positively reports
--- Hardcore, so a session that records no row cannot flush a normal-market binding over the
--- rows recorded before. Released, not rebound. For Core's ResetRulesetIdentity.
+-- Once the client says Hardcore, clear the normal WoW Forever market, so that a session recording
+-- nothing cannot save it over the rows already there.
 function BBB:ReleaseRulesetLedgerBinding()
     if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
         return
@@ -567,23 +488,18 @@ end
 
 -- ── The previous era's rows ─────────────────────────────────────────────────
 --
--- The drain is generation-gated, so a rotation (account switch, sign-out, token expiry)
--- ends the UPLOAD of an era's rows, not the player's history: they move to
--- `store.prior.rows` as `{ ordinal, at, packed, preImage }`, which the helper never reads,
--- the views still read, and overflow gives up first. They resolve through the same `chars`
--- and `names` tables, which a rotation keeps while any prior row does.
+-- After a sign-out or a change of account the older rows are never uploaded, but the player keeps
+-- them: they move to `store.prior.rows` as `{ ordinal, at, packed, preImage }` and are the first to
+-- go when the store is full. They use the same `chars` and `names` tables.
 
--- The prior rows, or nil where the store holds none or holds something that is not
--- a list.
 local function priorList(store)
     local prior = store.prior
     if type(prior) ~= "table" or type(prior.rows) ~= "table" then return nil end
     return prior.rows
 end
 
--- Every row a VIEW may read: the store whatever era it is scoped to, so a store the helper
--- has rotated away from reads as history rather than as an empty ledger, and so does one
--- read with no generation in force (writes then go to the local store, and nothing drains).
+-- For the views: the store whatever account it was written for, and whether that is the current
+-- one.
 local function readableStore(self)
     if not laneEnabled() then return nil end
     local generation = self:CollectionGeneration()
@@ -596,15 +512,14 @@ local function readableStore(self)
     return store, generation ~= nil and store.generation == generation
 end
 
--- With no generation in force, the generation's store as history: what it booked is not
--- booked again into the local store. Nil under a generation.
+-- With no account in force, a sale the signed-in store already booked must not be booked again
+-- locally.
 local function bookedHistory(self)
     if self:CollectionGeneration() then return nil end
     return (readableStore(self))
 end
 
--- The rows a rotation carries forward: every prior row, then the outgoing era's with their
--- pre-images folded in; nothing where the interning tables are unreadable.
+-- Nothing is carried where the name tables cannot be read, since the rows would point at nothing.
 local function outgoingRows(store)
     local out = {}
     if type(store.chars) ~= "table" or type(store.names) ~= "table" then return out end
@@ -631,8 +546,7 @@ local function outgoingRows(store)
 end
 
 local function bumpCounter(store, field)
-    -- The finite-check idiom OwnedAuctions' ownedCount uses: NaN is truthy and
-    -- defeats arithmetic forever, and an infinity absorbs every later increment.
+    -- NaN and infinity would stay in the counter for good.
     local n = tonumber(store[field])
     if not n or n ~= n or n < 0 or n >= math.huge then n = 0 end
     store[field] = n + 1
@@ -647,11 +561,9 @@ end
 
 -- ── The store's own identity ────────────────────────────────────────────────
 --
--- `storeRef`: sixteen lowercase hex characters naming ONE instance of this store. Every
--- store counts ordinals from 1 under the same generation, so the helper keys each
--- acknowledgement by this token (`ledgerStoresUploadedThrough`, Bridge.lua) and a store
--- applies only its own; a file lost to a WTF reset comes back as a new instance the helper
--- starts from nothing. Minted from the clock and two random draws; it identifies nothing else.
+-- `storeRef` names one instance of the store. Every store counts its rows from 1, so an upload
+-- confirmation applies only where it carries this name; otherwise a copied or restored file would
+-- take another store's. It says nothing about the player.
 local LEDGER_STORE_REF_BYTES = 16
 
 local function validStoreRef(value)
@@ -659,8 +571,7 @@ local function validStoreRef(value)
         and value:find("^[0-9a-f]+$") ~= nil
 end
 
--- `%04x` per sixteen bits, because PUC 5.1's `%x` casts through a `long` that is 32
--- bits on Windows builds (the reason `token` below spells money with `%.0f`).
+-- Four digits at a time, because `%x` holds 32 bits on Windows clients.
 local function mintStoreRef(self)
     local seconds = math.floor(addonClock(self) or 0)
     local random = math.random
@@ -674,9 +585,8 @@ local function mintStoreRef(self)
         seconds % 65536, draw(), draw())
 end
 
--- The character a store belongs to, `<name>-<realm>`, or nil while the client cannot say;
--- stored as `owner`. Players copy character folders, so a store opened by a character other
--- than its owner is a copy and takes a name of its own (ensureStoreIdentity).
+-- Players copy character folders. A store opened by another character than its `owner` is a copy
+-- and takes a new name.
 local function ownerKey(self)
     local name = playerName()
     if not name then return nil end
@@ -685,20 +595,16 @@ local function ownerKey(self)
     return name .. "-" .. realm
 end
 
--- The watermark the store held under a name it has since given up, or 0: read only by
--- overflow (`evictOldest`), never by retention, the drain or a row's `uploaded`.
+-- How far the store had uploaded under an earlier name. Only overflow may read it.
 local function legacyWatermark(store)
     local n = tonumber(store.legacyUploadedThru)
     if not validSafeInteger(n) then return 0 end
     return n
 end
 
--- Give the store a new name and restart its watermark, which acknowledged rows under the
--- OLD name (possibly another store's ordinals): every row reads as unsent until the helper
--- sends it again under the new name (the server settles a duplicate). What the old name
--- acknowledged is kept as `legacyUploadedThru` for overflow alone, clamped to this store's
--- rows, until the first stamp under the new name retires it; otherwise every eviction in
--- that gap would count as a loss for the rest of the era.
+-- Rename the store and count every row as not uploaded; the website ignores what it already has.
+-- The old mark is kept for overflow alone, or rows already uploaded would be counted as lost until
+-- the first confirmation under the new name.
 local function reidentify(self, store, owner)
     local legacy = legacyWatermark(store)
     local held = tonumber(store.uploadedThru)
@@ -712,8 +618,8 @@ local function reidentify(self, store, owner)
     views.n = views.n + 1
 end
 
--- Give a store with no readable identity one, and a copied store one of its own. An
--- unreadable owner names nobody; a named store with no owner adopts its opener.
+-- Does nothing while the character cannot be read. A named store with no owner takes the character
+-- that opened it.
 local function ensureStoreIdentity(self, store)
     local owner = ownerKey(self)
     if validStoreRef(store.storeRef) then
@@ -727,12 +633,9 @@ local function ensureStoreIdentity(self, store)
     reidentify(self, store, owner)
 end
 
--- The writable store, created on first use and RESCOPED when its generation is not the
--- current one (its rows move to `store.prior.rows`). Two corruption postures, as in
--- WorkflowReceipts.lua: `nextOrdinal`, `rows` and `keys` corrupt under a matching
--- generation fail CLOSED (the dedupe key's uniqueness carrier, the evidence, the hash
--- input); the seen-set, retirements, interning tables, watermark and overflow counters
--- HEAL at use, since the server's UNIQUE index absorbs what a healed watermark costs.
+-- The writable store, made on first use; a new account moves its rows to `store.prior`. Damage to
+-- `nextOrdinal`, `rows` or `keys` refuses the write, because they carry the evidence and its
+-- identity. Everything else is reset, and the website drops the repeats that can cause.
 local function ledgerStore(self)
     if not laneEnabled() then return nil end
     local generation = self:CollectionGeneration()
@@ -756,8 +659,7 @@ local function ledgerStore(self)
         store.rows = {}
         store.keys = {}
         if #carried > 0 then
-            -- The interning tables stay, because the carried rows resolve through
-            -- them; `outgoingRows` carried nothing unless both were readable.
+            -- The carried rows still point into the name tables, so those stay.
             store.prior = { rows = carried }
         else
             store.prior = nil
@@ -770,11 +672,8 @@ local function ledgerStore(self)
         if type(seen) == "table" then
             for preImage, at in pairs(seen) do RC.unseen(store, preImage, at) end
         end
-        -- Re-derived rather than carried across a rotation.
         store.market = nil
-        -- A new era is a new store instance: its ordinals restart at 1, so it takes
-        -- a new identity on the maintenance pass that follows (`ensureStoreIdentity`),
-        -- and nothing an earlier name acknowledged describes its rows.
+        -- Row numbers restart at 1, so the store needs a new name (`ensureStoreIdentity`).
         store.storeRef = nil
         store.legacyUploadedThru = nil
     end
@@ -786,12 +685,11 @@ local function ledgerStore(self)
     if type(store.seen) ~= "table" then
         if store.seen ~= nil then RC.loseAll(self) end
         store.seen = {}
-        -- Its retirements stood on the set that just healed away (see forgetSeen).
+        -- A retirement means nothing without its seen entry.
         store.retired = nil
     end
     if type(store.seenOrder) ~= "table" then store.seenOrder = {} end
-    -- The previous era's rows are history, not evidence anything drains, so a
-    -- `prior` that is not a list heals away rather than refusing the write.
+    -- Only history, so damage here must not refuse the write.
     if store.prior ~= nil and priorList(store) == nil then
         RC.loseAll(self)
         store.prior = nil
@@ -805,9 +703,8 @@ end
 
 -- ── The clocks ──────────────────────────────────────────────────────────────
 
--- The SERVER clock, and only it: BBB:ServerNow() falls back to a display clock hours off
--- realm time, and a bucket derived from it would re-key the same unread invoice next
--- session and count one sale twice.
+-- Never `BBB:ServerNow()`, which can fall back to the PC's clock: an unread invoice would get
+-- another identity next session and be booked twice.
 local function serverClock()
     local seconds = BBB.ClientCall(_G.GetServerTime)
     if type(seconds) ~= "number" or seconds <= 0 or seconds ~= math.floor(seconds) then
@@ -818,11 +715,10 @@ end
 
 -- ── Interning ───────────────────────────────────────────────────────────────
 
--- Rows that have left the store this session by any door, for the name compactor alone.
+-- Rows removed this session, for `compactNames` alone.
 local rowsRemoved = 0
 
--- The index of `text` in a bounded interning array, added when there is room; nil when
--- full, which the caller writes as no name.
+-- Nil when the list is full; the row is then written without a name.
 local function intern(list, text, cap)
     for i = 1, #list do
         if list[i] == text then return i end
@@ -834,13 +730,9 @@ end
 
 -- ── The per-kind detail shapes ──────────────────────────────────────────────
 --
--- Four money cells serve eight kinds, mapped once here:
---   gross    the headline money: what a sale realised, a purchase cost, a COD collects
---   fee      what the house or the system took: consignment, a cancel cost
---   deposit  a deposit MOVEMENT (returned by an invoice, refunded by a cancel); never the
---            deposit paid at post time, which the post row already books
---   attached the cash actually observed moving: an invoice mail's money, a sent mail's
--- support/ledger_vectors.lua carries the same mapping and the suite compares them.
+-- `gross` is what a sale brought, a purchase cost or a COD asks; `fee` the house's cut or the cost
+-- of a cancel; `deposit` a deposit moved by this event; `attached` the cash a mail carried.
+-- `support/ledger_vectors.lua` holds the same mapping.
 
 local ITEM_TRADE_KINDS = {
     purchase_observed = true,
@@ -850,8 +742,6 @@ local ITEM_TRADE_KINDS = {
     vendor_purchase_observed = true,
 }
 
--- Reads one item-trade payload into the row's cells, or nil when the shape is not
--- one this lane admits.
 local function itemTradeCells(kind, d)
     if not validItemId(d.itemId) then return nil end
     if not validCount(d.qty, PG_INT4_MAX) or d.qty < 1 then return nil end
@@ -859,8 +749,8 @@ local function itemTradeCells(kind, d)
     if not validCopper(d.totalCopper) then return nil end
     local fee, deposit = 0, 0
     if kind == "cancel_observed" or kind == "post_observed" then
-        -- A figure the producer could not read stays ABSENT, never 0: a "0" reaches the
-        -- website as a reported zero fee or deposit.
+        -- A figure the client did not give stays absent: a 0 tells the website that nothing was
+        -- charged.
         if kind == "cancel_observed" then
             fee, deposit = d.cancelCostCopper, d.refundedDepositCopper
         else
@@ -869,8 +759,7 @@ local function itemTradeCells(kind, d)
         if fee ~= nil and not validCopper(fee) then return nil end
         if deposit ~= nil and not validCopper(deposit) then return nil end
     elseif kind == "purchase_observed" then
-        -- A purchase moves no deposit of its own, so its cell is a known zero unless
-        -- a producer names one.
+        -- A purchase has no deposit, so 0 is known here.
         if d.depositCopper ~= nil then
             if not validCopper(d.depositCopper) then return nil end
             deposit = d.depositCopper
@@ -898,7 +787,7 @@ local function invoiceCells(d)
     if d.attachedMoneyCopper ~= nil and not validCopper(d.attachedMoneyCopper) then
         return nil
     end
-    -- {buyer, seller} only: a temp invoice is counted by the producer, never booked.
+    -- A "Sale Pending" mail is never booked; the real invoice follows it.
     if d.invoiceType ~= "buyer" and d.invoiceType ~= "seller" then return nil end
     if not validCount(d.expiryBucket, 2 ^ 53 - 1) then return nil end
     if not validCount(d.expiryEpoch, 2 ^ 53 - 1) then return nil end
@@ -922,9 +811,8 @@ local function invoiceCells(d)
         deposit = d.depositCopper or 0,
         attached = d.attachedMoneyCopper or 0,
         flags = flags,
-        -- The UNBUCKETED instant, required on the wire: the producer can adopt a stored
-        -- bucket on a drift hit, so instant and bucket may disagree and neither may be
-        -- re-derived from the other.
+        -- Never work this out from `expiryBucket` or the reverse: Mail.lua may keep a bucket it
+        -- stored earlier, so the two can differ.
         expiryEpoch = d.expiryEpoch,
     }
 end
@@ -941,7 +829,6 @@ local function mailSentCells(d)
         if not validCount(item.qty, PG_INT4_MAX) or item.qty < 1 then return nil end
         qty = qty + item.qty
     end
-    -- One item cell: the id when the mail carried exactly one item, else absent.
     if #items == 1 then itemId = items[1].itemId end
     if d.codCopper ~= nil and not validCopper(d.codCopper) then return nil end
     if d.moneyCopper ~= nil and not validCopper(d.moneyCopper) then return nil end
@@ -951,8 +838,7 @@ local function mailSentCells(d)
     return {
         itemId = itemId,
         itemName = d.itemName,
-        -- A money-only mail names no quantity at all; the reader spells that as an
-        -- empty token, which is not the same claim as "zero items".
+        -- Absent, not 0, for a mail that carried only money.
         qty = (#items > 0) and qty or nil,
         gross = d.codCopper or 0,
         fee = 0,
@@ -966,13 +852,11 @@ local function craftCells(d)
     if not validCount(d.crafts, 1000) or d.crafts < 1 then return nil end
     if not validCount(d.outputQty, PG_INT4_MAX) then return nil end
     if d.outputItemId ~= nil and not validItemId(d.outputItemId) then return nil end
-    -- 0 or absent both mean unknown, so a zero normalises to absence rather than costing
-    -- the row.
+    -- 0 also means the recipe is unknown.
     local recipeSpellId = d.recipeSpellId
     if recipeSpellId == 0 then recipeSpellId = nil end
     if recipeSpellId ~= nil and not validItemId(recipeSpellId) then return nil end
-    -- A craft moves no money: it books the lot a server-side cost basis attaches to, so
-    -- `outputQty` rides its own cell (the quantity cell counts casts).
+    -- A craft moves no money. `qty` counts casts, `outputQty` the items made.
     return {
         itemId = d.outputItemId,
         itemName = d.recipeName,
@@ -983,16 +867,14 @@ local function craftCells(d)
         attached = 0,
         flags = 0,
         outputQty = d.outputQty,
-        -- The recipe, a TRAILING OPTIONAL cell: a row with one is fourteen cells and every
-        -- other row stays the thirteen the shipped reader parses. Absent is unknown.
+        -- A fourteenth cell, written only when known, so an older desktop app can still read every
+        -- other row.
         recipeSpellId = recipeSpellId,
     }
 end
 
--- A recovered row's cells: the count, an item id where the mail history held one, a sale's
--- money taken in the attached cell (at least a copper; a purchase carries none), the buyer
--- bit alone, and in the thirteenth cell the occurrence that tells identical mails taken in
--- one second apart; every other money cell absent.
+-- The money is what the mail carried, and only for a sale. `occurrence` tells apart identical mails
+-- taken in the same second.
 function RC.cells(d)
     if d.invoiceType ~= "buyer" and d.invoiceType ~= "seller" then return nil end
     if not validCount(d.count, RC.MAX_COUNT) or d.count < 1 then return nil end
@@ -1022,18 +904,15 @@ end
 
 -- ── Packing ─────────────────────────────────────────────────────────────────
 
--- One cell of the packed string; an EMPTY token is ABSENT, so every present token is a
--- safe non-negative integer and "no fee reported" differs from "no fee". `%.0f`, never
--- `%d`: PUC 5.1's %d casts through a long, 32 bits on Windows, and wraps past 2^31. Zero
--- is spelled by hand because `%.0f` writes -0 as "-0", which neither reader parses.
+-- An empty cell means absent, which is not 0. `%.0f` and never `%d`, which wraps past 2^31 on
+-- Windows clients; 0 is written by hand because `%.0f` turns -0 into "-0".
 local function token(value)
     if value == nil then return "" end
     if value == 0 then return "0" end
     return ("%.0f"):format(value)
 end
 
--- Thirteen cells, or fourteen: the optional cell is appended only when present, so every
--- row stays parseable by a reader that knows thirteen.
+-- Thirteen cells; the fourteenth only when present, because older desktop apps read thirteen.
 local function packRow(cells)
     local packed = {
         token(cells.kindCode), token(cells.basisCode), token(cells.charIdx),
@@ -1048,20 +927,17 @@ local function packRow(cells)
     return table.concat(packed, ",")
 end
 
--- Whether the helper has ACKNOWLEDGED a row: its ordinal at or below the watermark AND its
--- stamp above the capture floor. The helper never sends a row at or below the floor, so by
--- the ordinal alone a pre-grant row would read as uploaded while it is the only copy.
+-- Uploaded means numbered up to the watermark and stamped after the capture floor. Rows at or below
+-- the floor are never sent, so by number alone the only copy of a row would read as uploaded.
 local function rowAcknowledged(store, ordinal, at, floor)
     if not validSafeInteger(ordinal) or not validSafeInteger(at) then return false end
     if ordinal > (tonumber(store.uploadedThru) or 0) then return false end
     return at > (floor or 0)
 end
 
--- The reverse, into `decoded` (cells 1 to 14, nil for an absent token), a scratch array
--- the caller reads before the next decode: a paint reads every row, and a table per row
--- here was garbage the summary's own table copied. A row this build cannot spell is
--- DROPPED, never repaired: a defaulted cell is a claim nobody made. Answers the ordinal,
--- the stamp and the four interned fields, or nil.
+-- Reads a row into the shared `decoded` array, overwritten by the next call, so that a paint makes
+-- no table per row. A row that breaks the shape is dropped, never repaired, because a default would
+-- be an invented figure.
 local decoded = {}
 
 local function decodeRow(store, row)
@@ -1089,7 +965,6 @@ local function decodeRow(store, row)
         pos = stop + 1
     end
     for i = n + 1, 14 do decoded[i] = nil end
-    -- Thirteen cells, or fourteen with the recipe; anything else is unreadable.
     if n ~= 13 and n ~= 14 then return nil end
     local kind = decoded[1] and LEDGER_KIND_BY_CODE[decoded[1]]
     local basis = decoded[2] and LEDGER_BASIS_BY_CODE[decoded[2]]
@@ -1104,8 +979,6 @@ local function decodeRow(store, row)
     end
     if decoded[11] == nil then return nil end
     if kind == RC.KIND then
-        -- No bid, cut or deposit; the mail's money on a sale alone; the buyer bit alone; the
-        -- occurrence in the thirteenth cell.
         if decoded[7] ~= nil or decoded[8] ~= nil or decoded[9] ~= nil then return nil end
         if decoded[11] ~= 0 and decoded[11] ~= LEDGER_FLAG_BUYER then return nil end
         if (decoded[10] == nil) ~= (decoded[11] == LEDGER_FLAG_BUYER) then return nil end
@@ -1115,20 +988,15 @@ local function decodeRow(store, row)
     elseif decoded[7] == nil then
         return nil
     end
-    -- Each frozen cell is present exactly on the kind that requires it, and the
-    -- reader drops a row on either half of that biconditional. Refusing the same
-    -- rows here keeps the in-game view and the drain reading one store.
+    -- The desktop app drops a row that breaks these rules, so the views must drop it too.
     if (decoded[12] ~= nil) ~= (LEDGER_EXPIRY_EPOCH_KINDS[kind] == true) then return nil end
     if kind ~= RC.KIND and (decoded[13] ~= nil) ~= (LEDGER_OUTPUT_QTY_KINDS[kind] == true) then
         return nil
     end
-    -- The fourteenth is a craft's alone, and optional only on a craft.
     if decoded[14] ~= nil and not LEDGER_RECIPE_SPELL_KINDS[kind] then return nil end
     return ordinal, at, kind, basis, character, itemName
 end
 
--- The full-fidelity record of one row, for the drain's and the producers' reads. `floor`
--- is the capture floor `uploaded` is read against.
 local function unpackRow(store, row, floor)
     local ordinal, at, kind, basis, character, itemName = decodeRow(store, row)
     if ordinal == nil then return nil end
@@ -1150,7 +1018,7 @@ local function unpackRow(store, row, floor)
         outputQty = kind ~= RC.KIND and decoded[13] or nil,
         occurrence = kind == RC.KIND and decoded[13] or nil,
         recipeSpellId = decoded[14],
-        -- A copy: a view holding the live market could rewrite every row's.
+        -- A copy: the store's own table would let a caller change every row's market.
         market = copyMarket(store.market),
         preImage = store.keys[ordinal],
         uploaded = rowAcknowledged(store, ordinal, at, floor),
@@ -1159,13 +1027,10 @@ end
 
 -- ── Reclaiming the names no row uses ────────────────────────────────────────
 --
--- Overflow and retention drop rows, never names, so a FULL `names` table is compacted
--- before a name is given up on: rebuilt from the names surviving rows reference, in order,
--- with each row's cell 5 rewritten. The index is not in the digest pre-image, so nothing
--- the helper hashes or sends moves.
+-- Rows leave but their names stay, so a full `names` table is rebuilt from the names still in use.
+-- Name indexes are not part of a row's identity, so moving them changes nothing that is uploaded.
 
--- A row's name index (cell 5) without unpacking the row; false for an unreadable row,
--- which stops the compactor rewriting this store.
+-- The second result is false for an unreadable row, which stops the rebuild.
 local function nameIndexOf(row)
     if type(row) ~= "table" or type(row[3]) ~= "string" then return nil, false end
     local raw = row[3]:match("^[^,]*,[^,]*,[^,]*,[^,]*,([^,]*)")
@@ -1180,18 +1045,13 @@ local function withNameIndex(packed, index)
     return head .. token(index) .. tail
 end
 
--- The row lists whose name indexes resolve through `store.names`: this era's rows,
--- and the previous era's, which share the table.
 local function nameReferencingLists(store)
     return { store.rows, priorList(store) or {} }
 end
 
--- The session's last compaction that freed nothing: the table it read and how many
--- rows had left the store by then. Until another row leaves, a second scan of the
--- same table would free nothing either, and it is a walk of every row.
+-- Remembers a rebuild that freed nothing, so the rows are not walked again until one leaves.
 local fruitless = { names = nil, removed = -1 }
 
--- Answers whether any entry was freed.
 local function compactNames(store)
     local names = store.names
     if fruitless.names == names and fruitless.removed == rowsRemoved then return false end
@@ -1200,9 +1060,8 @@ local function compactNames(store)
     for _, list in ipairs(lists) do
         for i = 1, #list do
             local index, readable = nameIndexOf(list[i])
-            -- A row this build cannot read, or one naming an index the table does
-            -- not hold, is a store to leave exactly as it is: rewriting around it
-            -- could turn a broken reference into a wrong name.
+            -- Leave the store alone: rewriting around a broken index could give a row the wrong
+            -- name.
             if not readable then return false end
             if index ~= nil then
                 if index < 1 or index > #names then return false end
@@ -1238,11 +1097,9 @@ end
 
 -- ── The seen-set ────────────────────────────────────────────────────────────
 --
--- ONE FAMILY LEAVES TOGETHER. Identical sales in one bucket differ only in the trailing
--- occurrence ordinal, which Mail.lua's resolveInvoiceIdentities walks up to the first
--- unused one. Forgetting a lower member while a higher one stays opens a gap that books a
--- sale twice, so whatever leaves takes its whole family; the next sweep re-observes it,
--- retireDuplicates drops the old copy, and the server dedupes a resend.
+-- Identical sales differ only in a trailing number, and Mail.lua takes the first number not in use.
+-- Forgetting a lower one while a higher one stays opens a gap that books a sale twice, so identical
+-- sales are always forgotten together. The next sweep reads them again.
 
 local function seenCap()
     local cap = BBB.StoredBound(BBB.LEDGER_SEEN_OBSERVATIONS_MAX, 600)
@@ -1251,24 +1108,21 @@ local function seenCap()
     return cap
 end
 
--- A pre-image's family: everything but the trailing ordinal, matched from the END (an item
--- name may carry the separator). nil for a string with no ordinal.
+-- Everything before the trailing number, matched from the end because an item name may contain the
+-- separator.
 local function observationFamily(preImage)
     if type(preImage) ~= "string" then return nil end
     return preImage:match("^(.*\030)%d+$")
 end
 
--- Drop one pre-image from the seen map, and its retirement with it: a retirement left
--- behind would revive when the identity is minted again.
+-- The retirement goes too, or it would come back with the same identity.
 local function forgetSeen(store, preImage)
     RC.unseen(store, preImage, store.seen[preImage])
     store.seen[preImage] = nil
     if type(store.retired) == "table" then store.retired[preImage] = nil end
 end
 
--- Drop every member of `family` from the seen-set, and answer whether any was held.
--- Probed by ordinal rather than by walking `seenOrder`, because the ordinals are
--- bounded and the walk is not; `seenOrder` is rebuilt only when a member was found.
+-- Whether any member was held.
 local function forgetFamily(store, family)
     local gone = nil
     for occurrence = 1, MAX_INVOICE_OCCURRENCE do
@@ -1307,25 +1161,20 @@ local function rememberObservation(store, preImage, at)
             if family == incoming then splitIncoming = true end
         end
     end
-    -- The newcomer's own family just left: remembering the newcomer alone would be
-    -- exactly the split above, so it stays unremembered with the rest of it.
+    -- Its identical sales just left, so remembering this one alone would open the gap described
+    -- above.
     if splitIncoming then return end
     store.seenOrder[#store.seenOrder + 1] = preImage
     store.seen[preImage] = at
-    -- A newly remembered identity is one a mail holds now, never a retired one.
+    -- A mail in the inbox holds this identity now, so it is not retired.
     if type(store.retired) == "table" then store.retired[preImage] = nil end
 end
 
--- ── Refused invoices (standalone mode's local store only) ───────────────────
+-- ── Refused mail sales (local store only) ───────────────────────────────────
 --
--- `store.refusedInvoices` names the mail sales a FULL local store refused, against the
--- server second a sweep last offered each. Kept OUT of the seen-set, which Mail.lua reads
--- as booked: LedgerObservationSeen answers false, the next sweep re-mints the same
--- pre-image, and a repeat refusal re-stamps the one entry. An entry leaves when the sale is
--- recorded, when its mail leaves unrecorded (then a lost row), or by retention; past
--- MAX_LEDGER_LOCAL_REFUSED the entry offered longest ago becomes a lost row.
+-- A sale a full local store refused, and when it was last offered. Keep these out of the seen-set,
+-- which means "booked": left out, the next mailbox read offers the sale again.
 
--- Drop `preImage` from the refused set, and answer whether it was there.
 local function forgetRefusal(store, preImage)
     local held = store.refusedInvoices
     if type(held) ~= "table" or held[preImage] == nil then return false end
@@ -1334,8 +1183,6 @@ local function forgetRefusal(store, preImage)
     return true
 end
 
--- How many refused sales are still waiting: the entries a reader can trust, a string
--- pre-image against a readable stamp.
 local function refusedInvoiceCount(store)
     local held = store.refusedInvoices
     if type(held) ~= "table" then return 0 end
@@ -1346,16 +1193,14 @@ local function refusedInvoiceCount(store)
     return count
 end
 
--- Every row the local store could not keep: the sales still waiting to be offered
--- again, and the rows lost for good.
+-- Refused sales still waiting, plus rows lost for good.
 local function refusedRowCount(store)
     local lost = tonumber(store.refused)
     if not validSafeInteger(lost) then lost = 0 end
     return lost + refusedInvoiceCount(store)
 end
 
--- Remember that the full store refused `preImage` at `at`. Past the bound the entry offered
--- longest ago becomes a lost row (an untrustworthy entry goes first, uncounted).
+-- Past the limit the entry offered longest ago is counted as lost.
 local function noteRefusedInvoice(store, preImage, at)
     local held = store.refusedInvoices
     if type(held) ~= "table" then
@@ -1372,8 +1217,7 @@ local function noteRefusedInvoice(store, preImage, at)
             held[key] = nil
         else
             count = count + 1
-            -- Ties broken by the pre-image, so which entry gives way never depends on
-            -- the table's iteration order.
+            -- Equal times are settled by key, because `pairs` has no fixed order.
             if oldestAt == nil or stamp < oldestAt or (stamp == oldestAt and key < oldest) then
                 oldest, oldestAt = key, stamp
             end
@@ -1388,14 +1232,11 @@ end
 
 -- ── Retired observations ────────────────────────────────────────────────────
 --
--- `store.retired` names the seen pre-images whose MAIL HAS LEFT the inbox (Mail.lua
--- retireInvoice). A retired identity is never held again, so a later identical sale is its
--- own row; this is the copy that survives a /reload. An entry lives only as long as its
--- seen entry, costs two literals, and is bounded: only the newest retirements matter.
+-- Identities whose mail has left the inbox, kept across a reload. The next identical sale then
+-- counts as new.
 local MAX_LEDGER_RETIRED = 128
 
--- Drop every entry that is not a `true` against a pre-image the seen-set still holds,
--- and answer how many remain. Walks a table this function keeps inside its bound.
+-- Drops entries whose seen entry is gone and returns how many remain.
 local function pruneRetired(store)
     local retired = store.retired
     local count = 0
@@ -1409,11 +1250,11 @@ local function pruneRetired(store)
     return count
 end
 
--- Record that `preImage`'s mail has left the inbox; answers whether that is now on disk.
+-- Records that the mail with this identity has left the inbox; returns whether that is stored.
 function BBB:RetireLedgerObservation(preImage)
     if type(preImage) ~= "string" then return false end
     local store, isLocal = peekStore(self)
-    -- With no generation in force, a sale the generation's store booked is retired there.
+    -- With no account in force, a sale the signed-in store booked is retired there.
     if store == nil or (isLocal and store.seen[preImage] == nil) then
         local history = bookedHistory(self)
         if history and type(history.seen) == "table" and type(history.seenOrder) == "table"
@@ -1423,7 +1264,7 @@ function BBB:RetireLedgerObservation(preImage)
     end
     if not store then return false end
     if store.seen[preImage] == nil then
-        -- A refused sale whose mail left unrecorded is lost for good.
+        -- The sale was refused and its mail is gone, so it is lost for good.
         if forgetRefusal(store, preImage) then
             bumpCounter(store, "refused")
             views.n = views.n + 1
@@ -1448,8 +1289,6 @@ function BBB:RetireLedgerObservation(preImage)
     return true
 end
 
--- Has `preImage`'s mail been recorded as gone? Read-only, like LedgerObservationSeen,
--- and false for an entry whose seen entry has since left.
 local function retiredIn(store, preImage)
     return type(store) == "table" and type(store.retired) == "table"
         and type(store.seen) == "table" and store.retired[preImage] == true
@@ -1464,22 +1303,20 @@ function BBB:LedgerObservationRetired(preImage)
     return retiredIn(bookedHistory(self), preImage)
 end
 
--- ── Maintenance: reclamation, the capture floor, retention ──────────────────
+-- ── Maintenance ─────────────────────────────────────────────────────────────
 --
--- Session-scoped and idempotent, so a /reload replays each once for free.
+-- Kept for the session only; running each step again after a reload changes nothing.
 local appliedFloor = nil
 local retentionAt = nil
 
--- The `ledger` lane's grant from the validated APP_INFO policy; an absent accessor is a
--- lane nobody granted.
 local function syncAllowed(self)
     if type(self.LedgerSyncAllowed) ~= "function" then return false end
     local ok, allowed = pcall(self.LedgerSyncAllowed, self)
     return ok and allowed == true
 end
 
--- The highest evidence stamp already on disk when the lane was last GRANTED. Rows
--- at or below it belong to a policy interval nobody authorised and never drain.
+-- The newest row stamp on disk when the player last switched sharing on. Rows at or before it are
+-- never sent.
 local function captureFloor(self)
     if type(self.LedgerCaptureFloor) ~= "function" then return 0 end
     local ok, floor = pcall(self.LedgerCaptureFloor, self)
@@ -1489,12 +1326,9 @@ local function captureFloor(self)
     return floor
 end
 
--- The capture floor, applied to the seen-set once per floor advance: entries at or below
--- it would make the next visit mint nothing for sales the floor made undrainable, so they
--- are cleared and re-observed once, above it. Whole FAMILIES, and BEFORE a sweep matches
--- identities (LedgerObservationSeen runs it first), or a split family books a sale twice.
--- Rows are not pruned by the floor: overflow already drops the oldest, and a pre-grant row
--- leaves when its sale is re-observed (retireDuplicates).
+-- Once per new floor, forget the sales seen at or before it, so that an invoice still in the
+-- mailbox is booked again and can be sent. Identical sales go together, and this must run before a
+-- sweep compares identities, or a sale is booked twice.
 local function reconcileCaptureFloor(self, store)
     local floor = captureFloor(self)
     if floor <= 0 or appliedFloor == floor then return floor end
@@ -1523,12 +1357,9 @@ local function reconcileCaptureFloor(self, store)
     return floor
 end
 
--- Apply the helper's acknowledgement: EVIDENCE, never authorization. Advancing the
--- watermark is the whole prune: acknowledged rows stay for the in-game Ledger and become
--- the ones overflow and retention may take. Only this store's own stamp, keyed by
--- `storeRef`. A stamp at or past the store's next ordinal means a restored file that
--- re-spends sent ordinals: the store takes a new identity instead. Monotonic, and the
--- first stamp that applies retires the old name's watermark.
+-- Take the desktop app's confirmation of what it sent. Rows stay; they only become the ones
+-- overflow and age may remove. A confirmation past the last row written means the file was restored
+-- from a backup and its numbers are in use again, so the store takes a new name.
 local function applyStamp(self, store, stamp)
     if type(stamp) ~= "table" then return false, "malformed" end
     if not validSafeInteger(stamp.captureOrdinal) then return false, "malformed" end
@@ -1547,8 +1378,6 @@ local function applyStamp(self, store, stamp)
     return true
 end
 
--- The helper's acknowledgement for this store (Bridge.lua's validated
--- `ledgerStoresUploadedThrough`), or nil.
 local function storeStamp(self, store)
     local read = self.LedgerStoreUploadedThrough
     if type(read) ~= "function" then return nil end
@@ -1558,19 +1387,16 @@ local function storeStamp(self, store)
 end
 
 local function maintain(self, store)
-    -- The store's identity before anything reads it: an acknowledgement is looked up
-    -- by it, and a store written before it existed restarts its watermark here.
+    -- First, because a confirmation is looked up by the store's name.
     ensureStoreIdentity(self, store)
 
-    -- Reclamation first, and on every touch: it is O(1) and it is what keeps
-    -- `overflowLost` at zero in the ordinary consented case.
+    -- Before anything can be evicted, so that uploaded rows are not counted as lost.
     local stamp = storeStamp(self, store)
     if stamp then applyStamp(self, store, stamp) end
 
     local floor = reconcileCaptureFloor(self, store)
 
-    -- Retention, the only age-based removal: a row older than the window AND acknowledged.
-    -- An unacknowledged row is the only copy of that sale.
+    -- Only uploaded rows leave by age; any other is the only copy of that sale.
     local now = addonClock(self)
     if not now then return end
     if retentionAt and now - retentionAt < LEDGER_RETENTION_INTERVAL then return end
@@ -1593,7 +1419,7 @@ local function maintain(self, store)
             kept[#kept + 1] = row
         end
     end
-    -- A pass that took nothing keeps the list it read, which the views' mark holds.
+    -- Nothing removed: keep the same table, which `BBB:LedgerRevision` compares.
     if #kept == #store.rows then return end
     views.n = views.n + 1
     store.rows = kept
@@ -1614,18 +1440,16 @@ local function keyedRowCount(store)
     return n
 end
 
--- Evict one row: the oldest ACKNOWLEDGED (rowAcknowledged's reading, or an earlier name's
--- through legacyWatermark), else the oldest unacknowledged. Always the oldest, never the
--- newcomer: with consent off nothing is acknowledged, and protecting old rows would
--- discard every new sale on arrival.
+-- A full store gives up its oldest uploaded row, else its oldest row, and never the new one. With
+-- sharing off nothing counts as uploaded, so protecting old rows would throw away every new sale.
 local function uploadedForOverflow(store, ordinal, at, floor)
     if rowAcknowledged(store, ordinal, at, floor) then return true end
     if not validSafeInteger(ordinal) or not validSafeInteger(at) then return false end
     return ordinal <= legacyWatermark(store) and at > (floor or 0)
 end
 
--- The newest moment of a row overflow took (`overflowAt`): rows leave in the order they were
--- booked, and a row booked after its moment can be older than rows already gone.
+-- Rows leave in booking order, and a row booked late can be older than rows already gone, so the
+-- newest time taken is kept.
 local function noteOverflow(store, row)
     local at = type(row) == "table" and row[2] or nil
     if not validSafeInteger(at) then return end
@@ -1666,10 +1490,8 @@ local function evictOldest(store, keyedOnly, floor)
     return true
 end
 
--- Retire every OTHER row filed under `preImage`: a re-observation of a sale already held
--- (after the capture floor cleared its seen entry, or the bounded seen-set evicted it).
--- The NEWER copy is kept, the one the drain may send; the server dedupes it if the old one
--- went. The previous era's rows are searched too.
+-- A sale booked again after its seen entry was forgotten: keep only the newer copy, the one that
+-- can still be sent. The website drops a repeat.
 local function retireDuplicates(store, preImage)
     local stale = nil
     for ordinal, key in pairs(store.keys) do
@@ -1701,14 +1523,14 @@ local function retireDuplicates(store, preImage)
     if #prior == 0 then store.prior = nil end
 end
 
--- The rows this file holds against the ONE cap: this era's and the previous era's.
+-- Both eras share one cap.
 local function heldRows(store)
     local prior = priorList(store)
     return #store.rows + (prior and #prior or 0)
 end
 
--- Give up the previous era's OLDEST row: first to go, since it can never drain, and counted
--- in neither overflow counter (both describe this era's uploads).
+-- The previous era's rows go first because they can never be sent, and neither overflow counter
+-- includes them.
 local function evictPrior(store)
     local prior = priorList(store)
     if prior == nil or #prior == 0 then return false end
@@ -1719,7 +1541,6 @@ local function evictPrior(store)
     return true
 end
 
--- Admit one row against both ceilings; a refusal is COUNTED (`overflowLost`).
 local function admitRow(store, row, keyed, floor)
     local cap = queueCap()
     local budget = MAX_LEDGER_EVICTIONS_PER_ADMISSION
@@ -1742,17 +1563,16 @@ local function admitRow(store, row, keyed, floor)
     return true
 end
 
--- ── Standalone mode's writes ────────────────────────────────────────────────
+-- ── The local store's writes ────────────────────────────────────────────────
 
 local function localCap()
-    local cap = BBB.StoredBound(BBB.LEDGER_LOCAL_MAX, 1000)
+    local cap = BBB.StoredBound(BBB.LEDGER_LOCAL_MAX, 1500)
     if cap > MAX_LEDGER_LOCAL_ROWS then cap = MAX_LEDGER_LOCAL_ROWS end
     if cap < 1 then cap = 1 end
     return cap
 end
 
--- The writable local store, created on its first row, with ledgerStore's two corruption
--- postures; a store a newer build wrote is refused.
+-- Handles damage as `ledgerStore` does.
 local function localStore()
     local db = characterDb(true)
     local store = db[LOCAL_LEDGER_KEY]
@@ -1783,11 +1603,10 @@ end
 
 -- The local store's retention: every row older than BBB.LEDGER_RETAIN_DAYS leaves (nothing
 -- here is acknowledged); an undatable row stays. Rate-limited, and run before each
--- admission and every view read (`readLocal`). A pass that frees room spends the count of
--- rows lost for good; refused sales still waiting stay counted.
+-- admission and every view read (`readLocal`). Room, however it came, spends the count of rows
+-- lost for good; refused sales still waiting stay counted.
 local localRetentionAt = nil
 
--- Drop the refused-set entries offered before `cutoff`, and any a reader cannot trust.
 local function pruneRefusedInvoices(store, cutoff)
     local held = store.refusedInvoices
     if type(held) ~= "table" then return end
@@ -1800,8 +1619,7 @@ local function pruneRefusedInvoices(store, cutoff)
     if next(held) == nil then store.refusedInvoices = nil end
 end
 
--- The local store's age window: a row stamped before the first return leaves it. Nil
--- while the clock is unreadable; the second return is the clock.
+-- The oldest time kept, and now; nil while the clock is unreadable.
 local function localCutoff(self)
     local now = addonClock(self)
     if not now then return nil end
@@ -1810,7 +1628,144 @@ local function localCutoff(self)
     return now - retain * DAY_SECONDS, now
 end
 
+-- ── Trades with merchants, joined ───────────────────────────────────────────
+--
+-- Nothing leaves the local store to make room, and a farmer's visits would fill it in weeks. So on Retail
+-- and WoW Forever one entry there stands for a good's sales to merchants in one hour, the finest step any
+-- page counts by, and one for its purchases from them; and once no page counts a day by the hour any more,
+-- one for the day. A joined sale stands at its last time, a joined purchase at its first. Two join only
+-- where nothing between them moved units of the good, so its profit reads the same joined and apart, and
+-- what was bought back joins nothing.
+local MT = {
+    SOLD = LEDGER_KIND_CODES.vendor_sale_observed, BOUGHT = LEDGER_KIND_CODES.vendor_purchase_observed,
+    HOUR = 3600,
+    -- Whole days counted by the hour: past the 194 hours a change may reach back (GoldSources.lua).
+    DAYS = 9,
+    -- The flag of what was bought back, in this store alone: the reader's rows carry none.
+    BACK = 32,
+    -- Kinds that move no unit a row could tell by: a listing its deposit alone, and a craft names only
+    -- what it made, so LedgerProfit.lua speaks for it.
+    STILL = { [LEDGER_KIND_CODES.post_observed] = true, [LEDGER_KIND_CODES.cancel_observed] = true,
+        [LEDGER_KIND_CODES.craft_observed] = true },
+}
+
+-- One of those trades off its row, `head` its text before the count; nil for any other row.
+function MT.read(row)
+    if type(row) ~= "table" or not validSafeInteger(row[2]) or type(row[3]) ~= "string" then return nil end
+    local head, kind, id, name, qty, gross =
+        row[3]:match("^((%d+),%d+,%d+,(%d+),(%d*),)(%d+),(%d+),0,0,0,0,,$")
+    kind = tonumber(kind)
+    if kind ~= MT.SOLD and kind ~= MT.BOUGHT then return nil end
+    return { row = row, head = head, kind = kind, id = id, name = name, qty = tonumber(qty),
+        gross = tonumber(gross) }
+end
+
+-- Of any row: its kind, its item and its name's place in the list of names; nil for one that cannot be read.
+function MT.goods(row)
+    local packed = type(row) == "table" and row[3] or nil
+    if type(packed) ~= "string" then return nil end
+    local kind, id, name = packed:match("^(%d+),%d*,%d*,(%d*),(%d*),")
+    return tonumber(kind), id, name
+end
+
+-- Whether a row of those cells may have moved units of `trade`'s good some other way. A trade by mail has a
+-- name and no item, and a name never says which version of a green it is.
+function MT.parts(trade, kind, id, name)
+    if kind == nil then return true end
+    if MT.STILL[kind] then return false end
+    if id ~= "" then return id == trade.id and kind ~= trade.kind end
+    return name == "" or trade.name == "" or name == trade.name
+        or guardedSelf(BBB, "ItemRollsSuffixes", tonumber(trade.id)) == true
+end
+
+-- The time and the text of the entry that stands for two trades of one good, or nil where they stay apart.
+function MT.pair(self, earlier, later)
+    local qty, gross = earlier.qty + later.qty, earlier.gross + later.gross
+    local from, till = earlier.row[2], later.row[2]
+    if not validCount(qty, PG_INT4_MAX) or not validCopper(gross)
+        or guardedSelf(self, "LedgerGoodMoved", tonumber(later.id), from, till) ~= false then
+        return nil
+    end
+    return later.kind == MT.SOLD and math.max(from, till) or math.min(from, till),
+        later.head .. token(qty) .. "," .. token(gross) .. ",0,0,0,0,,"
+end
+
+-- The trade in `row`, not in the store yet, into the entry of its hour. Answers whether one took it.
+function MT.joinHour(self, store, row)
+    local dayOf = BBB.LocalDayIndex
+    local trade = BBB.FIRST_OPEN == true and type(dayOf) == "function" and MT.read(row) or nil
+    if trade == nil then return false end
+    local hour = math.floor(row[2] / MT.HOUR) * MT.HOUR
+    for i = #store.rows, 1, -1 do
+        local held = store.rows[i]
+        if type(held) ~= "table" or not validSafeInteger(held[2]) or held[2] < hour then return false end
+        local earlier = MT.read(held)
+        if earlier ~= nil and earlier.head == trade.head and dayOf(held[2]) == dayOf(row[2]) then
+            local at, packed = MT.pair(self, earlier, trade)
+            if at == nil then return false end
+            held[2], held[3] = at, packed
+            return true
+        end
+        if MT.parts(trade, MT.goods(held)) then return false end
+    end
+    return false
+end
+
+-- Each local day past `days` whole ones before today that no call has joined yet: one entry a good and way.
+-- `joined` is the start of the first day left by the hour. Answers whether any joined.
+function MT.joinDays(self, store, now, days)
+    local dayOf, blockOf = BBB.LocalDayIndex, BBB.LocalBlockIndex
+    if BBB.FIRST_OPEN ~= true or type(dayOf) ~= "function" or type(blockOf) ~= "function" then return false end
+    local from = validSafeInteger(store.joined) and store.joined or 0
+    local before = now - blockOf(now, 1) % DAY_SECONDS - days * DAY_SECONDS
+    if before <= from then return false end
+    store.joined = before
+    local old, open, gone, day = {}, {}, {}, nil
+    for i, row in ipairs(store.rows) do
+        local at = type(row) == "table" and row[2] or nil
+        if validSafeInteger(at) and at >= from and at < before then old[#old + 1] = { row = row, i = i } end
+    end
+    -- By time: an invoice may be booked long after its moment.
+    table.sort(old, function(a, b)
+        if a.row[2] ~= b.row[2] then return a.row[2] < b.row[2] end
+        return a.i < b.i
+    end)
+    for _, each in ipairs(old) do
+        local row = each.row
+        if dayOf(row[2]) ~= day then day, open = dayOf(row[2]), {} end
+        local kind, id, name = MT.goods(row)
+        for head, held in pairs(open) do
+            if MT.parts(held, kind, id, name) then open[head] = nil end
+        end
+        local trade = MT.read(row)
+        if trade ~= nil then
+            local held, at, packed = open[trade.head], nil, nil
+            if held ~= nil then at, packed = MT.pair(self, held, trade) end
+            if at ~= nil then
+                -- The one whose time stands keeps its place in the list.
+                local kept = trade.kind == MT.SOLD and row or held.row
+                gone[kept == row and held.row or row] = true
+                kept[2], kept[3] = at, packed
+                trade = MT.read(kept)
+            end
+            open[trade.head] = trade
+        end
+    end
+    if next(gone) == nil then return false end
+    local kept = {}
+    for _, row in ipairs(store.rows) do
+        if not gone[row] then kept[#kept + 1] = row end
+    end
+    store.rows = kept
+    return true
+end
+
 local function maintainLocal(self, store)
+    -- The rows lost for good are a full store's to count: one whose limit was raised has room again.
+    if store.refused ~= 0 and #store.rows < localCap() then
+        store.refused = 0
+        views.n = views.n + 1
+    end
     local cutoff, now = localCutoff(self)
     if not cutoff then return end
     if localRetentionAt and now - localRetentionAt < LEDGER_RETENTION_INTERVAL then return end
@@ -1829,24 +1784,26 @@ local function maintainLocal(self, store)
             kept[#kept + 1] = row
         end
     end
-    if removed == 0 then return end
-    rowsRemoved = rowsRemoved + removed
-    store.rows = kept
+    if removed > 0 then
+        rowsRemoved = rowsRemoved + removed
+        store.rows = kept
+    end
+    -- What joined has not left the Ledger, and no cost of it is carried on.
+    if not MT.joinDays(self, store, math.floor(now), MT.DAYS) and removed == 0 then return end
     store.refused = 0
     views.n = views.n + 1
 end
 
--- The local store for a READ, its age window applied first, so no surface sums a row
--- the next read prunes; nil where there is none.
+-- For reads: rows past the age limit leave first, so no total includes a row the next read would
+-- drop.
 local function readLocal(self, bookkeeping)
     local held = peekLocal(bookkeeping)
     if held then maintainLocal(self, held) end
     return held
 end
 
--- Admit one row to the local store, or refuse it: NEVER an eviction (the rows are the only
--- copy), even under a lowered cap. A refused mail sale waits to be offered again; any other
--- refused row is lost for good.
+-- Never drops a row to make room, even when the cap was lowered, because these rows are the only
+-- copy.
 local function admitLocalRow(store, row, preImage, at)
     if #store.rows >= localCap() then
         if preImage ~= nil then
@@ -1860,9 +1817,7 @@ local function admitLocalRow(store, row, preImage, at)
     return true
 end
 
--- A sale the local store booked standalone, observed again under a generation once a
--- desktop app connected: the local copy leaves (retireDuplicates' rule) so the views do not
--- count it twice, and a refused one stops waiting.
+-- The sale was booked again under an account, so its local copy leaves and is not counted twice.
 local function retireLocalCopies(preImage)
     local held = peekLocal(false)
     if held == nil then return end
@@ -1870,15 +1825,12 @@ local function retireLocalCopies(preImage)
     forgetRefusal(held, preImage)
 end
 
--- ── The one admission chokepoint ────────────────────────────────────────────
+-- ── The one way into the ledger ─────────────────────────────────────────────
 --
--- Every ledger row enters SavedVariables here. Producers decide WHEN; this decides WHETHER,
--- refusing in one order: the closed kind set, the kind's basis, the per-kind shape, a
--- usable clock, a readable store (the generation's, or standalone mode's local one), then
--- the caps. Returns true, or false and a refusal word: `unsupported_kind`, `invalid_basis`,
--- `invalid_details`, `no_server_clock`, `store_unreadable`, `overflow`.
+-- Every row passes here. Returns true, or false and one of `unsupported_kind`, `invalid_basis`,
+-- `invalid_details`, `no_server_clock`, `store_unreadable` or `overflow`.
 function BBB:RecordLedgerObservation(kind, details)
-    -- Every exit below may move a count a view reads (a refusal's included).
+    -- A refusal can change a count the views show too.
     views.n = views.n + 1
     local kindCode = LEDGER_KIND_CODES[kind]
     if not kindCode then return false, "unsupported_kind" end
@@ -1892,15 +1844,14 @@ function BBB:RecordLedgerObservation(kind, details)
 
     local cells = cellsFor(kind, details)
     if not cells then return false, "invalid_details" end
-    -- A name the wire cannot carry costs the NAME, never the row: most producers discard
-    -- this refusal, so refusing would make a money row vanish untraced.
+    -- A bad name costs the name, never the row: most callers ignore a refusal, so a money row would
+    -- vanish unnoticed.
     if cells.itemName ~= nil and not wireText(cells.itemName, MAX_LEDGER_ITEM_NAME_UNITS) then
         cells.itemName = nil
     end
 
-    -- The pre-image, for the one re-readable kind. It is the helper's hash input and
-    -- this store's own dedupe key, and it is stored VERBATIM: a re-joined
-    -- reconstruction would be a different digest and a duplicated sale.
+    -- Store the identity exactly as given. The desktop app hashes it, so any change to the text is
+    -- a second sale.
     local keyed = (LEDGER_OBSERVATION_KEY_KINDS[kind] or recovered) and true or false
     local preImage = details.preImage
     if keyed then
@@ -1908,16 +1859,14 @@ function BBB:RecordLedgerObservation(kind, details)
             return false, "invalid_details"
         end
     elseif preImage ~= nil then
-        -- A key filed against a kind that cannot be re-observed is a row whose
-        -- identity story does not match its evidence; the reader drops it, so it is
-        -- refused here instead.
+        -- The desktop app drops a row whose kind takes no identity and has one.
         return false, "invalid_details"
     end
-    -- A recovered row reaches this store only for a helper whose reader takes the kind.
+    -- An older desktop app cannot read this kind.
     if recovered and RC.schema(self) < RC.SCHEMA then return false, "unsupported_kind" end
 
-    -- An observation-derived kind needs the SERVER clock itself (the pre-image's bucket
-    -- comes from it); a confirm-time kind takes the addon's clock. No clock mints nothing.
+    -- An invoice's identity is built from server time, so it needs the server's clock; other kinds
+    -- take the addon's. With no clock nothing is booked.
     local now
     if keyed and not recovered then
         now = serverClock()
@@ -1930,8 +1879,8 @@ function BBB:RecordLedgerObservation(kind, details)
         if not now then return false, "no_server_clock" end
         now = math.floor(now)
     end
-    -- A row booked after its moment keeps that moment: a held invoice's sweep, a recovered
-    -- mail's take. Never one past now.
+    -- A row booked late, from a held invoice or a rebuilt mail, keeps its own time, never one in
+    -- the future.
     local at = now
     if details.observedAt ~= nil then
         if not validSafeInteger(details.observedAt) or details.observedAt > now then
@@ -1942,14 +1891,11 @@ function BBB:RecordLedgerObservation(kind, details)
         return false, "invalid_details"
     end
 
-    -- The store the row lands in: the generation's, which the helper drains; with no
-    -- generation in force the local one, which nothing reads but the views (see
-    -- "Standalone mode").
     local store, isLocal = nil, false
     if self:CollectionGeneration() then
         store = ledgerStore(self)
     elseif laneEnabled() then
-        -- A sale the generation's store holds was booked there, and is booked once.
+        -- The signed-in store already booked this sale.
         if keyed and not recovered and RC.holds(bookedHistory(self), preImage) then
             return true, "held"
         end
@@ -1962,8 +1908,7 @@ function BBB:RecordLedgerObservation(kind, details)
             and details.character or nil
     end
     if not character then return false, "store_unreadable" end
-    -- The local store's only maintenance is its age window, run first so an aged row makes
-    -- room for this one.
+    -- First, so that a row past the age limit makes room for this one.
     if isLocal then maintainLocal(self, store) else maintain(self, store) end
     if recovered and RC.holds(store, preImage) then return true, "held" end
 
@@ -1971,11 +1916,10 @@ function BBB:RecordLedgerObservation(kind, details)
     if not charIdx then return false, "store_unreadable" end
     local nameIdx = nil
     if cells.itemName then
-        nameIdx = intern(store.names, cells.itemName, MAX_LEDGER_ITEM_NAMES)
-        -- A full table is compacted before the name is given up on: the names no
-        -- surviving row references are what overflow and retention left behind.
+        local cap = isLocal and MAX_LEDGER_LOCAL_NAMES or MAX_LEDGER_ITEM_NAMES
+        nameIdx = intern(store.names, cells.itemName, cap)
         if nameIdx == nil and compactNames(store) then
-            nameIdx = intern(store.names, cells.itemName, MAX_LEDGER_ITEM_NAMES)
+            nameIdx = intern(store.names, cells.itemName, cap)
         end
     end
 
@@ -1984,39 +1928,46 @@ function BBB:RecordLedgerObservation(kind, details)
     cells.basisCode = LEDGER_BASIS_CODES[basis]
     cells.charIdx = charIdx
     cells.nameIdx = nameIdx
+    if isLocal and details.back == true then cells.flags = MT.BACK end
     local row = { ordinal, at, packRow(cells) }
+    local folded = isLocal and MT.joinHour(self, store, row)
     local admitted
-    if isLocal then
-        -- A refused sale is NOT remembered as seen (that reads as booked); the refused set
-        -- counts it once.
+    if folded then
+        admitted = true
+    elseif isLocal then
+        -- Before a full store refuses a row it gives up the hours of earlier days, from the oldest on and no
+        -- more than it needs: the shorter ranges count the later ones by the hour.
+        for days = MT.DAYS - 1, 0, -1 do
+            if #store.rows < localCap() then break end
+            MT.joinDays(self, store, now, days)
+        end
+        -- A refused sale is not marked as seen, which would mean booked.
         admitted = admitLocalRow(store, row, keyed and preImage or nil, now)
     else
         admitted = admitRow(store, row, keyed, captureFloor(self))
     end
-    if admitted then
+    if admitted and not folded then
         if recovered then
             store.keys[ordinal] = preImage
         elseif keyed then
-            -- AFTER the admission, so a newcomer the caps refused cannot cost the copy
-            -- it would have replaced.
+            -- Only after the row is in, so a refused one never costs the copy it would replace.
             retireDuplicates(store, preImage)
             store.keys[ordinal] = preImage
             rememberObservation(store, preImage, at)
             if isLocal then
-                -- A sale a full store refused earlier, recorded now that it has room.
                 forgetRefusal(store, preImage)
             else
                 retireLocalCopies(preImage)
             end
         end
         store.nextOrdinal = ordinal + 1
-        -- Which of the addon's presses bought it, beside the row: never a cell of it.
+        -- Kept beside the row, because the desktop app drops a row with a cell it does not know.
         if kind == "purchase_observed" and details.press ~= nil then
             PF.tag(at, ordinal, details.press)
         end
     end
-    -- An open Dashboard and Ledger section repaint on their next debounce, after a refusal
-    -- too (the counts they show moved). Contained: a producer never pays for a view's fault.
+    -- After a refusal too, since the counts changed. Protected, so that an error in a page never
+    -- costs the caller its row.
     if type(self.NotifyDashboardLedger) == "function" then
         pcall(self.NotifyDashboardLedger, self)
     end
@@ -2029,16 +1980,13 @@ end
 
 -- ── Reads ───────────────────────────────────────────────────────────────────
 
--- Has this pre-image been observed on this client under this generation? Mail.lua's
--- resolveInvoiceIdentities asks per occurrence ordinal and adopts a STORED pre-image on a
--- hit. A sale the full local store refused is not seen. A pending capture-floor advance is
--- settled first, so a sweep never matches against a set trimmed mid-sweep. With no
--- generation in force, what the generation's store booked is seen too.
+-- Whether this sale is already booked. A sale the full local store refused is not. A new capture
+-- floor is applied first, so the seen-set cannot shrink in the middle of a sweep.
 function BBB:LedgerObservationSeen(preImage)
     if type(preImage) ~= "string" then return false end
     local store, isLocal = peekStore(self)
     if store and type(store.seen) == "table" then
-        -- A capture floor is a grant's, and the local store was never granted anything.
+        -- A capture floor belongs to a consent, which the local store never has.
         if not isLocal then reconcileCaptureFloor(self, store) end
         if store.seen[preImage] ~= nil then return true end
     end
@@ -2049,11 +1997,7 @@ function BBB:LedgerObservationSeen(preImage)
         or RC.holds(history, preImage)
 end
 
--- The CURRENT era's rows, every cell decoded, oldest first, as FRESH records
--- (BBB._introspect.LedgerRows). `filter` accepts `kind`, `character`, `since` and
--- `limit`. The full-fidelity read the producers' suites check rows against; the views
--- read BBB:LedgerSummary. The rows the store holds, as the views' last read left them:
--- standalone mode's age window is the views' prune (`readLocal`), never this reader's.
+-- For tests: this era's rows with every cell, oldest first. It removes nothing by age.
 BBB._seams.LedgerRows = function(filter)
     local out = {}
     local store = peekStore(BBB)
@@ -2074,10 +2018,9 @@ BBB._seams.LedgerRows = function(filter)
     return out
 end
 
---- Whether the ledger already holds this BUYER invoice as a booking, in the current era's rows
---- or an earlier era's: same item name, count and amount paid, and a frozen expiry within
---- `expiryTolerance` of `expiryEpoch` (an absent one matches on the cells alone). AHBuy.lua asks before confirming an attempt from
---- an invoice, so one purchase is not booked twice. Read-only.
+--- Whether a buyer's invoice with this name, count and price is already booked, with an expiry
+--- within `expiryTolerance` where both are known. AHBuy.lua asks before it confirms a purchase from
+--- an invoice, so that one purchase is not booked twice.
 function BBB:LedgerHoldsBuyerInvoice(invoice)
     if type(invoice) ~= "table" or type(invoice.itemName) ~= "string" then return false end
     local count, paid = tonumber(invoice.count), tonumber(invoice.bidCopper)
@@ -2101,22 +2044,20 @@ function BBB:LedgerHoldsBuyerInvoice(invoice)
     local store, isLocal = peekStore(self)
     if store and type(store.rows) == "table" and holds(store, store.rows) then return true end
     if store and not isLocal then return holds(store, priorList(store)) end
-    -- A purchase the store booked in another era is held too: with no generation in force,
-    -- and under one the store has not yet rotated to.
+    -- Also look where another account booked it, including one the store has not moved on from yet.
     local history = readableStore(self)
     return history ~= nil and (holds(history, priorList(history)) or holds(history, history.rows))
 end
 
--- ── Recovered rows: an auction mail no invoice pass booked ──────────────────
+-- ── Recovered rows: an auction mail no invoice was booked for ───────────────
 
--- The ledger schema the helper composes, 1 where it advertises none.
+-- The newest ledger schema the installed desktop app reads; 1 where it says nothing.
 function RC.schema(self)
     local value = guardedSelf(self, "HelperMaxLedgerSchema")
     if type(value) ~= "number" then return 1 end
     return value
 end
 
--- Whether `store` (any row store of this file, or nil) keeps a row keyed `preImage`.
 function RC.holds(store, preImage)
     if type(store) ~= "table" or type(preImage) ~= "string" then return false end
     if type(store.keys) == "table" then
@@ -2132,7 +2073,6 @@ function RC.holds(store, preImage)
     return false
 end
 
--- The waiting store, or nil; strict about every table a reader walks.
 function RC.peek()
     if not laneEnabled() then return nil end
     local db = characterDb()
@@ -2145,19 +2085,16 @@ function RC.peek()
     return store
 end
 
--- ── The character a kept store is ──────────────────────────────────────────
+-- ── Whose store it is ───────────────────────────────────────────────────────
 
---- The live character the kept stores (the held invoices, the mail history, the waiting rows)
---- are stamped with: its name alone, or nil while the client cannot name it. No realm id: a
---- GUID that read another realm's for one session would set the character's own stores aside.
+--- The name stamped on stores that a copied character file could bring along. The GUID is not used:
+--- its realm part can differ for one session, and the character's own stores would then be refused.
 function BBB.KeptOwner()
     return playerName()
 end
 
---- How a kept store's stamp (`owner`) stands to the live character's name (`name`, as
---- BBB.KeptOwner answers): "none" where it names no one, "mine" where it names this character
---- (BBB.KeptSameName, whichever of the two is a WoW Forever first name alone), "foreign"
---- otherwise, an unreadable live name included.
+--- Whose store it is: "none" with no stamp, "mine", or "foreign", which includes a live name that
+--- cannot be read.
 function BBB.KeptStanding(owner, name)
     if owner == nil then return "none" end
     if name == nil then return "foreign" end
@@ -2165,8 +2102,7 @@ function BBB.KeptStanding(owner, name)
     return "foreign"
 end
 
---- Whether a character name a store holds is the live character's: the same name, or on WoW
---- Forever the first name alone, which an earlier build wrote when the client handed no
+--- On WoW Forever a first name alone also matches: earlier builds stored it when the client gave no
 --- surname.
 function BBB.KeptSameName(name, live)
     if type(name) ~= "string" or type(live) ~= "string" then return false end
@@ -2182,8 +2118,7 @@ function BBB.KeptSameName(name, live)
         and live:sub(1, #name + #separator) == name .. separator
 end
 
--- The waiting store, created where there is none for the character writing it; nil where
--- one is there and unreadable.
+-- Nil where a store is there and cannot be read; it is never replaced.
 function RC.make()
     local db = characterDb(true)
     if db[RC.KEY] == nil then
@@ -2193,10 +2128,8 @@ function RC.make()
     return RC.peek()
 end
 
--- Whether the waiting store is this character's (BBB.KeptStanding), or stamped with no one
--- and holding no other character's row, which it then takes. A character file copied to
--- another character carries the store, and its rows are never that character's to write or
--- move.
+-- A copied character file brings another character's rows, which are never this one's to write or
+-- move. A store with no stamp is taken over only where every row in it is this character's.
 function RC.mine(store)
     if type(store) ~= "table" then return false end
     local live = BBB.KeptOwner()
@@ -2213,10 +2146,8 @@ function RC.mine(store)
     return true
 end
 
--- One row's account of its auction mail, as LedgerInvoiceEvidence and a tombstone carry it, or
--- nil for a row that books none: a mail invoice (`subject`, the money the client reported,
--- `buyer`) or a guided purchase, which claimed its won mail's invoice (`itemId`, `itemName`,
--- `qty`).
+-- What a row says about its auction mail, or nil. A purchase made with the addon's button counts,
+-- because it claimed the invoice of the mail it won.
 function RC.nativeOf(store, row, key)
     local _, at, kind, _, _, itemName = decodeRow(store, row)
     if at == nil then return nil end
@@ -2230,16 +2161,15 @@ function RC.nativeOf(store, row, key)
         buyer = math.floor(flags / LEDGER_FLAG_BUYER) % 2 == 1 }
 end
 
--- The natives of one kind at one moment are counted together: one mark of the mail history
--- answers any of them.
+-- Rows of one family at one moment cannot be told apart in the mail history, so they are counted
+-- together.
 function RC.family(native)
     if native.subject then return "s" .. native.subject end
     return "p" .. tostring(native.qty) .. "\030" .. tostring(native.itemId or native.itemName)
 end
 
--- How many natives of `family` other than `leaving` stand at `at`: rows of every row store,
--- sales a seen-set names with no row, and tombstones. A store that cannot be read counts as
--- holding without end.
+-- How many other records of this family stand at `at`. A store that cannot be read counts as
+-- infinite, so nothing is taken as proven.
 function RC.siblings(at, family, leaving)
     local stores = RC.stores()
     if not stores then return math.huge end
@@ -2272,8 +2202,7 @@ function RC.siblings(at, family, leaving)
     return count
 end
 
--- Up to `through`, any auction mail may have been booked by a row no store holds any more,
--- so none taken by then is rebuilt.
+-- Up to `through`, a removed row may have booked any mail, so no mail taken by then is rebuilt.
 function RC.bar(through)
     if BBB.FIRST_OPEN ~= true or not validSafeInteger(through) then return end
     local store = RC.make()
@@ -2283,13 +2212,12 @@ function RC.bar(through)
     end
 end
 
--- Every mail at once, through the clock's own lifetime: rows left unread.
+-- The rows could not be read, so bar every mail that could still belong to one of them.
 function RC.loseAll(self)
     local now = addonClock(self)
     if now then RC.bar(math.floor(now) + RC.LIFETIME) end
 end
 
--- A tombstone as the native it stands for, or nil for one this build cannot read.
 function RC.tombNative(tomb)
     if type(tomb) ~= "table" or not validSafeInteger(tomb.a) then return nil end
     if tomb.s ~= nil and type(tomb.s) ~= "string" then return nil end
@@ -2297,12 +2225,10 @@ function RC.tombNative(tomb)
         itemName = tomb.n, qty = tomb.q, tomb = true }
 end
 
--- A native row leaving for good (`leaving`; nil for a sale the seen-set named). Where the mail
--- history marked as many mails as there are natives of its kind at its moment, its own mail is
--- among them and nothing is kept. Otherwise it stays as a tombstone that accounts for one mail
--- exactly as the row did (LedgerInvoiceEvidence), until no mail it could account for can be in
--- the rebuild window; past TOMBS the earliest leaves and bars every mail through its lifetime,
--- as does a row no mail could be paired with.
+-- A row is leaving for good, and with it the proof that its mail was booked. Unless the mail
+-- history has marked enough mails of this family, keep a short note in its place until the mail is
+-- too old to be rebuilt; without it the sale would be rebuilt and counted twice. A row no mail can
+-- be matched to bars every mail of its lifetime.
 function RC.lose(native, leaving)
     if BBB.FIRST_OPEN ~= true or not validSafeInteger(native.at) then return end
     local now = addonClock(BBB)
@@ -2334,7 +2260,7 @@ function RC.lose(native, leaving)
     store.lost = kept
 end
 
--- The sender a mail invoice's pre-image carries (its fourth component, with seven after it).
+-- The fourth of at least eleven parts of the identity Mail.lua builds.
 function RC.senderOf(preImage)
     if type(preImage) ~= "string" or preImage:sub(1, 1) == "\031" then return nil end
     local parts = {}
@@ -2343,7 +2269,8 @@ function RC.senderOf(preImage)
     return parts[4]
 end
 
--- The subject a mail invoice's pre-image carries (its fifth component, with six after it).
+-- The fifth part. A subject may contain the separator, so the six parts after it are counted from
+-- the end.
 function RC.subjectOf(preImage)
     if type(preImage) ~= "string" then return nil end
     local parts = {}
@@ -2352,21 +2279,23 @@ function RC.subjectOf(preImage)
     return table.concat(parts, "\030", 5, #parts - 6)
 end
 
--- A row leaving `store` for good, by any door. A recovered row's mail is marked rebuilt in the
--- mail history, which never rebuilds it again, so it leaves nothing behind.
+-- Call this on every path that drops a row for good. A recovered row needs no note: its mail is
+-- marked as rebuilt.
 function RC.removed(store, row, key)
     if BBB.FIRST_OPEN ~= true then return end
+    if type(BBB.LedgerRowLeft) == "function" then
+        pcall(BBB.LedgerRowLeft, BBB, views.recordOf(store, row))
+    end
     local native = RC.nativeOf(store, row, key)
     if native == nil then return end
-    -- A sale the seen-set still names stands in its row's place until that entry goes.
+    -- The seen entry still proves the sale; `RC.unseen` runs when that goes.
     if type(key) == "string" and type(store.seen) == "table" and store.seen[key] ~= nil then
         return
     end
     RC.lose(native, row)
 end
 
--- A seen entry leaving `store` where no row of the store holds its sale any more: the sale
--- leaves as a native whose money is not known.
+-- The seen entry was the last proof of a sale whose row is already gone.
 function RC.unseen(store, preImage, at)
     if BBB.FIRST_OPEN ~= true or not validSafeInteger(at) or RC.holds(store, preImage) then
         return
@@ -2374,10 +2303,8 @@ function RC.unseen(store, preImage, at)
     RC.lose({ at = at, subject = RC.subjectOf(preImage) }, nil)
 end
 
--- Every row store this character's file holds, each readable, or nil where one is there and
--- unreadable: a rebuild read against part of the evidence stands beside a row a view reads
--- once the rest is readable again. The generation's store is read whatever era or policy is
--- in force, as the views read it once a policy is.
+-- Every row store of this character, or nil if any one cannot be read: a mail rebuilt from partial
+-- evidence would stand beside its own row once the rest reads again.
 function RC.stores()
     if not laneEnabled() then return nil end
     local db = characterDb()
@@ -2403,7 +2330,6 @@ function RC.stores()
     return out
 end
 
--- One row into the waiting store: refused and counted past MAX_LEDGER_RECOVERED_ROWS.
 function RC.wait(self, details)
     local cells = RC.cells(details)
     if not cells or not validSafeInteger(details.observedAt) then
@@ -2439,8 +2365,6 @@ function RC.wait(self, details)
     return true
 end
 
--- A waiting row as the details RecordLedgerObservation takes, its own character with it,
--- or nil.
 function RC.detailsOf(store, row)
     local ordinal, at, kind, _, character, itemName = decodeRow(store, row)
     if ordinal == nil or kind ~= RC.KIND then return nil end
@@ -2451,20 +2375,15 @@ function RC.detailsOf(store, row)
         character = character }
 end
 
--- Whether a recovered row may enter the upload store: a helper that composes ledger schema 3,
--- a policy in force, and an upload realm named, as for every invoice of the money lane.
+-- An invoice is only uploaded with a realm name, and so is a recovered row.
 function RC.uploadable(self)
     return RC.schema(self) >= RC.SCHEMA and self:CollectionGeneration() ~= nil
         and guardedSelf(self, "GetUploadRealmName") ~= nil
 end
 
---- Keep one auction mail the mail history holds and no ledger row accounts for
---- (MailHistory.lua): in the upload store where RC.uploadable, else in the waiting store.
---- `details`: invoiceType, count (1 to RC.MAX_COUNT), itemId?, itemName?, moneyCopper (a
---- sale's, at least 1; a purchase carries none), occurrence (1 to 64), observedAt (the take)
---- and preImage. Answers true (and "held" where a row keyed `preImage` is kept already), or
---- false and the refusal: refused while a row store is unreadable, and into a waiting store
---- another character's file brought ("foreign").
+--- Store one auction mail that no row accounts for. `details`: `invoiceType`, `count`, `itemId?`,
+--- `itemName?`, `moneyCopper` (a sale's only), `occurrence`, `observedAt` (when it was taken) and
+--- `preImage`. Returns true, with "held" where it is already kept, or false and the reason.
 function BBB:RecordRecoveredInvoice(details)
     if not laneEnabled() then return false, "off" end
     if type(details) ~= "table" or not wireText(details.preImage, MAX_LEDGER_PRE_IMAGE_UNITS) then
@@ -2483,9 +2402,8 @@ function BBB:RecordRecoveredInvoice(details)
     return RC.wait(self, details)
 end
 
---- Move this character's waiting rows into the upload store once RC.uploadable, oldest first,
---- each under its own character; a row the store refuses keeps waiting. Answers how many
---- moved.
+--- Move the waiting rows to the upload store once the desktop app can read them; a row it refuses
+--- keeps waiting. Returns how many moved.
 function BBB:MoveRecoveredInvoices()
     local store = RC.peek()
     if not store or #store.rows == 0 then return 0 end
@@ -2511,8 +2429,7 @@ function BBB:MoveRecoveredInvoices()
     return moved
 end
 
--- The character a name names into `out.characters`; an `owner` stamp (`<name>-<realm>`)
--- also names its realm into `out.realms`.
+-- `stamped` is for a `<name>-<realm>` value, which also names a realm.
 function RC.nameInto(out, value, stamped)
     if type(value) ~= "string" then return end
     if stamped then
@@ -2526,11 +2443,13 @@ end
 -- Where a store's rows date what it kept (LedgerInvoiceEvidence's horizon), or nil where it
 -- vouches for nothing it lost. Its first row, and its first row after a gap in its ordinals,
 -- dates it: a new era restarts at 1, the current one starts at 1 unless its first rows left,
--- and any other jump is rows that left. A recovered row is stamped with its mail's take and
+-- and any other jump is rows that left, but behind a row whose day was joined (MT.joinDays), whose
+-- entries still stand for them. A recovered row is stamped with its mail's take and
 -- dates nothing; rows after a gap that are all recovered date nothing the store kept, save in
 -- a store that never lost a row: one era, from its first ordinal.
 function RC.horizonOf(store, lists)
     local previous, gap, from, lost = nil, true, nil, false
+    local joined, before = validSafeInteger(store.joined) and store.joined or 0, 0
     for _, list in ipairs(lists) do
         local rows, carried = list[1], list[2]
         local first = true
@@ -2538,13 +2457,13 @@ function RC.horizonOf(store, lists)
             local row = rows[i]
             local ordinal = type(row) == "table" and row[1] or nil
             if validSafeInteger(ordinal) and validSafeInteger(row[2]) then
-                if (previous ~= nil and ordinal ~= previous + 1 and ordinal ~= 1)
+                if (previous ~= nil and ordinal ~= previous + 1 and ordinal ~= 1 and before >= joined)
                     or (previous == nil and ordinal ~= 1)
                     or (first and not carried and previous ~= nil and ordinal ~= 1) then
                     gap, lost = true, true
                 end
                 first = false
-                previous = ordinal
+                previous, before = ordinal, row[2]
                 local _, _, kind = decodeRow(store, row)
                 if gap and kind ~= RC.KIND then from, gap = row[2], false end
             end
@@ -2554,17 +2473,10 @@ function RC.horizonOf(store, lists)
     return from
 end
 
---- What the ledger can say of auction mail, for MailHistory.lua, read from every row store
---- the views read (RC.stores); all of it absent where one is unreadable. `natives`: every
---- mail invoice row as { at, subject, money, buyer } (money nil where the client reported
---- none), every sale the seen-set still names with no row as { at, subject }, every guided
---- purchase as { at, itemId, itemName, qty, buyer }, which claimed its won mail's invoice, and
---- every tombstone of a row since removed (RC.lose) as the native it was, with `tomb`.
---- `horizon`: the latest of the stores' (RC.horizonOf). `lostThrough`: up to when any mail
---- may have been booked by a row since removed (RC.bar). `keys`: the recovered rows' keys.
---- `characters`: every character a store names; `realms`: every realm the upload store's
---- owner stamp names; `senders`: every sender a mail invoice row or seen-set entry names.
---- Read-only.
+--- What the ledger knows about auction mail, for MailHistory.lua; empty if any store cannot be
+--- read. `natives` are the mails already accounted for: invoice rows, seen sales with no row,
+--- purchases by the addon's button and notes of removed rows (`tomb`). `horizon` is when the record
+--- starts, and `lostThrough` the time up to which a removed row may have booked any mail.
 function BBB:LedgerInvoiceEvidence()
     local out = { natives = {}, keys = {}, characters = {}, realms = {}, senders = {} }
     local stores = RC.stores()
@@ -2627,17 +2539,14 @@ end
 -- The Ledger section and the Dashboard read the same rows through this one arithmetic;
 -- gold mailed away sits in the Net alone, with no tile of its own and outside the
 -- Dashboard's Spent and Profit. `classes` ("has this client ever recorded a purchase") ignores the
--- filter: it is a claim about the client, not about a range.
+-- filter: it is a claim about the client, not about a range. Its `trades` leaves out what a merchant
+-- sold, as the Dashboard's cards do.
 
 -- The daily net series' window, in days; file-local like every surface-bounding cap.
 local LEDGER_DAILY_SERIES_DAYS = 30
 
--- The ordered item rollup's own ceiling. `itemsByKey` is bounded by the store's row
--- cap on its own; this bounds the SORTED list a surface walks, which is the one a
--- block renders the head of.
 local LEDGER_ITEM_ROLLUP_MAX = 200
 
--- A money cell as a summable number, 0 for an absent cell (a fee the client did not report).
 local function summableCopper(value)
     if not validCopper(value) then return 0 end
     return value
@@ -2648,16 +2557,11 @@ local function hasFlag(flags, bit)
     return math.floor(value / bit) % 2 == 1
 end
 
---- One row's own money, from the four stored cells and its kind, in two groups:
----   summary contributions, which may net and go negative: `sale`, `purchase`, `cost`
----   (what the house charged, net of any deposit it gave back) and `mailed` (gold the
----   player mailed away, which leaves them and buys nothing);
----   the row's own columns, non-negative: `gross`, `fee` (never a refund) and `net` (a
----   magnitude; the Type column names the direction, since FormatMoney refuses negatives).
---- A post's and a cancel's gross is the listing's asking total, which nobody paid, so they
---- contribute through fee and deposit alone. A seller invoice credits the deposit the mail
---- brought back (its money beyond bid less the cut, capped at the invoice's deposit cell),
---- as the website does. Read off one row's four money cells and its flags.
+--- A row's money. `sale`, `purchase`, `cost` and `mailed` are what it adds to the totals, and
+--- `cost` can be negative; `shown`, `feeShown` and `netShown` are its own columns, never negative,
+--- because `FormatMoney` refuses that. A post's or cancel's gross is the asking price, which nobody
+--- paid, so only its fee and deposit count. A sale is credited with the deposit its mail returned,
+--- as the website does.
 local function rowMoney(kind, grossCell, feeCell, depositCell, attachedCell, flags)
     local gross = summableCopper(grossCell)
     local fee = summableCopper(feeCell)
@@ -2665,7 +2569,6 @@ local function rowMoney(kind, grossCell, feeCell, depositCell, attachedCell, fla
     local attached = summableCopper(attachedCell)
     local sale, purchase, cost, mailed = 0, 0, 0, 0
     local shown, feeShown, netShown = gross, 0, 0
-    -- The deposit this row brought back, which `cost` is net of.
     local returned = 0
     if kind == "sale_invoice_observed" then
         if hasFlag(flags, LEDGER_FLAG_BUYER) then
@@ -2673,8 +2576,7 @@ local function rowMoney(kind, grossCell, feeCell, depositCell, attachedCell, fla
             netShown = gross
         else
             sale = gross
-            -- The auction house's cut, reported by the invoice as the consignment,
-            -- net of the deposit the mail brought back (see above).
+            -- The mail's money beyond the bid less the cut is the returned deposit.
             if not hasFlag(flags, LEDGER_FLAG_ATTACHED_MONEY_UNREPORTED) then
                 returned = attached - (gross - fee)
                 if returned < 0 then returned = 0 end
@@ -2688,8 +2590,7 @@ local function rowMoney(kind, grossCell, feeCell, depositCell, attachedCell, fla
         purchase = gross
         netShown = gross
     elseif kind == RC.KIND then
-        -- What the mail carried is a sale's money received; a purchase has no price, and
-        -- nothing stands in for one.
+        -- A rebuilt purchase has no price, and nothing stands in for one.
         shown = 0
         if not hasFlag(flags, LEDGER_FLAG_BUYER) then
             sale = attached
@@ -2699,53 +2600,39 @@ local function rowMoney(kind, grossCell, feeCell, depositCell, attachedCell, fla
         sale = gross
         netShown = gross
     elseif kind == "post_observed" then
-        -- The deposit left the player's pocket at the moment of posting.
         cost = deposit
         feeShown = deposit
         netShown = deposit
     elseif kind == "cancel_observed" then
-        -- The cancel cost is money out and the refunded deposit is money back, so
-        -- the two net against each other in the TOTAL while the row shows both: the
-        -- fee it cost and the deposit it gave back.
+        -- The totals net the refund against the cost; the row shows both.
         cost = fee - deposit
         feeShown = fee
         netShown = deposit
         returned = deposit
     elseif kind == "mail_sent_observed" then
-        -- Money the player attached to a mail has left them, whoever gets it, and
-        -- bought nothing, even where it settles a COD. The COD figure is what a
-        -- recipient owes and is nobody's money yet, so the headline figure here is
-        -- the attachment.
+        -- Gold mailed away buys nothing, even when it pays a COD. A COD amount is only asked for,
+        -- so the row shows the gold attached.
         mailed = attached
         shown = attached
         netShown = attached
     else
-        -- craft_observed: a craft moves no money of its own. What it books is a cost
-        -- basis, and that is assembled server-side from the reagent rows.
+        -- A craft moves no money.
         shown = 0
     end
     if netShown < 0 then netShown = 0 end
     return sale, purchase, cost, mailed, shown, feeShown, netShown, returned
 end
 
---- What a row is filed under in the per-item rollup: the name where the store has
---- one, and the id where it does not. A row with neither is not an item trade and
---- joins no bucket — folding them all under one nil key would invent an item.
+--- Nil for a row with neither name nor id, which belongs to no item.
 local function itemKeyOf(itemName, itemId)
     if type(itemName) == "string" and itemName ~= "" then return itemName end
     if itemId ~= nil then return "i:" .. itemId end
     return nil
 end
 
---- The classified record both surfaces consume, ONE table per row, straight off the
---- packed cells: the store's own identity cells plus the seven money figures and the
---- buyer bit resolved once, so no consumer transcribes a flag constant this file keeps
---- deliberately file-local. nil for a row this build cannot spell.
----
---- RESIDENT: a record is a function of the row's three slots and the two names its cells
---- resolve through, so it is made once and kept (`views.records`, keyed weakly by the row,
---- never a field on it: rows are SavedVariables), and made again only when one of those
---- five reads differently. A record is SHARED by every summary that reads its row.
+--- A row's figures, kept while the row and its names are unchanged and shared by every summary:
+--- read it, never write to it. The cache is keyed weakly by the row, because a field on the row
+--- itself would be saved to disk.
 local function summaryRowOf(store, held)
     local kept = type(held) == "table" and views.records[held] or nil
     if kept ~= nil then
@@ -2778,22 +2665,20 @@ local function summaryRowOf(store, held)
         sale = sale, purchase = purchase, cost = cost, mailed = mailed,
         returned = returned,
         signedNet = sale - purchase - cost - mailed,
+        -- A post whose deposit the client did not state: unknown, where `fee` reads 0.
+        depositUnread = kind == "post_observed" and decoded[9] == nil or nil,
     }
     views.records[held] = { record = record, packed = held[3], charIdx = decoded[3],
         nameIdx = decoded[5] }
     return record
 end
+views.recordOf = summaryRowOf
 
---- The trailing thirty-day net array, dense, or nil when no row falls inside it. A day with
---- no transaction is a NET OF ZERO, an observation (unlike the gold series' gaps); a net of
---- exactly -1 copper collides with the renderer's sentinel and draws no column. Days are
---- the player's LOCAL day through GoldSeries' BBB.LocalDayIndex (read at call time), so the
---- two graphs agree; `labelUtc` is false where it fell back to the UTC day.
----
---- The client's offset is read once per UTC hour a row falls in (BBB.LocalBlockIndex of
---- one second is the instant plus its offset), not once per row: a day's offset steps
---- only at a daylight change, on a UTC hour everywhere but a half-hour zone, whose step
---- falls hours from its midnight and so moves no row's day.
+--- The last thirty days' net, or nil when no row falls in them. A day without trades is 0, unlike a
+--- gap in the gold history. Days are the player's own; `labelUtc` is false where only UTC days
+--- could be read. The offset from UTC is read once for each UTC hour that rows fall in, not once a
+--- row: it changes only at a daylight change, which falls on a UTC hour, or in a half-hour zone
+--- hours from midnight.
 local function dailyNetSeries(rows, anchor)
     if type(anchor) ~= "number" or anchor ~= anchor or anchor <= 0 then return nil end
     local localDayOf, blockOf = BBB.LocalDayIndex, BBB.LocalBlockIndex
@@ -2843,16 +2728,13 @@ local function dailyNetSeries(rows, anchor)
     }
 end
 
---- The instant the daily window ends at: the server clock, else the newest admitted row.
 local function dailyAnchor(self, newestAt)
-    -- The admission chokepoint's guarded reader.
     return addonClock(self) or newestAt
 end
 
---- Integer-copper sums over a filtered set, plus the daily net series and the per-item
---- rollup. `filter` honours `kind`, `character` and `since`, never `limit`: a total over a
---- truncated set is a wrong number. Everything returned is this call's own copy except
---- the records in `rows`, which are the resident ones every call shares: read, never write.
+--- Totals over the rows `filter` admits (`kind`, `character`, `since`). A `limit` is ignored,
+--- because a total over part of the rows would be wrong. `classes` ignores the filter: it says what
+--- this client has ever recorded. The records in `rows` are shared: read them, never write.
 function BBB:LedgerSummary(filter)
     if type(filter) ~= "table" then filter = nil end
     local kind = filter and filter.kind or nil
@@ -2872,9 +2754,9 @@ function BBB:LedgerSummary(filter)
         if row then
             out.storedRows = out.storedRows + 1
             if row.sale > 0 then out.classes.sales = true end
-            if row.purchase > 0 or (row.kind == RC.KIND and row.buyer) then
-                out.classes.purchases = true
-            end
+            local bought = row.purchase > 0 or (row.kind == RC.KIND and row.buyer)
+            if bought then out.classes.purchases = true end
+            if row.sale > 0 or bought and row.kind ~= "vendor_purchase_observed" then out.classes.trades = true end
             if row.fee > 0 or row.returned > 0 then out.classes.fees = true end
             if row.mailed > 0 then out.classes.mailed = true end
             if (kind == nil or row.kind == kind)
@@ -2883,9 +2765,8 @@ function BBB:LedgerSummary(filter)
                 out.rows[#out.rows + 1] = row
                 out.sales = out.sales + row.sale
                 out.purchases = out.purchases + row.purchase
-                -- The summary's fee is net of any deposit returned, so a post and its
-                -- cancel leave only what the cancel cost; `depositsBack` is what it
-                -- netted, so a surface can say why the fees differ from their rows.
+                -- `fees` is net of returned deposits; `depositsBack` lets a page say why it differs
+                -- from the rows.
                 out.fees = out.fees + row.cost
                 out.depositsBack = out.depositsBack + row.returned
                 out.mailed = out.mailed + row.mailed
@@ -2906,8 +2787,7 @@ function BBB:LedgerSummary(filter)
                     if row.sale > 0 then
                         item.outQty = item.outQty + qty
                         item.grossIn = item.grossIn + row.sale
-                        -- The average is the auction price alone: a vendor's price
-                        -- folded in would read as what the item sells for at auction.
+                        -- Auction sales only: a vendor's price would lower the average.
                         if row.kind == "sale_invoice_observed" then
                             item.saleQty = item.saleQty + qty
                             item.saleGross = item.saleGross + row.sale
@@ -2933,9 +2813,7 @@ function BBB:LedgerSummary(filter)
         end
     end
 
-    -- Every row this file holds, eras in order (standalone history, the previous era, this
-    -- one), each read through the store that interns its names; the local history is read
-    -- after its age window.
+    -- Each row is read through the store that holds its names.
     local localHeld = readLocal(self, false)
     if localHeld then
         for i = 1, #localHeld.rows do take(localHeld, localHeld.rows[i]) end
@@ -2948,7 +2826,6 @@ function BBB:LedgerSummary(filter)
         end
         for i = 1, #store.rows do take(store, store.rows[i]) end
     end
-    -- The recovered rows still waiting for a helper that reads them.
     local waiting = RC.peek()
     if waiting then
         for i = 1, #waiting.rows do take(waiting, waiting.rows[i]) end
@@ -2958,18 +2835,13 @@ function BBB:LedgerSummary(filter)
 
     for i = 1, #itemOrder do
         local item = itemOrder[i]
-        -- The player's own average auction sale price for the item — their own
-        -- transactions, never a market figure. Absent rather than zero where
-        -- nothing sold at auction (`vendorSold` says whether a vendor bought any):
-        -- an average of no sales is not an average.
+        -- The player's own average, never a market price; nil where nothing sold at auction.
         if item.saleQty > 0 then
             item.average = math.floor(item.saleGross / item.saleQty)
         end
         item.saleQty, item.saleGross = nil, nil
     end
-    -- HIGHEST NET FIRST, which is what "top items by net" (§9.8 block 4) names, with
-    -- the key breaking a tie so the order is stable across two paints of the same
-    -- data rather than whatever `pairs` last answered.
+    -- Equal nets are ordered by key, so two paints agree.
     table.sort(itemOrder, function(a, b)
         if a.net ~= b.net then return a.net > b.net end
         return a.key < b.key
@@ -2981,8 +2853,8 @@ function BBB:LedgerSummary(filter)
     for i = 1, #charOrder do
         out.characters[i] = { character = charOrder[i], net = charNet[charOrder[i]] }
     end
-    -- Ordered by the SIZE of the number, so a rotation leftover with one row cannot
-    -- push the character the player is on off a bounded panel.
+    -- By size, so that a leftover character with one row does not push the one being played off the
+    -- list.
     table.sort(out.characters, function(a, b)
         local av, bv = a.net, b.net
         if av < 0 then av = -av end
@@ -2995,41 +2867,26 @@ function BBB:LedgerSummary(filter)
     return out
 end
 
--- What the item-flow record says left this character's bags with no money (assigned with that
--- store's helpers, below).
-local flowLeaves
+-- ── The press record ────────────────────────────────────────────────────────
+--
+-- Which of the addon's presses bought each purchase row, for LedgerProfit.lua: the row itself
+-- cannot say, since the desktop app's reader holds it to its cells.
 
 -- The most purchases the press record names; the SavedVariables budget reads it off this
--- declaration. Every row both ledger stores can hold.
+-- declaration.
 local MAX_LEDGER_PRESS_TAGS = 2000
 
--- ── Profit: the cost basis by period, and where each sale's units came from ─
---
--- `BBB:LedgerCostBasis` and `BBB:LedgerProfit` walk the same rows through one function
--- (`PF.walk`), so a period's profit is the cost basis's own matching. The press record names
--- which of the addon's presses bought each purchase row; the row itself cannot say, since the
--- desktop app's reader holds it to its cells.
 -- The presses a purchase row may name, by their code in the press record.
 PF.PRESSES = { "shopping", "watch", "watch_deals", "market_deals" }
 PF.KEY = "ledgerPress"
 PF.SHAPE = 1
--- Where a unit came from. The first group carries a cost (the running average); a split's
--- leftover unit goes to the first origin in this order on a tie. The second carries none.
-PF.COSTED = { "shopping", "watch", "watch_deals", "market_deals", "house", "frame", "vendor" }
-PF.FREE = { "crafted", "looted", "mailed", "unpriced" }
--- The periods a profit is read over: how many periods back, and which length.
-PF.PERIODS = {
-    week = { 0, "week" }, lastweek = { 1, "week" },
-    month = { 0, "month" }, lastmonth = { 1, "month" },
-}
 PF.parsed = {}
 PF.PRESS_CODE = {}
 for code, press in ipairs(PF.PRESSES) do PF.PRESS_CODE[press] = code end
 
--- The press record, `{ v, rows = "<at>:<ordinal>:<code>;..." }`, oldest first: one entry for
--- each purchase row a press of the addon booked, named by the row's stamp and ordinal (the two
--- stores and each era count ordinals from 1; with the stamp they name one row). The desktop app
--- reads none of it; a record of another shape is read as none and never written over.
+-- Which button bought each purchase row: `<at>:<ordinal>:<code>;...`, oldest first. The time is
+-- needed because every store and era numbers its rows from 1. The desktop app does not read it, and
+-- a record of another shape is never written over.
 function PF.record(create)
     local db = characterDb(create)
     if type(db) ~= "table" then return nil end
@@ -3044,8 +2901,7 @@ function PF.record(create)
     return held
 end
 
--- The record's entries, parsed once per string: `map` (stamp:ordinal to press) and `list`
--- (each well-formed entry's text, oldest first). A malformed entry is skipped.
+-- Parsed once per string; a malformed entry is skipped.
 function PF.entries(held)
     local text = held and held.rows or ""
     local memo = PF.parsed
@@ -3064,8 +2920,7 @@ function PF.entries(held)
     return memo
 end
 
--- Name the press that bought the row admitted at `at` with `ordinal`; past the cap the oldest
--- entry leaves. Answers whether it was written.
+-- Past the cap the oldest entry leaves.
 function PF.tag(at, ordinal, press)
     local code = PF.PRESS_CODE[press]
     if code == nil or not validSafeInteger(at) or not validSafeInteger(ordinal) then
@@ -3082,275 +2937,12 @@ function PF.tag(at, ordinal, press)
     return true
 end
 
--- Where a purchase row's units came from: the press the record names, the auction house for a
--- press the record does not name, the game's own window (or another addon) for a buyer's
--- invoice no press of the addon booked, a merchant for a vendor's.
-function PF.boughtVia(map, row)
-    if row.kind == "vendor_purchase_observed" then return "vendor" end
-    if row.kind == "purchase_observed" then
-        return map[row.at .. ":" .. row.ordinal] or "house"
-    end
-    return "frame"
-end
-
--- Take `n` of `total` units out of `tally` (origin to units, summing to `total`) in
--- proportion: whole units, the leftover by largest remainder, a tie to the earlier origin in
--- `order`. Answers what it took, origin to units.
-function PF.take(tally, total, n, order)
-    local taken = {}
-    if n <= 0 or total <= 0 then return taken end
-    if n > total then n = total end
-    local given, rests = 0, {}
-    for i = 1, #order do
-        local origin = order[i]
-        local units = tally[origin] or 0
-        if units > 0 then
-            local share = math.floor(units * n / total)
-            taken[origin] = share
-            given = given + share
-            rests[#rests + 1] = { origin = origin, rest = units * n - share * total, i = i }
-        end
-    end
-    table.sort(rests, function(a, b)
-        if a.rest ~= b.rest then return a.rest > b.rest end
-        return a.i < b.i
-    end)
-    for k = 1, n - given do
-        local origin = rests[k].origin
-        taken[origin] = taken[origin] + 1
-    end
-    for origin, units in pairs(taken) do
-        tally[origin] = tally[origin] - units
-        if units == 0 then taken[origin] = nil end
-    end
-    return taken
-end
-
---- Each item this character's rows trade, by the average-cost method over every row the file
---- holds, never ranged, in time order: a purchase adds its units at its price; units that left
---- by a recorded way take the running average with them, which the units left keep. A sale
---- books what it brought after the house's cut less their cost; a removal the item-flow record
---- holds (salvaged, opened, handed in, destroyed, mailed or traded away) and a mail the Ledger
---- sent with one item in it book nothing. Units past those on record book nothing. A purchase
---- with no price (one rebuilt from the mail history) adds no units, so what it bought stays
---- without a cost. Reads no price. `since`, where given, also counts each item's units bought
---- after it. `{ items = { [itemId] = { itemId, itemName, units, cost, bought, boughtSince, left,
---- auction, realised, sales, unmatched } }, realised, sales, unmatched }` in integer copper,
---- `auction` true where a row bought the item at the auction house; nil where no store reads.
---- A row with no item id takes the id another row of its item carries, and none where two ids
---- share its name (Retail's quality tiers); a craft's name is the recipe's.
-function BBB:LedgerCostBasis(since)
-    return (PF.walk(self, since, false))
-end
-
--- The cost basis's walk. `deep` also follows where units came from: each purchase's units by
--- the press or place that bought them in the running average, and beside it the units on record
--- with no cost (crafted, looted, mailed in, bought with no price). A sale takes its matched units
--- from the first in proportion and the rest from the second, any still past them from no
--- record; a removal takes from the two the same way. Answers the cost basis and, when deep,
--- `{ sales, leaves, rows }`: each sale's record, each removal, and the rows walked.
-function PF.walk(self, since, deep)
-    local summary = self:LedgerSummary()
-    if type(summary) ~= "table" then return nil end
-    local rows, live = summary.rows, BBB.KeptOwner()
-    local idOf, events, mailed = {}, {}, {}
-    for i = 1, #rows do
-        local row = rows[i]
-        if row.itemId ~= nil and row.itemKey ~= nil and row.kind ~= "craft_observed" then
-            local held = idOf[row.itemKey]
-            if held == nil then
-                idOf[row.itemKey] = row.itemId
-            elseif held ~= row.itemId then
-                idOf[row.itemKey] = false
-            end
-        end
-        -- Another character's rows in this file (a copied folder) are not this one's stock.
-        if live == nil or BBB.KeptStanding(row.character, live) == "mine" then
-            events[#events + 1] = { at = row.at, seq = i, row = row }
-        end
-    end
-    for i = 1, #events do
-        local row = events[i].row
-        local id = row.itemId or (row.itemKey ~= nil and idOf[row.itemKey]) or nil
-        if row.kind == "mail_sent_observed" and id ~= nil then
-            mailed[#mailed + 1] = { id = id, at = row.at }
-        end
-    end
-    -- The item-flow record notes, stack by stack, a mail the Ledger's own row counts whole.
-    local function sentByLedger(record)
-        if record.via ~= "mail" then return false end
-        for i = 1, #mailed do
-            if mailed[i].id == record.itemId and math.abs(mailed[i].at - record.at) <= 30 then
-                return true
-            end
-        end
-        return false
-    end
-    local flow = flowLeaves(self, live) or {}
-    for i = 1, #flow do
-        if not sentByLedger(flow[i]) then
-            events[#events + 1] = { at = flow[i].at, seq = #rows + i, flow = flow[i] }
-        end
-    end
-    local ins = deep and PF.inflows(self, live) or {}
-    for i = 1, #ins do
-        events[#events + 1] = { at = ins[i].at, seq = #rows + #flow + i, inflow = ins[i] }
-    end
-    table.sort(events, function(a, b)
-        if a.at ~= b.at then return a.at < b.at end
-        return a.seq < b.seq
-    end)
-    local out = { items = {}, realised = 0, sales = 0, unmatched = 0 }
-    -- `qty` leaving `item` at its running average: the units and their cost that left.
-    local function leave(item, qty)
-        local matched = qty < item.units and qty or item.units
-        if matched <= 0 then return 0, 0 end
-        local cost = item.cost
-        if matched < item.units then cost = math.floor(item.cost * matched / item.units + 0.5) end
-        item.units, item.cost = item.units - matched, item.cost - cost
-        return matched, cost
-    end
-    -- Deep only: each item's units by origin, those with a cost (`costed`, summing to the
-    -- item's units) and those without (`free`, summing to `freeUnits`).
-    local pools, trail = {}, deep and { sales = {}, leaves = {}, rows = rows } or nil
-    local map = deep and PF.entries(PF.record(false)).map or nil
-    local function pool(id)
-        local held = pools[id]
-        if held == nil then
-            held = { costed = {}, free = {}, freeUnits = 0 }
-            pools[id] = held
-        end
-        return held
-    end
-    -- `n` units with no cost on record out of `id`'s, into `from`; answers how many it held.
-    local function takeFree(id, n, from)
-        local held = pool(id)
-        if n > held.freeUnits then n = held.freeUnits end
-        for origin, units in pairs(PF.take(held.free, held.freeUnits, n, PF.FREE)) do
-            from[origin] = (from[origin] or 0) + units
-        end
-        held.freeUnits = held.freeUnits - n
-        return n
-    end
-    for p = 1, #events do
-        local event = events[p]
-        local row = event.row
-        local id, qty
-        if event.inflow ~= nil then
-            id, qty = event.inflow.itemId, event.inflow.qty
-        elseif row == nil then
-            id, qty = event.flow.itemId, event.flow.qty
-        else
-            id = row.itemId or (row.itemKey ~= nil and idOf[row.itemKey]) or nil
-            qty = tonumber(row.qty) or 0
-        end
-        if event.inflow ~= nil then
-            local held = pool(id)
-            local origin = event.inflow.origin
-            held.free[origin] = (held.free[origin] or 0) + qty
-            held.freeUnits = held.freeUnits + qty
-        elseif row == nil or row.kind == "mail_sent_observed" then
-            local item = id ~= nil and out.items[id] or nil
-            local took = 0
-            if item ~= nil and qty > 0 then
-                local before = item.units
-                took = leave(item, qty)
-                item.left = item.left + took
-                if deep then PF.take(pool(id).costed, before, took, PF.COSTED) end
-            end
-            if deep and id ~= nil and qty > 0 then
-                took = took + takeFree(id, qty - took, {})
-                trail.leaves[#trail.leaves + 1] = { at = event.at, itemId = id, qty = qty,
-                    known = took }
-            end
-        elseif deep and row.kind == "craft_observed" then
-            -- What a craft made, by the item it made; the recipe's name is never an item's.
-            local made = tonumber(row.outputQty) or 0
-            if row.itemId ~= nil and made > 0 then
-                local held = pool(row.itemId)
-                held.free.crafted = (held.free.crafted or 0) + made
-                held.freeUnits = held.freeUnits + made
-            end
-        else
-            local bought = row.purchase > 0
-            local unpriced = row.buyer and not bought
-                and (row.kind == "sale_invoice_observed" or row.kind == RC.KIND)
-            if id ~= nil and qty > 0 and (bought or unpriced or row.sale > 0) then
-                local item = out.items[id]
-                if item == nil then
-                    item = { itemId = id, units = 0, cost = 0, bought = 0, boughtSince = 0,
-                        left = 0, realised = 0, sales = 0, unmatched = 0 }
-                    out.items[id] = item
-                end
-                item.itemName = item.itemName or row.itemName
-                if bought or unpriced then
-                    if bought then
-                        item.units = item.units + qty
-                        item.cost = item.cost + row.purchase
-                        item.bought = item.bought + qty
-                        if since ~= nil and row.at > since then
-                            item.boughtSince = item.boughtSince + qty
-                        end
-                        if deep then
-                            local costed = pool(id).costed
-                            local origin = PF.boughtVia(map, row)
-                            costed[origin] = (costed[origin] or 0) + qty
-                        end
-                    elseif deep then
-                        local held = pool(id)
-                        held.free.unpriced = (held.free.unpriced or 0) + qty
-                        held.freeUnits = held.freeUnits + qty
-                    end
-                    if row.kind ~= "vendor_purchase_observed" then item.auction = true end
-                else
-                    -- The deposit a sale's mail brings back was the post's, so it is left out.
-                    local brought = row.sale
-                    if row.kind == "sale_invoice_observed" then brought = brought - row.fee end
-                    local proceeds, before = brought, item.units
-                    local matched, cost = leave(item, qty)
-                    if matched > 0 then
-                        if matched < qty then brought = math.floor(brought * matched / qty + 0.5) end
-                        item.realised = item.realised + brought - cost
-                        item.sales = item.sales + 1
-                        out.realised = out.realised + brought - cost
-                        out.sales = out.sales + 1
-                    end
-                    if matched < qty then
-                        item.unmatched = item.unmatched + qty - matched
-                        out.unmatched = out.unmatched + qty - matched
-                    end
-                    if deep then
-                        local from = PF.take(pool(id).costed, before, matched, PF.COSTED)
-                        local rest = qty - matched - takeFree(id, qty - matched, from)
-                        if rest > 0 then from.none = rest end
-                        trail.sales[#trail.sales + 1] = { at = row.at, itemId = id,
-                            itemName = item.itemName, qty = qty, matched = matched, cost = cost,
-                            brought = matched > 0 and brought or 0, proceeds = proceeds,
-                            vendor = row.kind == "vendor_sale_observed", from = from }
-                    end
-                end
-            elseif deep and id == nil and qty > 0 and row.sale > 0 then
-                -- A sale whose name two ids share: its proceeds, no cost and no record.
-                local proceeds = row.sale
-                if row.kind == "sale_invoice_observed" then proceeds = proceeds - row.fee end
-                trail.sales[#trail.sales + 1] = { at = row.at, itemName = row.itemName, qty = qty,
-                    matched = 0, cost = 0, brought = 0, proceeds = proceeds,
-                    vendor = row.kind == "vendor_sale_observed", from = { none = qty } }
-            end
-        end
-    end
-    return out, trail
-end
-
--- The rows the helper may read: above the watermark and the capture floor, under an active
--- grant (BBB._introspect.LedgerDrainSet). A VIEW mirroring the helper's own drain gates,
--- never a watermark advance.
+-- For tests: the rows the desktop app would send now, by its own rules.
 BBB._seams.LedgerDrainSet = function()
     local out = {}
     if not syncAllowed(BBB) then return out end
     local store, isLocal = peekStore(BBB)
-    -- Standalone mode's store is never drained, whatever a policy says: the helper's
-    -- reader never selects it (see "Standalone mode").
+    -- The local store is never uploaded.
     if not store or isLocal then return out end
     local watermark = tonumber(store.uploadedThru) or 0
     local floor = captureFloor(BBB)
@@ -3363,12 +2955,9 @@ BBB._seams.LedgerDrainSet = function()
     return out
 end
 
--- The store's own state for the Ledger footer, /bbb tasks and the suite: counts and
--- switches only. The one read that runs `maintain`, so a floor advance reconciles on the
--- first touch; it never creates the store. With no generation in force (`localOnly`) it
--- describes the local store (`localRefused`: refused sales waiting plus rows lost for good);
--- otherwise the generation store, with `localRows` counting the local history. `standalone`
--- is Bridge.lua's BBB:IsStandalone: no desktop app has ever written this install.
+-- Counts and switches for the pages and `/bbb tasks`. With no account in force (`localOnly`) they
+-- describe the local store, else the signed-in one. `localRefused` is refused sales still waiting
+-- plus rows lost for good.
 function BBB:LedgerState()
     local store, isLocal = peekStore(self)
     if store and not isLocal then maintain(self, store) end
@@ -3380,9 +2969,8 @@ function BBB:LedgerState()
         localRows = #localHeld.rows
         localRefused = refusedRowCount(localHeld)
     end
-    -- The previous era's rows count toward what this file KEEPS (they share its
-    -- cap) and toward nothing about this era's drain. A store still scoped to an
-    -- era the helper has rotated away from is all history until the next row.
+    -- Older rows share the cap but are never sent. A store still scoped to another account is all
+    -- history until the next row is written.
     local prior = 0
     local readable, current = readableStore(self)
     if readable then
@@ -3390,8 +2978,7 @@ function BBB:LedgerState()
         prior = held and #held or 0
         if not current then prior = prior + #readable.rows end
     end
-    -- The local store in use counts its own rows against its own cap; what it reads beside
-    -- them is history.
+    -- The local store counts against its own cap, so other rows are left out here.
     local rows, keyed, seen = localOnly and localRows or prior, 0, 0
     local uploadedThru, overflowSent, overflowLost, overflowAt = 0, 0, 0, nil
     if store and isLocal then
@@ -3428,22 +3015,16 @@ function BBB:LedgerState()
         localRows = localRows,
         localCapacity = localCap(),
         localRefused = localRefused,
-        -- The local store in use, at or past its warning share: the one answer the Ledger's
-        -- banner and the Dashboard's ledger line both read.
         localNearFull = localOnly
             and localRows >= math.ceil(localCap() * LOCAL_WARN_SHARE) or false,
-        -- Recovered rows waiting for a helper that reads them (RC.wait).
+        -- Rebuilt rows waiting for a newer desktop app.
         recoveredWaiting = RC.peek() and #RC.peek().rows or 0,
     }
 end
 
---- The views' change mark: a number that moves whenever BBB:LedgerSummary or
---- BBB:LedgerState may answer differently than at the last call. Writes move it as they
---- land; this read runs the two reads' own upkeep first (an age-window prune, a stamp, a
---- floor), then moves it where the stores' scope moved (the lane's switch, a generation,
---- standalone mode, a replaced file) or a policy or cap LedgerState reports did (the lane's
---- consent and floor, the three caps, the retention days). A view holding a paint repaints
---- only when it moved.
+--- A number that moves whenever `BBB:LedgerSummary` or `BBB:LedgerState` may answer differently, so
+--- an open page repaints only then. A new switch, cap or consent that those two read must be
+--- compared here too.
 function BBB:LedgerRevision()
     local store, isLocal = peekStore(self)
     if store and not isLocal then maintain(self, store) end
@@ -3480,23 +3061,19 @@ function BBB:LedgerRevision()
     return mark.n
 end
 
---- Where a new ledger row lands now: "generation" (drained by the helper), "local" (no
---- generation in force), or nil (recording off). The Dashboard reads it.
+--- Where a new row goes: "generation" (can be uploaded), "local", or nil while recording is off.
 function BBB:LedgerDestination()
     if not laneEnabled() then return nil end
     if self:CollectionGeneration() then return "generation" end
     return "local"
 end
 
--- ── Standalone mode's clear: the player's own press ─────────────────────────
+-- ── The local store's clear ─────────────────────────────────────────────────
 --
--- The one way a player makes room in the LOCAL store before its rows age out, behind the
--- Ledger footer's two-press confirmation; never the addon's. The generation store's rows
--- leave only by acknowledgement and retention.
+-- Only the player's own confirmed press may call this.
 
---- How many local rows LedgerLocalClear(before) would forget (recorded before `before`, or
---- all for nil), counted after the age window; an undatable row counts only in the full
---- clear.
+--- How many rows `BBB:LedgerLocalClear(before)` would remove. A row with no readable date counts
+--- only when everything is cleared (`before` nil).
 function BBB:LedgerLocalClearCount(before)
     local store = readLocal(self, false)
     if store == nil then return 0 end
@@ -3512,9 +3089,8 @@ function BBB:LedgerLocalClearCount(before)
     return count
 end
 
---- Forget local rows recorded before `before` (or all for nil). Spends the lost-row count,
---- gives up names only those rows used, and keeps the seen-set and the refused set, so an
---- unread invoice is not booked again. Answers true and how many, or false.
+--- Remove the local rows from before `before`, or all for nil. The seen and refused sets stay, so
+--- an invoice still in the mailbox is not booked again. Returns true and how many, or false.
 function BBB:LedgerLocalClear(before)
     local store = peekLocal(false)
     if store == nil then return false end
@@ -3555,31 +3131,21 @@ function BBB:LedgerLocalClear(before)
     return true, removed
 end
 
--- ── Item flow: where an item came from and where it went ────────────────────
+-- ── Item flow: where items came from and went ───────────────────────────────
 --
--- A SIBLING store, `BootyBayBrokerCharDB.itemFlow`, with its own identity, ordinals,
--- watermark, cap and eviction: an older helper skips the table whole, and no item row can
--- evict a money row. Unlike the money store it is written only while the helper has the
--- `item_history` lane granted and reads ledger schema 2 (BBB:ItemFlowArmed), and a row
--- leaves as soon as it is acknowledged or falls at or below the lane's capture floor:
--- nothing in game reads these rows, so the file keeps only what is still to be sent.
---
--- A row is `{ ordinal, at, "<twelve cells>" }`, three constant slots like a money row:
--- kind, basis, character, item, name, quantity, sub-code (the loot source, the hand-off
--- channel or the removal reason), the source's or quest's id, the counterparty kind, the
--- copper, and a merged loot row's count and last stamp. Cells 1 to 6 keep the money row's
--- prefix, so the name compactor reads both. An empty cell is absent.
+-- A store of its own, so that no item row can push out a money row. It is written only while its
+-- own switch in the desktop app is on, and rows leave once uploaded. A row is `{ ordinal, at, cells
+-- }`; the cells are kind, basis, character, item, name, quantity, sub-code, source or quest id,
+-- counterparty kind, copper, and a merged loot row's count and last time.
 
 if BBB.ITEM_FLOW_ENABLED == nil then BBB.ITEM_FLOW_ENABLED = true end
 
--- The shipped cap; the structural ceiling below bounds any override.
 BBB.ITEM_FLOW_QUEUE_MAX = BBB.ITEM_FLOW_QUEUE_MAX or 1500
 
 local MAX_ITEM_FLOW_ROWS = 2000
 
--- ON-DISK CODES, declared rather than derived for LEDGER_KIND_CODES' reason; the helper's
--- savedvars/character_db/ledger.rs holds the same tables. Codes 1 to 8 belong to the money
--- store and are never reused here.
+-- On players' disks, so never renumber one; `savedvars/character_db/ledger.rs` holds the same
+-- tables. 1 to 8 belong to the money rows.
 local IF = {
     KEY = "itemFlow",
     KIND_CODES = {
@@ -3588,7 +3154,6 @@ local IF = {
         item_given_observed = 11,
         item_removed_observed = 12,
     },
-    -- Cell 7's vocabulary per kind.
     SUBS = {
         loot_observed = {
             creature = 1, object = 2, item = 3, fishing = 4, quest = 5, unknown = 6,
@@ -3603,17 +3168,17 @@ local IF = {
     },
     COUNTERPARTY_CODES = { own_character = 1, player = 2, npc = 3, unknown = 4 },
     BASIS = { client_event = true, bag_diff = true },
-    -- The loot sources a game id and a name can describe; fishing and unknown carry neither.
+    -- Fishing and unknown sources have neither id nor name.
     NAMED_SOURCES = { creature = true, object = true, item = true, quest = true, salvage = true },
     CELLS = 12,
     MAX_ITEM_FLOW_NAMES = 256,
     MAX_QTY = 1000000,
     MAX_LOOT_COUNT = 100000,
-    -- How long one source's loot of one item keeps folding into the same row.
+    -- How long one source's loot of one item keeps adding to the same row.
     MERGE_SECONDS = 3600,
-    -- This Lua state's open loot rows by merge key, and the store they belong to. Rows on
-    -- disk at load are frozen: SavedVariables flush only at a reload, logout or quit, so
-    -- the helper never reads a row before its last merge.
+    -- Rows this session may still add to. The game writes the file only at a reload, logout or
+    -- exit, so the desktop app never sees a row before its last change; rows loaded from disk are
+    -- never changed.
     merges = {},
     mergeStore = nil,
 }
@@ -3636,15 +3201,12 @@ function IF.cap()
     return cap
 end
 
--- Any row leaving the store takes the open merges with it, so a merge never writes into a
--- row that is no longer there.
+-- Call this when any row leaves, or a merge would write into a removed row.
 function IF.forget(store)
     IF.merges = {}
     IF.mergeStore = store
 end
 
--- The `item_history` lane's capture floor from the validated APP_INFO policy, read like
--- captureFloor: 0 for an absent accessor or an out-of-contract value.
 function IF.floor(self)
     if type(self.ItemHistoryCaptureFloor) ~= "function" then return 0 end
     local ok, floor = pcall(self.ItemHistoryCaptureFloor, self)
@@ -3654,9 +3216,9 @@ function IF.floor(self)
     return floor
 end
 
--- The writable store, created on first use. A generation change DROPS the rows rather
--- than carrying them as a previous era: no view reads them and a past era never drains.
--- `nextOrdinal` and `rows` corrupt fail closed, as in ledgerStore; the rest heals.
+-- On a change of account the rows are dropped, since no page shows them and they could never be
+-- sent; `IF.keep` first notes the removals. Damage to `nextOrdinal` or `rows` refuses the write,
+-- and the rest is reset.
 function IF.store(self)
     if not laneEnabled() then return nil end
     local generation = self:CollectionGeneration()
@@ -3696,7 +3258,6 @@ function IF.store(self)
     return store
 end
 
--- The store for a read, scoped to the current generation, or nil.
 function IF.peek(self)
     if not laneEnabled() then return nil end
     local generation = self:CollectionGeneration()
@@ -3711,7 +3272,7 @@ function IF.peek(self)
     return store
 end
 
--- ReleaseRulesetLedgerBinding's twin for this store, whose rows ship under its own market.
+-- As `BBB:ReleaseRulesetLedgerBinding`, for this store's own market.
 function BBB:ReleaseRulesetItemFlowBinding()
     if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
         return
@@ -3722,8 +3283,7 @@ function BBB:ReleaseRulesetItemFlowBinding()
     if type(held) == "table" and held.gameVersion == "forever" then store.market = nil end
 end
 
--- Whether a row has nothing left to do here: the helper acknowledged it, or it was
--- captured at or below the capture floor and so will never drain.
+-- Uploaded, or recorded before the player shared item history, so it will never be sent.
 function IF.spent(store, row, floor)
     if type(row) ~= "table" then return true end
     local ordinal, at = row[1], row[2]
@@ -3731,8 +3291,7 @@ function IF.spent(store, row, floor)
     return ordinal <= (tonumber(store.uploadedThru) or 0) or at <= floor
 end
 
--- Identity, the acknowledgement and the prune, on every touch. The prune scans only when
--- the oldest row is spent, which is where an acknowledgement or a floor lands first.
+-- Walks the rows only when the oldest is done, because the oldest always finishes first.
 function IF.maintain(self, store)
     ensureStoreIdentity(self, store)
     local stamp = storeStamp(self, store)
@@ -3750,15 +3309,14 @@ function IF.maintain(self, store)
     IF.forget(store)
 end
 
--- A row's kind code (its first cell), or 0 for a row no reader parses.
+-- 0 for a row that cannot be read.
 function IF.kindOf(row)
     local packed = type(row) == "table" and row[3] or nil
     return type(packed) == "string" and tonumber(packed:match("^(%d+),")) or 0
 end
 
--- Where a full queue gives a row up: the oldest row of the kind with the most rows queued,
--- so a flood of one kind (another player's mail) spends its own rows before this
--- character's loot and removals; between kinds of equal count, the oldest row.
+-- A full queue gives up the oldest row of its most common kind, so a flood of mail cannot push out
+-- loot and removals.
 function IF.victim(rows)
     local counts, first = {}, {}
     for i = 1, #rows do
@@ -3776,9 +3334,7 @@ function IF.victim(rows)
     return best and first[best] or 1
 end
 
--- Admit one row against the cap, evicting IF.victim's row (an unacknowledged one, since
--- acknowledged rows have already gone) and counting it lost; refused and counted past the
--- per-admission budget.
+-- Every row given up here is lost, because uploaded rows have already left.
 function IF.admit(store, row)
     local cap = IF.cap()
     local budget = MAX_LEDGER_EVICTIONS_PER_ADMISSION
@@ -3797,8 +3353,6 @@ function IF.admit(store, row)
     return true
 end
 
--- One kind's details as the row's cells, or nil when the shape is not one the wire
--- carries. A name the wire cannot carry is dropped by the caller, never the row.
 function IF.cells(kind, d)
     if not validItemId(d.itemId) then return nil end
     if not validCount(d.qty, IF.MAX_QTY) or d.qty < 1 then return nil end
@@ -3814,8 +3368,7 @@ function IF.cells(kind, d)
         end
         if source.id ~= nil and not validItemId(source.id) then return nil end
         cells.refId, cells.name = source.id, source.name
-        -- An object is named by its id alone: no producer can prove a free-text object
-        -- name is not another player's.
+        -- An object's name could be another player's, so only its id is kept.
         if source.kind == "object" then cells.name = nil end
     elseif kind == "item_removed_observed" then
         cells.sub = subs[d.reason]
@@ -3833,12 +3386,12 @@ function IF.cells(kind, d)
         local who = received and d.from or d.to
         cells.counterparty = IF.COUNTERPARTY_CODES[who]
         if not cells.counterparty then return nil end
-        -- An NPC takes an item only by vendor sale or quest turn-in, each a kind of its own.
+        -- Selling to a vendor and handing in a quest are recorded as other kinds.
         if not received and who == "npc" then return nil end
         local copper = d.proceedsCopper
         if received then copper = d.costCopper end
         if copper ~= nil then
-            -- A move between the account's own characters carries no copper.
+            -- A move between the player's own characters carries no money.
             if who == "own_character" or not validCopper(copper) then return nil end
             cells.copper = copper
         end
@@ -3852,8 +3405,6 @@ function IF.join(cells)
     return table.concat(packed, ",")
 end
 
--- The twelve cells of a packed string as numbers (nil where empty), or nil for a string
--- of any other width or with a cell no reader parses.
 function IF.split(packed)
     if type(packed) ~= "string" then return nil end
     local cells, n = {}, 0
@@ -3871,8 +3422,7 @@ function IF.split(packed)
     return cells
 end
 
--- One stored row decoded, or nil where any cell breaks the shape the helper's reader holds
--- it to: the same drop-never-repair rule.
+-- Drops a row that breaks the desktop app's rules, and never repairs one.
 function IF.decode(store, row)
     if type(row) ~= "table" then return nil end
     local ordinal, at = row[1], row[2]
@@ -3926,9 +3476,8 @@ function IF.decode(store, row)
     return record
 end
 
--- Fold a loot observation into this session's open row for the same source and item,
--- inside the merge window, or answer nil and the key a new row opens under. The row keeps
--- its ordinal, stamp and kind; its quantity, count and last stamp move.
+-- Add a loot to the open row for the same source and item, or return nil and the key a new row
+-- opens under. A row already uploaded is never changed.
 function IF.merge(store, basis, cells, now)
     if IF.mergeStore ~= store then IF.forget(store) end
     local key = table.concat({
@@ -3951,8 +3500,6 @@ function IF.merge(store, basis, cells, now)
     return true, key
 end
 
--- The `item_history` grant from the validated APP_INFO policy; an absent accessor is a lane
--- nobody granted.
 function IF.granted(self)
     if type(self.ItemHistorySyncAllowed) ~= "function" then return false end
     local ok, allowed = pcall(self.ItemHistorySyncAllowed, self)
@@ -3965,9 +3512,8 @@ function IF.helperSchema(self)
     return value
 end
 
---- Whether an item-flow producer may record now: the ledger and item-flow switches on, a
---- collection generation, the `item_history` lane granted, and a helper that reads ledger
---- schema 2. A standalone install and an older helper record nothing.
+--- Recording needs the item history switch on in the desktop app and an app that reads ledger
+--- schema 2. Unlike the ledger, nothing is recorded without them.
 function BBB:ItemFlowArmed()
     return laneEnabled() and switchOn(BBB.ITEM_FLOW_ENABLED)
         and self:CollectionGeneration() ~= nil
@@ -3975,13 +3521,11 @@ function BBB:ItemFlowArmed()
         and IF.helperSchema(self) >= 2
 end
 
---- The item-flow chokepoint. `details` carries `basis`, `itemId` and `qty`, plus per kind:
---- loot `source = { kind, id?, name? }`; received `via`, `from`, `costCopper?`; given
---- `via`, `to`, `proceedsCopper?`; removed `reason`, `quest = { id?, name? }?`. Answers true
---- (and "merged" when a loot observation folded into an open row), or false and one of
---- `not_armed`, `unsupported_kind`, `invalid_basis`, `invalid_details`, `no_server_clock`,
---- `store_unreadable`, `no_market`, `overflow`. No name of another character is ever
---- passed here: the counterparty is a kind.
+--- The one way into the item store. `details` has `basis`, `itemId`, `qty` and, per kind, `source`
+--- (loot), `via` with `from` and `costCopper?` (received), `via` with `to` and `proceedsCopper?`
+--- (given), or `reason` and `quest?` (removed). Never pass another character's name: `from` and
+--- `to` are kinds. Returns true, with "merged" for a loot added to an open row, or false and the
+--- reason.
 function BBB:RecordItemFlowObservation(kind, details)
     if not self:ItemFlowArmed() then return false, "not_armed" end
     local kindCode = IF.KIND_CODES[kind]
@@ -3997,14 +3541,14 @@ function BBB:RecordItemFlowObservation(kind, details)
     local now = addonClock(self)
     if not now then return false, "no_server_clock" end
     now = math.floor(now)
-    -- Named before the store: a generation reset keeps the removals only for a named character.
+    -- Before the store: a change of account keeps removals only while the character has a name.
     local character = playerName()
     if not character then return false, "store_unreadable" end
     local store = IF.store(self)
     if not store then return false, "store_unreadable" end
     IF.maintain(self, store)
-    -- A market the wire cannot name (a Hardcore Forever or CN character) would be held by
-    -- the helper for good, so nothing is written.
+    -- The desktop app could never send a row with no market (Hardcore on WoW Forever, or CN), so
+    -- none is written.
     if type(store.market) ~= "table" then return false, "no_market" end
 
     local mergeKey = nil
@@ -4038,26 +3582,22 @@ end
 
 -- ── The removals kept after their rows leave ────────────────────────────────
 --
--- The cost basis replays every removal the item-flow record named, so one whose row leaves the
--- store (collected by the desktop app, at or below the capture floor, given up past the cap, or
--- dropped with its generation) is kept on Retail and WoW Forever in `ledgerLeft`,
--- `{ v, owner, rows = "<at>:<itemId>:<qty>:<via>;..." }`, oldest first, `via` 0 for a removal,
--- 1 for mail and 2 for trade given away; past MAX_LEDGER_LEFT_ROWS the oldest leaves. The
--- desktop app reads none of it; a record of another shape is read as none and never written
--- over.
+-- Average costs replay every removal, so losing one with its uploaded row would change them. On
+-- Retail and WoW Forever `ledgerLeft` keeps `<at>:<itemId>:<qty>:<via>;...`, oldest first; `via` is
+-- 1 for mail, 2 for a trade, 3 and 4 for the goods of a letter sent and of one that came back, once
+-- the mail history has let it go, and 0 for anything else. The desktop app does not read it.
 local MAX_LEDGER_LEFT_ROWS = 2000
 IF.LEFT_KEY = "ledgerLeft"
 IF.LEFT_SHAPE = 1
-IF.LEFT_VIA = { mail = 1, trade = 2 }
-IF.LEFT_WORD = { "mail", "trade" }
-IF.leftParsed = {}
+IF.LEFT_VIA = { mail = 1, trade = 2, letter = 3, back = 4 }
+IF.LEFT_WORD = { "mail", "trade", "letter", "back" }
+IF.leftParsed, IF.leftWrites = {}, 0
 
 function IF.leftShaped(held)
     return type(held) == "table" and held.v == IF.LEFT_SHAPE and type(held.rows) == "string"
 end
 
--- The record, or nil. With `create`, made for the live character where there is none, and
--- taken over where it is another character's (a copied file), whose rows are never this one's.
+-- With `create`, a record another character's copied file brought is replaced.
 function IF.left(create)
     if not laneEnabled() then return nil end
     local db = characterDb(create)
@@ -4075,8 +3615,7 @@ function IF.left(create)
     return held
 end
 
--- The record's entries, parsed once per string: `list` (each well-formed entry's text) and
--- `records` (`{ at, itemId, qty, via }`), oldest first. A malformed entry is skipped.
+-- Parsed once per string; a malformed entry is skipped.
 function IF.leftEntries(held)
     local text = held.rows
     local memo = IF.leftParsed
@@ -4095,37 +3634,43 @@ function IF.leftEntries(held)
     return memo
 end
 
--- Keep the removals among `rows`, which are leaving `store`: this character's alone, on the
--- clients whose Holdings and Profit read them.
+-- `gone`, each `{ at, itemId, qty, via }`, after what the record holds.
+function IF.keepLeft(gone)
+    local held = #gone > 0 and IF.left(true) or nil
+    if held == nil then return end
+    local list = {}
+    local kept = IF.leftEntries(held).list
+    for i = 1, #kept do list[i] = kept[i] end
+    for _, each in ipairs(gone) do
+        list[#list + 1] = ("%.0f:%.0f:%.0f:%d"):format(each.at, each.itemId, each.qty,
+            IF.LEFT_VIA[each.via] or 0)
+    end
+    local from = #list > MAX_LEDGER_LEFT_ROWS and #list - MAX_LEDGER_LEFT_ROWS + 1 or 1
+    held.rows = table.concat(list, ";", from)
+    IF.leftWrites = IF.leftWrites + 1
+end
+
+-- Call this before rows leave the item store. Only this character's removals are kept.
 function IF.keep(store, rows)
     if BBB.FIRST_OPEN ~= true then return end
     local live = BBB.KeptOwner()
     if live == nil then return end
-    local entries = {}
+    local gone = {}
     for i = 1, #rows do
         local record = IF.decode(store, rows[i])
         if record ~= nil and (record.kind == "item_removed_observed"
             or record.kind == "item_given_observed")
             and BBB.KeptStanding(record.character, live) == "mine" then
-            entries[#entries + 1] = ("%.0f:%.0f:%.0f:%d"):format(record.at, record.itemId,
-                record.qty, IF.LEFT_VIA[record.via] or 0)
+            gone[#gone + 1] = record
         end
     end
-    if #entries == 0 then return end
-    local held = IF.left(true)
-    if held == nil then return end
-    local list = {}
-    local kept = IF.leftEntries(held).list
-    for i = 1, #kept do list[i] = kept[i] end
-    for i = 1, #entries do list[#list + 1] = entries[i] end
-    local from = #list > MAX_LEDGER_LEFT_ROWS and #list - MAX_LEDGER_LEFT_ROWS + 1 or 1
-    held.rows = table.concat(list, ";", from)
+    IF.keepLeft(gone)
 end
 
 -- This character's item-flow rows that say units left its bags with no money: salvaged, opened,
 -- handed in, destroyed, or given away by mail or trade; first those whose rows have left the
--- store, from the record kept of them.
-flowLeaves = function(self, live)
+-- store, from the record kept of them, and there the letters the mail history let go.
+function IF.leaves(self, live)
     local out = {}
     local held = IF.left(false)
     if held ~= nil and (live == nil or BBB.KeptStanding(held.owner, live) == "mine") then
@@ -4146,333 +3691,7 @@ flowLeaves = function(self, live)
     return out
 end
 
--- How far a loot the session heard may stand from the item-flow row that holds the same loot.
-PF.LOOT_SLACK = 60
-
--- Units this character took in with no cost on record, as `{ at, itemId, qty, origin }`: what
--- the item-flow record holds as looted (until the desktop app collects it) or, where that
--- record is not kept, this session's loot as the loot session heard it (ItemFlow.lua); and the
--- items of mail it opened from a player or the game, never an auction's mail, whose units a
--- purchase or a post already names. Where the record stopped being kept mid-session, a loot
--- both hold is counted once, at the session's own stamp: a row's units the session heard of
--- the item from the row's first stamp to its last (a merged row spans several loots) leave it.
-PF.inflows = function(self, live)
-    local out, rows = {}, {}
-    local store = IF.peek(self)
-    for i = 1, store and #store.rows or 0 do
-        local record = IF.decode(store, store.rows[i])
-        if record ~= nil and record.kind == "loot_observed"
-            and (live == nil or BBB.KeptStanding(record.character, live) == "mine") then
-            rows[#rows + 1] = { at = record.at, itemId = record.itemId, qty = record.qty,
-                last = record.lastObservedAt or record.at }
-        end
-    end
-    if not self:ItemFlowArmed() and type(self.ItemFlowSessionLoot) == "function" then
-        local ok, loot = pcall(self.ItemFlowSessionLoot, self)
-        for _, entry in ipairs(ok and type(loot) == "table" and loot or {}) do
-            local left = entry.qty
-            for _, row in ipairs(rows) do
-                if left > 0 and row.qty > 0 and row.itemId == entry.itemId
-                    and entry.at >= row.at - PF.LOOT_SLACK and entry.at <= row.last + PF.LOOT_SLACK then
-                    local both = math.min(left, row.qty)
-                    row.qty, left = row.qty - both, left - both
-                end
-            end
-            out[#out + 1] = { at = entry.at, itemId = entry.itemId, qty = entry.qty,
-                origin = "looted" }
-        end
-    end
-    for _, row in ipairs(rows) do
-        if row.qty > 0 then
-            out[#out + 1] = { at = row.at, itemId = row.itemId, qty = row.qty, origin = "looted" }
-        end
-    end
-    local okMail, letters = false, nil
-    if type(self.MailHistoryRows) == "function" then
-        okMail, letters = pcall(self.MailHistoryRows, self, { kind = "opened" })
-    end
-    for _, letter in ipairs(okMail and type(letters) == "table" and letters or {}) do
-        if (letter.letterKind == "player" or letter.letterKind == "system")
-            and validSafeInteger(letter.at) and type(letter.items) == "table" then
-            for _, item in ipairs(letter.items) do
-                if validItemId(item.itemId) and validCount(item.count, PG_INT4_MAX) and item.count > 0 then
-                    out[#out + 1] = { at = letter.at, itemId = item.itemId, qty = item.count,
-                        origin = "mailed" }
-                end
-            end
-        end
-    end
-    return out
-end
-
--- The player's local day of an instant (GoldSeries.lua's), else its UTC day.
-function PF.day(at)
-    if type(BBB.LocalDayIndex) == "function" then
-        local ok, day = pcall(BBB.LocalDayIndex, at)
-        if ok and type(day) == "number" then return day end
-    end
-    return math.floor(at / DAY_SECONDS)
-end
-
--- A day index (days since 1970-01-01) as its year, month and day of the month: the proleptic
--- Gregorian calendar, by arithmetic alone.
-function PF.civil(day)
-    local z = day + 719468
-    local era = math.floor(z / 146097)
-    local doe = z - era * 146097
-    local yoe = math.floor((doe - math.floor(doe / 1460) + math.floor(doe / 36524)
-        - math.floor(doe / 146096)) / 365)
-    local doy = doe - (365 * yoe + math.floor(yoe / 4) - math.floor(yoe / 100))
-    local mp = math.floor((5 * doy + 2) / 153)
-    local d = doy - math.floor((153 * mp + 2) / 5) + 1
-    local m = mp < 10 and mp + 3 or mp - 9
-    local y = yoe + era * 400
-    if m <= 2 then y = y + 1 end
-    return y, m, d
-end
-
-function PF.monthDays(y, m)
-    if m == 2 then
-        local leap = (y % 4 == 0 and y % 100 ~= 0) or y % 400 == 0
-        return leap and 29 or 28
-    end
-    return (m == 4 or m == 6 or m == 9 or m == 11) and 30 or 31
-end
-
--- The first weekday Blizzard_Calendar's Localization.lua sets by the client's language when it
--- loads; CALENDAR_FIRST_WEEKDAY holds 1 (Sunday) until then.
-PF.CALENDAR_WEEK_STARTS = { deDE = 2, enGB = 2, esES = 2, esMX = 1, frFR = 2, itIT = 2, ruRU = 2 }
-
--- The day the game's calendar starts a week on, 1 for Sunday: its global once the calendar has
--- loaded, else what loading it will set, so a week never moves when the calendar first opens.
--- Its table is keyed by UI_LOCALE; an English (UK) client's GetLocale answers enUS.
-function PF.firstWeekday()
-    local addons = rawget(_G, "C_AddOns")
-    local isLoaded = type(addons) == "table" and addons.IsAddOnLoaded or nil
-    if type(isLoaded) ~= "function" then isLoaded = rawget(_G, "IsAddOnLoaded") end
-    if type(isLoaded) == "function" then
-        local ok, any, done = pcall(isLoaded, "Blizzard_Calendar")
-        local state = nil
-        if ok then state = BBB.PlainValue(done) end
-        if ok and state == nil then state = BBB.PlainValue(any) end
-        if state == true or state == 1 then
-            local first = BBB.PlainValue(rawget(_G, "CALENDAR_FIRST_WEEKDAY"))
-            if type(first) == "number" and first >= 1 and first <= 7 and first == math.floor(first) then
-                return first
-            end
-        end
-    end
-    local locale = BBB.PlainValue(rawget(_G, "UI_LOCALE"))
-    if type(locale) ~= "string" then
-        local getLocale = rawget(_G, "GetLocale")
-        local ok = false
-        if type(getLocale) == "function" then ok, locale = pcall(getLocale) end
-        locale = ok and BBB.PlainValue(locale) or nil
-    end
-    return type(locale) == "string" and PF.CALENDAR_WEEK_STARTS[locale] or 1
-end
-
--- The first and last day of a period holding `today`, `back` periods before it. A week starts
--- on the game's calendar's first weekday.
-function PF.span(spec, today)
-    local back, length = spec[1], spec[2]
-    if length == "week" then
-        local first = PF.firstWeekday() - 1
-        local start = today - ((today + 4 - first) % 7) - 7 * back
-        return start, start + 6
-    end
-    local _, _, d = PF.civil(today)
-    local start = today - (d - 1)
-    for _ = 1, back do
-        local _, _, prior = PF.civil(start - 1)
-        start = start - prior
-    end
-    local y, m = PF.civil(start)
-    return start, start + PF.monthDays(y, m) - 1
-end
-
--- `amount` split over `parts` (origin to units, summing to `total`) in whole copper, the
--- leftover by largest remainder in `order`; the parts sum to `amount`, signed as it is. The
--- amount is taken as whole multiples of `total` and a rest under it, so no product passes
--- 2^53 for a total under 2^26 units.
-function PF.split(amount, parts, total, order)
-    local out = {}
-    if total <= 0 then return out end
-    local sign = amount < 0 and -1 or 1
-    local whole = sign * amount
-    local rest = math.fmod(whole, total)
-    local each = (whole - rest) / total
-    local given, rests = 0, {}
-    for i = 1, #order do
-        local units = parts[order[i]] or 0
-        if units > 0 then
-            local part = math.floor(rest * units / total)
-            out[order[i]] = each * units + part
-            given = given + each * units + part
-            rests[#rests + 1] = { origin = order[i], rest = rest * units - part * total, i = i }
-        end
-    end
-    table.sort(rests, function(a, b)
-        if a.rest ~= b.rest then return a.rest > b.rest end
-        return a.i < b.i
-    end)
-    for k = 1, math.min(whole - given, #rests) do
-        out[rests[k].origin] = out[rests[k].origin] + 1
-    end
-    for origin, share in pairs(out) do out[origin] = sign * share end
-    return out
-end
-
--- The day a period's figures run from where rows have left the Ledger (its overflow counts):
--- the later of the oldest row it still holds and the day after the newest row its overflow
--- took, where that is later than the period's first day; nil where it holds the period whole
--- as far as it can say.
-function PF.heldFrom(self, rows, firstDay)
-    local ok, state = pcall(self.LedgerState, self)
-    if not ok or type(state) ~= "table" then return nil end
-    local left = (tonumber(state.overflowSent) or 0) + (tonumber(state.overflowLost) or 0)
-    if left <= 0 then return nil end
-    local oldest = nil
-    for i = 1, #rows do
-        local at = rows[i].at
-        if type(at) == "number" and (oldest == nil or at < oldest) then oldest = at end
-    end
-    if oldest == nil then return nil end
-    local day = PF.day(oldest)
-    local gone = state.overflowAt
-    if validSafeInteger(gone) and PF.day(gone) + 1 > day then day = PF.day(gone) + 1 end
-    if day <= firstDay then return nil end
-    local y, m, d = PF.civil(day)
-    return { year = y, month = m, day = d, dayIndex = day }
-end
-
---- One period of this character's profit, from its own records alone (no market price):
---- `periodId` is "week", "lastweek", "month" or "lastmonth" on the player's own calendar,
---- each sale filed on the local day its row was booked; `period.heldFrom` (year, month, day,
---- dayIndex) is the later day the Ledger holds the period from where rows have left it. Over
---- the cost basis's own matching:
----   `realised`  each sale's proceeds after the cut less the cost of the units it took off
----               the running average; units with no cost on record book nothing;
----   `matchedCost` what those units cost, which `realised` is a return on;
----   `proceeds`  every sale's proceeds after the cut, `unmatched` the part of them units with
----               no cost on record brought;
----   `spent`, `purchases`, `cut`, `deposits` the period's purchases (auction and merchant), the
----               house's cut, and what posting and cancelling cost less the deposits returned;
----   `gains`, `losses` the items whose matched sales booked more or less than they cost;
----   `used`      units that left with no sale (salvaged, opened, handed in, destroyed, given);
----   `byOrigin`  for each press or place that bought units, the units sold and what they booked;
----   `items`     one entry an item sold: units, `matched`, `cost`, `brought`, `proceeds`,
----               `realised`, `sales` and `from` (origin to units, "none" for no record), the
----               items with a matched sale first, most profit first, then by proceeds;
----   `sold`      each sale in time order: `at`, `itemId`, `qty`, `matched`, `cost`, `brought`
----               (what the matched units brought), `proceeds`, `vendor` and `from`.
---- Each sale's units are split over its origins in proportion, in whole units. nil where no
---- store or clock reads, or for another period id.
-function BBB:LedgerProfit(periodId)
-    local spec = PF.PERIODS[periodId]
-    if spec == nil then return nil end
-    local now = addonClock(self)
-    if now == nil then return nil end
-    local basis, trail = PF.walk(self, nil, true)
-    if basis == nil or trail == nil then return nil end
-    local firstDay, lastDay = PF.span(spec, PF.day(now))
-    local function inside(at)
-        local day = PF.day(at)
-        return day >= firstDay and day <= lastDay
-    end
-    local fy, fm, fd = PF.civil(firstDay)
-    local ly, lm, ld = PF.civil(lastDay)
-    local out = {
-        period = { id = periodId, kind = spec[2], firstDay = firstDay, lastDay = lastDay,
-            first = { year = fy, month = fm, day = fd }, last = { year = ly, month = lm, day = ld },
-            heldFrom = PF.heldFrom(self, trail.rows, firstDay) },
-        realised = 0, matchedCost = 0, proceeds = 0, unmatched = 0,
-        spent = 0, purchases = 0, cut = 0, deposits = 0,
-        sales = 0, units = 0, gains = 0, losses = 0, used = 0,
-        byOrigin = {}, items = {}, sold = {}, recorded = #trail.rows > 0,
-    }
-    local live = BBB.KeptOwner()
-    for _, row in ipairs(trail.rows) do
-        if (live == nil or BBB.KeptStanding(row.character, live) == "mine") and inside(row.at) then
-            local seller = row.kind == "sale_invoice_observed" and not row.buyer
-            if row.purchase > 0 then
-                out.spent = out.spent + row.purchase
-                out.purchases = out.purchases + 1
-            end
-            if seller then out.cut = out.cut + row.fee end
-            out.deposits = out.deposits + row.cost - (seller and row.fee or 0)
-        end
-    end
-    local byKey, order = {}, {}
-    for _, sale in ipairs(trail.sales) do
-        if inside(sale.at) then
-            local booked = sale.brought - sale.cost
-            out.sold[#out.sold + 1] = sale
-            out.sales = out.sales + 1
-            out.units = out.units + sale.qty
-            out.proceeds = out.proceeds + sale.proceeds
-            out.unmatched = out.unmatched + sale.proceeds - sale.brought
-            out.realised = out.realised + booked
-            out.matchedCost = out.matchedCost + sale.cost
-            local key = sale.itemId or ("n:" .. tostring(sale.itemName))
-            local item = byKey[key]
-            if item == nil then
-                item = { itemId = sale.itemId, itemName = sale.itemName, units = 0, matched = 0,
-                    cost = 0, brought = 0, proceeds = 0, realised = 0, sales = 0, from = {} }
-                byKey[key] = item
-                order[#order + 1] = item
-            end
-            item.itemName = item.itemName or sale.itemName
-            item.units = item.units + sale.qty
-            item.matched = item.matched + sale.matched
-            item.cost = item.cost + sale.cost
-            item.brought = item.brought + sale.brought
-            item.proceeds = item.proceeds + sale.proceeds
-            item.realised = item.realised + booked
-            item.sales = item.sales + 1
-            for origin, units in pairs(sale.from) do
-                item.from[origin] = (item.from[origin] or 0) + units
-            end
-            if sale.matched > 0 then
-                local shares = PF.split(booked, sale.from, sale.matched, PF.COSTED)
-                for origin, share in pairs(shares) do
-                    local held = out.byOrigin[origin]
-                    if held == nil then
-                        held = { units = 0, realised = 0 }
-                        out.byOrigin[origin] = held
-                    end
-                    held.units = held.units + sale.from[origin]
-                    held.realised = held.realised + share
-                end
-            end
-        end
-    end
-    for _, leave in ipairs(trail.leaves) do
-        if inside(leave.at) then out.used = out.used + leave.qty end
-    end
-    for _, item in ipairs(order) do
-        if item.matched > 0 and item.realised > 0 then out.gains = out.gains + 1 end
-        if item.matched > 0 and item.realised < 0 then out.losses = out.losses + 1 end
-    end
-    table.sort(order, function(a, b)
-        local am, bm = a.matched > 0, b.matched > 0
-        if am ~= bm then return am end
-        if am and a.realised ~= b.realised then return a.realised > b.realised end
-        if a.proceeds ~= b.proceeds then return a.proceeds > b.proceeds end
-        if (a.itemName or "") ~= (b.itemName or "") then return (a.itemName or "") < (b.itemName or "") end
-        return (a.itemId or 0) < (b.itemId or 0)
-    end)
-    out.items = order
-    return out
-end
-
--- The profit's pure split, for its property (BBB._introspect.LedgerProfitSplit).
-BBB._seams.LedgerProfitSplit = function()
-    return { split = PF.split }
-end
-
--- The current generation's item rows, decoded, oldest first (BBB._introspect.ItemFlowRows).
--- `filter` accepts `kind`, `character` and `limit`.
+-- For tests: the current item rows, decoded, oldest first.
 BBB._seams.ItemFlowRows = function(filter)
     local out = {}
     local store = IF.peek(BBB)
@@ -4491,7 +3710,7 @@ BBB._seams.ItemFlowRows = function(filter)
     return out
 end
 
--- The item store's counts and switches (BBB._introspect.ItemFlowState).
+-- For tests.
 BBB._seams.ItemFlowState = function()
     local store = IF.peek(BBB)
     return {
@@ -4506,3 +3725,18 @@ BBB._seams.ItemFlowState = function()
         market = store and copyMarket(store.market) or nil,
     }
 end
+
+-- What LedgerProfit.lua (Retail and WoW Forever) takes at load: the press behind each purchase
+-- row, the removals the item-flow record names with a mark that moves whenever one may have
+-- changed, the way to keep more beside them, the clock, and whether a name is one a row can hold.
+BBB._ledgerShared = {
+    presses = function() return PF.entries(PF.record(false)).map end,
+    leaves = function(live) return IF.leaves(BBB, live) end,
+    leavesMark = function()
+        local store, held = IF.peek(BBB), IF.left(false)
+        return tostring(store and store.nextOrdinal) .. "/" .. tostring(held and #held.rows) .. "/" .. IF.leftWrites
+    end,
+    keepLeft = function(gone) IF.keepLeft(gone) end,
+    clock = function() return addonClock(BBB) end,
+    nameFits = function(name) return wireText(name, MAX_LEDGER_ITEM_NAME_UNITS) end,
+}

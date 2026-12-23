@@ -1,26 +1,27 @@
--- FerrymanLink.lua — WoW Forever: where to learn a recipe or a rank, and the way there. A
--- trainer this character saw list it (LevelingObserve.lua keeps where each one stands)
--- comes first; else Ferryman, the travel planner addon built beside this one, named here
--- through the global table it publishes, answers the nearest trainer of the profession.
--- From the player's click a trip goes to Ferryman where it takes one, else the game's own
--- map pin is set. Ferryman absent, not ready, or answering nothing whole, its calls here
--- answer nil. Nothing here runs at load or on an event, and on a timer only a click's trip,
--- handed over two frames after this addon's stop of the one it repeats.
+-- FerrymanLink.lua — WoW Forever: where to learn a recipe or a rank or buy a recipe item, and the
+-- way there. A trainer one of the player's characters saw list it, or a merchant one of them met
+-- (WhoSells.lua keeps where each stands), comes first; else Ferryman, the travel planner addon built
+-- beside this one, named here through the global table it publishes, answers the nearest trainer of
+-- the profession. From the player's click a trip goes to Ferryman where it takes one, else the
+-- game's own map pin is set, else, with nobody to lead to, the game marks trainers on the minimap.
+-- Ferryman absent, not ready, or answering nothing whole, its calls here answer nil. Nothing here
+-- runs at load or on an event, and on a timer only a click's trip, handed over two frames after this
+-- addon's stop of the one it repeats.
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
 
--- Ferryman tells the trips it is handed apart by this.
+-- The name Ferryman tells this addon's trips by.
 local SOURCE = "bbb"
--- The one state of a trip Ferryman still reports once it is over (a trip that ended reports
--- none, and one waiting on a death goes on once the player is alive), and the sources of a trip
--- the player started, which no addon's Go replaces.
+-- `OVER`: the one state Ferryman still reports for a trip that is over. `PLAYERS`: sources of a
+-- trip the player started, which no addon may replace.
 local OVER = { failed = true }
 local PLAYERS = { hand = true, pin = true, restore = true, corpse = true }
--- A name or zone longer than this is not one.
 local NAME_BYTES = 120
 local ID_MAX = 2 ^ 31
--- The skill lines Ferryman's Trainer answers; it answers nil for any other.
+-- More kinds of minimap mark than any client has.
+local TRACKING_MAX = 200
+-- The skill lines Ferryman's `Trainer` answers.
 local TRAINER_LINES = {
     [129] = true, [164] = true, [165] = true, [171] = true, [182] = true, [185] = true,
     [186] = true, [197] = true, [202] = true, [333] = true, [356] = true, [393] = true,
@@ -30,8 +31,8 @@ local function callable(value) return type(value) == "function" end
 
 local function index(t, key) return t[key] end
 
--- One function of Ferryman's table, tested for at the call and each on its own: its table is
--- a frozen proxy, so it is indexed (a field it lacks may raise), never read raw.
+-- Ferryman's table is a frozen proxy: index it under `pcall`, since a field it lacks may raise, and
+-- never read it raw.
 local function ferryman(name)
     local api = BBB.PlainValue(rawget(_G, "Ferryman"))
     if type(api) ~= "table" then return nil end
@@ -56,8 +57,8 @@ local function words(value)
     return value
 end
 
--- Another addon's words as the line draws them, escapes taken out and the ends trimmed: nil
--- where nothing is left, so emptiness is never judged on what the line will not show.
+-- Another addon's words with escapes removed and trimmed first, so that text which would draw as
+-- nothing counts as nothing.
 local function said(value)
     value = words(value)
     if value == nil then return nil end
@@ -80,10 +81,8 @@ local function yardsOf(value)
     return value
 end
 
--- A place as plain values, copied out of Ferryman's frozen table (the same table for the
--- same question nearby, so it is only ever read): nil short of a name, a map and two
--- fractions. A guard's point has the name "" and no creature; with no zone either it says
--- nothing of where, and is none.
+-- A plain copy, since Ferryman's table is frozen and shared between answers. A guard's point has
+-- the name "" and no creature; without a zone either, it says nothing of where.
 local function placeOf(answer)
     if type(BBB.PlainValue(answer)) ~= "table" then return nil end
     local name, map = field(answer, "name"), id(field(answer, "uiMapID"))
@@ -105,8 +104,7 @@ local function ask(fn, ...)
     return nil
 end
 
--- The book line of a profession as the core keys it (the leveling book's own line id, or
--- the client's name for that line, as the Recipes tab keys it), among `only` where given.
+-- `key` is the leveling book's line id or the client's name for that line.
 local function bookLineOf(key, only)
     local lines = ask(BBB.LevelingBookLines)
     if type(lines) ~= "table" then return nil end
@@ -120,15 +118,10 @@ local function bookLineOf(key, only)
     return nil
 end
 
--- The client's skill line of a profession, where it is one of the lines Ferryman's Trainer
--- answers.
 local function skillLineOf(key) return bookLineOf(key, TRAINER_LINES) end
 
---- Where the nearest trainer of a profession this character's faction can use stands, from
---- where the player stands: `{ name, uiMapID, x, y, zone?, yards?, npcID? }` (a copy, plain
---- values; `name` "" and no `npcID` for a guard's point), or nil. Nothing found answers no
---- value at all, which reads as nil. `professionKey` is the leveling book's line id or the client's name for
---- that line. Ask only for what is selected: the lookup is Ferryman's and may be slow.
+--- The nearest trainer of a profession this character's faction can use, or nil. The lookup may be
+--- slow, so ask only for what is selected.
 function BBB:TrainerPlace(professionKey)
     local trainer = ferryman("Trainer")
     if trainer == nil then return nil end
@@ -139,7 +132,6 @@ function BBB:TrainerPlace(professionKey)
     return placeOf(answer)
 end
 
--- A client table's function, tested for at the call: nil where the client has none.
 local function clientCall(space, name)
     local ns = BBB.PlainValue(rawget(_G, space))
     if type(ns) ~= "table" then return nil end
@@ -148,13 +140,17 @@ local function clientCall(space, name)
     return nil
 end
 
--- Where the player stands: the map and the place on it, or nil.
-local function playerSpot()
-    local best, position = clientCall("C_Map", "GetBestMapForUnit"),
-        clientCall("C_Map", "GetPlayerMapPosition")
-    if best == nil or position == nil then return nil end
+-- The map the player stands on, or nil.
+local function playerMap()
+    local best = clientCall("C_Map", "GetBestMapForUnit")
+    if best == nil then return nil end
     local ok, map = pcall(best, "player")
-    map = ok and id(BBB.PlainValue(map)) or nil
+    return ok and id(BBB.PlainValue(map)) or nil
+end
+
+local function playerSpot()
+    local position = clientCall("C_Map", "GetPlayerMapPosition")
+    local map = position ~= nil and playerMap() or nil
     if map == nil then return nil end
     local okPosition, vector = pcall(position, map, "player")
     vector = okPosition and BBB.PlainValue(vector) or nil
@@ -166,8 +162,6 @@ local function playerSpot()
     return map, x, y
 end
 
--- The yards between two places on one map, from the map's own size; nil where the client
--- gives none.
 local function yardsOn(map, ax, ay, bx, by)
     local size = clientCall("C_Map", "GetMapWorldSize")
     if size == nil then return nil end
@@ -188,18 +182,18 @@ local function zoneOf(map)
     return said(field(answer, "name"))
 end
 
--- A recipe as the surfaces name it: its spell id, or its key ("s:<id>").
+-- Takes a spell id or a recipe key ("s:<id>").
 local function spellOf(service)
     if type(service) == "string" then service = tonumber(service:match("^s:(%d+)$")) end
     return id(service)
 end
 
--- The trainer to send the player to among those seen to teach it (LevelingTrainersFor's
--- answer, the newest first): the nearest on the player's own map, else the one seen most
--- recently. A copy in a place's shape, `teaches` true.
+-- Whom to send the player to of the people met (LevelingTrainersFor's or SellersMet's answer, the
+-- newest first): the nearest on the player's own map, else the one met last, one met where the client
+-- gave no place only where there is no other. A copy in a place's shape, and the entry it is of.
 local function seenPlace(seen)
     local map, px, py = playerSpot()
-    local best, bestYards, bestGap = nil, nil, nil
+    local best, bestYards, bestGap, unplaced = nil, nil, nil, nil
     for _, entry in ipairs(seen) do
         local x = type(entry) == "table" and fraction(entry.x) or nil
         local y = x ~= nil and fraction(entry.y) or nil
@@ -211,16 +205,19 @@ local function seenPlace(seen)
             if best == nil or (gap ~= nil and (bestGap == nil or gap < bestGap)) then
                 best, bestYards, bestGap = entry, yards, gap
             end
+        elseif x == nil and unplaced == nil and type(entry) == "table" and said(entry.name) ~= nil then
+            unplaced = entry
         end
     end
+    best = best or unplaced
     if best == nil then return nil end
     return { name = said(best.name), uiMapID = best.uiMapID, x = best.x, y = best.y,
-        zone = zoneOf(best.uiMapID), yards = bestYards, npcID = id(best.npcID), teaches = true }
+        zone = zoneOf(best.uiMapID), yards = bestYards, npcID = id(best.npcID) }, best
 end
 
 --- Where to learn a recipe or a rank of a profession: `{ name, uiMapID, x, y, zone?, yards?,
---- npcID?, teaches }`, a copy of plain values. A trainer this character saw list it comes
---- first (`teaches` true): the nearest on the player's own map, else the one seen most
+--- npcID?, teaches }`, a copy of plain values. A trainer one of the player's characters saw list
+--- it comes first (`teaches` true): the nearest on the player's own map, else the one seen most
 --- recently. Else Ferryman's nearest trainer of the profession, as TrainerPlace answers,
 --- `teaches` false: not checked for this recipe or rank. `service` is the recipe's spell id
 --- or key ("s:<id>"), `rankAt` the skill the rank's training passes; with neither, the
@@ -231,15 +228,39 @@ function BBB:LearnPlace(professionKey, service, rankAt)
     local line = asked and bookLineOf(professionKey) or nil
     local seen = line ~= nil and ask(BBB.LevelingTrainersFor, line, spell, rank) or nil
     local place = type(seen) == "table" and seenPlace(seen) or nil
-    if place ~= nil then return place end
+    if place ~= nil then
+        place.teaches = true
+        return place
+    end
     place = self:TrainerPlace(professionKey)
     if place ~= nil and asked then place.teaches = false end
     return place
 end
 
+--- Where a merchant one of the player's characters met sells recipe item `itemId`, as LearnPlace
+--- answers a place, with `sells` true, `at` when he was met, `few` where he had only so many and
+--- `favor` where Merchant's Favor is what he asks; nil where nobody met sells it. The nearest on the
+--- player's own map, else the one met last; one who had none left (`gone`, said in his price's place)
+--- only where nobody met had it. It asks Ferryman nothing.
+function BBB:SellerPlace(itemId)
+    local sellers, stocked = ask(BBB.SellersMet, itemId), {}
+    if type(sellers) ~= "table" then return nil end
+    for _, seller in ipairs(sellers) do
+        local _, _, _, gone = BBB.SellerOffer(seller, itemId)
+        if not gone then stocked[#stocked + 1] = seller end
+    end
+    local place, who = seenPlace(#stocked > 0 and stocked or sellers)
+    if place == nil then return nil end
+    local _, favor, few, gone = BBB.SellerOffer(who, itemId)
+    place.sells, place.at, place.favor, place.few, place.gone = true, who.at, not gone and favor or nil, few, gone
+    if gone then place.asks = label("TRAVEL_SOLD_OUT", "sold out") end
+    return place
+end
+
 --- Whether LearnPlace can name a place for a recipe or a rank, asking Ferryman nothing: a
---- trainer this character saw list it, or a Ferryman whose Trainer answers the profession's
---- line. A list of steps may ask it of every row; LearnPlace itself, of what is selected or pressed.
+--- trainer one of the player's characters saw list it (then `true, true`), or a Ferryman whose
+--- Trainer answers the profession's line. A list of steps may ask it of every row; LearnPlace
+--- itself, of what is selected or pressed.
 function BBB:LearnPlaceOffered(professionKey, service, rankAt)
     local spell, rank = spellOf(service), id(rankAt)
     local line = (spell ~= nil or rank ~= nil) and bookLineOf(professionKey) or nil
@@ -247,17 +268,17 @@ function BBB:LearnPlaceOffered(professionKey, service, rankAt)
     for _, entry in ipairs(type(seen) == "table" and seen or {}) do
         if type(entry) == "table" and fraction(entry.x) ~= nil and fraction(entry.y) ~= nil
             and said(entry.name) ~= nil and id(entry.uiMapID) ~= nil then
-            return true
+            return true, true
         end
     end
     return ferryman("Trainer") ~= nil and skillLineOf(professionKey) ~= nil
 end
 
--- The last trip Ferryman answered true for and the frame it was handed in, and the Go that
--- waits for the frame after this addon's stop.
+-- `last` is the trip Ferryman last took and `at` its frame; `later` is a trip waiting for the frame
+-- after a stop.
 local trips = { last = nil, at = nil, later = nil }
 
--- The frame's clock, the same all through a frame; nil where the client gives none.
+-- `GetTime` answers the same value all through a frame.
 local function frameTime()
     local clock = BBB.PlainValue(rawget(_G, "GetTime"))
     if not callable(clock) then return nil end
@@ -278,27 +299,24 @@ local function hand(go, call)
     return taken
 end
 
--- Ferryman applies the last trip call of a frame alone, on a zero-delay timer of its own, so a
--- Go sent before its stop is applied would take the stop's place and, as the same call again,
--- start nothing.
+-- Ferryman applies only the last trip call of a frame, so a `Go` sent before its stop is applied
+-- would replace the stop and, as the same trip again, start nothing.
 local function handLater()
     local call, go = trips.later, ferryman("Go")
     trips.later = nil
     if call ~= nil and go ~= nil then hand(go, call) end
 end
 
--- The client runs two zero-delay timers in no promised order, so the frame after the stop may
--- run this before Ferryman's own: the Go waits one frame more.
+-- The client runs two zero-delay timers in no promised order, so this may run before Ferryman's
+-- own: wait one frame more.
 local function waitForStop()
     local after = clientCall("C_Timer", "After")
     if after == nil or not pcall(after, 0, handLater) then handLater() end
 end
 
--- Ferryman answers a source's same Go as the trip it had until that source stops, so a press
--- that repeats this addon's last trip once it is over (arrived, ended by the player, failed or
--- another addon's in its place) stops the source and hands `call` over two frames later.
--- Never in the frame of this addon's own Go, nor over a trip the player started, whose Go is
--- refused.
+-- Until this addon stops its trip, Ferryman takes the same `Go` again for the old one. So a press
+-- that repeats a finished trip stops first and hands the trip over two frames later. Never in the
+-- frame of our own `Go`, nor over a trip the player started, whose `Go` Ferryman refuses.
 local function restart(call)
     if not sameCall(trips.last, call) then return false end
     local now = frameTime()
@@ -319,10 +337,8 @@ local function restart(call)
     return false
 end
 
---- Hand a trip to `place` (a TrainerPlace answer) to Ferryman, titled `title` (none for an
---- empty one, as a guard's point has). Only from the player's click. Answers true where Ferryman took it, false where it refused or
---- failed, nil where it offers no trip. The same trip again once the one it started is over is
---- handed over two frames after this addon's stop of it, and answered true.
+--- Call only from the player's click. True where Ferryman took the trip or a repeat of it waits for
+--- its stop, false where it was refused, nil where Ferryman takes no trips.
 function BBB:TravelTo(place, title)
     local go = ferryman("Go")
     if go == nil then return nil end
@@ -344,16 +360,13 @@ local function grouped(n)
 end
 
 
---- Whether Ferryman takes a trip from this addon now: its Go, read at the call and apart from
---- Trainer, since a Ferryman may answer where and take no trip.
+--- Apart from `Trainer`: a Ferryman may name a place and still take no trip.
 function BBB:TravelOffered()
     return ferryman("Go") ~= nil
 end
 
---- The line that says where `place` is, in `form` 1 (its name, its zone and its distance in
---- whole yards, each where it has one), 2 (no zone) or 3 (the name alone). A guard's point,
---- with no name, is said by its zone: its distance gives way, never the zone. nil for a place
---- with neither: a distance alone says nothing of where.
+--- `form` 1 gives name, zone and distance, 2 drops the zone, 3 gives the name alone. A place with
+--- no name is said by its zone, which is never dropped.
 function BBB:PlaceWhereText(place, form)
     if type(place) ~= "table" then return nil end
     local name, zone = said(place.name), said(place.zone)
@@ -368,16 +381,182 @@ function BBB:PlaceWhereText(place, form)
         text = text .. BBB.JoinSeparator() .. BBB.FormatLabel("TRAVEL_YARDS", "%s yd",
             grouped(math.floor(yards + 0.5)))
     end
-    -- Whether a trainer seen to teach it stands there, or only the profession's nearest one.
     if place.teaches == true then
         text = BBB.FormatLabel("TRAVEL_TEACHES", "Teaches it: %s", text)
     elseif place.teaches == false then
         text = BBB.FormatLabel("TRAVEL_NEAREST", "Might teach it: %s", text)
+    elseif place.sells then
+        text = BBB.FormatLabel("TRAVEL_SELLS", "Sold by %s", text)
     end
     return text
 end
 
--- The travel planner's own switch, as Ferryman answers it: a plain true or false, else nil.
+--- The same line in every form a surface may fall back to where its room runs short, the longest
+--- first. A merchant's carries `place.asks`, his price in the surface's own words where nothing beside
+--- it says it, and at its longest that he had only a few and how long ago he was met; `dated` where the
+--- cost over it is his price, with its age. With no place, whom to ask for a trainer.
+function BBB:PlaceForms(place, dated)
+    if place == nil then
+        return { label("TRAVEL_ASK", "Ask a city guard for a trainer"), label("TRAVEL_ASK_SHORT", "Ask a city guard") }
+    end
+    local whole, forms = self:PlaceWhereText(place, 1), {}
+    if whole == nil then return forms end
+    if not place.sells then
+        for form = 1, 3 do forms[form] = self:PlaceWhereText(place, form) end
+        return forms
+    end
+    local function with(text, more)
+        return more ~= nil and text .. BBB.JoinSeparator() .. more or text
+    end
+    local name = said(place.name)
+    local near = { sells = true, name = name, zone = place.zone }
+    forms[1] = with(with(with(whole, place.asks), place.few and label("TRAVEL_FEW", "limited stock") or nil),
+        (not dated or place.gone) and self:AgeSinceText(place.at) or nil)
+    forms[2] = with(whole, place.asks)
+    forms[3] = with(self:PlaceWhereText(near, 1), place.asks)
+    forms[4] = with(self:PlaceWhereText(near, 3), place.asks)
+    if name ~= nil then forms[5] = with(name, place.asks) end
+    return forms
+end
+
+-- ── The game's own marks of trainers on the minimap ─────────────────────────
+
+-- The one book line a class trainer teaches, whom the game marks apart from a profession's.
+local POISONS_LINE = 40
+
+-- Where each kind of mark stood last in the client's list, looked at first.
+local markedAt = {}
+
+-- Whether the list's entry `at` is the kind of mark `wanted`.
+local function marksAt(filterOf, at, wanted)
+    local ok, filter = pcall(filterOf, at)
+    filter = ok and BBB.PlainValue(filter) or nil
+    return type(filter) == "table" and field(filter, "filterID") == wanted
+end
+
+-- The list's entry that marks the profession's trainers, as its index and whether it is on; nil on a
+-- client with none, and where the game's rules switch such marks off.
+local function trainerMarks(professionKey)
+    local enum = BBB.PlainValue(rawget(_G, "Enum"))
+    local filters = type(enum) == "table" and field(enum, "MinimapTrackingFilter") or nil
+    local wanted = type(filters) == "table" and field(filters,
+        bookLineOf(professionKey) == POISONS_LINE and "TrainerClass" or "TrainerProfession") or nil
+    local count, filterOf = clientCall("C_Minimap", "GetNumTrackingTypes"), clientCall("C_Minimap", "GetTrackingFilter")
+    local isOff = clientCall("C_Minimap", "IsFilteredOut")
+    if wanted == nil or count == nil or filterOf == nil or isOff == nil
+        or clientCall("C_Minimap", "SetTracking") == nil then
+        return nil
+    end
+    local rules = field(enum, "GameRule")
+    local rule = type(rules) == "table" and field(rules, "IngameTrackingDisabled") or nil
+    local active = clientCall("C_GameRules", "IsGameRuleActive")
+    if rule ~= nil and active ~= nil then
+        local ok, barred = pcall(active, rule)
+        if not ok or BBB.PlainValue(barred) ~= false then return nil end
+    end
+    local at = markedAt[wanted]
+    if at == nil or not marksAt(filterOf, at, wanted) then
+        at = nil
+        local okCount, n = pcall(count)
+        n = okCount and id(BBB.PlainValue(n)) or 0
+        for entry = 1, math.min(n, TRACKING_MAX) do
+            if marksAt(filterOf, entry, wanted) then at = entry break end
+        end
+        markedAt[wanted] = at
+    end
+    if at == nil then return nil end
+    local ok, off = pcall(isOff, wanted)
+    off = BBB.PlainValue(off)
+    if not ok or type(off) ~= "boolean" then return nil end
+    return at, not off
+end
+
+--- Mark the profession's trainers on the minimap, one of the game's own minimap settings, only from
+--- the player's click. Answers whether the game took it.
+function BBB:MarkTrainers(professionKey)
+    local at = trainerMarks(professionKey)
+    local set = clientCall("C_Minimap", "SetTracking")
+    return at ~= nil and set ~= nil and (pcall(set, at, true))
+end
+
+-- ── What a press can do ─────────────────────────────────────────────────────
+
+local WAYS = {
+    trip = { key = "TRAVEL_GO", fallback = "Directions" },
+    pin = { key = "TRAVEL_PIN", fallback = "Map pin" },
+    marks = { key = "TRAVEL_MARKS", fallback = "Show trainers" },
+}
+
+--- A press's caption for a way (WayThere's word), as the key and the English it takes.
+function BBB.WayCaption(way)
+    local caption = WAYS[way] or WAYS.trip
+    return caption.key, caption.fallback
+end
+
+--- What a way's press says on its hover, where its caption leaves something out; else nil.
+function BBB.WayHint(way)
+    if way ~= "marks" then return nil end
+    return label("TRAVEL_MARKS_HINT", "Show trainers on the minimap")
+end
+
+--- What a press can do about `place`, LearnPlace's or SellerPlace's answer: "trip" where Ferryman takes
+--- one there, else "pin"; with no place, "marks" where the game can mark `professionKey`'s trainers on
+--- the minimap and does not yet. nil where nothing can be done, as with neither, and for a merchant met
+--- where the client gave no place.
+function BBB:WayThere(place, professionKey)
+    if place == nil and professionKey == nil or type(place) == "table" and place.x == nil then return nil end
+    if place == nil then
+        local at, on = trainerMarks(professionKey)
+        return at ~= nil and not on and "marks" or nil
+    end
+    if self:TravelOffered() then return "trip" end
+    return self:PinOffered() and "pin" or nil
+end
+
+--- Put LearnPlace's or SellerPlace's answer in a surface's holder: `place`, `travel` (WayThere's word) and
+--- `met`, the count of people met it was looked up at (BBB:PeopleMetSerial).
+function BBB:HoldPlace(held, place, professionKey)
+    held.place = type(place) == "table" and place or nil
+    held.travel, held.met, held.marked = self:WayThere(held.place, professionKey), ask(self.PeopleMetSerial), nil
+end
+
+--- Whether a holder's answer has to be looked up again, since somebody was met. Else, with nobody known, its
+--- press follows the marks of `professionKey`'s trainers, which the game's own menu switches too: seen on
+--- and then off again, they are offered again, and `told`, what the press had said of them, goes.
+function BBB:HeldPlaceOld(held, professionKey)
+    if held.met ~= ask(self.PeopleMetSerial) then return true end
+    if held.place == nil and professionKey ~= nil then
+        local way = self:WayThere(nil, professionKey)
+        if held.told == nil or (way ~= nil and held.marked) then held.travel, held.told = way, nil end
+        held.marked = way == nil
+    end
+    return false
+end
+
+--- Do what a press said it would (`way`, WayThere's word), only from the player's click. Answers the way
+--- it stands for now, the clause it leaves in the place's stead or nil, and true where that is a refusal.
+function BBB:TakeWay(way, place, professionKey)
+    if way == "marks" then
+        if self:MarkTrainers(professionKey) then
+            return nil, label("TRAVEL_MARKED", "Trainers near you now show on the minimap")
+        end
+        return nil
+    end
+    local now = self:WayThere(place, professionKey)
+    if place == nil then return now end
+    if way == "trip" and now == "trip" then
+        local taken = self:TravelTo(place, place.name)
+        -- nil: no trip offered after all, which is no refusal.
+        if taken == nil then return self:PinOffered() and "pin" or nil end
+        if taken == false then return now, self:TravelRefusedText(), true end
+    elseif way == "pin" then
+        local pinned = self:PinPlace(place)
+        if pinned == nil then return nil end
+        if pinned == false then return now, self:PinRefusedText(place), true end
+    end
+    return now
+end
+
 local function planner()
     local read = ferryman("Planner")
     if read == nil or ferryman("SetPlanner") == nil then return nil end
@@ -388,19 +567,14 @@ local function planner()
     return on
 end
 
---- Whether the Settings page mirrors the travel planner's own switch here: WoW Forever, and
---- a Ferryman whose Planner and SetPlanner both answer, Planner with true or false.
 function BBB:TravelPlannerOffered()
     local ok, version = pcall(self.GetGameVersion, self)
     return ok and version == "forever" and planner() ~= nil
 end
 
---- The travel planner's switch as Ferryman holds it, or nil where it answers none. Nothing
---- of it is kept here.
 function BBB:TravelPlanner() return planner() end
 
---- Hand the travel planner's switch to Ferryman, which keeps it. Answers whether Ferryman
---- took it and now answers `on`.
+--- Ferryman keeps the switch. Answers whether it now reads `on`.
 function BBB:SetTravelPlanner(on)
     local set = ferryman("SetPlanner")
     if set == nil or planner() == nil or type(on) ~= "boolean" then return false end
@@ -408,23 +582,40 @@ function BBB:SetTravelPlanner(on)
     return planner() == on
 end
 
---- The one clause a press says where Ferryman refused its trip.
 function BBB:TravelRefusedText()
     return label("TRAVEL_REFUSED", "Ferryman refused the trip")
 end
 
---- Whether this client can set the game's own map pin from here: C_Map's user waypoint and
---- the point it takes.
 function BBB:PinOffered()
     return clientCall("C_Map", "SetUserWaypoint") ~= nil
         and clientCall("UiMapPoint", "CreateFromCoordinates") ~= nil
 end
 
+-- Whether the game's own map is on screen.
+local function mapShown()
+    local map = BBB.PlainValue(rawget(_G, "WorldMapFrame"))
+    if type(map) ~= "table" then return false end
+    local found, isShown = pcall(index, map, "IsShown")
+    if not found or not callable(isShown) then return false end
+    local ok, shown = pcall(isShown, map)
+    return ok and BBB.PlainValue(shown) == true
+end
+
+-- The game's map turned to `map` by the call the client keeps for addons: the game opens it itself,
+-- so its frame carries nothing of ours, and it opens none in a fight. Answers whether it is up.
+local function openMap(map)
+    local open = clientCall("C_Map", "OpenWorldMap")
+    if open == nil or BBB.ClientInCombat() then return false end
+    return pcall(open, map) and mapShown()
+end
+
 --- Set the game's own map pin on `place` and have the game track it, only from the player's
 --- click. It takes the place of the pin the map holds, as the game's own pin does; nothing
 --- here clears one. Answers true where it was set, false where the client set none on that
---- map, nil where this client sets no pin.
-function BBB:PinPlace(place)
+--- map, nil where this client sets no pin. The game marks a tracked pin over the world only while
+--- it is in range, and no call says how far that is: `show` true opens the game's map on any but the
+--- player's own map, and a second answer says whether the pin is on that map or on the one opened.
+function BBB:PinPlace(place, show)
     local set = clientCall("C_Map", "SetUserWaypoint")
     local point = clientCall("UiMapPoint", "CreateFromCoordinates")
     if set == nil or point == nil then return nil end
@@ -437,14 +628,16 @@ function BBB:PinPlace(place)
     end
     local ok, made = pcall(point, place.uiMapID, place.x, place.y)
     made = ok and BBB.PlainValue(made) or nil
-    if made == nil or not pcall(set, made) then return false end
+    if made == nil then return false end
+    -- The call answers whether it set the pin.
+    local called, was = pcall(set, made)
+    if not called or BBB.PlainValue(was) ~= true then return false end
     local track = clientCall("C_SuperTrack", "SetSuperTrackedUserWaypoint")
     if track ~= nil then pcall(track, true) end
-    return true
+    if show ~= true then return true end
+    return true, playerMap() == place.uiMapID or openMap(place.uiMapID)
 end
 
---- The clause a press says where the client set no pin on that map, with where the place
---- is on the map's own grid instead: its zone, where it has one, and its coordinates.
 function BBB:PinRefusedText(place)
     if type(place) ~= "table" then return nil end
     local x, y = fraction(place.x), fraction(place.y)

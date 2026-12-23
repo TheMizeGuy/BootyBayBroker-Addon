@@ -1,6 +1,7 @@
 -- MailOnWay.lua — Retail and WoW Forever only (no other manifest lists this file): what the player
 -- mailed to a character of their own, counted for that character from the game's own answer to the
--- send until its mailbox is next read, so no total falls by a letter to oneself.
+-- send until its mailbox is next read, so no total falls by a letter to oneself. The goods of an
+-- auction that was cancelled or ran out are such a letter too, to the character whose auction it was.
 --
 -- The letters are a text of their own in the receiver's Dashboard snapshot (Dashboard.lua's note
 -- "onWay"), which claims no reading of its mailbox and moves no stamp. A letter counts while it is
@@ -14,12 +15,12 @@ local HOUR, DAY = 3600, 86400
 
 local W = {
     VERSION = "1",
-    -- The game deletes or returns a letter after thirty days, and no chart reaches further back.
+    -- The game deletes or returns a letter after thirty days.
     LIFE = 30 * DAY,
-    -- The most one receiver's letters take of its snapshot's budget; past it the read ones go
+    -- The most one receiver's letters take of its snapshot's budget. Past it the read ones go
     -- first, then the oldest.
     BYTES = 16000,
-    -- Two readings of one returned letter's end differ by less than this.
+    -- Two readings of one returned letter's end differ by less than this many seconds.
     SAME_END = 600,
     COPPER = 2 ^ 53,
     COUNT = 10000000,
@@ -42,11 +43,11 @@ local function whole(value, low, high)
 end
 
 -- ── The letters as one text ─────────────────────────────────────────────────
--- "1~<letter>;<letter>~<end>,<end>": a letter is `<sent>,<read or empty>,<copper>,<items>`, its
--- items `<id>.<count>` joined by "/", each with room for a third part, what the goods cost. Several of
--- one hour are one entry (W.add), whose `<sent>` is the first's time and the last's, "-" between them.
--- The ends are those of returned letters already taken off (W.takeBack). The client's %d casts through
--- 32 bits, so every number goes through %.0f.
+--
+-- "1~<letter>;<letter>~<end>,<end>". A letter is `<sent>,<read or empty>,<copper>,<items>`; letters
+-- of one hour share an entry, whose `<sent>` is "<first>-<last>". Items are `<id>.<count>` joined
+-- by "/", with room for a third part, the goods' cost. The ends are those of returned letters
+-- already taken off. Numbers go through %.0f because the client's %d casts to 32 bits.
 
 local function num(n) return ("%.0f"):format(n) end
 
@@ -72,9 +73,8 @@ local function packItems(items)
     return table.concat(ids, "/")
 end
 
---- The letters a text holds, oldest first: `{ letters = { { at, from, read, copper, items } }, back =
---- { end } }`, `from` the first letter's time of an entry that holds several; empty for anything
---- unreadable.
+--- `from` is the first letter's time in an entry that holds several. Unreadable text gives an empty
+--- model.
 function W.unpack(text)
     local model = { letters = {}, back = {} }
     if type(text) ~= "string" then return model end
@@ -94,7 +94,7 @@ function W.unpack(text)
     return model
 end
 
---- `model` as its text at `now`, what has run out left off; nil where nothing is left.
+--- The model as text without what has run out, or nil where nothing is left.
 function W.pack(model, now)
     local kept, back, bytes = {}, {}, 0
     for _, letter in ipairs(model.letters) do
@@ -120,7 +120,7 @@ function W.pack(model, now)
     return W.VERSION .. "~" .. table.concat(kept, ";") .. "~" .. table.concat(back, ",")
 end
 
--- Every letter the mailbox read at `readAt` answers for stops counting then.
+-- A mailbox reading answers for every letter sent before it: those stop counting as on the way.
 function W.settle(model, readAt)
     for _, letter in ipairs(model.letters) do
         if letter.read == nil and letter.at <= readAt then letter.read = readAt end
@@ -128,9 +128,8 @@ function W.settle(model, readAt)
     return model
 end
 
--- One more letter, joined to the last one of the same hour still on its way: the charts count
--- hours, and a busy evening stays one entry. It keeps when the first of them went, since any of them
--- may come back.
+-- Letters of one hour share an entry, since the charts count hours. The entry keeps its first
+-- letter's time because any of them may come back.
 function W.add(model, at, copper, items)
     local into
     for _, letter in ipairs(model.letters) do
@@ -150,8 +149,8 @@ function W.add(model, at, copper, items)
     end
 end
 
--- Take a letter that came back, due to end at `ends`, off what is on the way: the oldest letters
--- from before its return that hold all of it. Answers whether anything went.
+-- Takes a returned letter, due to end at `ends`, off the oldest entry sent before its return that
+-- holds all of it. Answers whether one did.
 function W.takeBack(model, ends, copper, items)
     local returnedAt = ends - W.LIFE
     for _, letter in ipairs(model.letters) do
@@ -176,8 +175,8 @@ end
 
 -- ── What the Dashboard asks ─────────────────────────────────────────────────
 
---- The letters of a text a chart or a total may count at `now`, the receiver's mailbox last read at
---- `readAt`: `{ { at, read, copper, rows = { { itemId, count } } } }`, `read` nil while it counts.
+--- The letters a chart or a total may count at `now`. `read` is nil while a letter is still on its
+--- way.
 function BBB:MailOnWayLetters(text, readAt, now)
     local out = {}
     if type(text) ~= "string" or type(now) ~= "number" then return out end
@@ -192,14 +191,13 @@ function BBB:MailOnWayLetters(text, readAt, now)
     return out
 end
 
---- A text once the receiver's mailbox was read at `readAt`: what that reading answers for dated,
---- what has run out gone, nil where nothing is left.
+--- The text after the receiver's mailbox was read at `readAt`, or nil where nothing is left.
 function BBB:MailOnWaySettled(text, readAt, now)
     if type(text) ~= "string" or type(now) ~= "number" then return nil end
     return W.pack(W.settle(W.unpack(text), tonumber(readAt) or 0), now)
 end
 
---- What is on its way to the character stored under `key`: `{ [itemId] = count }`.
+--- What is on its way to a character: `{ [itemId] = count }`.
 function BBB:MailOnWayCounts(key)
     local out = {}
     for _, letter in ipairs(self:MailOnWayLetters(ask("DashboardNote", key, "onWay"),
@@ -213,7 +211,7 @@ end
 
 -- ── What is filed ───────────────────────────────────────────────────────────
 
--- `edit(model)` over what is on its way to the character `key`, kept where it answers true.
+-- Applies `change` to the letters on their way to `key`, and saves only where it answers true.
 local function edit(key, now, change)
     local model = W.settle(W.unpack(ask("DashboardNote", key, "onWay")), ask("DashboardMailReadAt", key) or 0)
     if change(model) ~= true then return false end
@@ -229,8 +227,8 @@ local function goodsOf(letter)
     return whole(letter.money, 0, W.COPPER) or 0, items
 end
 
---- A letter the game took: `{ recipient, items = { [itemId] = count }, money, cod }`. One to another
---- character of the player's on this side is on its way to it. Answers whether it was filed.
+--- Files a letter the game accepted, when it went to another of the player's characters: `{
+--- recipient, items = { [itemId] = count }, money, cod }`. Answers whether it was filed.
 function BBB:MailOnWayNote(letter)
     if type(letter) ~= "table" or whole(letter.cod, 0, W.COPPER) ~= 0 then return false end
     local copper, items = goodsOf(letter)
@@ -244,9 +242,21 @@ function BBB:MailOnWayNote(letter)
     end)
 end
 
---- The letters this character's mailbox holds, as Mail.lua's sweep reads them (`sender`, `returned`,
---- `cod`, `money`, `items`, `ends`): one of the player's own that came back is counted in this
---- mailbox now, and no longer on its way.
+--- `count` of `itemId`, the goods of an auction of the character playing that the game said was cancelled or
+--- ran out: the auction house mails them back, so they are on their way to this mailbox. Answers whether
+--- they were filed.
+function BBB:MailOnWayBack(itemId, count)
+    local key, now = ask("GetCharacterKey"), ask("ServerNow")
+    itemId, count = whole(itemId, 1, 2 ^ 31), whole(count, 1, W.COUNT)
+    if type(key) ~= "string" or type(now) ~= "number" or itemId == nil or count == nil then return false end
+    return edit(key, now, function(model)
+        W.add(model, math.floor(now), 0, { [itemId] = count })
+        return true
+    end)
+end
+
+--- Takes the player's own letters that came back to this mailbox off what is on its way, since they
+--- are counted in this mailbox now.
 function BBB:MailOnWayReturned(letters)
     local now, byKey = ask("ServerNow"), {}
     if type(letters) ~= "table" or type(now) ~= "number" then return end
@@ -262,7 +272,8 @@ function BBB:MailOnWayReturned(letters)
     end
     for key, returned in pairs(byKey) do
         edit(key, now, function(model)
-            -- One already taken off is known by its end; each such mark answers for one letter.
+            -- A returned letter already taken off is known by its end; each stored end answers for
+            -- one letter.
             local known, changed = {}, false
             for _, letter in ipairs(returned) do
                 local seen

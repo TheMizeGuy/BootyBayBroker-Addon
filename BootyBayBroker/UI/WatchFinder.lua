@@ -4,21 +4,23 @@
 -- the bags, the saved name index, the ids it holds a price for (enumerated for their names
 -- alone) and the items the shipped gear table gives a variant. A green ("of the Bear") is
 -- found by its base name and by its variant's name, one row a variant. It asks the auction
--- house nothing, draws no figure, and a row's hover is the item's own tooltip with none
+-- house nothing, reads no figure (what stands beside the versions of one item is handed over by
+-- Shopping, `figure` below), and a row's hover is the item's own tooltip with none
 -- of the addon's price rows on it. Names are read in
 -- bounded turns on a frame of its own, only while the box is in use, held for the
 -- auction-house visit and never stored.
 --
--- The Warehouse's rule box (Warehouse.lua) is a second finder over the same index, built
--- through the options UI.WatchFinder documents: no badges, one row an item, and its names
--- let go once no finder is on screen.
+-- The Warehouse's rule box (Warehouse.lua) and Shopping's header box (UI/ShoppingFrames.lua) are
+-- finders over the same index, built through the options UI.WatchFinder documents. Shopping's reads an
+-- amount beside the name ("40 linen") and a whole list pasted or typed into it (ListText.lua): each
+-- entry found by its whole name, once every name that could be it is read.
 
 local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
 
--- Resolved at call time: the UI files load before the locales.
+-- A function, called when a text is drawn: this file loads before the locales.
 local label = BBB.LocaleLabel
 
 BBB.WATCH_FINDER_READS_PER_TURN = BBB.WATCH_FINDER_READS_PER_TURN or 400
@@ -26,7 +28,7 @@ BBB.WATCH_FINDER_REQUESTS_PER_TURN = BBB.WATCH_FINDER_REQUESTS_PER_TURN or 40
 BBB.WATCH_FINDER_IN_FLIGHT = BBB.WATCH_FINDER_IN_FLIGHT or 200
 BBB.WATCH_FINDER_TIMEOUT_SECONDS = BBB.WATCH_FINDER_TIMEOUT_SECONDS or 10
 BBB.WATCH_FINDER_RESORT_SECONDS = BBB.WATCH_FINDER_RESORT_SECONDS or 1
--- The list's height in rows; it holds up to WATCH_FINDER_MATCHES and scrolls.
+-- Rows in view; the list holds up to `WATCH_FINDER_MATCHES` and scrolls.
 BBB.WATCH_FINDER_RESULTS = BBB.WATCH_FINDER_RESULTS or 8
 BBB.WATCH_FINDER_MATCHES = BBB.WATCH_FINDER_MATCHES or 200
 BBB.WATCH_FINDER_MIN_LETTERS = BBB.WATCH_FINDER_MIN_LETTERS or 2
@@ -38,12 +40,12 @@ local find, byte, match = string.find, string.byte, string.match
 
 local F = {}   -- one finder: its box, its query and its results
 local X = {}   -- the visit's name index and the job that fills it
--- The rows a query keeps: at most the bound's, the best by F.before, in a heap whose root
--- is the worst kept (slot bound + 1 holds the row being weighed); `count` is every match.
+-- The best rows of a query by `F.before`, in a heap whose root is the worst one kept. Slot `limit +
+-- 1` holds the row being weighed, and `count` is every match.
 local C = { id = {}, suf = {}, tier = {}, heap = {}, group = {}, order = {}, n = 0, count = 0,
     limit = 0 }
 
--- Read through StoredBound when used, so AppData.lua and a test can move a bound.
+-- Read when used, so AppData.lua or a test can change a bound.
 local function bound(value, shipped)
     if type(BBB.StoredBound) ~= "function" then return shipped end
     return BBB.StoredBound(value, shipped)
@@ -54,7 +56,7 @@ local function call(object, method, ...)
     return pcall(object[method], object, ...)
 end
 
--- One of the gear table's readers (ItemSuffixes.lua), or nil away from WoW Forever.
+-- A reader of ItemSuffixes.lua; nil away from WoW Forever.
 local function suffixes(name, ...)
     local fn = BBB[name]
     if type(fn) ~= "function" then return nil end
@@ -63,7 +65,8 @@ local function suffixes(name, ...)
     return a, b, c
 end
 
--- ── Client reads (no request but the one load the job asks) ────────────────
+-- ── Client reads ──
+-- Only `X.ask` makes the client load an item.
 
 local function itemApi(name)
     local ns = _G.C_Item
@@ -79,8 +82,8 @@ function X.now()
     return now
 end
 
--- The client's cached name for an item, or nil. Where the client can say an item is not
--- cached, an uncached item is not asked by name, which would load it unbounded.
+-- Checks the cache first where the client can, because asking for the name of an uncached item
+-- makes the client load it, with no limit on how many.
 function X.cachedName(id)
     local isCached, byId = itemApi("IsItemDataCachedByID"), itemApi("GetItemNameByID")
     local name
@@ -107,8 +110,8 @@ function X.quality(id)
     return tonumber(quality)
 end
 
--- "versions" (a green the table gives variants), "plain" (gear with one), "pet" (a pet
--- or the cage: never watched) or "item"; once per id per visit.
+-- "versions" (gear with several variants), "plain" (gear with one), "pet" (never watched) or
+-- "item".
 function X.kindOf(id)
     local kind = X.kind[id]
     if kind ~= nil then return kind end
@@ -116,6 +119,24 @@ function X.kindOf(id)
     if kind ~= "versions" and kind ~= "plain" and kind ~= "pet" then kind = "item" end
     X.kind[id] = kind
     return kind
+end
+
+-- Whether an item is something crafts take (trade goods, reagents, gems), by the class the client
+-- answers with no load: rows ordered by it do not move while names load.
+local GOODS = { [3] = true, [5] = true, [7] = true }
+function X.goods(id)
+    local held = X.shelf[id]
+    if held == nil then
+        local read = itemApi("GetItemInfoInstant") or _G.GetItemInfoInstant
+        held = false
+        if type(read) == "function" then
+            local ok, _, _, _, _, _, class = pcall(read, id)
+            class = ok and BBB.PlainValue(class) or nil
+            held = class ~= nil and GOODS[class] == true
+        end
+        X.shelf[id] = held
+    end
+    return held
 end
 
 -- ── The index ───────────────────────────────────────────────────────────────
@@ -126,21 +147,24 @@ function X.reset()
     X.asked, X.tries, X.failed, X.kind, X.refused = {}, {}, {}, {}, {}
     X.inFlight, X.gen, X.seeds, X.pricedSeeded = 0, 0, 0, false
     X.ids, X.scratch = {}, {}
-    -- The gear table's items: learned where cached, asked only once a query reaches a
-    -- variant's own words (F.reachesVariant), so an ordinary name costs the client no load
-    -- of them.
+    -- The gear table's items are learned when cached, and loaded only once a query names a variant,
+    -- so an ordinary search costs no loads.
     X.suffixSeeded, X.tableOnly, X.tableSkipped, X.tableAsk = false, {}, {}, false
-    -- Each variant's folded name and its part of a full name, and every variant, once.
+    -- `sfold`: a variant's name in folded form. `suffixList`: every variant once.
     X.sfold, X.suffixList = {}, nil
-    -- A variant row's name: the game's (`vname`) once answered, else composed (`vcomp`).
+    -- A variant's full name: the game's in `vname` once it answers, else a composed one in `vcomp`.
+    -- `vtail` and `vctail` are the ends that are never cut.
     X.vname, X.vtail, X.vcomp, X.vctail = {}, {}, {}, {}
     X.vtries, X.vreadAt, X.vwait = {}, {}, {}
     X.variantWords = {}
+    -- Whole names to their item (a list where several share one), the items with a number in the
+    -- name, the ids a price is held for, and each item's shelf (X.goods).
+    X.byFold, X.numbered, X.held, X.shelf, X.bookSeeded = {}, {}, {}, {}, false
 end
 X.reset()
 X.finders = setmetatable({}, { __mode = "k" })
 
--- The game's typographic apostrophe reads as the one a player types.
+-- The game writes a curly apostrophe where players type a straight one.
 local CURLY_APOSTROPHE = "\226\128\153"
 
 function X.foldText(text)
@@ -156,8 +180,7 @@ function X.foldText(text)
     return folded
 end
 
--- Where a variant's name stands in a full name (true: before the base name) and what
--- joins the two, as the gear table's reader says for the game's locale.
+-- Whether the variant's name comes before the base name in this language, and what joins the two.
 function X.suffixOrder()
     local first, join = suffixes("ItemSuffixOrder")
     if type(join) ~= "string" then return false, " " end
@@ -173,7 +196,6 @@ function X.suffixFold(s)
     return folded
 end
 
--- Every variant the table names, ascending, once a visit.
 function X.allSuffixes()
     if X.suffixList ~= nil then return X.suffixList end
     local seen, out = {}, {}
@@ -194,8 +216,15 @@ end
 
 function X.learn(id, name)
     if X.name[id] ~= nil then return false end
-    X.name[id] = name
-    X.fold[id] = X.foldText(name)
+    local fold = X.foldText(name)
+    X.name[id], X.fold[id] = name, fold
+    local same = X.byFold[fold]
+    if type(same) == "table" then
+        same[#same + 1] = id
+    else
+        X.byFold[fold] = same ~= nil and { same, id } or id
+    end
+    if find(fold, "%d") then X.numbered[#X.numbered + 1] = id end
     X.known[id] = nil
     X.order[#X.order + 1] = id
     X.gen = X.gen + 1
@@ -208,8 +237,7 @@ function X.validId(id)
     return id
 end
 
--- Two queues: ids not read yet, and ids read uncached that wait for room to be asked,
--- so a cached name behind an uncached one is never held up by the ask bounds.
+-- Two queues, so a cached name never waits behind an uncached one that has no room to be asked.
 function X.push(queue, id)
     X.queued[id] = true
     queue.tail = queue.tail + 1
@@ -229,9 +257,8 @@ function X.size(queue)
     return queue.tail - queue.head + 1
 end
 
--- An id waiting, with the name a source already knows for it. An id already learned,
--- waiting or asked is not queued twice; one that failed comes back only with a name. An
--- id only the gear table names is marked so (`fromTable`); any other source lifts it.
+-- Queues an id, with its name if the source knows it. An id that failed is queued again only with a
+-- name. `fromTable` marks an id that only the gear table names.
 function X.enqueue(id, name, fromTable)
     id = X.validId(id)
     if id == nil or X.name[id] ~= nil then return end
@@ -251,7 +278,7 @@ function X.loading()
     return X.size(X.reads) > 0 or X.size(X.waits) > 0 or X.inFlight > 0
 end
 
--- The job's work: names to read, or variant rows on screen waiting for the game's name.
+-- Names left to read, or variant rows on screen waiting for the game's name.
 function X.working()
     return X.loading() or next(X.vwait) ~= nil
 end
@@ -263,16 +290,18 @@ function X.seedList(list)
     end
 end
 
--- The enumerator binds its count alone: which sources are open is no business of a
--- list of names.
+-- Returns the count alone: `PricedItemIds` also says which price sources are open, which a list of
+-- names has no use for.
 function X.priced(ids)
     local n = BBB:PricedItemIds(ids)
     return n
 end
 
--- Every source but the held prices and the gear table on every activation, those once a
--- visit. A source that is absent or raises adds nothing. The held prices are a source
--- only for a finder whose `heldPrices` is not false (F.heldPrices).
+-- Every source but the recipe book, the held prices and the gear table on every activation, those
+-- once a visit: the held prices again once a scan or a delivery lands (X.pricesMoved), and not as read
+-- while none is held. A source that is absent or raises adds nothing. The held prices are a source only
+-- for a finder whose `heldPrices` is not false (F.heldPrices), the recipes' materials and products for
+-- one built with `recipes`.
 function X.seed(finder)
     X.seeds = X.seeds + 1
     if type(BBB.ShoppingLocalWatchList) == "function" then
@@ -301,10 +330,22 @@ function X.seed(finder)
             end
         end
     end
+    if not X.bookSeeded and finder ~= nil and finder._opts.recipes == true
+        and type(BBB.LevelingBookItems) == "function" then
+        local ok, n = pcall(BBB.LevelingBookItems, BBB, X.ids)
+        n = ok and tonumber(n) or 0
+        X.bookSeeded = n > 0
+        for i = 1, n do X.enqueue(X.ids[i]) end
+    end
     if not X.pricedSeeded and F.heldPrices(finder) then
-        X.pricedSeeded = true
+        X.hearPrices()
         local ok, n = pcall(X.priced, X.ids)
-        for i = 1, (ok and tonumber(n)) or 0 do X.enqueue(X.ids[i]) end
+        n = ok and tonumber(n) or 0
+        X.pricedSeeded = n > 0
+        for i = 1, n do
+            X.held[X.ids[i]] = true
+            X.enqueue(X.ids[i])
+        end
     end
     if not X.suffixSeeded then
         X.suffixSeeded = true
@@ -315,8 +356,27 @@ function X.seed(finder)
     for i = #X.ids, 1, -1 do X.ids[i] = nil end
 end
 
--- A query named a variant: the table's items the client had not cached are asked now,
--- in the job's bounded turns, once a visit.
+-- A scan or a delivery landed: what it prices is a source again, at once for a box in use.
+function X.pricesMoved()
+    X.pricedSeeded = false
+    for finder in pairs(X.finders) do
+        if finder._active and F.inUse(finder) then
+            X.seed(finder)
+            X.drive()
+            return
+        end
+    end
+end
+
+function X.hearPrices()
+    if X.hears then return end
+    X.hears = true
+    for _, name in ipairs({ "RegisterPriceSourcesListener", "RegisterScanSnapshotListener" }) do
+        if type(BBB[name]) == "function" then pcall(BBB[name], BBB, X.pricesMoved) end
+    end
+end
+
+-- A query named a variant, so load the table's uncached items now, once per visit.
 function X.askTable()
     if X.tableAsk then return end
     X.tableAsk = true
@@ -345,7 +405,7 @@ function X.ensureFrame()
     return frame
 end
 
--- The item events are heard only while an ask is out.
+-- Listens to item events only while a load is out.
 function X.listen(on)
     on = on == true
     if X.listening == on or X.frame == nil then return end
@@ -362,7 +422,7 @@ function X.anyInUse()
     return false
 end
 
--- The frame's OnUpdate is set only while a box is in use and there is work.
+-- `OnUpdate` runs only while a box is in use and there is work.
 function X.drive()
     local work = X.frame ~= nil and X.working() and X.anyInUse()
     if work == (X.driving == true) then return end
@@ -370,7 +430,7 @@ function X.drive()
     call(X.frame, "SetScript", "OnUpdate", work and X.turn or nil)
 end
 
--- An id already asked is not asked again: its answer, or X.expire, settles the one ask.
+-- Loads an item once; its answer or `X.expire` settles it.
 function X.ask(id, now)
     if X.asked[id] ~= nil then return false end
     local loader = itemApi("RequestLoadItemDataByID")
@@ -397,7 +457,7 @@ function X.settleAsk(id)
     return true
 end
 
--- An ask unanswered past the timeout is asked once more, then failed for the visit.
+-- A load with no answer is tried once more, then counts as failed for the visit.
 function X.expire(now)
     local timeout = bound(BBB.WATCH_FINDER_TIMEOUT_SECONDS, 10)
     for id, at in pairs(X.asked) do
@@ -408,7 +468,7 @@ function X.expire(now)
     end
 end
 
--- Every ask let go, its id back in the queue for the next activation.
+-- Puts every open load back in the queue for the next time a box is used.
 function X.dropAsks()
     for id in pairs(X.asked) do
         X.asked[id] = nil
@@ -419,9 +479,8 @@ function X.dropAsks()
     X.listen(false)
 end
 
--- One id: its name learned where a source or the cache holds it, else asked where the
--- bounds leave room, else left waiting. An id only the gear table names is not asked
--- until a query names a variant. Answers whether it was asked.
+-- Learns a name from a source or the cache, else loads the item if there is room, else leaves it
+-- waiting. Returns whether it asked for a load.
 function X.read(id, now, canAsk)
     if X.name[id] ~= nil then return false end
     local failed = X.failed[id]
@@ -475,14 +534,18 @@ function X.onEvent(_, event, first, loaded)
     X.drive()
 end
 
--- A query standing while names arrive runs again at most once a resort interval, and
--- once more when nothing is left to read.
+-- While names arrive, runs a standing query again at most once per `WATCH_FINDER_RESORT_SECONDS`,
+-- and once more at the end.
 function X.settle(now)
     local resort = bound(BBB.WATCH_FINDER_RESORT_SECONDS, 1)
     local loading = X.loading()
     for finder in pairs(X.finders) do
         local state = finder._state
-        if state == "id_loading" and X.failed[finder._idQuery] then
+        if finder._list ~= nil then
+            if F.visible(finder) and (not loading or now - finder._list.triedAt >= resort) then
+                F.tryList(finder)
+            end
+        elseif state == "id_loading" and X.failed[finder._idQuery] then
             F.rerun(finder)
         elseif state ~= "idle" and finder._idQuery == nil
             and (finder._gen ~= X.gen or (state == "loading" and not loading)) then
@@ -495,7 +558,8 @@ end
 -- The house closed: the visit's names and the rows it held go, and the next visit seeds
 -- again. `keepTyped`: a query typed into a finder of the house's own (one not built
 -- `releaseHidden`, Watch's on a dock tab out of sight) stays, and runs again when it shows.
-function X.release(keepTyped)
+-- `keepLists`: so does a list still waiting for its names, in any box.
+function X.release(keepTyped, keepLists)
     X.listen(false)
     if X.driving then
         X.driving = false
@@ -503,7 +567,8 @@ function X.release(keepTyped)
     end
     X.reset()
     for finder in pairs(X.finders) do
-        if keepTyped and finder._opts.releaseHidden ~= true and finder:Typed() then
+        if (keepTyped and finder._opts.releaseHidden ~= true or keepLists and finder._list ~= nil)
+            and finder:Typed() then
             finder._idQuery, finder._gen = nil, nil
             F.show(finder, "loading", 0)
         else
@@ -514,13 +579,13 @@ function X.release(keepTyped)
     C.n, C.count, C.by, C.byQuery = 0, 0, nil, nil
 end
 
--- A box built with `releaseHidden` and on screen: another surface's than the house's.
+-- `releaseHidden` marks a box that belongs to a surface outside the auction house.
 function X.keptOpen(finder)
     return finder._opts.releaseHidden == true and F.visible(finder)
 end
 
--- The house closed: every finder but one on screen elsewhere is cleared, and the names go
--- unless such a finder still reads them (its own going from sight lets them go then).
+-- Clears every finder except one still on screen elsewhere, which keeps the names until it is
+-- hidden.
 function X.houseClosed()
     local kept = false
     for finder in pairs(X.finders) do
@@ -532,10 +597,8 @@ function X.houseClosed()
     end
 end
 
--- A box built with `releaseHidden` gone from sight: with no finder left on screen, the
--- names go now rather than at the next close of a house it may never have been at. A
--- query typed at the house stays unless the house is known closed: its close clears it
--- (X.houseClosed), and the scanner's read, where it is wired, says so sooner.
+-- With no finder left on screen the names go now, since such a box may never see an auction house
+-- close. Text typed at the auction house stays unless it is known to be closed.
 function X.releaseUnseen()
     if X.seeds == 0 and #X.order == 0 and not X.working() then return end
     for finder in pairs(X.finders) do
@@ -546,13 +609,13 @@ function X.releaseUnseen()
         local ok, answer = pcall(BBB.IsAuctionHouseOpen, BBB)
         if ok then open = answer end
     end
-    X.release(open ~= false)
+    X.release(open ~= false, true)
 end
 
--- ── A variant row's name: the game's, read only for a row on screen ─────────
+-- ── A variant row's name ──
+-- Read from the game only for rows on screen.
 
--- The game's full name for the variant, kept once it answers. A read that answers nothing
--- or the base name is never taken as "no such item": the row waits and is read again.
+-- No answer, or only the base name, means not yet: the row waits and is read again.
 function X.readVersion(id, s, key)
     local name, fromGame, tail = suffixes("ItemVersionName", id, s)
     if fromGame ~= true or type(name) ~= "string" or name == "" then return false end
@@ -560,8 +623,8 @@ function X.readVersion(id, s, key)
     return true
 end
 
--- The name a variant row draws, and its tail kept whole: the game's where it answered,
--- else the base name and the variant's shipped name, while the game is asked again.
+-- The name to draw and the end of it that is never cut: the game's, else a composed one while the
+-- game is asked.
 function X.versionName(id, s, key)
     local name = X.vname[key]
     if name ~= nil then return name, X.vtail[key] end
@@ -585,8 +648,7 @@ function X.versionName(id, s, key)
     return name, X.vctail[key]
 end
 
--- On the job's turn: each variant row on screen still waiting is read again once its last
--- read is a retry interval old, up to its tries; a row out of sight is not read.
+-- Reads waiting names again for rows on screen, up to `WATCH_FINDER_NAME_TRIES` times each.
 function X.retryNames(now)
     if next(X.vwait) == nil then return end
     local retry = bound(BBB.WATCH_FINDER_NAME_RETRY_SECONDS, 1)
@@ -610,7 +672,7 @@ function X.retryNames(now)
             if answered then call(finder.list, "Refresh") end
         end
     end
-    -- What no screen shows any more waits for nothing: scrolling it back reads it again.
+    -- Rows out of sight stop waiting; scrolling back reads them again.
     for key in pairs(X.vwait) do
         if not F.onScreen(key) then X.vwait[key], X.vtries[key] = nil, nil end
     end
@@ -622,10 +684,10 @@ local function trim(text)
     return match(text, "^%s*(.-)%s*$") or ""
 end
 
--- A byte a word starts after: a space, a hyphen, an apostrophe or a parenthesis.
+-- A word starts after a space, a hyphen, an apostrophe or a parenthesis.
 local function boundary(b) return b == 32 or b == 45 or b == 39 or b == 40 end
 
--- 1 the name is the query, 2 it begins with it, 3 a word in it does, 4 anywhere else.
+-- 1: the name is the query. 2: it begins with it. 3: a word in it does. 4: found elsewhere.
 function F.tier(fold, q)
     if fold == q then return 1 end
     local at = find(fold, q, 1, true)
@@ -637,16 +699,15 @@ function F.tier(fold, q)
     return 4
 end
 
--- Whether `text` ends with `tail` (no string is made).
+-- Makes no string, as it runs for every name.
 local function endsWith(text, tail)
     local n = #tail
     return n <= #text and find(text, tail, #text - n + 1, true) ~= nil
 end
 
--- The query's own pieces, made once per query: the query less a closing space, its count
--- of letters, and where the join of base name and variant could fall in it, the part
--- before and the part after: at each space where a space joins them, else (Chinese, with
--- nothing between) at each character.
+-- Splits the query wherever a base name could join a variant's: at each space, or at each character
+-- in languages that put nothing between them (Chinese). `Q.open` is the query without its closing
+-- space.
 function F.prepare(q)
     local Q = { q = q, heads = {}, rests = {}, stamp = {}, splits = {} }
     if byte(q, #q) == 32 then Q.open = q:sub(1, #q - 1) end
@@ -672,8 +733,8 @@ function F.prepare(q)
     return Q
 end
 
--- How the query matches inside a variant's name alone, by its tier in the full name, or
--- false: computed once per query for each variant.
+-- The tier of a match inside the variant's own name, or false. Kept per query, since many items
+-- share a variant.
 function F.inSuffix(Q, s)
     local tier = Q.stamp[s]
     if tier ~= nil then return tier end
@@ -682,7 +743,7 @@ function F.inSuffix(Q, s)
     if sf then
         local q = Q.q
         if Q.first then
-            -- The variant leads the name: a match at its start begins the name.
+            -- The variant comes first here, so a match at its start begins the full name.
             if find(sf, q, 1, true) then
                 tier = F.tier(sf, q)
                 if tier == 1 then tier = 2 end
@@ -704,8 +765,7 @@ function F.inSuffix(Q, s)
     return tier
 end
 
--- The splits of the query whose variant half fits variant `s` (its end where the variant
--- leads, else its start), or false: once per query for each variant.
+-- The splits of the query whose variant part fits variant `s`, or false. Kept per query.
 function F.splitsOf(Q, s)
     local ks = Q.splits[s]
     if ks ~= nil then return ks end
@@ -725,8 +785,7 @@ function F.splitsOf(Q, s)
     return ks
 end
 
--- How the query spans the join of base name `f` and variant `s` (rule 3), by tier, or
--- nil: the part before the join ends the first half, the part after begins the second.
+-- The tier when the query runs across the join of base name `f` and variant `s`, or nil.
 function F.spans(Q, f, s)
     local ks = F.splitsOf(Q, s)
     if not ks then return nil end
@@ -752,7 +811,7 @@ function F.spans(Q, f, s)
     return best
 end
 
--- A variant's tier by its own name or across the join, or nil (rules 2 and 3).
+-- A variant's best tier, by its own name or across the join, or nil.
 function F.ownTier(Q, f, s)
     local tier = F.inSuffix(Q, s) or nil
     local span = F.spans(Q, f, s)
@@ -760,9 +819,8 @@ function F.ownTier(Q, f, s)
     return tier
 end
 
--- Whether the query reaches a variant's own words: three letters or more at the start of
--- a word of a variant's name, or a span across the join. Two letters inside a variant's
--- name ("li" in "of healing") do not: an ordinary name asks for no load of the table's.
+-- Two letters inside a variant's name ("li" in "of healing") do not count, or an ordinary search
+-- would load the whole gear table.
 function F.reachesVariant(Q)
     local q = Q.q
     for _, s in ipairs(X.allSuffixes()) do
@@ -779,7 +837,7 @@ function F.reachesVariant(Q)
     return false
 end
 
--- Kept rows in the heap: a parent orders after its children.
+-- The root is the worst row kept.
 function F.siftUp(i)
     local heap = C.heap
     while i > 1 do
@@ -802,14 +860,15 @@ function F.siftDown(i)
     end
 end
 
--- A new gathering of at most `limit` rows.
-function F.gather(limit)
+-- A new gathering of at most `limit` rows for `finder`, which may put what crafts take first among
+-- the matches of one tier (`goodsFirst`).
+function F.gather(finder, limit)
     C.n, C.count, C.limit = 0, 0, math.max(1, limit)
+    C.goods = finder._opts.goodsFirst == true
 end
 
--- One match: item `id`, variant `s` (0: the item itself, -1: the item as one row of its
--- variants), at `tier`. Counted always; kept while the bound has room, else in place of
--- the worst kept row where it orders before it.
+-- Adds a match. `s` is the variant: 0 for the item itself, -1 for one row that stands for all its
+-- variants. Over the limit it replaces the worst row kept.
 local function add(id, s, tier)
     C.count = C.count + 1
     local n, limit = C.n, C.limit
@@ -827,15 +886,16 @@ local function add(id, s, tier)
     F.siftDown(1)
 end
 
--- The order: the tier, then a pet after everything else, then the base name's bytes, then
--- the variant's (the item's own row first), then the id, then the variant. Names and ids
--- alone decide it, so rows do not move while names load.
+-- The order: the tier, then a pet after everything else, then (`C.goods`) what crafts take before
+-- anything else, then the base name's bytes, then the variant's (the item's own row first), then the
+-- id, then the variant. Names, classes and ids alone decide it, so rows do not move while names load.
 function F.before(a, b)
     local ta, tb = C.tier[a], C.tier[b]
     if ta ~= tb then return ta < tb end
     local ia, ib = C.id[a], C.id[b]
     local pa, pb = X.kindOf(ia) == "pet", X.kindOf(ib) == "pet"
     if pa ~= pb then return pb end
+    if C.goods and X.goods(ia) ~= X.goods(ib) then return X.goods(ia) end
     local fa, fb = X.fold[ia], X.fold[ib]
     if fa ~= fb then return fa < fb end
     local sa, sb = C.suf[a], C.suf[b]
@@ -848,15 +908,13 @@ function F.before(a, b)
     return sa < sb
 end
 
--- Every variant of `id` as a row at `tier`.
 local function addVariants(id, tier)
     local list = X.scratch
     for j = 1, tonumber((suffixes("ItemSuffixList", id, list))) or 0 do add(id, list[j], tier) end
 end
 
--- The matches of a name query, the best up to the bound kept and ordered, and how many
--- matched in all; the ids that matched anything (`finder._matches`) narrow the next,
--- longer query. The same query over the same names is not walked again.
+-- Finds the matches of a name query and returns how many there were. A longer query searches only
+-- the last one's matches.
 function F.runName(finder, q)
     if finder._lastQuery == q and finder._lastGen == X.gen and C.by == finder and C.byQuery == q then
         return C.count
@@ -869,10 +927,10 @@ function F.runName(finder, q)
     local Q = F.prepare(q)
     local matched, groups = {}, {}
     local fold, list = X.fold, X.scratch
-    -- A finder of one row an item reads a green as any other item.
+    -- With `byItem`, gear is treated like any other item.
     local variants = finder._opts.byItem ~= true
-    -- First the greens their base name matches: one of them lists every variant, two or
-    -- more one row an item (a variant only where the query reaches its own name).
+    -- First count the items whose base name matches. One alone lists all its variants; two or more
+    -- get one row each, plus any variant the query itself names.
     for i = 1, #source do
         local id = source[i]
         local f = fold[id]
@@ -892,7 +950,7 @@ function F.runName(finder, q)
     end
     local single = #groups == 1 and groups[1] or nil
     local many = #groups >= 2
-    F.gather(bound(BBB.WATCH_FINDER_MATCHES, 200))
+    F.gather(finder, bound(BBB.WATCH_FINDER_MATCHES, 200))
     for i = 1, #source do
         local id = source[i]
         local f = fold[id]
@@ -928,7 +986,7 @@ function F.runName(finder, q)
     return C.count
 end
 
--- The kept rows ordered; answers how many matched in all.
+-- Sorts the rows kept; returns how many matched in all.
 function F.ordered()
     local order = C.order
     for i = 1, C.n do order[i] = C.heap[i] end
@@ -938,15 +996,13 @@ function F.ordered()
     return C.count
 end
 
--- The item number a query names: digits alone, or an item site's address or an item
--- string pasted in.
+-- Digits alone, or an id inside a pasted item link or web address.
 function F.queryId(q, raw)
     local digits = match(q, "^%d+$") or match(raw, "item=(%d+)") or match(raw, "item:(%d+)")
     return X.validId(digits)
 end
 
--- A run no input caused (names arriving, an item's data, a refused pick): the list stays
--- where the player scrolled it.
+-- A run that no input caused leaves the list where the player scrolled it.
 function F.rerun(finder)
     finder._still = true
     local ok, err = pcall(F.run, finder)
@@ -954,11 +1010,63 @@ function F.rerun(finder)
     if not ok then error(err, 0) end
 end
 
+-- What the box says, read as one line of a list, for a finder that takes amounts (`opts.amounts`).
+function F.entry(finder, raw)
+    if finder._opts.amounts ~= true or type(BBB.ListText) ~= "table" then return nil end
+    return BBB.ListText.entry(raw)
+end
+
+-- Whether a name holding a number holds `q`: "17 pound" is a name before it is seventeen of something.
+function F.numberInName(q)
+    for i = 1, #X.numbered do
+        if find(X.fold[X.numbered[i]], q, 1, true) then return true end
+    end
+    return false
+end
+
+-- One line with its amount: the first of its readings that finds something, the amount kept beside the
+-- rows (`_qty`) for the pick. A number alone may yet be an amount, so it lists nothing before Enter
+-- (`_entered`), and then names an item.
+function F.runLine(finder, entry, raw)
+    finder._idQuery = nil
+    local id = entry.id
+    if entry.number ~= nil and finder._entered == raw then id = entry.number end
+    if X.validId(id) ~= nil then
+        finder._lastQuery, finder._matches = nil, nil
+        finder._qty = BBB.ListText.qtyOf(entry, function(name) return X.foldText(name) == X.fold[id] end)
+        finder._wanted = entry.suffix ~= nil and F.key(id, entry.suffix) or nil
+        return F.runId(finder, id)
+    end
+    local short = match(entry.text, "^[xX]?%s*%d[%d%.,]*%s*[xX]?$") ~= nil
+    for _, reading in ipairs(short and {} or entry.readings) do
+        local q = X.foldText(reading.name)
+        local _, letters = q:gsub("[^\128-\191]", "")
+        if letters < bound(BBB.WATCH_FINDER_MIN_LETTERS, 2) then
+            short = true
+        elseif reading.qty ~= nil or not find(q, "%d") or F.numberInName(q) then
+            local n = F.runName(finder, q)
+            if n > 0 then
+                finder._qty = reading.qty
+                finder._capped = n > bound(BBB.WATCH_FINDER_MATCHES, 200)
+                return F.show(finder, "results", n)
+            end
+        end
+    end
+    finder._lastQuery, finder._matches = nil, nil
+    return F.show(finder, short and "idle" or X.loading() and "loading" or "none", 0)
+end
+
 function F.run(finder)
     finder._ranAt, finder._gen = X.now(), X.gen
-    finder._capped = false
-    if finder._pinned ~= nil then return F.runPinned(finder) end
+    finder._capped, finder._qty, finder._wanted = false, nil, nil
+    if finder._pinned ~= nil then
+        finder._qty = finder._pinQty
+        return F.runPinned(finder)
+    end
+    if finder._list ~= nil then return F.tryList(finder) end
     local raw = finder.box:GetContents()
+    local entry = F.entry(finder, raw)
+    if entry ~= nil then return F.runLine(finder, entry, raw) end
     local q = trim(finder.box:Query())
     local inner = match(q, '^"(.*)"$') or match(q, "^\194\171(.*)\194\187$")
     if inner ~= nil then q = trim(inner) end
@@ -979,25 +1087,31 @@ function F.run(finder)
     return F.show(finder, X.loading() and "loading" or "none", 0)
 end
 
--- One item's whole set of rows: its variants for a green, else the item itself.
 function F.itemRows(id, finder)
-    F.gather(bound(BBB.WATCH_FINDER_MATCHES, 200))
+    F.gather(finder, bound(BBB.WATCH_FINDER_MATCHES, 200))
     if F.kind(finder, id) == "versions" then addVariants(id, 1) else add(id, 0, 1) end
     return F.ordered()
 end
 
--- An item's kind for this finder: one of one row an item (`byItem`) reads every piece of
--- gear as an item.
+-- `byItem` reads all gear as plain items.
 function F.kind(finder, id)
     local kind = X.kindOf(id)
     if finder._opts.byItem == true and (kind == "versions" or kind == "plain") then return "item" end
     return kind
 end
 
--- A green the player picked as one row, or named by a link of no variant: its variants.
+-- Shows the variants of the item that `F.pin` chose.
 function F.runPinned(finder)
     local id = finder._pinned
-    if X.name[id] == nil then return F.show(finder, "none", 0) end
+    local name = X.name[id] or X.cachedName(id)
+    -- Asked for by its number, and run again as it lands.
+    if name == nil then return F.runId(finder, id) end
+    X.learn(id, name)
+    finder._idQuery = nil
+    if finder._pinText ~= name then
+        finder._pinText, finder._seen = name, name
+        finder.box:SetQuery(name, true)
+    end
     return F.show(finder, "results", F.itemRows(id, finder))
 end
 
@@ -1017,25 +1131,31 @@ function F.runId(finder, id)
     if X.asked[id] == nil and X.ensureFrame() ~= nil then X.ask(id, X.now()) end
     if X.failed[id] then return F.show(finder, "no_id", 0) end
     X.drive()
-    F.gather(1)
+    F.gather(finder, 1)
     add(id, 0, 1)
     return F.show(finder, "id_loading", F.ordered())
 end
 
 -- ── The results ─────────────────────────────────────────────────────────────
 
+local ITEM_COLUMN = { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 104, sortable = false }
+-- One item's versions with what each is listed for.
+local FIGURED = { ITEM_COLUMN,
+    { key = "buyout", cell = "money", titleKey = "MARKET_COL_BUYOUT", titleFallback = "Min buyout",
+        sortable = false } }
+
 local BADGE = {
     listed = { "muted", function() return label("SHOP_WATCH_FIND_LISTED", "On the list") end },
     cannot = { "warn", function() return label("SHOP_STATUS_WATCH_CANNOT", "Can't watch") end },
     full = { "muted", function() return label("SHOP_WATCH_FIND_FULL", "List full") end },
     add = { "info", function() return label("SHOP_WATCH_FIND_ADD", "Add") end },
-    -- Measured at the most variants an item rolls.
+    -- 41 is the most variants an item has, so the column is measured at its widest.
     variants = { "info", function()
         return BBB.FormatLabel("SHOP_WATCH_FIND_VARIANTS", "%d variants", 41)
     end },
 }
 
--- A group row's word for `n` variants, one resolver per count a visit.
+-- One function per count, so drawing a row allocates nothing.
 function X.variantWord(n)
     local fn = X.variantWords[n]
     if fn == nil then
@@ -1045,15 +1165,14 @@ function X.variantWord(n)
     return fn
 end
 
--- A row's key: the item id for an item or a piece of gear with one variant, "<id>:<s>"
--- for a variant, "g:<id>" for a green shown as one row.
+-- The item id, "<id>:<s>" for a variant, or "g:<id>" for one row that stands for all variants.
 function F.key(id, s)
     if s == nil or s == 0 then return id end
     if s < 0 then return "g:" .. id end
     return id .. ":" .. s
 end
 
--- A key's item, its variant (nil for an item row) and whether it is a group row.
+-- Returns the item, its variant or nil, and whether the row stands for all variants.
 function F.parseKey(key)
     if type(key) == "number" then return key, nil, false end
     if type(key) ~= "string" then return nil end
@@ -1063,8 +1182,7 @@ function F.parseKey(key)
     return tonumber(id), tonumber(s), false
 end
 
--- The watch list's identities ("<id>" for a line naming no variant, "<id>:<s>" for one
--- that does) and how many lines it holds, read once per refill.
+-- The items on Watch's list, by id or "<id>:<s>", and its number of lines.
 function F.watchList()
     local listed, lines = {}, 0
     if type(BBB.ShoppingLocalWatchList) ~= "function" then return listed, lines end
@@ -1080,8 +1198,7 @@ function F.watchList()
     return listed, lines
 end
 
--- A row's word: the group's count of variants, else on the list, can't watch, list full
--- or add. A plain piece of gear is listed under its one variant, 0.
+-- Gear with one variant is on the list as variant 0.
 function F.word(key, id, s, listed, full)
     if s ~= nil and s < 0 then return "variants" end
     local identity = key
@@ -1092,15 +1209,44 @@ function F.word(key, id, s, listed, full)
     return "add"
 end
 
--- The state, and the first `n` ordered matches it shows, up to the bound. Names arriving
--- re-sort the rows with no input, so the highlight stays on its row while that row is
--- still shown, and the row first in sight stays first where it is still held; only input
--- scrolls. The highlight starts on the first row after a keystroke (F.onQuery lets it go).
+-- One item's versions by what each is listed for, cheapest first and the ones nobody lists last, where
+-- the surface hands that figure over (`figure`): the figures by the match's place, else nil.
+function F.byFigure(finder)
+    local read = finder._opts.figure
+    if finder._pinned == nil or type(read) ~= "function" then return nil end
+    local of, place = {}, {}
+    for i = 1, C.n do
+        local at = C.order[i]
+        local ok, copper = pcall(read, C.id[at], C.suf[at])
+        of[at], place[at] = ok and tonumber(copper) or nil, i
+    end
+    table.sort(C.order, function(a, b)
+        if (of[a] == nil) ~= (of[b] == nil) then return of[b] == nil end
+        if of[a] ~= of[b] then return of[a] < of[b] end
+        return place[a] < place[b]
+    end)
+    return of
+end
+
+-- The list with the figures' column, or without it.
+function F.showFigures(finder, on)
+    if finder._opts.figure == nil or finder.list == nil or finder._figured == on then return end
+    finder._figured = on
+    if finder._providers == nil then
+        finder._providers = { [true] = F.provider(finder, FIGURED), [false] = F.provider(finder) }
+    end
+    call(finder.list, "SetProvider", finder._providers[on])
+end
+
+-- Names that arrive sort the rows again, so the highlight and the first visible row stay with their
+-- items; only input scrolls.
 function F.show(finder, state, n)
     finder._state = state
     n = math.min(n or 0, bound(BBB.WATCH_FINDER_MATCHES, 200), C.n)
+    local figures = n > 0 and F.byFigure(finder) or nil
+    F.showFigures(finder, figures ~= nil)
     local rows = finder._rows
-    local held = finder._highlight ~= nil and rows.id[finder._highlight] or nil
+    local held = finder._highlight ~= nil and rows.id[finder._highlight] or finder._wanted
     local still = finder._still == true
     local top = nil
     if still then
@@ -1120,23 +1266,36 @@ function F.show(finder, state, n)
         rows.name[i], rows.quality[i] = X.name[id], X.quality(id)
         rows.word[i] = F.word(key, id, s ~= 0 and s or nil, listed, full)
         rows.count[i] = s < 0 and tonumber((suffixes("ItemSuffixList", id, list))) or nil
+        rows.figure[i] = figures ~= nil and figures[at] or nil
+    end
+    for i = n + 1, #rows.item do rows.item[i] = nil end
+    -- Last, under every match, the words themselves (`onPhrase`).
+    local phrase, phraseWord = F.phraseOf(finder, state)
+    if phrase ~= nil then
+        n = n + 1
+        rows.id[n], rows.item[n], rows.suffix[n], rows.name[n] = "p:" .. phrase, nil, nil, phrase
+        rows.quality[n], rows.word[n], rows.count[n], rows.figure[n] = nil, phraseWord, nil, nil
+        if state ~= "results" then
+            state = "results"
+            finder._state = state
+        end
     end
     for i = n + 1, #rows.id do
         rows.id[i], rows.item[i], rows.suffix[i], rows.name[i] = nil, nil, nil, nil
-        rows.quality[i], rows.word[i], rows.count[i] = nil, nil, nil
+        rows.quality[i], rows.word[i], rows.count[i], rows.figure[i] = nil, nil, nil, nil
     end
     finder._n = n
     local view = finder.list
     if view ~= nil then
-        -- A host that places the list shows and hides it in the layout that places it;
-        -- shown here it would stand for a frame where it was built.
+        -- With `hostPlaces` the caller shows the list; shown here, it would appear for a frame
+        -- where it was built.
         if not finder._opts.hostPlaces then call(view, state == "idle" and "Hide" or "Show") end
         local at, topAt = n > 0 and 1 or nil, nil
         for i = 1, n do
             if rows.id[i] == held then at = i end
             if top ~= nil and rows.id[i] == top then topAt = i end
         end
-        -- Refreshed first: the list bounds a scroll by the count it last read.
+        -- Refresh first: the list limits a scroll by the count it last read.
         call(view, "Refresh")
         if topAt ~= nil then
             local ok, first = call(view, "VisibleRange")
@@ -1147,7 +1306,22 @@ function F.show(finder, state, n)
     F.notify(finder)
 end
 
--- Whether any finder shows the row `key` on screen.
+-- The words in the box as a phrase the surface can take, and the row's word; nil for a number, a
+-- link, a green pinned to its versions, and a box of fewer letters than a name search takes. With no
+-- match yet and names on their way it waits: Enter takes the first row, which would be the words.
+function F.phraseOf(finder, state)
+    local verdict = finder._opts.phraseWord
+    if type(finder._opts.onPhrase) ~= "function" or type(verdict) ~= "function"
+        or (state ~= "results" and state ~= "none") or finder._idQuery ~= nil or finder._pinned ~= nil then
+        return nil
+    end
+    local raw = finder.box:GetContents()
+    if find(raw, "[|%d]") then return nil end
+    local ok, phrase, word = pcall(verdict, raw, finder._rows.item)
+    if not ok or type(phrase) ~= "string" then return nil end
+    return phrase, word
+end
+
 function F.onScreen(key)
     for finder in pairs(X.finders) do
         local ok, first, last = call(finder.list, "VisibleRange")
@@ -1160,8 +1334,7 @@ function F.onScreen(key)
     return false
 end
 
--- The highlighted row (Enter picks it), shown as the list's selection, and scrolled into
--- sight unless `still`.
+-- The row Enter picks, shown as the list's selection. `still` leaves the scroll alone.
 function F.highlight(finder, index, still)
     finder._highlight = index
     local list = finder.list
@@ -1179,7 +1352,7 @@ function F.step(finder, delta)
     F.highlight(finder, math.max(1, math.min(n, (finder._highlight or 0) + delta)))
 end
 
--- The row the player clicked: the new selection, or the highlighted row the click let go.
+-- A click on the highlighted row deselects it, so an empty selection means that row.
 function F.onRow(finder, list)
     if finder._mirror then return end
     local ok, selection = call(list, "Selection")
@@ -1188,15 +1361,10 @@ function F.onRow(finder, list)
     if key ~= nil then F.pick(finder, key) end
 end
 
--- A green as its variants: its base name in the box, the rows its variants, the first
--- highlighted. The next keystroke goes back to matching the box's text.
+-- Lists the variants of one item, with its base name in the box. The next key goes back to
+-- searching.
 function F.pin(finder, id)
-    finder._pinned = id
-    local name = X.name[id]
-    if name ~= nil then
-        finder._pinText = name
-        finder.box:SetQuery(name, true)
-    end
+    finder._pinned, finder._pinQty, finder._pinText = id, finder._qty, nil
     finder._highlight = nil
     F.run(finder)
 end
@@ -1204,8 +1372,15 @@ end
 -- The pick goes to the surface, whose add is the authority: on an add, or a refusal
 -- because the list is fixed while Watch runs (its box then out of sight), the finder
 -- clears itself and answers true; a refusal that Watch cannot take the row is remembered.
--- A group row adds nothing: it lists that item's variants.
-function F.pick(finder, key, link)
+-- A group row adds nothing: it lists that item's variants. `stay`: a pick with an amount leaves the
+-- keyboard in the emptied box, for the next line of a list.
+function F.pick(finder, key, link, stay)
+    local words = type(key) == "string" and match(key, "^p:(.+)$") or nil
+    if words ~= nil then
+        local ok, added = pcall(finder._opts.onPhrase, words)
+        if ok and added then finder:Clear() end
+        return ok and added == true
+    end
     local onPick = finder._opts.onPick
     if type(onPick) ~= "function" then return false end
     local id, s, group = F.parseKey(key)
@@ -1215,9 +1390,10 @@ function F.pick(finder, key, link)
         return false
     end
     if s == nil and F.kind(finder, id) == "plain" then s = 0 end
-    local ok, added, code = pcall(onPick, id, link, s)
+    local qty = finder._qty
+    local ok, added, code = pcall(onPick, id, link, s, qty)
     if ok and (added or code == "fixed") then
-        finder:Clear()
+        finder:Clear(stay == true and qty ~= nil)
         return true
     end
     if ok and (code == "ambiguous" or code == "version_unknown" or code == "versions_many") then
@@ -1239,13 +1415,23 @@ function F.pick(finder, key, link)
 end
 
 function F.onEnter(finder)
-    local at = finder._highlight
-    if at == nil or finder._state == "idle" then return end
+    local raw = finder.box:GetContents()
+    local entry = F.entry(finder, raw)
+    if entry ~= nil and entry.number ~= nil and finder._entered ~= raw then
+        finder._entered = raw
+        F.run(finder)
+        return "keepFocus"
+    end
+    local at = finder._state ~= "idle" and finder._highlight or nil
+    if entry ~= nil and (at == nil or entry.id ~= nil) and F.takeList(finder, raw) then return "keepFocus" end
+    -- Nothing to pick yet, with names on their way: the keyboard stays for the Enter that does.
+    if at == nil then return entry ~= nil and finder._state == "loading" and "keepFocus" or nil end
     local key = finder._rows.id[at]
     if key ~= nil then
         local _, _, group = F.parseKey(key)
-        F.pick(finder, key)
-        if group and finder._pinned then return "keepFocus" end
+        local qty = finder._qty
+        local picked = F.pick(finder, key, nil, true)
+        if (group and finder._pinned) or (picked and qty ~= nil) then return "keepFocus" end
     end
 end
 
@@ -1259,11 +1445,12 @@ end
 -- link naming one variant is that variant, its name learned for the variant and never for
 -- the base item; a green's link naming none lists its variants and says nothing. A drag
 -- released over the watch list reaches the box out of sight too: the surface still
--- answers for the item, and nothing stays in a box the player cannot clear.
-function F.onLink(finder, id, link, name)
+-- answers for the item, and nothing stays in a box the player cannot clear. `qty`: the amount that
+-- stood in the box before it, or beside it in what was pasted.
+function F.onLink(finder, id, link, name, qty)
     id = X.validId(id)
     if id == nil then return end
-    -- A finder of one row an item takes any link of the item as the item.
+    finder._qty = qty
     local variants = finder._opts.byItem ~= true
     local lid, s, why = suffixes("ItemVersionOfLink", link)
     local key = (variants and lid == id and s ~= nil and s > 0) and F.key(id, s) or id
@@ -1286,35 +1473,185 @@ function F.onLink(finder, id, link, name)
             X.learn(id, name)
         end
     end
-    if F.pick(finder, key, link) then return end
-    -- Refused (words on the surface's line): a green shows its variants, anything else
-    -- its own row under its name.
+    if F.pick(finder, key, link, true) then return end
+    -- Refused: show the item's variants, or its own row.
     if green and variants and X.name[id] ~= nil then return F.pin(finder, id) end
     if name ~= nil and finder.box:GetContents() ~= name then finder.box:SetContents(name) end
     finder._highlight = nil
     F.run(finder)
 end
 
+-- The amount typed before a link that then took the box over ("40", then a shift-click), or nil.
+function F.amountTyped(finder)
+    if finder._opts.amounts ~= true then return nil end
+    return tonumber(match(finder._seen or "", "^%s*[xX]?%s*(%d+)%s*[xX]?%s*$"))
+end
+
+-- So many bytes more in one change is no keystroke: a paste, which a list acts on at once.
+local PASTED = 16
+
 function F.onQuery(finder)
     finder._highlight = nil
     local raw = finder.box:GetContents()
+    local pasted = #raw - #(finder._seen or "") >= PASTED
+    finder._seen = raw
+    if finder._list ~= nil and finder._list.raw ~= raw then finder._list = nil end
     if finder._pinned ~= nil and raw ~= finder._pinText then finder._pinned = nil end
+    if pasted and F.takeList(finder, raw) then return end
     local linked = tonumber(match(raw, "|Hitem:(%d+)"))
-    if linked ~= nil then return F.onLink(finder, linked, raw, nil) end
+    if linked ~= nil then
+        local entry = F.entry(finder, raw)
+        if entry == nil then return F.onLink(finder, linked, raw, nil) end
+        local qty = BBB.ListText.qtyOf(entry, function(name) return name == entry.name end)
+        return F.onLink(finder, entry.id, entry.link, entry.name, qty)
+    end
     if not finder._active and finder:Typed() then F.activate(finder) end
     F.run(finder)
     if not F.inUse(finder) then F.idle(finder) end
 end
 
+-- ── A list, pasted or typed ─────────────────────────────────────────────────
+
+-- The item a whole name is, of several of that name what crafts take, then what a price is held for,
+-- then the lowest number; its variant where the name is a green's in full; and whether no name still
+-- on its way could be a better answer. A green's base name alone is no one item to buy.
+function F.named(fold)
+    local held = X.byFold[fold]
+    local best, rank
+    for _, id in ipairs(type(held) == "table" and held or { held }) do
+        local kind = X.kindOf(id)
+        if kind ~= "versions" and kind ~= "pet" then
+            local at = X.goods(id) and 1 or X.held[id] and 2 or 3
+            if best == nil or at < rank or (at == rank and id < best) then best, rank = id, at end
+        end
+    end
+    if best ~= nil then return best, X.kindOf(best) == "plain" and 0 or nil, rank < 3 end
+    return F.versionNamed(fold)
+end
+
+-- A green named in full ("Bandit Cloak of the Bear"): its item and its variant.
+function F.versionNamed(fold)
+    local Q = F.prepare(fold)
+    for k = 1, #Q.heads do
+        local base, own = Q.heads[k], Q.rests[k]
+        if Q.first then base, own = own, base end
+        local held = X.byFold[base]
+        for _, id in ipairs(type(held) == "table" and held or { held }) do
+            local list = X.scratch
+            for j = 1, tonumber((suffixes("ItemSuffixList", id, list))) or 0 do
+                if X.suffixFold(list[j]) == own then return id, list[j], true end
+            end
+        end
+    end
+    return nil
+end
+
+-- One entry of a list as a line to buy, `false` where it names no item to buy, nil while names that
+-- could answer it are on their way.
+function F.lineOf(finder, entry, done)
+    local id = X.validId(entry.id or entry.number)
+    if id == nil then
+        for _, reading in ipairs(entry.readings) do
+            local found, s, sure = F.named(X.foldText(reading.name))
+            if found ~= nil then
+                if not (sure or done) then return nil end
+                return { itemId = found, suffix = s, qty = reading.qty or 1, text = entry.text }
+            end
+        end
+        -- A green in full, whose item the client has not named: the gear table's are asked now.
+        for _, reading in ipairs(not X.tableAsk and finder._opts.byItem ~= true and entry.readings or {}) do
+            if F.reachesVariant(F.prepare(X.foldText(reading.name))) then
+                X.askTable()
+                done = done and not X.loading()
+                break
+            end
+        end
+        if done then return false end
+        return nil
+    end
+    local fold = X.fold[id]
+    if fold == nil and not (done or X.failed[id]) then return nil end
+    if fold == nil and entry.link == nil then return false end
+    local s, kind = entry.suffix, F.kind(finder, id)
+    if entry.link ~= nil then
+        local lid, version = suffixes("ItemVersionOfLink", entry.link)
+        s = lid == id and version or nil
+    end
+    if kind == "pet" or (kind == "versions" and (s or 0) == 0) then return false end
+    local qty = BBB.ListText.qtyOf(entry, function(name) return X.foldText(name) == fold end)
+    return { itemId = id, suffix = s or (kind == "plain" and 0) or nil, link = entry.link,
+        qty = qty or 1, text = entry.text }
+end
+
+-- The list the box holds, tried against the names at hand: handed on (`opts.onList`) once each entry is
+-- answered. A row that is one item whole is that item, else each of its parts. Nothing in it an item: no
+-- match, and the text stays to be put right.
+function F.tryList(finder)
+    local held, done = finder._list, not X.loading()
+    held.triedAt = X.now()
+    local rows, missing, title, guessed, wait = {}, {}, held.list.title, nil, false
+    for _, row in ipairs(held.list.rows) do
+        local line = row.parts ~= nil and row.id == nil and F.lineOf(finder, row, true)
+        if line then
+            rows[#rows + 1] = line
+        else
+            for _, part in ipairs(row.parts or { row }) do
+                line = F.lineOf(finder, part, done)
+                if line then
+                    rows[#rows + 1] = line
+                elseif line == nil then
+                    wait = true
+                elseif part.maybeTitle ~= nil then
+                    title, guessed = part.maybeTitle, part.text
+                else
+                    missing[#missing + 1] = part.text
+                end
+            end
+        end
+    end
+    if wait then return F.show(finder, "loading", 0) end
+    finder._list = nil
+    if #rows == 0 then return F.show(finder, "none", 0) end
+    -- One item whole and nothing else was no list: it is found as any line is.
+    if #rows == 1 and #missing == 0 and title == nil then return F.run(finder) end
+    F.show(finder, "idle", 0)
+    local ok, taken = pcall(finder._opts.onList, { title = title, guessed = guessed, rows = rows,
+        missing = missing })
+    -- A list refused (words on the surface's line) stays in the box.
+    if ok and taken ~= false then finder:Clear() end
+end
+
+-- What the box holds as a list, where it is one: two entries or more, or one under a name for the list.
+-- Answers whether it is; one item's whole name never is.
+function F.takeList(finder, raw)
+    if type(finder._opts.onList) ~= "function" or type(BBB.ListText) ~= "table" then return false end
+    local list = BBB.ListText.read(raw)
+    if list.count < (list.title ~= nil and 1 or 2) then return false end
+    local only = list.title == nil and #list.rows == 1 and list.rows[1] or nil
+    if only ~= nil and only.id == nil and F.lineOf(finder, only, true) then return false end
+    if not finder._active then F.activate(finder) end
+    -- What a line names by its number is read too: a link says its name, but a green's says a version's.
+    for _, row in ipairs(list.rows) do
+        for _, entry in ipairs(row.parts or { row }) do
+            local id = X.validId(entry.id or entry.number)
+            if id ~= nil then X.enqueue(id, X.kindOf(id) ~= "versions" and entry.name or nil) end
+        end
+    end
+    finder._idQuery, finder._lastQuery, finder._matches = nil, nil, nil
+    finder._list = { list = list, raw = raw }
+    F.tryList(finder)
+    X.drive()
+    return true
+end
+
 -- ── In use, and idle ────────────────────────────────────────────────────────
 
--- A client without the read counts the box as seen.
+-- A client without `IsVisible` counts as visible.
 function F.visible(finder)
     local ok, visible = call(finder.box, "IsVisible")
     return not ok or visible == true
 end
 
--- A box the player cannot see is not in use, whatever it holds.
 function F.inUse(finder)
     return F.visible(finder) and (finder:Focused() or finder:Typed())
 end
@@ -1326,9 +1663,8 @@ function F.activate(finder)
     X.drive()
 end
 
--- Whether the held prices' ids are a source of names for this finder: `heldPrices`
--- false, or a function answering false, keeps them out (and the index to its other
--- sources). Asked at each seed.
+-- Whether held prices may supply item ids here. Only a function in `opts.heldPrices` that answers
+-- false keeps them out: a plain `false` reads as not set.
 function F.heldPrices(finder)
     local held = finder ~= nil and finder._opts.heldPrices or nil
     if type(held) == "function" then
@@ -1346,6 +1682,7 @@ end
 
 function F.notify(finder)
     local signature = finder._state .. (finder._capped and "c" or "") .. (X.loading() and "l" or "")
+        .. (finder:Unmatched() and "n" or "")
     if finder._signature == signature then return end
     finder._signature = signature
     local onChange = finder._opts.onChange
@@ -1361,14 +1698,12 @@ function F.emptyWords(finder)
     return label("SHOP_WATCH_FIND_NONE", "No match.")
 end
 
--- Under F.emptyWords' sentence that nothing matched, what to do instead, in the view's
--- next-step row; nothing under its other two.
+-- What to do when nothing matched; the other two sentences need no next step.
 function F.emptyNext(finder)
     if finder._state == "loading" or finder._state == "no_id" then return nil end
     return label("SHOP_WATCH_FIND_NONE_NEXT", "Shift-click the item or type its item number.")
 end
 
--- The ways an item goes in the box, on the box's hover.
 function F.boxHint()
     return label("SHOP_WATCH_FIND_HINT", "Type any part of a name, such as \"of the Bear\", or an"
         .. " item number, or shift-click or drag an item here.")
@@ -1377,7 +1712,7 @@ end
 -- ── The finder ──────────────────────────────────────────────────────────────
 
 local COLUMNS = {
-    { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 104, sortable = false },
+    ITEM_COLUMN,
     { key = "verdict", cell = "badge", titleId = "STATUS", width = 48, sortable = false,
       sample = function(measure)
           local best, widest = "", -1
@@ -1391,7 +1726,6 @@ local COLUMNS = {
       end },
 }
 
--- A finder with no badges (`badges = false`): the item alone.
 local ITEM_ONLY = { COLUMNS[1] }
 
 local METHODS = {}
@@ -1400,6 +1734,8 @@ function METHODS:Showing() return self._state ~= "idle" end
 function METHODS:State() return self._state end
 function METHODS:Capped() return self._capped == true and self._state == "results" end
 function METHODS:Loading() return X.loading() end
+-- No item has the words typed: they stand alone in the results, to take as they are.
+function METHODS:Unmatched() return self._state == "results" and self._rows.item[1] == nil end
 
 function METHODS:Focused()
     local ok, focused = call(self.box, "HasFocus")
@@ -1410,18 +1746,41 @@ function METHODS:Typed()
     return match(self.box:GetContents(), "%S") ~= nil
 end
 
-function METHODS:Clear()
-    self._pinned, self._pinText = nil, nil
+-- `keep`: the keyboard stays in the emptied box.
+function METHODS:Clear(keep)
+    self._pinned, self._pinText, self._pinQty = nil, nil, nil
+    self._list, self._entered, self._seen, self._qty, self._wanted = nil, nil, nil, nil, nil
     self.box:SetQuery("", true)
-    call(self.box, "ClearFocus")
+    if not keep then call(self.box, "ClearFocus") end
     self._idQuery, self._lastQuery, self._matches = nil, nil, nil
     F.show(self, "idle", 0)
-    F.idle(self)
+    if not keep then F.idle(self) end
 end
 
-function F.provider(finder)
+--- Green `id` as its versions, as its one row picked shows them; with its name not loaded yet they come with it.
+function METHODS:ShowVersions(id)
+    F.activate(self)
+    self._idQuery, self._qty = nil, nil
+    self.box:SetQuery("", true)
+    F.pin(self, id)
+end
+
+-- A row's name with the amount typed beside it: what the pick will ask for.
+function F.withQty(finder, name)
+    if finder._qty == nil or name == nil then return name end
+    return BBB.FormatLabel("CRAFT_BOM_SHORT_ENTRY", "%d × %s", finder._qty, name)
+end
+
+-- The room a version's name has on its own row: up to its price, and to the row's end where it has none.
+function F.nameRoom(list, price)
+    local gap, drawn = UI.LIST_COLUMN_GAP, UI.TextWidth(price, 0)
+    return list:ColumnWidth("item") + gap + list:ColumnWidth("buyout")
+        - (drawn > 0 and math.ceil(drawn) + 2 * gap or 0)
+end
+
+function F.provider(finder, columns)
     local rows = finder._rows
-    local columns = finder._opts.badges == false and ITEM_ONLY or COLUMNS
+    columns = columns or finder._opts.badges == false and ITEM_ONLY or COLUMNS
     local provider = { columns = columns, cache = UI.RowCache(columns) }
     function provider:count() return finder._n or 0 end
     function provider:idFor(index) return rows.id[index] end
@@ -1430,15 +1789,29 @@ function F.provider(finder)
         local key = rows.id[index]
         if type(cells) ~= "table" or key == nil then return end
         local id, s = rows.item[index], rows.suffix[index]
-        if cells.item ~= nil and type(cells.item.BindItem) == "function" then
+        if id == nil and cells.item ~= nil then
+            cells.item:SetItem(nil, nil, BBB.FormatLabel("SHOP_WATCH_PHRASE", "Watch \"%s\"",
+                rows.name[index]), true)
+        elseif cells.item ~= nil and type(cells.item.BindItem) == "function" then
             if s ~= nil then
                 local name, tail = X.versionName(id, s, key)
-                cells.item:BindItem(id, name, rows.quality[index],
+                cells.item:BindItem(id, F.withQty(finder, name), rows.quality[index],
                     suffixes("ItemVersionString", id, s), tail)
             else
-                cells.item:BindItem(id, rows.name[index], rows.quality[index])
+                cells.item:BindItem(id, F.withQty(finder, rows.name[index]), rows.quality[index])
             end
         end
+        if cells.buyout ~= nil then
+            local copper = rows.figure[index]
+            if copper ~= nil then
+                call(cells.buyout, "BindCopper", copper)
+            else
+                call(cells.buyout, "Clear")
+            end
+            call(cells.item, "SetCellWidth", F.nameRoom(finder.list, cells.buyout))
+        end
+        -- A version nobody lists stands back; the other rows take the same cells.
+        call(cells.item, "SetAlpha", (cells.buyout == nil or rows.figure[index] ~= nil) and 1 or 0.55)
         if cells.verdict ~= nil and type(cells.verdict.SetState) == "function" then
             local word = rows.word[index]
             if word == "variants" then
@@ -1452,16 +1825,13 @@ function F.provider(finder)
     return provider
 end
 
---- UI.WatchFinder(parent, opts) -> finder | nil. opts: height (the box's), listParent
---- (where the results list is built), listWidth, hostPlaces (the caller places, shows and
---- hides the results list as Showing() says), onPick(itemId, link, suffix) -> added, code
---- (`suffix`: a variant row's, 0 for a piece of gear with one, nil for anything else),
---- onChange() when Showing(), State(), Capped() or Loading() changed. For another surface
---- than Watch's: placeholder (the box's words, a resolver) and hint (its hover's), badges
---- = false (no word on a row, and no watch list read for one), byItem = true (a piece of
---- gear is one row, picked with no suffix), heldPrices (false, or a function answering
---- false: the held prices' ids are not a source of names) and releaseHidden = true (the
---- box gone from sight with no finder on screen lets every name go).
+--- Returns a finder, or nil. `opts.onPick(itemId, link, suffix, qty)` returns whether the item was
+--- added and a refusal code; `suffix` is 0 for gear with one variant and nil for other items, `qty`
+--- the amount typed beside the name. `hostPlaces`: the caller places and shows the list. `badges =
+--- false`: no status word on a row. `recipes`: the recipe book's items are found too.
+--- `releaseHidden`: names are dropped once no finder is on screen. `onList` takes a pasted or typed
+--- list (F.tryList), or answers false. `onPhrase(text)` takes the words typed, for which
+--- `phraseWord(text, itemIds)` answers a phrase and the word on its row.
 function UI.WatchFinder(parent, opts)
     if type(opts) ~= "table" or type(UI.SearchBox) ~= "function" or type(UI.List) ~= "function"
         or type(UI.RowCache) ~= "function" then
@@ -1469,14 +1839,16 @@ function UI.WatchFinder(parent, opts)
     end
     local finder = setmetatable({ _opts = opts, _state = "idle", _n = 0,
         _rows = { id = {}, item = {}, suffix = {}, name = {}, quality = {}, word = {},
-            count = {} } }, { __index = METHODS })
+            count = {}, figure = {} } }, { __index = METHODS })
     finder.box = UI.SearchBox(parent, {
         height = opts.height, takesDrops = true,
         placeholderKey = "SHOP_WATCH_FIND_PLACEHOLDER",
         placeholderFallback = "Find an item to watch",
         onChange = function() F.onQuery(finder) end,
         onEnter = function() return F.onEnter(finder) end,
-        onLink = function(id, link, name) F.onLink(finder, id, link, name) end,
+        onLink = function(id, link, name)
+            F.onLink(finder, id, link, name, F.amountTyped(finder))
+        end,
     })
     if finder.box == nil then return nil end
     if type(opts.placeholder) == "function" and finder.box.placeholder ~= nil then
@@ -1512,6 +1884,7 @@ function UI.WatchFinder(parent, opts)
     end)
     call(box, "HookScript", "OnShow", function()
         if finder:Typed() then F.activate(finder) end
+        if finder._list ~= nil then F.takeList(finder, finder._list.raw) end
     end)
     call(box, "SetScript", "OnEscapePressed", function() finder:Clear() end)
     call(box, "HookScript", "OnArrowPressed", function(_, key)
@@ -1522,7 +1895,7 @@ function UI.WatchFinder(parent, opts)
     return finder
 end
 
--- Counts and switches only: no id and no name leaves through it.
+-- Counts only: never let an id or a name out here.
 if type(BBB._seams) == "table" then
     BBB._seams.WatchFinderState = function()
         local failed, waiting = 0, 0
