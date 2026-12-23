@@ -3,8 +3,8 @@
 -- cost on average (Ledger.lua's BBB:LedgerCostBasis), what one brings now and the gain
 -- between the two. `_Mainline.toc` alone lists this file.
 --
--- It moves nothing, saves nothing and decides nothing: the Ledger's view draws what it answers
--- and nothing else reads it. It reads prices through StackSaleFigures and HeldCopyValue
+-- It moves nothing, saves nothing and decides nothing: the Ledger's view draws what it answers,
+-- and the tooltip's "You paid" reads the cost. It reads prices through StackSaleFigures and HeldCopyValue
 -- and asks none with the price lane switched off. The held counts are the
 -- Dashboard's (BBB:DashboardHeldCounts): the carried bags and the last bank reading.
 
@@ -83,6 +83,48 @@ function H.heldFigure(id, held, copies, memo)
     return { copper = math.floor(total / held + 0.5), total = total, basis = basis, at = at, age = age }
 end
 
+-- How `held` units stand against `item`'s record (LedgerCostBasis), `away` more of them in the last
+-- readings of the auctions and the mailbox: how many the record gives a cost; how many on record no
+-- reading accounts for, nil for none; and whether those are too many for the average to be said.
+function H.standing(item, held, away)
+    local costed, gap = held < item.units and held or item.units, item.units - held
+    local explained = away + (item.boughtSince or 0)
+    if gap <= explained then return costed, nil, false end
+    return costed, gap - explained, (gap - explained) * 3 > item.units
+end
+
+--- Whether the client says this character carries or banks any of `itemId`; true where it will not say.
+function BBB:LedgerHolds(itemId)
+    local items = rawget(_G, "C_Item")
+    local read = type(items) == "table" and items.GetItemCount or nil
+    if not H.callable(read) then return true end
+    local ok, held = pcall(read, itemId, true, false, true)
+    held = ok and BBB.PlainValue(held) or nil
+    return type(held) ~= "number" or held > 0
+end
+
+--- What this character paid on average for one of `itemId`, in copper, where the record covers every
+--- unit it carries and banks and the Holdings view would say it; else nil. The record is walked for an
+--- item it holds alone, and once in a few seconds for every item together, since a tooltip asks it
+--- five times a second.
+function BBB:LedgerPaidEach(itemId)
+    if BBB.LEDGER_HOLDINGS_ENABLED == false or not self:LedgerHolds(itemId) then return nil end
+    local clock = rawget(_G, "GetTime")
+    local now = H.callable(clock) and tonumber(clock()) or nil
+    if H.paid == nil or now == nil or now < H.paidAt or now - H.paidAt >= 5 then
+        local counts, _, away, mailAt = H.read("DashboardHeldCounts")
+        local basis = H.read("LedgerCostBasis", tonumber(mailAt) or 0)
+        H.paid = { counts = counts or {}, away = away or {},
+            items = type(basis) == "table" and basis.items or {} }
+        H.paidAt = now or 0
+    end
+    local item, held = H.paid.items[itemId], tonumber(H.paid.counts[itemId]) or 0
+    if item == nil or not item.auction or held <= 0 or item.units <= 0 then return nil end
+    local costed, _, withheld = H.standing(item, held, tonumber(H.paid.away[itemId]) or 0)
+    if costed < held or withheld then return nil end
+    return math.floor(item.cost / item.units + 0.5)
+end
+
 --- The Holdings view: `{ rows = { row }, invested, worth, counted, leftOut, leftOutGain,
 --- realised, sales, unmatched, uncosted, oldest, bankRead, pricesOff }`, or nil where the Ledger
 --- cannot be read. A row is `{ itemId, itemName, held, costed, uncosted, average, invested,
@@ -119,7 +161,7 @@ function BBB:LedgerHoldings(list)
     for id, item in pairs(basis.items) do
         local held = type(counts) == "table" and tonumber(counts[id]) or 0
         if item.auction and held > 0 then
-            local costed = held < item.units and held or item.units
+            local costed, unrecorded, withheld = H.standing(item, held, tonumber(away[id]) or 0)
             local row = { itemId = id, itemName = item.itemName, held = held, costed = costed,
                 uncosted = held - costed, realised = item.realised, units = item.units }
             if costed > 0 then
@@ -129,12 +171,7 @@ function BBB:LedgerHoldings(list)
                     row.invested = math.floor(item.cost * costed / item.units + 0.5)
                 end
             end
-            local gap = item.units - held
-            local explained = (tonumber(away[id]) or 0) + (item.boughtSince or 0)
-            if gap > explained then
-                row.unrecorded = gap - explained
-                row.withheld = row.unrecorded * 3 > item.units
-            end
+            if unrecorded ~= nil then row.unrecorded, row.withheld = unrecorded, withheld end
             if not pricesOff then row.now, row.why = H.heldFigure(id, held, bound and bound[id], memo) end
             local now = row.now
             if now ~= nil and row.invested ~= nil and not row.withheld then

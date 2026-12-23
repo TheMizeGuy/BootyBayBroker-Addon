@@ -105,6 +105,14 @@ local function storeRead(self)
     return section
 end
 
+-- Whether there is a store and it cannot be read: what it says is then not known, which is not "no
+-- rules".
+local function storeUnread(self)
+    if storeRead(self) ~= nil then return false end
+    local ok, raw = pcall(function() return self.db.profile.warehouse end)
+    return not ok or raw ~= nil
+end
+
 -- Create on the first write, in one place, under pcall (`db.profile` can raise; Bridge.lua's
 -- `ProfileTable`). An unreadable section is refused, never replaced: it is the player's.
 local function storeWrite(self)
@@ -234,6 +242,30 @@ function BBB:WarehouseRuleFor(itemId)
     local id = tonumber(itemId)
     if id == nil then return nil end
     return governing(self)[id]
+end
+
+--- How many units of each item this character's rules keep in its bags, as a fresh map
+--- (math.huge where a rule brings all of them there, and where one cannot be read whole): what no list
+--- may send away (MailLocal.lua). Nil where the rules cannot be read at all.
+function BBB:WarehouseKeepsInBags()
+    if storeUnread(self) then return nil end
+    local out = {}
+    for id, rule in pairs(governing(self)) do
+        if rule.pol == "all_bags" then
+            out[id] = math.huge
+        elseif POLICY_COUNTED[rule.pol] and rule.n > 0 then
+            out[id] = rule.n
+        end
+    end
+    -- A rule of a kind this build does not know, or one character's while the game names nobody.
+    local mine = characterKey(self)
+    for _, rule in ipairs(self:WarehouseRules()) do
+        local open = rule.char ~= nil and mine == nil
+        if rule.on and rule.item ~= nil and (open or (rule.here and not rule.readable)) then
+            out[rule.item] = math.huge
+        end
+    end
+    return out
 end
 
 --- Whether any rule is one this character follows. Logistics.lua asks it to decide
@@ -848,8 +880,10 @@ end
 --- The source-and-age words for the figures on screen (`figures`: `{ quote, basis }`):
 --- `text, ticking, single`. One reading (same source and stamp) gives its sentence;
 --- otherwise each source on screen names its oldest figure's age. Readings are told
---- apart by stamp, never by rendered words. Shared with VendorHistory.lua.
-function BBB:FigureAgeSummary(figures)
+--- apart by stamp, never by rendered words. `bare` (true) says each age still and without
+--- its verb (BBB:PriceAgeText), for a line that names the prices itself; `ticking` then still
+--- says whether it moves on by itself. Shared with VendorHistory.lua.
+function BBB:FigureAgeSummary(figures, bare)
     local groups, order = {}, {}
     local firstStamp, single = nil, true
     for _, figure in ipairs(figures or {}) do
@@ -880,10 +914,10 @@ function BBB:FigureAgeSummary(figures)
         local figure = groups[kind].figure
         if callable(self.PriceAgeText) then
             local ok, text, tick = pcall(self.PriceAgeText, self, figure.quote,
-                figure.basis == "market" and "market" or nil)
+                figure.basis == "market" and "market" or nil, bare, bare)
             if ok and type(text) == "string" and text ~= "" then
                 parts[#parts + 1] = text
-                if tick then ticking = true end
+                if tick or bare and kind:find("^continuous") then ticking = true end
             end
         end
     end

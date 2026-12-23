@@ -1673,7 +1673,7 @@ function BBB:WatchPurchaseSettled(uid, outcome, overHit)
     end
     local kind = outcome.outcome
     local count = math.max(0, tonumber(outcome.count) or 0)
-    -- A deal's line is the mode's: it answers for the line and the visit's allowance.
+    -- A deal's line is the mode's: it answers for the line.
     local modes = BBB._watchModes
     local deals = type(modes) == "table" and modes.deals or nil
     local dealt = type(deals) == "table" and callable(deals.settled)

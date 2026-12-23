@@ -1,8 +1,8 @@
 -- BagSpace.lua — which carried stacks cost the player least to give up when loot will not
--- fit: the bag walk, what is left out and why, the ranking by what is really lost, the
--- combine that loses nothing, the loot still waiting, the player's kept list and the
--- switch that lets a full-bags error bring the list up. Retail and WoW Forever only:
--- `_Mainline.toc` alone lists this file.
+-- fit: the bag walk, what is left out and why, the ranking by what is really lost with the
+-- character's own supplies last, the combine that loses nothing, the loot still waiting and
+-- the one drop the list is for, the player's kept list and when a full-bags error brings the
+-- list up. Retail and WoW Forever only: `_Mainline.toc` alone lists this file.
 --
 -- It reads prices only through BBB:StackSaleFigures (the player's own sources) and moves
 -- nothing. Its figure-carrying reads are on BBB._bagSpaceShared, which the frame takes at
@@ -26,14 +26,27 @@ P.KEPT_POSITIONS = 400
 P.LOOT_SLOT_ITEM = 1
 -- GetItemInfo's bind type for a quest item.
 P.BIND_QUEST = 4
+-- How far under the character's level a consumable's own level may lie and still be a supply.
+P.SUPPLY_LEVELS = 15
 
--- Profession tools and class reagents a player carries for good: Mining Pick, Blacksmith
--- Hammer, Skinning Knife, Arclight Spanner, Gyromatic Micro-Adjustor, the five runed rods,
--- Philosopher's Stone, Flint and Tinder, Salt Shaker, Thieves' Tools and the four totems.
+-- Profession tools and class reagents a player carries for good. First every item the game's own
+-- tables give a tool's category, by profession: what serves as an Arclight Spanner is one,
+-- whatever its name (test_bound_gear.lua holds the list to that table). Then Flint and Tinder,
+-- Salt Shaker, Thieves' Tools and the four totems.
 BBB.BAG_SPACE_TOOL_IDS = {
-    [2901] = true, [5956] = true, [7005] = true, [6219] = true, [10498] = true,
+    -- Mining Pick, Rock Chipper, Vindael's Spectral Pickaxe
+    [2901] = true, [6206] = true, [259229] = true,
+    -- Skinning Knife, Pip's Skinner, Keen Skinning Knife, Yeti Skinner
+    [7005] = true, [12709] = true, [269716] = true, [287069] = true,
+    -- Blacksmith Hammer, Mithril and Arcanite Blacksmith Hammer, Twilight Forgehammer
+    [5956] = true, [285280] = true, [285281] = true, [281665] = true,
+    -- Arclight Spanner, Combat Tuning Wrench, Gyromatic Micro-Adjustor, Gnomish Army Knife
+    [6219] = true, [282550] = true, [10498] = true, [260811] = true,
+    -- The runed rods: copper, silver, golden, truesilver, arcanite
     [6218] = true, [6339] = true, [11130] = true, [11145] = true, [16207] = true,
-    [9149] = true, [4471] = true, [15846] = true, [5060] = true,
+    -- Philosopher's Stone, Alchemist's Stone
+    [9149] = true, [13503] = true,
+    [4471] = true, [15846] = true, [5060] = true,
     [5175] = true, [5176] = true, [5177] = true, [5178] = true,
 }
 
@@ -74,7 +87,7 @@ end
 function P.leftOutReason(s, kept, toolIds, objectives)
     if s.held then return "player_locked" end
     if s.locked then return "locked" end
-    if s.link == nil or s.itemId == nil or (tonumber(s.count) or 0) < 1 or s.unsure then
+    if s.link == nil or s.itemId == nil or (tonumber(s.count) or 0) < 1 or s.unsure or kept == false then
         return "unreadable"
     end
     if s.quality == nil or s.vendor == nil or s.name == nil then return "loading" end
@@ -110,7 +123,34 @@ function P.lossOf(s)
     return nil
 end
 
+-- What the character uses up itself, by the client's own item classes: food, potions, bandages
+-- and the like whose level is no more than SUPPLY_LEVELS under the character's (or that have
+-- none, or where either cannot be read), ammunition, and the reagents spells take (their own
+-- class, or Miscellaneous's Reagent kind, where WoW Forever files nearly all of them; a grey there
+-- is junk). Answers "consumable", "ammunition" or "reagent", or nil for anything else.
+function P.supplyOf(s, level)
+    local class = s.classId
+    if class == 0 then
+        local needs = s.needsLevel
+        if needs == nil or needs <= 0 or level == nil or level - needs <= P.SUPPLY_LEVELS then
+            return "consumable"
+        end
+    elseif class == 6 then
+        return "ammunition"
+    elseif (class == 5 or (class == 15 and s.subclassId == 1)) and s.quality ~= 0 then
+        return "reagent"
+    end
+    return nil
+end
+
+-- A weapon or a piece of armour: what it is worth to its wearer, or for its look, is in no price a
+-- vendor pays.
+function P.isGear(s) return s.classId == 2 or s.classId == 4 end
+
+-- By `tier`: what the character uses itself after everything else, and any stack whose slot the
+-- waiting drop cannot use after that; within one, what costs least to give up first.
 function P.rowBefore(a, b)
+    if a.tier ~= b.tier then return a.tier < b.tier end
     if a.loss ~= b.loss then return a.loss < b.loss end
     local x, y = a.stack, b.stack
     if x.quality ~= y.quality then return x.quality < y.quality end
@@ -127,77 +167,171 @@ function P.stackBefore(a, b)
 end
 
 function P.combinable(s)
-    return not s.held and not s.locked and s.link ~= nil and s.itemId ~= nil
+    return not s.held and not s.locked and not s.unsure and s.link ~= nil and s.itemId ~= nil
         and (tonumber(s.count) or 0) >= 1 and not s.refundable
         and type(s.maxStack) == "number" and s.maxStack > 1 and s.count < s.maxStack
 end
 
--- The two smallest stacks of one link that fit in one, from the group with the lowest
--- item id, then the lowest source position.
-function P.combineOf(stacks)
+-- Whether merging two stacks of one link loses nothing: no refund, and both bound or neither.
+function P.mergeable(a, b)
+    if a.unsure or b.unsure or a.refundable or b.refundable then return false end
+    return (a.bound == true) == (b.bound == true)
+end
+
+-- A pair of the part stacks in `group` (one link's, all bound or none, smallest first) that fits in
+-- one: the smallest of an ordinary bag onto the smallest other, which frees a slot any loot can use,
+-- else, with `reagentRoom`, the smallest onto the next, which frees one of the reagent bag's.
+function P.pairIn(group, reagentRoom)
+    local function onto(from)
+        for _, to in ipairs(group) do
+            if to ~= from then
+                if from.count + to.count > from.maxStack then return nil end
+                return { from = from, to = to }
+            end
+        end
+        return nil
+    end
+    for _, s in ipairs(group) do
+        if not s.reagentBag then
+            local offer = onto(s)
+            if offer ~= nil then return offer end
+            break
+        end
+    end
+    if reagentRoom and group[1].reagentBag then return onto(group[1]) end
+    return nil
+end
+
+function P.sourceBefore(a, b)
+    if (a.reagentBag == true) ~= (b.reagentBag == true) then return not a.reagentBag end
+    if a.itemId ~= b.itemId then return a.itemId < b.itemId end
+    if a.bag ~= b.bag then return a.bag < b.bag end
+    return a.slot < b.slot
+end
+
+-- The pair to combine, one that frees an ordinary slot first, then the lowest item id's, then
+-- the lowest source position; beside it the links of every pair on offer.
+function P.combineOf(stacks, reagentRoom)
     local groups, links = {}, {}
     for _, s in ipairs(stacks) do
         if P.combinable(s) then
-            local group = groups[s.link]
+            local key = (s.bound and "bound " or "") .. s.link
+            local group = groups[key]
             if group == nil then
                 group = {}
-                groups[s.link] = group
-                links[#links + 1] = s.link
+                groups[key] = group
+                links[#links + 1] = key
             end
             group[#group + 1] = s
         end
     end
-    local best
-    for _, link in ipairs(links) do
-        local group = groups[link]
-        if #group >= 2 then
-            table.sort(group, P.stackBefore)
-            local from, to = group[1], group[2]
-            -- Emptying the ordinary slot is the one that makes room for any loot.
-            if from.reagentBag and not to.reagentBag then from, to = to, from end
-            if from.count + to.count <= from.maxStack then
-                if best == nil or from.itemId < best.from.itemId
-                    or (from.itemId == best.from.itemId and (from.bag < best.from.bag
-                        or (from.bag == best.from.bag and from.slot < best.from.slot))) then
-                    best = { from = from, to = to }
-                end
+    local best, offered = nil, {}
+    for _, key in ipairs(links) do
+        local group = groups[key]
+        table.sort(group, P.stackBefore)
+        local offer = P.pairIn(group, reagentRoom)
+        if offer ~= nil then
+            offered[offer.from.link] = true
+            if best == nil or P.sourceBefore(offer.from, best.from) then best = offer end
+        end
+    end
+    return best, offered
+end
+
+-- The least one waiting loot item is worth, on what figure ("buyout", "market" or "vendor"),
+-- and whether that is all it is worth. A rare, gear that is no junk (what a piece is worth to its
+-- looter is no price), a version priced only as its item, an item with no auction figure and one
+-- that can never be listed are worth at least that: the list may call such a drop worth more,
+-- never not worth a slot. nil where nothing says anything.
+function P.lootWorth(item)
+    local quality, worth, basis = item.quality, P.vendorOf(item) or 0, "vendor"
+    local has = P.hasFigure(item)
+    local own = has and not item.versioned and not item.neverListable
+    if own then
+        local auction = P.auctionOf(item)
+        if auction > worth then
+            worth = auction
+            basis = item.buyoutNet ~= nil and item.buyoutNet >= (item.marketNet or 0)
+                and "buyout" or "market"
+        end
+    end
+    if worth <= 0 then return nil, nil, false end
+    return worth, basis, item.locked ~= nil and quality ~= nil and quality < 3
+        and (quality == 0 or not P.isGear(item)) and not item.neverListable
+        and (own or (not has and quality == 0))
+end
+
+-- The least a slot costs among `rows`: any slot for a crafting reagent, one of an ordinary bag for
+-- anything else. The character's own supplies count only where nothing else could go.
+function P.slotCost(rows, reagent)
+    local goods, supplies
+    for _, row in ipairs(rows) do
+        if reagent or not row.stack.reagentBag then
+            if row.supply then
+                supplies = math.min(supplies or row.loss, row.loss)
+            else
+                goods = math.min(goods or row.loss, row.loss)
             end
         end
     end
-    return best
+    return goods or supplies
 end
 
--- What one waiting loot item is worth to compare against, or nil where it cannot be said.
-function P.lootValue(item)
-    local q = item.quality
-    if item.locked == nil or item.neverListable or q == nil or q >= 3
-        or (q >= 2 and (item.classId == 2 or item.classId == 4)) then
-        return nil
+-- What waits in the loot window against the rows: the drop the list is for, the best known,
+-- the quest item and the first with no figure at all, how many the player can take, and
+-- whether every one is known to be worth no more than some stack it could replace. The drop is
+-- the quest item, else the most valuable worth more than such a stack, else the dearest worth at
+-- least its figure, else the one with no figure, else the most valuable: the press takes it, so
+-- one known to be worth too little comes last. An item that goes in the bags as they are needs no
+-- slot, so it counts only where no other waits.
+function P.weigh(loot, rows)
+    local ordinary, any = P.slotCost(rows, false), P.slotCost(rows, true)
+    local w, needy = { waiting = 0, settled = true }, false
+    for _, item in ipairs(loot or {}) do needy = needy or (item.locked ~= true and not item.fits) end
+    for index, item in ipairs(loot or {}) do
+        if item.locked ~= true and not (needy and item.fits) then
+            w.waiting = w.waiting + 1
+            local value, basis, whole = P.lootWorth(item)
+            local cheapest = ordinary
+            if item.reagent then cheapest = any end
+            local entry = { item = item, index = index, name = item.name, value = value,
+                basis = basis, atLeast = value ~= nil and not whole,
+                beats = value ~= nil and cheapest ~= nil and value > cheapest }
+            if not whole or cheapest == nil or item.mayFit then w.settled = false end
+            local best = w.best
+            if value == nil then
+                w.unknown = w.unknown or entry
+            elseif best == nil or (entry.beats and not best.beats)
+                or (entry.beats == best.beats and value > best.value) then
+                w.best = entry
+            end
+            if entry.atLeast and (w.floor == nil or value > w.floor.value) then w.floor = entry end
+            if w.quest == nil and (item.quest or item.classId == 12) then w.quest = entry end
+        end
     end
-    local has = P.hasFigure(item)
-    if has and item.versioned then return nil end
-    local v = P.vendorOf(item)
-    local value
-    if has then
-        value = math.max(P.auctionOf(item), v or 0)
-    elseif q == 0 then
-        value = v
-    end
-    if value ~= nil and value > 0 then return value end
-    return nil
+    w.drop = w.quest or (w.best and w.best.beats and w.best) or w.floor or w.unknown or w.best
+    return w
 end
 
 --- The ranking, with no client call and no clock. `stacks` are the walk's records;
 --- `opts = { kept = { [itemId] = true }, toolIds = { [itemId] = true }, objectives =
---- { text, ... }, loot = nil | { lootItem, ... } }`. Answers `{ rows, combine, leftOut,
---- verdict, bestLoot, questLoot, unknownLoot }`: each row `{ stack, loss, basis, overLoot }`
---- cheapest first, `leftOut` a count per reason, `bestLoot` and `questLoot` each `{ item,
---- index, name, value }` or nil, `unknownLoot` the first waiting item whose value is
---- unknown, `{ item, index, name }`, or nil.
+--- { text, ... }, level = <the character's, or nil>, loot = nil | { lootItem, ... } }`; `kept`
+--- false is a list that cannot be read, which may name any stack.
+--- Answers `{ rows, combine, pairs, leftOut, verdict, drop, pick, bestLoot, questLoot,
+--- unknownLoot }`: each row `{ stack, loss, basis, overLoot, supply }`, cheapest first with the
+--- character's supplies after everything else and last what frees no slot the drop can use;
+--- `pairs` the links of every pair to combine; `leftOut` a count per reason; `drop` what waits
+--- that the list is for, as `bestLoot`, `questLoot` and `unknownLoot` are nil or `{ item, index,
+--- name, value, basis, atLeast, beats }` (`atLeast`: it may be worth more than `value`); `pick`
+--- the one row that may stand picked without the player's click: the first, where it is a grey at
+--- its vendor price in an ordinary bag (gear only where the auction house is known to pay no
+--- more), the drop is worth more and it is known not to fit as it is (a loot item's `fits`, and
+--- `mayFit` where that cannot be told yet).
 function BagSpace.rank(stacks, opts)
     stacks = type(stacks) == "table" and stacks or {}
     opts = type(opts) == "table" and opts or {}
-    local kept = type(opts.kept) == "table" and opts.kept or {}
+    local kept = opts.kept
+    if type(kept) ~= "table" and kept ~= false then kept = {} end
     local toolIds = type(opts.toolIds) == "table" and opts.toolIds or {}
     local objectives = type(opts.objectives) == "table" and opts.objectives or {}
     local rows, leftOut = {}, {}
@@ -208,62 +342,49 @@ function BagSpace.rank(stacks, opts)
         else
             local loss, basis = P.lossOf(s)
             if loss ~= nil then
-                rows[#rows + 1] = { stack = s, loss = loss, basis = basis, overLoot = false }
+                rows[#rows + 1] = { stack = s, loss = loss, basis = basis, overLoot = false,
+                    supply = P.supplyOf(s, opts.level) }
             end
         end
     end
-    table.sort(rows, P.rowBefore)
-    local combine = P.combineOf(stacks)
 
-    local loot = type(opts.loot) == "table" and opts.loot or nil
-    local remaining, allKnown, bestLoot, questLoot, unknownLoot = 0, true, nil, nil, nil
-    for index, item in ipairs(loot or {}) do
-        if item.locked ~= true then
-            remaining = remaining + 1
-            local value = P.lootValue(item)
-            if value == nil then
-                allKnown = false
-                if unknownLoot == nil then
-                    unknownLoot = { item = item, index = index, name = item.name }
-                end
-            elseif bestLoot == nil or value > bestLoot.value then
-                bestLoot = { item = item, index = index, name = item.name, value = value }
-            end
-            if questLoot == nil and (item.quest or item.classId == 12) then
-                questLoot = { item = item, index = index, name = item.name, value = value }
-            end
-        end
-    end
-    -- A stack in the reagent bag makes room for a reagent alone, so it is no answer to
-    -- what is waiting.
-    local cheapest
-    for _, row in ipairs(rows) do
-        if not row.stack.reagentBag then
-            cheapest = row.loss
-            break
-        end
-    end
+    local w = P.weigh(type(opts.loot) == "table" and opts.loot or nil, rows)
+    local drop = w.drop
+    local reagentRoom = drop == nil or drop.item.reagent == true
+    local combine, offered = P.combineOf(stacks, reagentRoom)
     local verdict
-    if loot == nil or remaining == 0 then
+    if w.waiting == 0 then
         verdict = "none"
-    elseif questLoot ~= nil then
+    elseif w.quest ~= nil then
         verdict = "quest"
     elseif combine ~= nil then
         verdict = "combine"
-    elseif bestLoot ~= nil and cheapest ~= nil and bestLoot.value > cheapest then
+    elseif w.best ~= nil and w.best.beats then
         verdict = "worth_more"
-    elseif allKnown and cheapest ~= nil and bestLoot ~= nil and bestLoot.value <= cheapest then
+    elseif w.settled and not drop.item.fits then
         verdict = "leave_it"
     else
         verdict = "unknown"
     end
-    if verdict == "worth_more" or verdict == "leave_it" then
-        for _, row in ipairs(rows) do
-            row.overLoot = not row.stack.reagentBag and row.loss >= bestLoot.value
-        end
+
+    local judged = (verdict == "worth_more" or verdict == "leave_it") and not drop.atLeast
+    for _, row in ipairs(rows) do
+        local usable = reagentRoom or not row.stack.reagentBag
+        row.tier = (usable and 0 or 2) + (row.supply and 1 or 0)
+        row.overLoot = judged and usable and row.loss >= drop.value
     end
-    return { rows = rows, combine = combine, leftOut = leftOut, verdict = verdict,
-        bestLoot = bestLoot, questLoot = questLoot, unknownLoot = unknownLoot }
+    table.sort(rows, P.rowBefore)
+    local first, pick = rows[1], nil
+    if verdict == "worth_more" and drop.item.locked == false and not drop.item.fits
+        and not drop.item.mayFit and first.tier == 0
+        and first.stack.quality == 0 and first.basis == "vendor"
+        and not first.stack.reagentBag and first.loss < drop.value
+        and (P.hasFigure(first.stack) or not P.isGear(first.stack)) then
+        pick = first
+    end
+    return { rows = rows, combine = combine, pairs = offered, leftOut = leftOut,
+        verdict = verdict, drop = drop, pick = pick, bestLoot = w.best, questLoot = w.quest,
+        unknownLoot = w.unknown }
 end
 
 BBB.BagSpace = BagSpace
@@ -307,6 +428,11 @@ function P.frameNow()
     return nil
 end
 
+-- The character's level, or nil where the client gives no plain answer.
+function P.level()
+    return P.whole(BBB.PlainValue(BBB.ClientCall(rawget(_G, "UnitLevel"), "player")), 1, 255)
+end
+
 -- The carried bags the walk reads: the backpack and the equipped bags by index, never the
 -- reagent bag (walked apart), and only those an ordinary item can go in.
 function P.plainBag(bag)
@@ -318,6 +444,7 @@ function P.plainBag(bag)
     return family == nil or family == 0
 end
 
+-- Those bags and, second, the equipped ones of a special kind (herbs, arrows).
 function P.walkedBags()
     local containers = BBB.Containers
     local count, reagent = 4, nil
@@ -331,11 +458,46 @@ function P.walkedBags()
             if ok then reagent = index end
         end
     end
-    local bags = {}
+    local bags, special = {}, {}
     for bag = 0, count do
-        if bag ~= reagent and P.plainBag(bag) then bags[#bags + 1] = bag end
+        if bag ~= reagent then
+            local into = P.plainBag(bag) and bags or special
+            into[#into + 1] = bag
+        end
     end
-    return bags
+    return bags, special
+end
+
+-- The kinds of the `special` bags that have a slot free, as the client's family bits.
+function P.openKinds(special)
+    local fn = P.fn("C_Container", "GetContainerNumFreeSlots", "GetContainerNumFreeSlots")
+    local kinds = {}
+    for _, bag in ipairs(special) do
+        local ok, free, family = pcall(fn, bag)
+        if ok and P.whole(BBB.PlainValue(free), 1, P.MAX_SLOTS) ~= nil then
+            kinds[#kinds + 1] = P.whole(BBB.PlainValue(family), 1, P.MAX_ITEM_ID)
+        end
+    end
+    return kinds
+end
+
+-- Whether a bag of one of `kinds` takes the item: the two share a bit, and a bag or a quiver goes
+-- in none of them (MoveAdapter.lua's bagTakes, ItemLockSort.lua's L.fits). nil where the client has
+-- not said the item's kind; a loaded item it names none for has none.
+function P.kindTakes(kinds, item)
+    if #kinds == 0 or item.classId == 1 or item.classId == 11 then return false end
+    local ok, own = pcall(P.fn("C_Item", "GetItemFamily", "GetItemFamily"), item.itemId)
+    if ok and type(own) == "nil" and not item.unread then return false end
+    own = ok and P.whole(BBB.PlainValue(own), 0, P.MAX_ITEM_ID) or nil
+    if own == nil then return nil end
+    for _, kind in ipairs(kinds) do
+        local a, b = kind, own
+        while a > 0 and b > 0 do
+            if a % 2 == 1 and b % 2 == 1 then return true end
+            a, b = math.floor(a / 2), math.floor(b / 2)
+        end
+    end
+    return false
 end
 
 -- The reagent bag's container where the client has one, else nil.
@@ -366,17 +528,49 @@ function P.readApi()
     return nil
 end
 
--- Each protection read answers its value and whether it raised: a read that raised
--- proves nothing, so the stack is left out as unreadable. An absent read is no raise.
-function P.hasLoot(api, bag, slot)
+-- A client's yes or no: true, false, or nil where it says neither plainly.
+function P.flag(raw)
+    local value = BBB.PlainValue(raw)
+    if value == true or value == false then return value end
+    return nil
+end
+
+-- Each protection read answers true, false, or nil where it raised or gave no plain answer: that
+-- proves nothing, so the stack is left out as unreadable. A read the client lacks says no.
+
+-- Whether the slot's own record says the stack is in use, is bound, and opens.
+function P.slotFlags(api, bag, slot)
     if api.modern then
         local ok, info = pcall(api.info, bag, slot)
-        if not ok then return false, true end
-        return type(info) == "table" and info.hasLoot == true, false
+        if not ok or type(info) ~= "table" then return nil, nil, nil end
+        return P.flag(info.isLocked), P.flag(info.isBound), P.flag(info.hasLoot)
     end
-    local ok, _, _, _, _, _, lootable = pcall(api.info, bag, slot)
-    if not ok then return false, true end
-    return lootable == true, false
+    -- The pre-10.0 answer leaves out a flag that is not set.
+    local ok, _, _, locked, _, _, loot, _, _, _, _, bound = pcall(api.info, bag, slot)
+    if not ok then return nil, nil, nil end
+    return locked == true, bound == true, loot == true
+end
+
+-- Whether a refund is still open for the stack. The first read answers nothing for an item that was
+-- not bought.
+function P.refundable(bag, slot, location)
+    local fn = P.fn("C_Container", "GetContainerItemPurchaseInfo", "GetContainerItemPurchaseInfo")
+    if fn ~= nil then
+        local ok, info, _, seconds = pcall(fn, bag, slot, false)
+        if not ok then return nil end
+        if type(info) ~= "nil" then
+            local bought = P.plain(info)
+            if type(bought) == "table" then seconds = bought.refundSeconds end
+            seconds = tonumber(P.plain(seconds))
+            if bought == nil or seconds == nil then return nil end
+            if seconds > 0 then return true end
+        end
+    end
+    local can = P.fn("C_Item", "CanBeRefunded")
+    if can == nil or location == nil then return false end
+    local ok, answer = pcall(can, location)
+    if not ok then return nil end
+    return P.flag(answer)
 end
 
 function P.location(bag, slot)
@@ -407,24 +601,23 @@ function P.itemInfo(arg)
     return pcall(fn, arg)
 end
 
--- The item's name, bind type and class, once per walk.
+-- The item's name, bind type, needed level, class and whether it is a crafting reagent, once
+-- per walk; until the client has loaded the item, its class alone.
 function P.itemFacts(id, memo)
     local facts = memo.items[id]
     if facts ~= nil then return facts end
     facts = {}
-    local byId = P.fn("C_Item", "GetItemNameByID")
-    if byId ~= nil then
-        local ok, name = pcall(byId, id)
-        if ok and type(name) == "string" and name ~= "" then facts.name = name end
-    end
     local info = P.fn("C_Item", "GetItemInfo", "GetItemInfo")
     if info ~= nil then
-        local ok, name, _, _, _, _, _, _, _, _, _, _, _, _, bind = pcall(info, id)
-        if ok then
-            if facts.name == nil and type(name) == "string" and name ~= "" then facts.name = name end
-            facts.bind = tonumber(bind)
-        else
+        local ok, name, _, _, _, needs, _, _, _, _, _, _, _, _, bind, _, _, reagent = pcall(info, id)
+        name = P.plain(name)
+        if not ok then
             facts.unsure = true
+        elseif type(name) == "string" and name ~= "" then
+            facts.name, facts.bind = name, tonumber(P.plain(bind))
+            if facts.bind == nil and type(bind) ~= "nil" then facts.unsure = true end
+            facts.needsLevel = P.whole(BBB.PlainValue(needs), 0, 255)
+            facts.reagent = P.flag(reagent)
         end
     end
     local instant = P.fn("C_Item", "GetItemInfoInstant", "GetItemInfoInstant")
@@ -466,53 +659,15 @@ function P.requestLoad(id, memo)
     if fn ~= nil then pcall(fn, id) end
 end
 
-function P.questFlag(bag, slot)
-    local fn = P.fn("C_Container", "GetContainerItemQuestInfo", "GetContainerItemQuestInfo")
-    if fn == nil then return false, false end
-    local ok, isQuest, questId = pcall(fn, bag, slot)
-    if not ok then return false, true end
-    if type(isQuest) == "table" then isQuest, questId = isQuest.isQuestItem, isQuest.questID end
-    return isQuest == true or (tonumber(questId) or 0) > 0, false
-end
-
-function P.inSet(bag, slot)
-    local fn = P.fn("C_Container", "GetContainerItemEquipmentSetInfo",
-        "GetContainerItemEquipmentSetInfo")
-    if fn == nil then return false, false end
-    local ok, inSet = pcall(fn, bag, slot)
-    if not ok then return false, true end
-    return inSet == true, false
-end
-
-function P.refundable(bag, slot, location)
-    local raised = false
-    local fn = P.fn("C_Container", "GetContainerItemPurchaseInfo", "GetContainerItemPurchaseInfo")
-    if fn ~= nil then
-        local ok, info, _, seconds = pcall(fn, bag, slot, false)
-        if ok then
-            if type(info) == "table" then seconds = info.refundSeconds end
-            if (tonumber(seconds) or 0) > 0 then return true, false end
-        else
-            raised = true
-        end
-    end
-    local can = P.fn("C_Item", "CanBeRefunded")
-    if can ~= nil and location ~= nil then
-        local ok, answer = pcall(can, location)
-        if ok and answer == true then return true, false end
-        if not ok then raised = true end
-    end
-    return false, raised
-end
-
--- What the stack brings, once per item and count per walk.
-function P.saleFigures(id, link, count, memo)
-    local key = tostring(link or id) .. "#" .. tostring(count)
+-- What the stack brings, once per item, count and `noValue` (its own flag, or nil for an item in
+-- no slot of the bags) per walk.
+function P.saleFigures(id, link, count, memo, noValue)
+    local key = tostring(link or id) .. "#" .. tostring(count) .. tostring(noValue)
     local held = memo.figures[key]
     if held == nil then
         held = {}
         if callable(BBB.StackSaleFigures) then
-            local ok, vendor, figures = pcall(BBB.StackSaleFigures, BBB, id, link, count)
+            local ok, vendor, figures = pcall(BBB.StackSaleFigures, BBB, id, link, count, noValue)
             if ok then
                 held.vendor = tonumber(vendor)
                 if type(figures) == "table" then held.figures = figures end
@@ -527,41 +682,86 @@ function P.newMemo()
     return { items = {}, stacks = {}, figures = {}, requested = {}, listable = {} }
 end
 
+function P.onForever()
+    local getVersion = BBB.GetGameVersion
+    if not callable(getVersion) then return false end
+    local ok, version = pcall(getVersion, BBB)
+    return ok and version == "forever"
+end
+
 -- On WoW Forever an item the shipped suffix table does not list comes in no variants, so
 -- the item's figures are its own whatever its link carries.
 function P.foreverPlain(id)
-    local rolls, getVersion = BBB.ItemRollsSuffixes, BBB.GetGameVersion
-    if id == nil or not callable(rolls) or not callable(getVersion) then return false end
-    local okVersion, version = pcall(getVersion, BBB)
-    if not okVersion or version ~= "forever" then return false end
+    local rolls = BBB.ItemRollsSuffixes
+    if id == nil or not callable(rolls) or not P.onForever() then return false end
     local ok, listed = pcall(rolls, BBB, id)
     return ok and listed == false
 end
 
--- Whether a held leveling route keeps the stack (Leveling.lua, WoW Forever), read once a walk.
+-- The full name of the version of `itemId` a link names ("... of the Bear"), and on WoW Forever
+-- the part after the item's own name; nil for the plain item, which its id names.
+function P.versionName(itemId, link)
+    local parse = type(BBB.Containers) == "table" and BBB.Containers.ParseItemLink or nil
+    if itemId == nil or type(link) ~= "string" or not callable(parse) then return nil end
+    local ok, id, variant, whole = pcall(parse, link)
+    if not ok or id ~= itemId or (variant == nil and whole == true) or P.foreverPlain(itemId) then
+        return nil
+    end
+    if P.onForever() and callable(BBB.ItemVersionOfLink) and callable(BBB.ItemVersionName) then
+        local okLink, named, suffix = pcall(BBB.ItemVersionOfLink, BBB, link)
+        if okLink and named == itemId and type(suffix) == "number" and suffix > 0 then
+            local okName, name, _, tail = pcall(BBB.ItemVersionName, BBB, itemId, suffix)
+            if okName and type(name) == "string" and name ~= "" then return name, tail end
+        end
+    end
+    -- Without the quality icon a crafted piece's link draws in its name.
+    local name = link:match("|h%[(.-)%]|h") or ""
+    name = name:gsub("|A.-|a", ""):gsub("|T.-|t", ""):gsub("%s+$", "")
+    if name == "" then return nil end
+    return name
+end
+
+-- A stack's own name, its version's where it is one.
+function P.fullName(s)
+    return P.versionName(s.itemId, s.link) or s.name
+end
+
+-- Whether the character still needs the stack (Needs.lua, Retail and WoW Forever), read once a walk;
+-- nil where that could not be read.
 function P.routeKept(bag, slot, memo)
     if type(memo) ~= "table" then return false end
     if memo.keep == nil then
-        local ok, walk = false, nil
+        local ok, walk = true, nil
         if callable(BBB.LevelingKeptStacks) then ok, walk = pcall(BBB.LevelingKeptStacks, BBB) end
-        memo.keep = ok and type(walk) == "table" and type(walk.kept) == "table" and walk or false
+        local read = ok and type(walk) == "table" and type(walk.kept) == "table"
+        memo.keep = read and walk or false
+        -- No walk at all says that nothing is needed; one that names a need it could not read holds all.
+        memo.needUnread = not read and not (ok and walk == nil) or read and walk.unread == true
     end
+    if memo.needUnread then return nil end
     local row = memo.keep and memo.keep.kept[bag]
     return type(row) == "table" and row[slot] ~= nil
 end
 
--- One slot as the ranking takes it, or nil for an empty slot. `light` reads identity and
--- the stack size alone.
+-- One slot as the ranking takes it, or nil for an empty slot; one that does not read is a stack
+-- nothing is known of, never a free slot. `light` reads what a merge asks alone: identity, the
+-- stack size, whether it is bound and whether a refund is open.
 function P.readStack(api, bag, slot, memo, light)
-    local ok, read = pcall(BBB.Containers.readSlot, api, bag, slot)
-    if not ok or read == nil then return nil end
+    local ok, read, unread = pcall(BBB.Containers.readSlot, api, bag, slot, nil, true)
+    if ok and read == nil and not unread then return nil end
+    if not ok or read == nil then return { bag = bag, slot = slot, count = 0, unsure = true } end
     local r = { bag = bag, slot = slot, link = read.link, itemId = read.itemId,
         count = read.count, locked = read.locked == true, quality = read.quality,
-        bound = read.bound == true, noValue = read.noValue == true,
+        noValue = read.noValue == true,
         versioned = read.readable == false or read.variant ~= nil }
     local location, locationRaised = P.location(bag, slot)
     local guid, guidRaised = P.guidAt(location)
-    r.guid, r.unsure = guid, locationRaised or guidRaised
+    local inUse
+    r.guid = guid
+    inUse, r.bound, r.hasLoot = P.slotFlags(api, bag, slot)
+    r.refundable = P.refundable(bag, slot, location)
+    r.unsure = locationRaised or guidRaised or inUse == nil or r.bound == nil or r.hasLoot == nil
+        or r.refundable == nil
     r.held = BBB.Containers.playerHeld(bag, slot)
     r.route = P.routeKept(bag, slot, memo)
     if r.link ~= nil then r.maxStack = P.maxStackOf(r.link, memo) end
@@ -571,12 +771,12 @@ function P.readStack(api, bag, slot, memo, light)
     if light or id == nil then return r end
     local facts = P.itemFacts(id, memo)
     r.name, r.classId, r.subclassId = facts.name, facts.classId, facts.subclassId
-    local quest, questRaised = P.questFlag(bag, slot)
-    r.quest = facts.bind == P.BIND_QUEST or quest
-    local setRaised, refundRaised, lootRaised
-    r.inSet, setRaised = P.inSet(bag, slot)
-    r.refundable, refundRaised = P.refundable(bag, slot, location)
-    r.hasLoot, lootRaised = P.hasLoot(api, bag, slot)
+    r.needsLevel = facts.needsLevel
+    -- BoundGear.lua's reads (it loads after this file) know every way a client answers these two.
+    local gear = BBB.BoundGear or {}
+    local quest = gear.questFlag and gear.questFlag(bag, slot)
+    r.quest = facts.bind == P.BIND_QUEST or quest == true
+    r.inSet = gear.inSet and gear.inSet(bag, slot, id)
     local listableRaised = false
     if callable(BBB.SlotNeverListable) then
         local okListable, never = pcall(BBB.SlotNeverListable, BBB, bag, slot, id, read.bound,
@@ -586,10 +786,10 @@ function P.readStack(api, bag, slot, memo, light)
     else
         r.neverListable = false
     end
-    r.unsure = r.unsure or facts.unsure == true or questRaised or setRaised or refundRaised
-        or lootRaised or listableRaised
+    r.unsure = r.unsure or facts.unsure == true or quest == nil or r.inSet == nil
+        or r.route == nil or listableRaised
     if r.count >= 1 then
-        local vendor, figures = P.saleFigures(id, r.link, r.count, memo)
+        local vendor, figures = P.saleFigures(id, r.link, r.count, memo, P.plain(read.noValue))
         r.vendor = vendor
         if figures then
             r.buyoutNet, r.marketNet, r.quote = figures.buyoutNet, figures.marketNet, figures.quote
@@ -631,7 +831,7 @@ function P.objectives()
     return out
 end
 
--- The open loot window's items (coin and currency are not items). Nothing here takes one.
+-- The open loot window's items (coin and currency are not items). Nothing in this file takes one.
 function P.readLoot(memo)
     local items = {}
     local count = P.fn(nil, nil, "GetNumLootItems")
@@ -655,7 +855,7 @@ function P.readLoot(memo)
                 local okInfo, _, name, qty, _, quality, locked, isQuest, questId = pcall(infoOf, slot)
                 if okInfo then
                     item.name = type(name) == "string" and name or nil
-                    item.count = P.whole(qty, 1, math.huge)
+                    item.count = P.whole(BBB.PlainValue(qty), 1, math.huge)
                     item.quality = tonumber(quality)
                     if locked == true or locked == false then item.locked = locked end
                     item.quest = isQuest == true or (tonumber(questId) or 0) > 0
@@ -671,7 +871,8 @@ function P.readLoot(memo)
             if id ~= nil then
                 item.itemId = id
                 if item.versioned and P.foreverPlain(id) then item.versioned = false end
-                item.classId = P.itemFacts(id, memo).classId
+                local facts = P.itemFacts(id, memo)
+                item.classId, item.reagent, item.unread = facts.classId, facts.reagent, facts.name == nil
                 if callable(BBB.SlotNeverListable) then
                     local okListable, never = pcall(BBB.SlotNeverListable, BBB, nil, nil, id, nil,
                         memo.listable)
@@ -685,6 +886,7 @@ function P.readLoot(memo)
                     if figures.exact then item.versioned = false end
                     memo.anyFigure = true
                 end
+                if facts.name == nil or vendor == nil then P.requestLoad(id, memo) end
             end
             items[#items + 1] = item
         end
@@ -728,11 +930,13 @@ function P.storedKept(section)
     return out, false
 end
 
+-- The kept items by id, or false where the list cannot be read.
 function P.keptSet()
-    local set = {}
     local section = P.section()
     local list = section and P.storedKept(section)
-    for _, id in ipairs(list or {}) do set[id] = true end
+    if not list then return false end
+    local set = {}
+    for _, id in ipairs(list) do set[id] = true end
     return set
 end
 
@@ -742,6 +946,8 @@ function P.storeKept(section, list)
     if #copy == 0 then copy = nil end
     if not pcall(P.assign, section, "spaceKept", copy) then return false end
     for _, fn in ipairs(P.keptListeners) do pcall(fn) end
+    -- No bag event follows, and the ring rests on this list (BagHighlight.lua).
+    if callable(BBB.RequestBagMarks) then pcall(BBB.RequestBagMarks, BBB) end
     return true
 end
 
@@ -833,21 +1039,46 @@ end
 
 -- ── The reading ─────────────────────────────────────────────────────────────
 
-P.state = { lootOpen = false, shown = false, shownBy = nil, closedUntilFree = false,
+-- `waved`: what the player's X waved off (P.waveOff), until the bags have room. `asked`: the bags
+-- filled in a fight with this loot window open.
+P.state = { lootOpen = false, shown = false, shownBy = nil, waved = nil, asked = false,
     generation = 0, waiting = {}, registered = {}, last = nil }
 
 function P.opts(memo, withLoot)
     return { kept = P.keptSet(), toolIds = BBB.BAG_SPACE_TOOL_IDS or {},
-        objectives = P.objectives(),
+        objectives = P.objectives(), level = P.level(),
         loot = (withLoot and P.state.lootOpen) and P.readLoot(memo) or nil }
+end
+
+-- Whether a waiting item goes in the bags as they are: a free slot it can use, one of a bag of its
+-- own kind included (`kinds`), or part stacks of the same item with room for all of it. Where it
+-- does not, the second answer is whether it may once the client has said what it has not yet.
+function P.fits(item, stacks, free, reagentFree, kinds)
+    local asReagent, inKind = false, P.kindTakes(kinds, item)
+    if (reagentFree or 0) > 0 then asReagent = item.reagent end
+    if free > 0 or asReagent or inKind then return true end
+    local may, room = asReagent == nil or inKind == nil, 0
+    for _, s in ipairs(stacks) do
+        if s.itemId ~= nil and s.itemId == item.itemId then
+            if type(s.maxStack) == "number" then
+                room = room + math.max(0, s.maxStack - (tonumber(s.count) or s.maxStack))
+            else
+                may = true
+            end
+        end
+    end
+    if item.count ~= nil and room >= item.count then return true end
+    return false, may or (item.count == nil and room > 0)
 end
 
 function P.walk()
     local memo = P.newMemo()
-    local stacks, free, slots = {}, 0, 0
+    local stacks, free, slots, kinds = {}, 0, 0, {}
     local api = P.readApi()
     if api ~= nil then
-        for _, bag in ipairs(P.walkedBags()) do
+        local bags, special = P.walkedBags()
+        kinds = P.openKinds(special)
+        for _, bag in ipairs(bags) do
             local n = BBB.Containers.slotCountOf(api, bag, P.MAX_SLOTS)
             slots = slots + n
             for slot = 1, n do
@@ -873,12 +1104,28 @@ function P.walk()
         if reagentSlots == 0 then reagentFree, reagentSlots = nil, nil end
     end
     local opts = P.opts(memo, true)
+    for _, item in ipairs(opts.loot or {}) do
+        item.fits, item.mayFit = P.fits(item, stacks, free, reagentFree, kinds)
+    end
     local result = BagSpace.rank(stacks, opts)
     result.free, result.slots, result.loot = free, slots, opts.loot
     result.reagentFree, result.reagentSlots = reagentFree, reagentSlots
     result.loading = result.leftOut.loading ~= nil
     result.pricesOpen = memo.anyFigure == true
+    result.noPrices = not result.pricesOpen and P.noPrices() or nil
+    result.room = result.drop ~= nil and result.drop.item.fits
     return result
+end
+
+-- Where no price is held for this house at all: "scan" where one of the player's own would bring
+-- them, else "none". nil where prices are held, whether or not anything carried has one.
+function P.noPrices()
+    local ok, has = false, nil
+    if callable(BBB.HasPrices) then ok, has = pcall(BBB.HasPrices, BBB) end
+    if ok and has and BBB.IN_GAME_PRICE_DELIVERY_ENABLED ~= false then return nil end
+    local read, cause = false, nil
+    if callable(BBB.CraftNoFiguresCause) then read, cause = pcall(BBB.CraftNoFiguresCause, BBB) end
+    return read and cause == "scan" and "scan" or "none"
 end
 
 -- One walk per frame instant, walked again only once something it read may have moved.
@@ -910,12 +1157,19 @@ end
 function P.frozenOf(row)
     local s = row.stack
     return { kind = "delete", bag = s.bag, slot = s.slot, link = s.link, guid = s.guid,
-        itemId = s.itemId, name = s.name, count = s.count, loss = row.loss,
-        basis = row.basis, quote = s.quote }
+        itemId = s.itemId, name = P.fullName(s), count = s.count, loss = row.loss,
+        basis = row.basis, quote = s.quote, reagentBag = s.reagentBag }
 end
 
 function P.position(s)
-    return { bag = s.bag, slot = s.slot, link = s.link, guid = s.guid, count = s.count }
+    return { bag = s.bag, slot = s.slot, link = s.link, guid = s.guid, count = s.count,
+        reagentBag = s.reagentBag }
+end
+
+-- Whether a frozen position is still the stack `s`, unchanged.
+function P.samePosition(at, s)
+    return at.bag == s.bag and at.slot == s.slot and at.link == s.link and at.guid == s.guid
+        and at.count == s.count
 end
 
 function P.stop(reason, fields, frozen, context, fresh)
@@ -931,7 +1185,7 @@ function P.revalidateDelete(frozen, context)
     local record, row, why = P.judge(frozen.bag, frozen.slot)
     if record == nil or record.link ~= frozen.link or record.guid ~= frozen.guid then
         return P.stop("item_changed", { { key = "item", was = frozen.name or frozen.link,
-            now = record and (record.name or record.link) or nil, kind = "text" } },
+            now = record and (P.fullName(record) or record.link) or nil, kind = "text" } },
             frozen, context, nil)
     end
     if record.count ~= frozen.count then
@@ -958,6 +1212,7 @@ function P.revalidateCombine(frozen, context)
         return P.stop("item_changed", { { key = "item", was = frozen.name or frozen.from.link,
             now = facts.fromLink, kind = "text" } }, frozen, context, nil)
     end
+    if facts.apart then return P.stop("identity_unprovable", {}, frozen, context, nil) end
     local sum = (facts.fromCount or 0) + (facts.toCount or 0)
     if facts.fromCount ~= frozen.from.count or facts.toCount ~= frozen.to.count
         or facts.maxStack == nil or sum > facts.maxStack then
@@ -979,7 +1234,8 @@ function BBB:BagSpaceStackIdentity(bag, slot)
 end
 
 --- Two slots read afresh for a combine: `{ fromLink, toLink, fromGuid, toGuid, fromCount,
---- toCount, fromLocked, toLocked, maxStack }`, an empty slot's fields nil.
+--- toCount, fromLocked, toLocked, maxStack, apart }`, an empty slot's fields nil. `apart`: the two
+--- stay two stacks, since a merge would bind one or lose a refund, or nothing says it would not.
 function BBB:BagSpaceCombineFacts(fromBag, fromSlot, toBag, toSlot)
     local facts = {}
     local api = P.readApi()
@@ -995,6 +1251,7 @@ function BBB:BagSpaceCombineFacts(fromBag, fromSlot, toBag, toSlot)
         facts.toLink, facts.toGuid, facts.toCount, facts.toLocked =
             to.link, to.guid, to.count, to.locked
     end
+    facts.apart = from ~= nil and to ~= nil and not P.mergeable(from, to)
     return facts
 end
 
@@ -1013,8 +1270,8 @@ function P.changed()
     if P.state.shown then P.ask("repaint") end
 end
 
-P.SHOWN_EVENTS = { "LOOT_SLOT_CLEARED", "BAG_UPDATE_DELAYED", "GET_ITEM_INFO_RECEIVED",
-    "MERCHANT_SHOW", "MERCHANT_CLOSED", "QUEST_LOG_UPDATE" }
+P.SHOWN_EVENTS = { "LOOT_SLOT_CLEARED", "LOOT_SLOT_CHANGED", "BAG_UPDATE_DELAYED",
+    "GET_ITEM_INFO_RECEIVED", "MERCHANT_SHOW", "MERCHANT_CLOSED", "QUEST_LOG_UPDATE" }
 
 function P.want(event, on)
     local frame = P.events
@@ -1028,26 +1285,29 @@ function P.want(event, on)
     end
 end
 
--- Registration only: an unreadable switch keeps the loot edges heard, and the show itself
--- asks the switch again.
-function P.lootWanted()
+-- Whether the full-bags error may matter. Registration only: an unreadable switch keeps it heard,
+-- and the show itself asks the switch again.
+function P.errorWanted()
     if P.state.shown then return true end
     return P.section() == nil or BBB:BagSpaceAutoShown()
 end
 
 function P.sync()
     local state = P.state
-    -- A lock pressed or released moves what the list offers with no bag event: heard once,
-    -- here, because the lock loads after this file.
+    -- A lock pressed or released, and what the character still needs, move what the list offers
+    -- with no bag event: each heard once, here, because both load after this file.
     local C = BBB.Containers
     if not P.lockHeard and type(C) == "table" and callable(C.onLockChange) then
         P.lockHeard = C.onLockChange(P.changed)
     end
-    local loot = P.lootWanted()
-    if not loot then state.lootOpen = false end
-    P.want("LOOT_OPENED", loot)
-    P.want("LOOT_CLOSED", loot)
-    P.want("UI_ERROR_MESSAGE", loot and state.lootOpen)
+    -- So does a change of what the character still needs (Needs.lua, which loads later too).
+    if not P.needHeard and callable(BBB.NeedsWatch) then P.needHeard = BBB:NeedsWatch(P.changed) end
+    if not state.lootOpen then state.asked = false end
+    -- Heard whatever the switch says: opened by hand over a loot window, the list is for its loot.
+    P.want("LOOT_OPENED", true)
+    P.want("LOOT_CLOSED", true)
+    P.want("UI_ERROR_MESSAGE", state.lootOpen and P.errorWanted())
+    P.want("PLAYER_REGEN_ENABLED", state.asked)
     for _, event in ipairs(P.SHOWN_EVENTS) do P.want(event, state.shown) end
 end
 
@@ -1070,15 +1330,49 @@ function P.anyFree()
     return false
 end
 
--- A list the player closed stays down until the bags have room again, so looting with
--- full bags does not bring it back at every loot window.
+-- What the player waved off stays off until the bags have room again, so looting with full
+-- bags does not bring the list back over it at every loot window.
 function P.lootEdge(state)
-    if state.closedUntilFree and P.anyFree() == true then state.closedUntilFree = false end
+    if state.waved ~= nil and P.anyFree() == true then state.waved = nil end
+end
+
+-- The player's X over a list a full-bags error brought up: what was waiting and what could be
+-- combined then is waved off, with whatever an earlier X did.
+function P.waveOff()
+    local r = P.reading()
+    local waved = P.state.waved or { value = 0, pairs = {} }
+    if r.bestLoot ~= nil then waved.value = math.max(waved.value, r.bestLoot.value) end
+    for link in pairs(r.pairs) do waved.pairs[link] = true end
+    P.state.waved = waved
+end
+
+-- Whether what waits now is worth the list again after the X: a quest item with no room, a drop
+-- worth more than the best one waved off and than some stack it could replace, or another pair.
+function P.comesBack(waved)
+    local r = P.reading()
+    if r.questLoot ~= nil and not r.questLoot.item.fits then return true end
+    local best = r.bestLoot
+    if best ~= nil and best.beats and best.value > waved.value then return true end
+    for link in pairs(r.pairs) do
+        if not waved.pairs[link] then return true end
+    end
+    return false
+end
+
+-- Whether the client says the character is in a fight, one it cannot say included.
+function P.fighting()
+    local kit = BBB.ActionKit
+    return type(kit) ~= "table" or not callable(kit.inCombat) or kit.inCombat("closed")
+end
+
+function P.raise(state)
+    if state.waved ~= nil and not P.comesBack(state.waved) then return end
+    P.ask("show", "loot")
 end
 
 P.HANDLERS = {
     LOOT_OPENED = function(state)
-        state.lootOpen = true
+        state.lootOpen, state.asked = true, false
         P.lootEdge(state)
         P.sync()
         P.changed()
@@ -1097,13 +1391,23 @@ P.HANDLERS = {
         P.changed()
     end,
     UI_ERROR_MESSAGE = function(state, _, message)
-        if not state.lootOpen or state.shown or state.closedUntilFree then return end
+        if not state.lootOpen or state.shown then return end
         if not P.fullBags(message) or not BBB:BagSpaceAutoShown() then return end
-        local kit = BBB.ActionKit
-        if type(kit) ~= "table" or not callable(kit.inCombat) or kit.inCombat("closed") then
+        if P.fighting() then
+            state.asked = true
+            P.sync()
             return
         end
-        P.ask("show", "loot")
+        P.raise(state)
+    end,
+    PLAYER_REGEN_ENABLED = function(state)
+        if not state.asked or P.fighting() then return end
+        state.asked = false
+        P.sync()
+        if state.lootOpen and not state.shown and BBB:BagSpaceAutoShown()
+            and P.anyFree() ~= true then
+            P.raise(state)
+        end
     end,
     GET_ITEM_INFO_RECEIVED = function(state, itemId)
         local id = tonumber(itemId)
@@ -1132,10 +1436,18 @@ end
 
 -- ── The seam the frame takes ────────────────────────────────────────────────
 
---- The list as it stands: `{ rows, combine, leftOut, verdict, bestLoot, questLoot,
---- unknownLoot, free, slots, loot, loading, pricesOpen }`; `pricesOpen` says whether any
---- carried or waiting item has an auction figure.
+--- The list as it stands: BBB.BagSpace.rank's answer with `free`, `slots`, `reagentFree`,
+--- `reagentSlots`, `loot`, `loading`; `pricesOpen`, whether any carried or waiting item has an
+--- auction figure; `noPrices`, why none could ("scan", the player's own is what is missing, or
+--- "none"), nil where prices are held; and `room`, whether the drop fits as it is.
 shared.reading = P.reading
+
+--- The version a stack is, as P.versionName names it: its full name and the end of it that says
+--- which, or nil for a plain item.
+function shared.versionName(stack)
+    if type(stack) ~= "table" then return nil end
+    return P.versionName(stack.itemId, stack.link)
+end
 
 --- The selection a row's click captures; the press acts on it and never on a repainted row.
 function shared.freeze(row)
@@ -1151,6 +1463,44 @@ function shared.freezeCombine(combine)
     return { kind = "combine", itemId = combine.from.itemId, name = combine.from.name,
         maxStack = combine.from.maxStack, from = P.position(combine.from),
         to = P.position(combine.to) }
+end
+
+--- Whether the list's own pick `frozen` still is what the reading `r` stands picked: the same
+--- pair, or the same grey at the same figure.
+function shared.stands(frozen, r)
+    if frozen.kind == "combine" then
+        local offer = r.combine
+        return offer ~= nil and P.samePosition(frozen.from, offer.from)
+            and P.samePosition(frozen.to, offer.to)
+    end
+    local pick = r.pick
+    return pick ~= nil and P.samePosition(frozen, pick.stack) and frozen.loss == pick.loss
+        and frozen.basis == pick.basis
+end
+
+--- Whether the slot `frozen` leaves empty is one the drop of the reading `r` can use.
+function shared.frees(frozen, r)
+    local at = frozen.kind == "combine" and frozen.from or frozen
+    return r.drop ~= nil and (not at.reagentBag or r.drop.item.reagent == true)
+end
+
+--- Whether a slot the drop of the reading `r` can use stands free.
+function shared.slotFree(r)
+    return r.drop ~= nil and (r.free > 0
+        or (r.drop.item.reagent == true and (r.reagentFree or 0) > 0))
+end
+
+--- The drop a press on `frozen` makes room for, for the press to take once the bags show the
+--- slot free: `{ slot, link }`, or nil where nothing waits, there is room as it is, the drop is
+--- not worth a slot, the freed one is no use to it, or the game does not plainly say the player
+--- can take it.
+function shared.takeFor(frozen, r)
+    local item = r.drop and r.drop.item or nil
+    if item == nil or r.room or r.verdict == "leave_it" or item.locked ~= false or item.link == nil
+        or not shared.frees(frozen, r) then
+        return nil
+    end
+    return { slot = item.slot, link = item.link }
 end
 
 --- True, or false and the confirm kit's difference `{ reason, fields, context }`;
@@ -1184,12 +1534,13 @@ function shared.noteShown(how)
     P.sync()
 end
 
---- The frame says it is hidden; `byPlayer` keeps a full-bags error from bringing it back
---- until a loot window opens or closes with a free slot in the bags. `/bbb space` still
+--- The frame says it is hidden. `byPlayer`, over a list a full-bags error brought up, waves
+--- off what was waiting: such an error brings the list back only for a quest item or something
+--- better, until a loot window opens or closes with a free slot in the bags. `/bbb space` still
 --- shows it.
 function shared.noteHidden(byPlayer)
+    if byPlayer and P.state.shownBy == "loot" then P.waveOff() end
     P.state.shown, P.state.shownBy = false, nil
-    if byPlayer then P.state.closedUntilFree = true end
     P.sync()
 end
 

@@ -223,6 +223,7 @@ local function readRow(row, index)
         money = whole(row.c, 0, MAX_COPPER - 1) or 0,
         cod = whole(row.cod, 0, MAX_COPPER - 1) or 0,
         letterKind = (kind == "opened" and KINDS[row.t]) and row.t or nil,
+        made = kind == "sent" and row.t == "list" or nil,
         items = items, itemCount = count,
         -- The recovery's marks (R.mark): the moment of the ledger row that accounted for this
         -- auction mail, or that a row was rebuilt from it.
@@ -310,15 +311,23 @@ end
 -- the end of the closed visit's wait.
 -- `results` counts the mail results (MAIL_SUCCESS, MAIL_FAILED) the visit has heard, and
 -- `failures` the failures among them that named no item. `asking` is the frame the take-money
--- dialog last asked in, until the next take is hooked.
+-- dialog last asked in, until the next take is hooked. `opened` is every letter an answered take
+-- was on, once each, and `movedAt` when the last take was made or answered.
 local function freshVisit()
     return { snapshot = nil, stages = {}, total = nil, owed = 0, purse = nil, rises = {},
-        gained = 0, claimed = {}, claimedGold = 0, lateUntil = nil, results = 0, failures = 0 }
+        gained = 0, claimed = {}, claimedGold = 0, lateUntil = nil, results = 0, failures = 0,
+        opened = {}, movedAt = nil }
 end
 
 local visit = freshVisit()
 
+-- MailNotices.lua sums a visit once its takes go quiet (Retail and WoW Forever).
+local function tellNotices(name)
+    if callable(BBB[name]) then pcall(BBB[name], BBB) end
+end
+
 local function resetVisit()
+    if #visit.opened > 0 then tellNotices("MailVisitEnded") end
     visit = freshVisit()
 end
 
@@ -451,8 +460,8 @@ end
 -- Whether a take call is hooked: then a letter that left with no take behind it was
 -- returned, deleted or expired.
 local hooked = {}
--- Take calls made this session, whoever made them, as the hooks saw them.
-local takesMade = 0
+-- Take calls and SendMail calls made this session, whoever made them, as the hooks saw them.
+local takesMade, sendsMade = 0, 0
 
 local function takesHooked()
     for _, name in ipairs(TAKE_CALLS) do
@@ -506,11 +515,14 @@ local function confirm(self, stage, content, held)
     local state = stage.state or held
     if state == nil then
         if emptyContent(content) then return false end
-        state = { parts = {}, row = append({ k = "o", at = serverNow(self) or 1,
+        state = { parts = {}, kind = stage.kind, row = append({ k = "o", at = serverNow(self) or 1,
             who = stage.sender, sub = stage.subject, t = stage.kind, c = 0, cod = 0 }) }
+        visit.opened[#visit.opened + 1] = state
     end
     stage.state = state
     state.parts[stage] = content
+    visit.movedAt = frameNow()
+    tellNotices("MailVisitMoved")
     if state.row ~= nil then
         paint(state)
         announce()
@@ -606,6 +618,7 @@ local function onTake(call, index, slot)
         left.money, left.cod, left.count = 0, 0, 0
     end
     local stage = newStage(letter, kindOf(index, letter), content, snapshotLetter(letter, index))
+    visit.movedAt = frameNow()
     stage.fromPlayer = letter.canReply or letter.returned
     stage.after = identityOf(left)
     stage.empties = left.money == 0 and left.cod == 0 and left.count == 0
@@ -1000,6 +1013,31 @@ function BBB:RecordMailOpened(entry)
     return settle(self, stage)
 end
 
+--- What the answered takes of this mailbox visit brought in, past the first `after` letters: `{
+--- sold, gold, bought, returned }`, how many letters of each kind and the gold the sold ones held;
+--- how many letters that reads up to; how many the character still has, where the client said; and
+--- the GetTime of the last take or answer.
+function BBB:MailVisitSummary(after)
+    local sum = { sold = 0, gold = 0, bought = 0, returned = 0 }
+    for i = (tonumber(after) or 0) + 1, #visit.opened do
+        local letter = visit.opened[i]
+        if letter.kind == "sale" then
+            sum.sold = sum.sold + 1
+            for _, part in pairs(letter.parts) do sum.gold = sum.gold + part.money end
+        elseif letter.kind == "won" then
+            sum.bought = sum.bought + 1
+        elseif letter.kind == "returned" then
+            sum.returned = sum.returned + 1
+        end
+    end
+    return sum, #visit.opened, visit.total, visit.movedAt
+end
+
+--- Repaint the Mail page's lists where they show: their note reads anew.
+function BBB:MailHistoryRepaint()
+    announce()
+end
+
 -- ── Sent ────────────────────────────────────────────────────────────────────
 
 -- The send the server has not answered yet, and the Send press's reading of the frame.
@@ -1087,10 +1125,20 @@ local function onSendMail(recipient, subject)
     }
 end
 
+-- A letter to one of the player's own characters is on its way to it (MailOnWay.lua, Retail and
+-- WoW Forever), filed once and only with what it carried known.
+local function fileOnWay(self, out)
+    if out.onWay or not callable(self.MailOnWayNote) then return end
+    local ok, filed = pcall(self.MailOnWayNote, self, out)
+    out.onWay = ok and filed == true
+end
+
 local function writeSent(self, out)
     local row = append({ k = "s", at = serverNow(self) or 1, who = out.recipient,
-        sub = out.subject, c = out.money, cod = out.cod, i = packItems(out.items) })
+        sub = out.subject, c = out.money, cod = out.cod, i = packItems(out.items),
+        t = out.reported and "list" or nil })
     out.written = row or false
+    fileOnWay(self, out)
     if row ~= nil then announce() end
     return row ~= nil
 end
@@ -1127,8 +1175,8 @@ end
 
 --- Record a sent letter the mail lane confirmed (`recipient`, `subject`, `items` as
 --- `{ itemId, qty }`, `moneyCopper`, `codCopper`). The send's own hook and this report
---- describe one mail: it is one row, with the lane's items where the frame read none.
---- Answers whether the letter is on record.
+--- describe one mail: it is one row, with the lane's items where the frame read none, marked
+--- as a letter one of the addon's own lists made. Answers whether the letter is on record.
 function BBB:RecordMailSent(entry)
     if type(entry) ~= "table" then return false end
     local items = {}
@@ -1144,6 +1192,8 @@ function BBB:RecordMailSent(entry)
         if out.recipient == "" then out.recipient = text(entry.recipient, PARTY_BYTES) or "" end
         if out.subject == "" then out.subject = text(entry.subject, SUBJECT_BYTES) or "" end
         if out.written == nil then return writeSent(self, out) end
+        if out.written then out.written.t = "list" end
+        fileOnWay(self, out)
         if out.written and out.written.i == nil then
             out.written.i = packItems(out.items)
             announce()
@@ -1178,7 +1228,10 @@ local function installHooks()
             takesMade = takesMade + 1
             pcall(onTake, "AutoLootMailItem", index)
         end,
-        SendMail = function(recipient, subject) pcall(onSendMail, recipient, subject) end,
+        SendMail = function(recipient, subject)
+            sendsMade = sendsMade + 1
+            pcall(onSendMail, recipient, subject)
+        end,
     }
     for _, name in ipairs({ "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem", "SendMail" }) do
         if not hooked[name] and callable(rawget(_G, name)) then
@@ -1197,6 +1250,13 @@ end
 --- result after one may be that take's, not a send's (MailAdapter.lua).
 function BBB:MailTakesMade()
     return takesMade
+end
+
+--- The same for SendMail, nil where it is not hooked: a success after another call than a lane's own is
+--- not that lane's.
+function BBB:MailSendsMade()
+    local call = "SendMail"
+    return hooked[call] and sendsMade or nil
 end
 
 -- ── What no ledger row kept: the mail history's account ─────────────────────
@@ -1608,8 +1668,9 @@ end
 --- The kept rows, newest first, as fresh tables: `index`, `kind` ("opened" or "sent"),
 --- `at`, `party` (who sent it, or whom it went to), `subject`, `money`, `cod` (paid on an
 --- opened letter, asked on a sent one), `letterKind` (an opened letter's: sale, won,
---- returned, player, system), `items` (`{ itemId, count }`, nil where the client named
---- none) and `itemCount`. `filter.kind` keeps one kind.
+--- returned, player, system), `made` (a sent letter one of the addon's lists made, not the
+--- player's own hand), `items` (`{ itemId, count }`, nil where the client named none) and
+--- `itemCount`. `filter.kind` keeps one kind.
 function BBB:MailHistoryRows(filter)
     local out = {}
     local store = historyStore(false)
@@ -1672,6 +1733,7 @@ local function widgetsReady()
 end
 
 local TEXT = {
+    chipSend = function() return label("MAIL_LOCAL_CHIP", "To send") end,
     chipOpened = function() return label("MAIL_HISTORY_CHIP_OPENED", "Opened") end,
     chipSent = function() return label("MAIL_HISTORY_CHIP_SENT", "Sent") end,
     headingOpened = function() return label("MAIL_HISTORY_HEADING_OPENED", "Opened mail") end,
@@ -2068,16 +2130,19 @@ local function makeProvider(owner, columns)
     return provider
 end
 
-local CHIP_IDS = { "opened", "sent" }
-
---- The Opened · Sent chips, one segmented control at the pane's heading.
---- `opts.onSelect(id)` hears the player's pick, `opts.point` places it.
+--- The Mail section's list chips, one segmented control at the heading of the list on screen: To
+--- send where MailLocal.lua loaded (Retail and WoW Forever), then Opened and Sent.
+--- `opts.onSelect(id)` hears the player's pick, `opts.point` places it. `chips:Offer()` draws To
+--- send only while there is anyone to send to.
 function BBB.MailHistoryChips(parent, opts)
     opts = type(opts) == "table" and opts or {}
     if not callable(UI.ChipGroup) then return nil end
-    local words = { opened = TEXT.chipOpened, sent = TEXT.chipSent }
+    local words = { send = TEXT.chipSend, opened = TEXT.chipOpened, sent = TEXT.chipSent }
     local chips = {}
-    for _, id in ipairs(CHIP_IDS) do chips[#chips + 1] = { id = id, text = words[id] } end
+    for _, id in ipairs(callable(BBB.MailLocalOffered) and { "send", "opened", "sent" }
+        or { "opened", "sent" }) do
+        chips[#chips + 1] = { id = id, text = words[id] }
+    end
     local group = UI.ChipGroup(parent, {
         chips = chips, selected = opts.selected or "opened", height = opts.height,
         point = opts.point,
@@ -2086,10 +2151,32 @@ function BBB.MailHistoryChips(parent, opts)
         end,
     })
     if group ~= nil then
+        function group:Offer()
+            if callable(BBB.MailLocalOffered) then
+                call(group, "SetChipShown", "send", BBB:MailLocalOffered() == true)
+            end
+            call(group, "Layout")
+        end
         group:Select(opts.selected or "opened", true)
-        call(group, "Layout")
+        group:Offer()
     end
     return group
+end
+
+-- The line under the list: what the last visit brought in, under the opened letters alone, and the
+-- cap once the character holds that many (the Classic manifests, which sum no visit, say it from
+-- the first letter on); then what a full session could not keep. Empty for nothing to say.
+local function noteText(owner, kind)
+    local words = {}
+    if not callable(owner.MailVisitLine) then
+        words[1] = keepsText(rowCap())
+    else
+        if kind == "opened" then words[1] = owner:MailVisitLine() end
+        local store = historyStore(false)
+        if store ~= nil and #store.rows >= rowCap() then words[#words + 1] = keepsText(rowCap()) end
+    end
+    if sessionRefused > 0 then words[#words + 1] = refusedText(sessionRefused) end
+    return table.concat(words, " ")
 end
 
 -- The pane's head row.
@@ -2155,7 +2242,6 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
     pane.listSpec = { fill = true, min = 22 + 20, gap = LIST_GAP }
     if pane.list then pane.stack:Add(pane.list, pane.listSpec) end
 
-    -- The cap, said once, and what a full session could not keep.
     pane.note = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.low" })
     pane.stack:Add(pane.note, { measure = true, gap = LIST_GAP })
 
@@ -2170,13 +2256,15 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
         if pane.heading then
             pane.heading:SetResolver(pane.kind == "sent" and TEXT.headingSent or TEXT.headingOpened)
         end
+        call(pane.chips, "Offer")
         local provider = pane.providers[pane.kind]
         provider:Fill(owner:MailHistoryRows({ kind = pane.kind }))
         if pane.list then pane.list:SetProvider(provider) end
         -- The note needs no walk of the store: the list's own read is the repaint's one.
-        local words = keepsText(rowCap())
-        if sessionRefused > 0 then words = words .. " " .. refusedText(sessionRefused) end
+        local words = noteText(owner, pane.kind)
+        pane.noteless = words == ""
         if pane.note then pane.note:SetResolver(function() return words end) end
+        call(pane.note, (pane.folded or pane.noteless) and "Hide" or "Show")
         call(pane.stack, "Reflow")
         pane.dirty = nil
         return true
@@ -2195,7 +2283,7 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
         if level ~= "note" and level ~= "list" then level = nil end
         if pane.folded == level then return false end
         pane.folded = level
-        call(pane.note, level and "Hide" or "Show")
+        call(pane.note, (level or pane.noteless) and "Hide" or "Show")
         for _, part in ipairs({ pane.list, pane.chips }) do
             call(part, level == "list" and "Hide" or "Show")
         end
@@ -2210,7 +2298,7 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
         if level == "list" then return HEAD_HEIGHT end
         local gap = spaceOf(LIST_GAP, 8)
         if level == "note" then return HEAD_HEIGHT + gap end
-        local note = frame.note and callable(frame.note.ContentHeight)
+        local note = not frame.noteless and frame.note and callable(frame.note.ContentHeight)
             and frame.note:ContentHeight() or 0
         return HEAD_HEIGHT + gap + (note > 0 and note + gap or 0)
     end

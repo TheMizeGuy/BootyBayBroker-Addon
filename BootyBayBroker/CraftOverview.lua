@@ -1,7 +1,8 @@
 -- CraftOverview.lua — the Recipes tab's overview on Retail and WoW Forever: how many of the
 -- recipes its Known list holds pay at current prices, their median margin and the five that
--- make the most each, dated by the oldest price behind them; and each row's margin, its profit
--- per craft as a share of its cost per craft. `_Mainline.toc` alone lists this file.
+-- make the most each and can be sold now, dated by the oldest price behind them; and each row's
+-- margin, its profit per craft as a share of its cost per craft. `_Mainline.toc` alone lists
+-- this file.
 --
 -- It reads no price of its own: every figure is a Recipes row's, priced through CraftQueue.lua's
 -- quote (`BBB:CraftRowMath` under the profession window's basis, make-or-buy and the vendor's
@@ -84,9 +85,8 @@ function O.consider(acc, figure)
         local ok, stamp = pcall(BBB.CraftFigureStamp, BBB, figure)
         if ok and O.number(stamp) then at = stamp end
     end
-    if acc.figure == nil or (at ~= nil and (acc.at == nil or at < acc.at)) then
-        acc.figure, acc.at = figure, at
-    end
+    local older = BBB.CraftFigureOlder
+    if O.callable(older) and older(figure, at, acc.figure, acc.at) then acc.figure, acc.at = figure, at end
 end
 
 -- Every price behind a row's figures: each material's, and the product's save where a vendor
@@ -135,8 +135,9 @@ end
 --- nil): `{ priced, paying, median, best = { { key, row, profit, margin } }, stamp, oldest,
 --- ageText }`, or nil where no row shows a profit. `priced` counts the rows with a profit,
 --- `paying` those whose profit is over nothing, `median` their margins' middle (nil where none
---- has one), `best` the paying rows making the most each (at most BBB.CRAFT_OVERVIEW_BEST),
---- `stamp` and `oldest` the oldest price behind every priced row and `ageText` its words.
+--- has one), `best` the paying rows making the most each that may lead (`BBB:CraftMayLead`: never
+--- a product nobody lists nor a craft cooling; at most BBB.CRAFT_OVERVIEW_BEST), `stamp` and
+--- `oldest` the oldest price behind every priced row and `ageText` its words.
 function BBB:CraftOverviewModel(rows)
     if BBB.CRAFT_OVERVIEW_ENABLED ~= true then return nil end
     if rows == nil then rows = O.knownRows(self) end
@@ -152,7 +153,9 @@ function BBB:CraftOverviewModel(rows)
                 model.paying = model.paying + 1
                 local margin = self:CraftMargin(row)
                 if margin ~= nil then margins[#margins + 1] = margin end
-                paying[#paying + 1] = { key = row.key, row = row, profit = profit, margin = margin }
+                if not O.callable(self.CraftMayLead) or self:CraftMayLead(row.key, row.math) then
+                    paying[#paying + 1] = { key = row.key, row = row, profit = profit, margin = margin }
+                end
             end
         end
     end
@@ -179,8 +182,10 @@ function BBB:CraftOverviewHeadText(model)
     return BBB.FormatLabel("CRAFT_OVERVIEW_HEAD_BARE", "%d of %d pay", model.paying, model.priced)
 end
 
---- The band's stamp: the oldest price behind its figures, or nil where none is dated.
+--- The band's stamp: the oldest price behind its figures, or nil where none is dated; a merchant
+--- by name alone where nothing but his list prices stand behind them.
 function BBB:CraftOverviewStampText(model)
     if type(model) ~= "table" or model.ageText == nil then return nil end
+    if O.callable(BBB.CraftFigureShipped) and BBB.CraftFigureShipped(model.oldest) then return model.ageText end
     return BBB.FormatLabel("CRAFT_FIGURE_OLDEST", "oldest price: %s", model.ageText)
 end

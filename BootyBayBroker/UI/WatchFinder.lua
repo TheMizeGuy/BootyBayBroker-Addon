@@ -149,7 +149,7 @@ function X.foldText(text)
         if ok and type(folded) == "string" then return folded end
     end
     local folded
-    if type(UI.FoldText) == "function" then folded = UI.FoldText(text) else folded = string.lower(text) end
+    if type(UI.SearchFold) == "function" then folded = UI.SearchFold(text) else folded = string.lower(text) end
     if find(folded, CURLY_APOSTROPHE, 1, true) then
         folded = folded:gsub(CURLY_APOSTROPHE, "'")
     end

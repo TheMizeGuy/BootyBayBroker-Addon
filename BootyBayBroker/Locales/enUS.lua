@@ -16,49 +16,45 @@ local _, BBB = ...
 BBB.L = BBB.L or {}
 local L = BBB.L
 
--- The item-tooltip price rows. Each figure names its metric, and the brand is the addon's
--- FULL name, never "BootyBay" alone (Booty Bay is the neutral goblin auction house, so the
--- short form reads as that house's price). Do not translate or shorten it. The secondary
--- row's indent is layout and lives in Tooltip.lua.
+-- The item-tooltip price rows, set as the game sets its own: a label on the left, its figure
+-- on the right. Every label here is written as it stands inside a sentence, and Tooltip.lua
+-- raises its first letter where it opens a row ("Min buyout each"); TOOLTIP_LABEL and
+-- TOOLTIP_MARKET_LABEL also follow the sell word on the first row ("Auction it · min buyout
+-- each"). The last row carries the addon's FULL name and the age ("BootyBayBroker · 2 m ago"),
+-- never "BootyBay" alone (Booty Bay is the neutral goblin auction house, so the short form
+-- reads as that house's price).
 --
 -- "each": every figure on these rows is the price of ONE of the item, because a stack's
 -- total can be drawn beside them (TOOLTIP_STACK_TOTAL). Translate it as the plain
 -- per-unit word a price tag uses ("je Stück", "por unidad", "à l'unité"), not "per stack".
-L["TOOLTIP_LABEL"] = "BootyBayBroker · min buyout each"
+L["TOOLTIP_LABEL"] = "min buyout each"
 L["TOOLTIP_MARKET_LABEL"] = "market value each"
--- Drawn INSTEAD of the two rows above when no usable min buyout is known: the market
--- value then stands alone as the branded row.
-L["TOOLTIP_MARKET_ONLY_LABEL"] = "BootyBayBroker · market value each"
--- The same three rows over a VARIANT link (a random suffix, or bonus ids). The figure is
--- the item's, the lowest listing of ANY variant of it, and the label says so rather than
--- claiming it is this one's.
-L["TOOLTIP_LABEL_ANY_VARIANT"] = "BootyBayBroker · min buyout each, any variant"
+-- The same two rows over a VARIANT link (a random suffix, or bonus ids; the other is
+-- TOOLTIP_ANY_VARIANT_MIN_BUYOUT). The figure is the item's, the lowest listing of ANY variant
+-- of it, and the label says so rather than claiming it is this one's.
 L["TOOLTIP_MARKET_LABEL_ANY_VARIANT"] = "market value each, any variant"
-L["TOOLTIP_MARKET_ONLY_LABEL_ANY_VARIANT"] = "BootyBayBroker · market value each, any variant"
 -- WoW Forever: the hovered weapon or armor piece is one variant ("of the Bear") and the
--- addon holds no price of that variant's own. _UNPRICED_LABEL leads on the left in the
--- brand's gold and _UNPRICED stands on the right where a figure would ("no price": none is
--- held for this variant; it says nothing about whether the variant is listed). Under them
--- the item's own figures, in the indented rows: _ANY_VARIANT_MIN_BUYOUT (the min buyout row
--- of TOOLTIP_LABEL_ANY_VARIANT without the brand) and TOOLTIP_MARKET_LABEL_ANY_VARIANT.
--- Keep the brand whole and each short: the tooltip is narrow.
-L["TOOLTIP_VARIANT_UNPRICED_LABEL"] = "BootyBayBroker · this variant"
+-- addon holds no price of that variant's own. _UNPRICED_LABEL opens the first row, alone or
+-- after the sell word ("Auction it · this variant"), and _UNPRICED stands on the right where a
+-- figure would ("no price": none is held for this variant; it says nothing about whether the
+-- variant is listed). Under them the item's own figures: _ANY_VARIANT_MIN_BUYOUT and
+-- TOOLTIP_MARKET_LABEL_ANY_VARIANT. Keep each short: the tooltip is narrow.
+L["TOOLTIP_VARIANT_UNPRICED_LABEL"] = "this variant"
 L["TOOLTIP_VARIANT_UNPRICED"] = "no price"
 L["TOOLTIP_ANY_VARIANT_MIN_BUYOUT"] = "min buyout each, any variant"
--- The muted, indented row drawn directly under the first price row when the tooltip shows
--- a stack of more than one from the player's bags or bank: its figure is that row's price
--- for one, times the stack. %d is how many are in the stack (20 reads "stack of 20"); keep
--- the one conversion. It labels a money figure to its right, so keep it short.
+-- The muted row drawn directly under the first price row when the tooltip shows a stack of
+-- more than one from the player's bags or bank: its figure is that row's price for one,
+-- times the stack. %d is how many are in the stack (20 reads "stack of 20"); keep the one
+-- conversion. It labels a money figure to its right, so keep it short.
 L["TOOLTIP_STACK_TOTAL"] = "stack of %d"
--- The metadata row under the figures, one row at most on every priced hover: the
--- countdown forms are drawn through the last half hour of the delivered window, the aged
--- forms the rest of the time. %s in the countdown forms is how long the window has left
--- ("12m"); the age forms' %s is how old the figures are ("2h ago", down to "just now").
+-- TOOLTIP_WINDOW_SOON follows the age on the tooltip's last row through the last half hour of
+-- the delivered window ("BootyBayBroker · 2 h ago · prices end in 12 m"): %s is how long the
+-- window has left. TOOLTIP_DELIVERY_AGED is the age as a sentence outside the tooltip, %s how
+-- old the figures are ("2 h ago", down to "just now").
 --
 -- "updated", never "priced", and a translation must keep that distinction: the age is
 -- when the market was last read, which says what was listed, never that anything traded.
 L["TOOLTIP_WINDOW_SOON"] = "prices end in %s"
-L["TOOLTIP_WINDOW_SOON_AGED"] = "prices end in %s · updated %s"
 L["TOOLTIP_DELIVERY_AGED"] = "updated %s"
 -- The same row when the figure above it came from the player's OWN auction-house sweep
 -- rather than from a delivery. %s is how old that sweep is, on the same ladder as the
@@ -67,9 +63,9 @@ L["TOOLTIP_DELIVERY_AGED"] = "updated %s"
 -- same "<whose> scan · <age>" shape as WoW Forever's scan row and a guildmate's
 -- (TOOLTIP_PEER_AGED). Keep "updated" rather than "priced" here too.
 L["TOOLTIP_SCAN_AGED"] = "your scan · updated %s"
--- WoW Forever: each item carries its own observation instant, and the tooltip ticks this
--- elapsed age once per second while it stays open. %s is the age ("3 d 2 h"). A missing
--- or unreadable stamp says so plainly, as the phrase "age unknown".
+-- WoW Forever: each item carries its own observation instant. %s is the age ("3 d 2 h"). A
+-- missing or unreadable stamp says so plainly, as the phrase "age unknown", which closes the
+-- item tooltip too ("BootyBayBroker · age unknown").
 -- "updated", never "scanned": a delivered row may come from a player's scan or from the
 -- auction house's own snapshot, so the sentence says when the price was read, not how.
 L["TOOLTIP_FOREVER_ITEM_AGE"] = "updated %s ago"
@@ -90,15 +86,20 @@ L["TOOLTIP_FOREVER_SCAN_ITEM_AGE_JUST_NOW"] = "your scan · just now"
 L["TOOLTIP_MARKET_AGED"] = "market value · %s"
 -- WoW Forever's last-seen line, muted under the promoted market value of an item the
 -- house's newest complete sweep did not list: TOOLTIP_LAST_SEEN (%s the buyout the last
--- scan that listed it saw, coin icons), then that row's age (UI_AGE_AGO, "2 d 3 h ago"),
--- then TOOLTIP_NOT_IN_NEWEST_SCAN, joined by " · ": "last seen 4g 50s · 2 d ago · not in
--- the newest scan". Lowercase fragments like the other age rows. TOOLTIP_LAST_SEEN is also
+-- scan that listed it saw, coin icons), then TOOLTIP_NOT_IN_NEWEST_SCAN, joined by " · ": "last
+-- seen 4g 50s · not in the newest scan"; the tooltip's last row says how long ago.
+-- Lowercase fragments like the other age rows. TOOLTIP_LAST_SEEN is also
 -- the right side of a WoW Forever variant's leading row (TOOLTIP_VARIANT_UNPRICED_LABEL) for
--- the min buyout that variant was last seen at, with its age (UI_AGE_AGO, "3 d ago") on the
--- row beneath: keep it a phrase that reads whole before a money figure.
+-- the min buyout that variant was last seen at, with TOOLTIP_SEEN_AGED on the row beneath: keep
+-- it a phrase that reads whole before a money figure. TOOLTIP_SEEN_AGED says when a scan last saw
+-- it, %s being the age (UI_AGE_AGO, "3 d ago", or STATUS_AGE_JUST_NOW): "Seen 3 d ago".
+-- TOOLTIP_YOU_SAW_AGED follows the addon's name where a listing the player himself looked at this
+-- session leads: "BootyBayBroker · you saw it 2 m ago". Two sources, so never the same words.
 L["TOOLTIP_LAST_SEEN"] = "last seen %s"
+L["TOOLTIP_SEEN_AGED"] = "seen %s"
+L["TOOLTIP_YOU_SAW_AGED"] = "you saw it %s"
 L["TOOLTIP_NOT_IN_NEWEST_SCAN"] = "not in the newest scan"
--- Two muted rows under the market value (Retail and WoW Forever, from the prices the
+-- Two rows under the market value (Retail and WoW Forever, from the prices the
 -- desktop app delivers), each a label with its figure on the right. TOOLTIP_SOLD_PER_DAY
 -- labels how many of the item are ESTIMATED to sell in a day: keep it marked as an
 -- estimate ("est."), never a count of sales. TOOLTIP_SOLD_PER_DAY_RANGE is its figure:
@@ -127,13 +128,55 @@ L["TOOLTIP_MARKET_TREND_AGED"] = "market value, sales and trend · %s"
 -- shares, and short.
 L["TOOLTIP_AUCTIONS_ONE"] = "1 auction"
 L["TOOLTIP_AUCTIONS"] = "%s auctions"
--- One line over a stack in the player's bags, above the age row that ends the block (Retail
--- and WoW Forever):
--- _AUCTION where the player's Bag highlight rule would mark it, _VENDOR where a vendor pays
--- more than its auction figures bring after the house's cut. Short imperatives; _VENDOR is
--- the Auctioning row's AUC_ROW_VENDOR, so use that translation.
+-- What to do with a stack in the player's bags, on the tooltip's first row (Retail and WoW
+-- Forever): _AUCTION where the player's Bag highlight rule would mark it, followed by the price
+-- row's label ("Auction it · min buyout each"); _VENDOR, on a row of its own with
+-- AUC_SOURCE_VENDOR_MORE_CUT at its right, where a vendor pays more than its auction figures
+-- bring after the house's cut. Short imperatives; _VENDOR is the Auctioning row's
+-- AUC_ROW_VENDOR, so use that translation.
 L["TOOLTIP_SELL_AUCTION"] = "Auction it"
 L["TOOLTIP_SELL_VENDOR"] = "Vendor it"
+-- At the right of _VENDOR over grey goods the auction house would bring a little more for, too little
+-- to be worth listing: %s how much more, coins, for the whole stack after the house's cut.
+L["TOOLTIP_SELL_VENDOR_LITTLE"] = "only %s more at auction"
+-- WoW Forever, for a character who can disenchant. _SELL_DISENCHANT is the third of those words,
+-- on a row of its own with TOOLTIP_ABOUT at its right ("about 14s 20c", what the materials bring on
+-- average after the house's cut; %s is money in coin icons). TOOLTIP_DISENCHANT is the label of the
+-- same figure where another word stands or none does, an age behind it at times ("disenchant · 3 h
+-- ago"): what the piece gives, never advice, so not the words of _SELL_DISENCHANT. Use the game's own
+-- word for disenchanting.
+L["TOOLTIP_SELL_DISENCHANT"] = "Disenchant it"
+L["TOOLTIP_ABOUT"] = "about %s"
+L["TOOLTIP_DISENCHANT"] = "disenchant"
+-- Retail and WoW Forever: an item a merchant sells without limit for less than the min buyout above
+-- it, his price for one at the right; behind it TOOLTIP_SEEN_AGED where one of the player's characters
+-- read that price himself ("a merchant sells it · seen 3 d ago"). "Merchant", never "vendor", which on
+-- this tooltip is where the player sells.
+L["TOOLTIP_MERCHANT"] = "a merchant sells it"
+-- Retail and WoW Forever, one muted line right over the tooltip's last row: who else of the player's
+-- characters holds the item, and how many lie in this one's bank, joined by " · ": "40 on Bankalt ·
+-- 28 in your bank". _HOLDS and _HOLDS_AGED: %s the count, digits grouped, then the character's
+-- name, then, once that is over a day old, how long ago he was last played ("6 d ago"). _BANK: %s
+-- the count. Keep them short: two of them share a line.
+L["TOOLTIP_WHO_HOLDS"] = "%s on %s"
+L["TOOLTIP_WHO_HOLDS_AGED"] = "%s on %s, %s"
+L["TOOLTIP_WHO_BANK"] = "%s in your bank"
+-- Retail and WoW Forever: the rows a held Shift adds under the prices. _KEY is that key, and _KEYS the
+-- two held together where the player shows the prices themselves with Shift: %s in
+-- TOOLTIP_VARIANTS_FOLDED, PREF_TOOLTIP_SELL_HINT and PREF_TOOLTIP_WHO_HINT is one or the other. Name
+-- them as PREF_TOOLTIP_KEY_SHIFT and _ALT do, joined by a plus. _AUCTION and _VENDOR: what the
+-- stack pointed at brings at auction once the house took its cut, and what a vendor pays for it.
+-- _AMOUNT: how many of a material disenchanting gives, from the least to the most ("Strange Dust, 4 to
+-- 6 · 75%"). _COST: %s what the materials of one cost, coins, for an item a recipe makes; _PAID: what
+-- the character paid on average for one of what it holds. Both are for one under sums for the whole
+-- stack, so both say it in the words of TOOLTIP_LABEL ("each").
+L["TOOLTIP_DETAIL_AUCTION"] = "auction, after the cut"
+L["TOOLTIP_DETAIL_VENDOR"] = "vendor"
+L["TOOLTIP_DETAIL_AMOUNT"] = "%d to %d"
+L["TOOLTIP_DETAIL_COST"] = "costs %s each to make"
+L["TOOLTIP_DETAIL_PAID"] = "you paid, each"
+L["TOOLTIP_DETAIL_KEY"] = "Shift"
+L["TOOLTIP_DETAIL_KEYS"] = "Shift+Alt"
 -- WoW Forever: a weapon's or armor's tooltip lists each variant of the item ("of the Bear")
 -- the addon holds a price for, one muted row each, a label on the left and its figure on
 -- the right in a narrow tooltip: keep each as short as the English. A variant is the
@@ -142,10 +185,11 @@ L["TOOLTIP_SELL_VENDOR"] = "Vendor it"
 -- _THIS marks the row of the variant the player is hovering; _MARKET marks a row whose
 -- figure is the market value because no min buyout is held. _FOLDED is the row under ten
 -- of them when more are held: the first %d is how many are shown, the second how many
--- there are. _UNNAMED stands where the game gives no name for a variant.
+-- there are, %s the key that shows them all (TOOLTIP_DETAIL_KEY). _UNNAMED stands where the game
+-- gives no name for a variant.
 L["TOOLTIP_VARIANT_THIS"] = "%s · this one"
 L["TOOLTIP_VARIANT_MARKET"] = "%s · market value"
-L["TOOLTIP_VARIANTS_FOLDED"] = "%d of %d variants · hold Shift for all"
+L["TOOLTIP_VARIANTS_FOLDED"] = "%d of %d variants · hold %s for all"
 L["TOOLTIP_VARIANT_UNNAMED"] = "unnamed variant"
 -- The four units the age above is written in, two at a time ("3 d 2 h", "2 m 14 s").
 -- READ ONLY ON A CLIENT THAT PUBLISHES NONE: the game's own DAY_ONELETTER_ABBR,
@@ -194,9 +238,8 @@ L["TOOLTIP_WINDOW_CLOSED_DELIVERED"] = "Your in-game prices for %s have ended un
 -- server leaves it out when no clock dates its rows): %s is how long ago the desktop app
 -- FETCHED the chunk ("2 h ago", "just now"), which says when it arrived, never how old
 -- the figures are. "delivered", never "updated": a translation must not claim the
--- market was read then. The countdown form's first %s is how long the window has left.
+-- market was read then.
 L["TOOLTIP_DELIVERY_FETCHED_AGED"] = "delivered %s"
-L["TOOLTIP_WINDOW_SOON_FETCHED_AGED"] = "prices end in %s · delivered %s"
 
 -- The bag window's total (Bags.lua). %s is the money figure, rendered with texture
 -- escapes the addon builds, so keep the conversion and spell no currency of your own; or,
@@ -239,6 +282,9 @@ L["BAG_OLDEST_PRICE"] = " · oldest price %s"
 -- house could list); "Vendor" is the part counted at what a vendor pays (bound items, and
 -- items a vendor pays more for). Keep both labels short: each shares a row with a figure.
 L["BAG_HOVER_TITLE"] = "Bag value"
+-- The title in its place where a click on the line opens the Bag space list (Retail and WoW
+-- Forever): what the click does, the window by its own name (BAG_SPACE_TITLE).
+L["BAG_HOVER_OPEN"] = "Click: open Bag space"
 L["BAG_HOVER_AUCTION"] = "Auction house"
 L["BAG_HOVER_VENDOR"] = "Vendor"
 -- Under the two rows, only when some carried items an auction house could list have no
@@ -498,6 +544,12 @@ L["SCANMSG_CAPTURE_ITEMS_UNREAD"] = "Scan read %s, priced all but %s the game di
 -- SCANMSG_CHAT_SAVE_LOGOUT within one chat line: the listings read (STATUS_LISTING_*), how
 -- many items the game never loaded (ITEM_COUNT), then the save.
 L["SCANMSG_CAPTURE_ITEMS_UNLOADED"] = "Scan read %s; %s the game did not load. %s"
+-- The same two lines on Retail and WoW Forever for a scan nothing outside the game waits for:
+-- they end at the count (STATUS_LISTING_*, then ITEM_COUNT). Then the scan that brings a
+-- realm its first prices, which says that in place of the count.
+L["SCANMSG_CAPTURE_KEPT"] = "Scan complete: %s."
+L["SCANMSG_CAPTURE_ITEMS_KEPT"] = "Scan read %s; the game did not load %s."
+L["SCANMSG_CAPTURE_PRICED"] = "Scan complete: item tooltips now show prices."
 -- The capture line's instruction, synced or kept alike.
 L["SCANMSG_CHAT_SAVE"] = "/reload to save."
 -- The same on Retail and WoW Forever (FirstOpen.lua): the game writes the scan to disk at a
@@ -711,6 +763,9 @@ L["AH_TAB_PAUSE_PENDING"] = "Pausing once the page in hand is read."
 -- searches; the hint follows where the Pause scan press beside it can lift the hold.
 L["AH_SWEEP_TITLE"] = "Market scan running"
 L["AH_SWEEP_WAITS"] = "Your searches start when it finishes."
+-- The same on Retail and WoW Forever (FirstOpen.lua): the searches go out once the house has
+-- answered, long before the scan is read, so it names no end. "it" is the scan of the title.
+L["AH_SWEEP_WAITS_FOR_IT"] = "Your searches wait for it."
 L["AH_SWEEP_PAUSE_HINT"] = "Pause it to search now; it carries on next visit."
 L["AH_TAB_SYNC_TIP_RUNNING"] = "A scan is running. Reloading now ends it."
 -- The sync button's refusal, the one state that greys it: a reload is declined in
@@ -1076,6 +1131,9 @@ L["SV_BUDGET_LOGIN_FAULT"] = "The saved-data check failed at your last logout. S
 -- desktop app.
 L["LOGIN_NOTE_SCAN_OPENS"] = "Open the auction house once to price your tooltips; /bbb opens the"
     .. " window."
+-- _SCAN_OPENS on Retail and WoW Forever (FirstOpen.lua): the player waits at the auction house
+-- until the scan is over, since leaving sooner can lose it.
+L["LOGIN_NOTE_SCAN_WAIT"] = "Open the auction house and wait for the scan to price your tooltips; /bbb opens the window."
 L["LOGIN_NOTE_SCAN_PRESS"] = "Press Scan now at the auction house to price your tooltips; /bbb"
     .. " opens the window."
 L["LOGIN_NOTE_WINDOW"] = "Type /bbb to open the window."
@@ -1185,6 +1243,13 @@ L["CMD_HELP_MEANING_PACE"] = "how quickly the auction scan finishes, against how
 -- last read; market value (TOOLTIP_MARKET_LABEL) is a typical price, steadier than one
 -- listing. Use the same two words those labels use, after the command. Names no data source.
 L["CMD_HELP_MEANING_TOOLTIP_TERMS"] = "show or hide the prices on item tooltips with /bbb tooltip on or off. Min buyout is the cheapest listing when the auction house was last read. Market value is a typical price, steadier than one listing"
+-- The same command's row in the short list (/bbb help), without the two definitions.
+L["CMD_HELP_MEANING_TOOLTIP_SHORT"] = "show or hide the prices on item tooltips with /bbb tooltip on or off"
+-- The row of /bbb settings, which opens the settings page, and with words behind it finds the
+-- settings that say them. Give a word a player of your language would type for the button at
+-- the minimap: the search reads the page in that language. "One" is a setting: avoid your
+-- language's fixed phrase for "one by one".
+L["CMD_HELP_MEANING_SETTINGS"] = "open the settings, or find one: /bbb settings minimap"
 -- "your bags", never "your inventory": the figure covers the carried containers and
 -- the bank is deliberately not in it, while the character roster's own cell says
 -- "inventory" for the count that DOES include the bank. Two surfaces, two claims, and
@@ -2108,11 +2173,18 @@ L["UI_NAV_HINT_CANCEL"] = "Checks your own auctions for undercuts while the auct
 -- The Market row's hover: what the section is for. "From anywhere": it works away from
 -- the auction house too, over the prices the addon already holds.
 L["UI_NAV_HINT_MARKET"] = "Prices for every item at your auction house, to search, sort and compare from anywhere."
+-- The Crafting row's, and under _LEARN the same row's on Retail and WoW Forever, whose page also lists
+-- the recipes a character could learn.
 L["UI_NAV_HINT_CRAFTING"] = "Your craft queue and the materials it needs."
+L["UI_NAV_HINT_CRAFTING_LEARN"] = "Recipes to make or learn, and your queue."
 L["UI_NAV_HINT_MAIL"] = "The mail you opened and sent, and items to send to your other characters at a mailbox."
 L["UI_NAV_HINT_VENDOR"] = "What you sold to merchants, and what to sell or buy while one is open."
 L["UI_NAV_HINT_WAREHOUSE"] = "Rules for what stays in your bags and what goes to the bank; Move all works at the bank."
 L["UI_NAV_HINT_DESTROY"] = "Items to break down into materials, one at a time, by hand."
+-- The same row's hover on Retail, then on WoW Forever, where the row is called Disenchant
+-- (DESTROY_METHOD_DISENCHANT). "Greens" are uncommon items, as players say it.
+L["UI_NAV_HINT_DESTROY_NEXT"] = "Items to break down into materials, one at a time."
+L["UI_NAV_HINT_DISENCHANT"] = "What your greens bring, sold or disenchanted."
 L["UI_NAV_HINT_LEDGER"] = "The sales, purchases and fees this character has recorded."
 L["UI_NAV_HINT_SETTINGS"] = "What the addon shows in its window and in the game, scanning and sharing, and help."
 -- The title bar's sidebar toggle, on its hover: what a press does now.
@@ -2139,14 +2211,14 @@ L["UI_SETTINGS_DENSITY_COMPACT"] = "Compact"
 -- The sidebar row: its label in the label column, the switch's own words after it.
 L["UI_SETTINGS_SIDEBAR_LABEL"] = "Sidebar"
 L["UI_SETTINGS_SIDEBAR"] = "Keep it expanded"
-L["UI_SETTINGS_COLOUR"] = "Colour vision"
+L["UI_SETTINGS_COLOUR"] = "Color vision"
 L["UI_SETTINGS_COLOUR_OFF"] = "Standard"
 L["UI_SETTINGS_COLOUR_DEUTER"] = "Deuteranopia"
 L["UI_SETTINGS_COLOUR_PROTAN"] = "Protanopia"
 L["UI_SETTINGS_COLOUR_TRITAN"] = "Tritanopia"
 -- Said out loud rather than implied: the palette switch is a preference, not the
 -- thing that makes a state readable, because every state also carries a symbol.
-L["UI_SETTINGS_ACCESS"] = "Status marks always show a symbol as well as a colour."
+L["UI_SETTINGS_ACCESS"] = "Status marks always show a symbol as well as a color."
 -- The minimap row: its label in the label column, then its two switches' own words.
 L["UI_SETTINGS_MINIMAP_LABEL"] = "Minimap"
 L["UI_SETTINGS_MINIMAP"] = "Show the button"
@@ -2186,6 +2258,9 @@ L["UI_SETTINGS_PEERS"] = "Share auction scans with your guild and group"
 -- the whole-house scan starts, `on` and `off` naming the two choices as typed. It never
 -- says sharing: it does not stop what is uploaded.
 L["UI_SETTINGS_AUTOSCAN"] = "Set on to scan the auction house when it opens, or off to scan only when you ask"
+-- The same on Retail and WoW Forever (FirstOpen.lua), where the scan may wait for a pause: it
+-- starts without the player asking, at a moment the line does not name.
+L["UI_SETTINGS_AUTOSCAN_ITSELF"] = "Set on to scan the auction house by itself, or off to scan only when you ask"
 -- The Vendor panel of Settings (titled with UI_NAV_VENDOR): the least profit, typed
 -- as money, a carried item must promise before the panel beside a vendor names it
 -- (VendorHistory.lua's setting). The note states the rule without the ratio, which
@@ -2232,7 +2307,11 @@ L["UI_SETTINGS_KEYBINDING_LABEL"] = "Key bindings"
 L["UI_SETTINGS_KEYBINDINGS"] = "Toggle the BootyBayBroker window: %s · Press the auction bar's button: %s"
 -- In place of a key no one has bound; lowercase, it follows a colon.
 L["UI_SETTINGS_KEYBINDING_NONE"] = "not bound"
--- The row under the bindings: where both are set, in the game menu's own words.
+-- A press under that row: it opens the game's own Key Bindings page at its AddOns part, where
+-- the player chooses the keys. One or two words.
+L["UI_SETTINGS_KEYBINDING_SET"] = "Set keys"
+-- In place of that press where the client has no such page to open: where both are set, in
+-- the game menu's own words.
 L["UI_SETTINGS_KEYBINDING_WHERE"] = "Set them in the game menu: Key Bindings, then AddOns, then BootyBayBroker"
 -- A CAPABILITY THIS VERSION OF WOW DOES WITHOUT, said out loud for the reason the
 -- theme's two diagnostics are: a difference the player cannot see is a difference
@@ -2255,6 +2334,9 @@ L["UI_SETTINGS_TAB_HELP"] = "Help"
 -- to what the addon ships with. The second line is its hover while there is nothing to
 -- put back.
 L["UI_SETTINGS_RESTORE"] = "Restore defaults"
+-- What the same press says after it was pressed once: the next press restores the defaults.
+-- No wider than the words above where the language allows it, since the tabs stand beside it.
+L["UI_SETTINGS_RESTORE_AGAIN"] = "Press again"
 L["UI_SETTINGS_RESTORE_NONE"] = "Everything on this page is already at its default."
 -- The hover of a greyed switch that only means something while another switch is on. %s
 -- is that other switch's own words ("Show prices on item tooltips"), which end the
@@ -2319,6 +2401,12 @@ L["PREF_TOOLTIP_KEY_ALWAYS"] = "Always"
 L["PREF_TOOLTIP_KEY_SHIFT"] = "With Shift"
 L["PREF_TOOLTIP_KEY_CTRL"] = "With Ctrl"
 L["PREF_TOOLTIP_KEY_ALT"] = "With Alt"
+-- The tick on the same line once a key is chosen: the min buyout stays on item tooltips while that key
+-- is up, and the rest waits for it. _LABEL stands in the label column where the tick has a row of its
+-- own: keep it no longer than the tab's other labels, or the choices move as a key is chosen.
+L["PREF_TOOLTIP_KEEP_LABEL"] = "Key not held"
+L["PREF_TOOLTIP_KEEP"] = "Keep the min buyout"
+L["PREF_TOOLTIP_KEEP_HINT"] = "The min buyout and its age show without the key."
 -- The min buyout row's switch (Retail and WoW Forever). The market value switch's text
 -- (PREF_TOOLTIP_MARKET_SHOW) is drawn on the same row after it: keep both as short as the
 -- English.
@@ -2354,6 +2442,12 @@ L["PREF_TOOLTIP_SOLD_HINT"] = "An estimate that comes with the prices the deskto
 L["PREF_TOOLTIP_PRICE_CHANGE_LABEL"] = "Price change"
 L["PREF_TOOLTIP_PRICE_CHANGE"] = "Show the price change"
 L["PREF_TOOLTIP_PRICE_CHANGE_HINT"] = "Comes with the prices the desktop app delivers."
+-- The switch beside it for TOOLTIP_WHO_HOLDS' line: _WHO its words beside the box, _LABEL shows only
+-- where it has a line of its own, _HINT is its hover, %s in it TOOLTIP_DETAIL_KEY. "This side" is the
+-- player's region, ruleset and faction, whose characters can mail each other.
+L["PREF_TOOLTIP_WHO_LABEL"] = "Who has it"
+L["PREF_TOOLTIP_WHO"] = "Show who else has it"
+L["PREF_TOOLTIP_WHO_HINT"] = "Your bank and your other characters on this side, as they last logged out. Hold %s to see where each one keeps it."
 L["PREF_TOOLTIP_SOLD_TIER_LABEL"] = "Confidence"
 L["PREF_TOOLTIP_SOLD_HIGH"] = "High"
 L["PREF_TOOLTIP_SOLD_MEDIUM"] = "Medium"
@@ -2371,12 +2465,12 @@ L["PREF_TOOLTIP_CHANGE_7D"] = "7 days"
 -- Prices line after PREF_TOOLTIP: keep it as short as the English. _LABEL shows only where
 -- that line has no room for it, but is measured always: keep it no longer than the page's
 -- other labels, since the widest one sets the column for the whole tab, and not the same
--- words as the text. _HINT is its hover: it quotes the two words as TOOLTIP_SELL_AUCTION and
--- TOOLTIP_SELL_VENDOR are translated, "Bag highlight" is UI_SETTINGS_HIGHLIGHT and "Auction
--- house" is UI_SETTINGS_TAB_AUCTION.
+-- words as the text. _HINT is its hover, %s in it TOOLTIP_DETAIL_KEY: it quotes the two words as
+-- TOOLTIP_SELL_AUCTION and TOOLTIP_SELL_VENDOR are translated, "Bag highlight" is
+-- UI_SETTINGS_HIGHLIGHT and "Auction house" is UI_SETTINGS_TAB_AUCTION.
 L["PREF_TOOLTIP_SELL_LABEL"] = "Where to sell"
 L["PREF_TOOLTIP_SELL"] = "Show where to sell"
-L["PREF_TOOLTIP_SELL_HINT"] = "Tooltips of items in your bags say \"Auction it\" or \"Vendor it\", and how many auctions are listed. \"Auction it\" uses your Bag highlight rule from the Auction house tab."
+L["PREF_TOOLTIP_SELL_HINT"] = "Tooltips of items in your bags say \"Auction it\" or \"Vendor it\", and how many auctions are listed. \"Auction it\" uses your Bag highlight rule from the Auction house tab. Hold %s for the sums, the cost to make and what you paid."
 L["PREF_BAGS_LABEL"] = "Value"
 L["PREF_BAGS"] = "Show the bag value line"
 L["PREF_BAGS_HINT"] = "One line on the bag window: what the items in your bags would sell for."
@@ -2409,6 +2503,9 @@ L["PREF_PANEL_BANK"] = "Show the panel beside the bank"
 -- translation.
 L["PREF_AUTOSCAN_LABEL"] = "Automatic scan"
 L["PREF_AUTOSCAN"] = "Scan when the auction house opens"
+-- The same check box on Retail and WoW Forever (FirstOpen.lua), where the scan may wait for a
+-- pause: it starts without the player asking. No longer than the line above.
+L["PREF_AUTOSCAN_ITSELF"] = "Scan the auction house by itself"
 L["PREF_AUTOSCAN_HINT"] = "When this is off, the auction house is scanned only"
     .. " when you press Scan now."
 -- How fast a paged scan reads the auction house: three choices on one segmented control,
@@ -2469,9 +2566,15 @@ L["SELL_BAIT_HOVER_NEXT"] = "Next price: %s at %s"
 
 -- ── The minimap launcher's hover (UI/Window.lua) ────────────────────────────
 --
--- Three hints joined by line breaks into one tooltip body, one per gesture, each in the
--- "Gesture: what it does" shape: a capital first, no closing full stop.
+-- Hints joined by line breaks into one tooltip body, one per gesture, each in the "Gesture:
+-- what it does" shape: a capital first, no closing full stop. The drag's stands on the Classic
+-- clients alone.
 L["UI_LAUNCHER_HINT_OPEN"] = "Left-click: open or close the window"
+-- The same line while the click opens the window on one page: the player stands at the auction
+-- house, a profession or the bank with another addon's window over the game's, or at a mailbox
+-- with a mail to send. %s is that page's name in the sidebar (UI_NAV_AUCTIONING): quote it
+-- where that name is a verb in your language, or the line reads as two verbs in a row.
+L["UI_LAUNCHER_HINT_OPEN_PAGE"] = "Left-click: open %s"
 L["UI_LAUNCHER_HINT_MORE"] = "Right-click: open the settings"
 L["UI_LAUNCHER_HINT_DRAG"] = "Drag: move this button around the minimap"
 
@@ -2582,11 +2685,13 @@ L["UI_TASKS_TITLE_HIDDEN"] = "Nothing on your task list can be shown"
 L["UI_TASKS_TITLE_STANDALONE"] = "No task list"
 -- The how-to the section shows with no task list, one step a line in order; the window
 -- draws each step's number, so none carries one. UI_TASKS_STEP_INSTALL leads only on an
--- install no desktop app has written. "Tasks" and "Publish" are the website's own words
--- for its page and its press, and "Reload now" is UI_TASKS_RELOAD. A step longer than
+-- install no desktop app has written. The site makes notes to tick off and nothing else, so
+-- UI_TASKS_STEP_MAKE says notes. "In-game tasks" and "Publish" are the website's own words for
+-- its page and its press (the page as the site itself translates it, English where it does
+-- not), and "Reload now" is UI_TASKS_RELOAD. A step longer than
 -- the block's 440 units, less its number, folds under its own text.
 L["UI_TASKS_STEP_INSTALL"] = "Install the desktop app from bootybaybroker.com."
-L["UI_TASKS_STEP_MAKE"] = "Make a list under Tasks on bootybaybroker.com."
+L["UI_TASKS_STEP_MAKE"] = "Write notes under In-game tasks on bootybaybroker.com."
 L["UI_TASKS_STEP_PUBLISH"] = "Press Publish there."
 L["UI_TASKS_STEP_RELOAD"] = "With the desktop app running, press Reload now."
 -- Each other state's reason. %s in UI_TASKS_EXPIRED_AT is a clock ("14:05") or a short
@@ -2698,6 +2803,10 @@ L["UI_TASKS_TASK_EXPIRED_BECAUSE"] = "this task expired."
 -- rows. Title Case: these are captions on a tab, not reasons under a title.
 L["UI_DOCK_TAB_STATUS"] = "Status"
 L["UI_DOCK_TAB_SCAN"] = "Scan"
+-- The same tab while a scan reads the auction house's listings (Retail and WoW Forever): the
+-- tab's own word, then how much of the house is read (%d%% is the number and the percent sign).
+-- The tab is always as wide as this with 100 in it: add nothing.
+L["UI_DOCK_TAB_SCAN_PERCENT"] = "Scan %d%%"
 L["UI_DOCK_TAB_SHOPPING"] = "Shopping"
 -- Watch's own tab, on WoW Forever only, between Shopping and Auctioning: the mode's name
 -- (see the Watch section below). Use the shortest natural word for it, a verb where that
@@ -2711,6 +2820,9 @@ L["UI_DOCK_TAB_CANCEL"] = "Cancel scan"
 -- NAME because every neighbour in that row is a noun read as a place.
 -- Untranslated: a product name is the same in every locale.
 L["UI_DOCK_IN_AH"] = "BootyBayBroker"
+-- The same tab under a merchant's window while our panel there is closed: how many carried
+-- stacks that panel would sell. The name is untranslated.
+L["UI_DOCK_IN_AH_COUNT"] = "BootyBayBroker (%d)"
 -- The same toggle on the LEGACY auction house's row, where the player kept a separate
 -- window: that row already ends in this addon's own "BootyBay" tab (AH_TAB_LABEL), so
 -- this one is named for what its window holds (buying through the shopping lists,
@@ -2762,10 +2874,10 @@ L["UI_DOCK_SCAN_STATE_NEUTRAL"] = "Neutral auction house"
 -- The idle line where no automatic scan will come, over Scan now, which names itself;
 -- with the automatic scan on, the ready title and Scan now stand alone.
 L["UI_DOCK_SCAN_IDLE_MANUAL"] = "The automatic scan is off."
--- In that prompt's place where the desktop app's prices already price this house: how
--- old the newest is, as an age ("6 m ago"; CMD_STATUS_VERDICT_PRICED's wording). No source,
--- cadence or plan.
-L["UI_DOCK_SCAN_IDLE_DELIVERED"] = "Prices are loaded, last updated %s."
+-- In that prompt's place where the desktop app's prices already price this house, under the
+-- title UI_DOCK_SCAN_STATE_LOADED ("Prices loaded"), which it agrees with: how old the newest
+-- is, as an age ("6 m ago"). No source, cadence or plan.
+L["UI_DOCK_SCAN_IDLE_DELIVERED"] = "Updated %s."
 L["UI_DOCK_SCAN_WAITING"] = "The auction house has not allowed a scan yet."
 L["UI_DOCK_SCAN_ASKED"] = "Waiting for the auction house to answer."
 -- The dock's scan line while the request is out and nothing has come back yet, with the
@@ -2773,6 +2885,9 @@ L["UI_DOCK_SCAN_ASKED"] = "Waiting for the auction house to answer."
 -- and WoW Forever the _LONG pair says five).
 L["UI_DOCK_SCAN_ASKED_BOUND"] = "Waiting for the auction house to answer. It can take up to two minutes."
 L["UI_DOCK_SCAN_ASKED_BOUND_LONG"] = "Waiting for the auction house to answer. It can take up to five minutes."
+-- In its place once this house has been scanned from here: how many seconds the last scan took,
+-- from the request to the prices (%d, then the unit's short form, as in SHOP_RUN_PACE).
+L["UI_DOCK_SCAN_ASKED_TOOK"] = "Waiting for the auction house. Last time it took %d s."
 -- Under the dock's "Scan complete" title, only where the sweep was kept and now prices
 -- this realm (never over a scan a larger recent one was kept over): what the player got.
 L["UI_DOCK_SCAN_PRICED"] = "Your item tooltips and bags now use this scan's prices."
@@ -2787,6 +2902,10 @@ L["UI_DOCK_SCAN_READING"] = "Read %s of %s."
 -- a close would still read: the count, then what to do until it is done.
 L["UI_DOCK_SCAN_READING_KEEP_OPEN"] = "Read %s of %s. Keep the auction house open until the"
     .. " scan finishes."
+-- The same while the auction house has handed over only part of its listings and all of that
+-- is read (%s the shared count phrase, "1,024 listings"): how many more come is not known.
+L["UI_DOCK_SCAN_READING_MORE"] = "Read %s so far. Keep the auction house open until the scan"
+    .. " finishes."
 -- The settled verdicts, one per stop reason the replicate lane can end on. A
 -- reason this list does not know falls back to the ready title alone rather than being
 -- narrated by a guess, so a record written by a future version cannot be described
@@ -3580,6 +3699,10 @@ L["MAIL_SEND_BLOCK_ADAPTER_DISABLED"] = "sending mail is switched off."
 L["MAIL_SEND_BLOCK_ADAPTER_UNSUPPORTED"] = "the game does not let this addon send mail."
 L["MAIL_SEND_BLOCK_MAILBOX_CLOSED"] = "open a mailbox first."
 L["MAIL_SEND_BLOCK_WINDOW_HIDDEN"] = "the game's mail window is not on screen."
+-- What holds a mail made in the game back: letters are still being taken out of the mailbox, or the
+-- game's own Send tab holds a name, text or items of the player's, which the game would empty.
+L["MAIL_SEND_BLOCK_INBOX_BUSY"] = "your mail is still being opened."
+L["MAIL_SEND_BLOCK_LETTER_UNFINISHED"] = "the game's Send tab holds a letter you began; send or clear it first."
 L["MAIL_SEND_BLOCK_IN_COMBAT"] = "not while you are in combat."
 L["MAIL_SEND_BLOCK_VALIDATION_FAILED"] = "this task is not sendable."
 L["MAIL_SEND_BLOCK_PLAN_OUT_OF_DATE"] = "your task list is out of date; the next one from the"
@@ -3709,6 +3832,9 @@ L["CRAFT_HEADING_TAB"] = "Crafting · %s"
 L["CRAFT_TAB_QUEUE"] = "Queue"
 L["CRAFT_TAB_GATHER"] = "Gather"
 L["CRAFT_TAB_MATERIALS"] = "Materials"
+-- Crafting's tab for Merchant's Favor (WoW Forever): the Waylaid Crates by what each Favor costs,
+-- and the Craftsman's Writs. One word, the currency's own short name.
+L["CRAFT_TAB_FAVOR"] = "Favor"
 L["CRAFT_STATE_NO_PLAN"] =
     "No task list is loaded. Reload once the desktop app has fetched one."
 L["CRAFT_STATE_NO_TASKS"] = "Your task list has no crafts."
@@ -3733,6 +3859,10 @@ L["CRAFT_STATUS_READY"] = "Ready"
 -- bags hold too few of. "Short N" on the other tabs counts units of one item, so this
 -- names materials; CRAFT_STATUS_SHORT_ONE is the count of one.
 L["CRAFT_STATUS_SHORT"] = "%d materials short"
+-- The same cell where everything the recipe is short of is something the player makes first: the row
+-- above it is that part's own ("15 Bolt of Mageweave"). "Parts" are the made materials a craft takes,
+-- as bolts are of a shirt. As short as the English: a list cell.
+L["CRAFT_STATUS_PARTS"] = "Make parts first"
 L["CRAFT_STATUS_WRONG_PROFESSION"] = "Wrong profession"
 L["CRAFT_STATUS_NO_WINDOW"] = "Window closed"
 L["CRAFT_STATUS_BLOCKED"] = "Blocked"
@@ -3816,6 +3946,11 @@ L["CRAFT_BOM_MIN_PROFIT"] = "Min profit"
 L["CRAFT_BOM_MIN_PROFIT_HINT"] = "Recipes making less per craft leave the list."
 L["CRAFT_BOM_UNDER"] = "%d under · Show"
 L["CRAFT_BOM_HIDDEN"] = "%d hidden · Show all"
+-- Recipes tab, a tick at the right end of the Min profit row: the list then keeps only the recipes the bags
+-- cover now; %d how many those are. It shares its row with that box and two presses: keep it short.
+L["CRAFT_BOM_MAKEABLE"] = "Only what I can make (%d)"
+-- The same tick where the row is narrow; its hover then says the line above.
+L["CRAFT_BOM_MAKEABLE_SHORT"] = "Can make (%d)"
 L["CRAFT_BOM_HIDDEN_HEAD"] = "Hidden recipes"
 -- Where the row cannot hold the two presses' whole clauses, each says its count alone; the
 -- floor's press then says on hover what it does.
@@ -3893,16 +4028,21 @@ L["CRAFT_BLOCKED_MATERIAL_SHORT_BANKS"] = "you have %d %s in your bags and banks
 L["CRAFT_PRESS_CRAFT"] = "Craft"
 -- The press that stands in a craft press's place while its profession window is not open
 -- (the Recipes tab and the Leveling page; Retail and WoW Forever): its caption and hover,
--- each naming the profession. Then the Leveling page's Craft press: its hover, the batch
--- it makes (the first %s is "3 crafts of X", a side craft's naming the step after it), and
--- the one clause the bar says where a batch it started was stopped at the step's end.
+-- each naming the profession. Then the Leveling page's Craft press, which always crafts the
+-- route's current step whichever row is selected ("Craft next step"; the step banner's says
+-- CRAFT_PRESS_CRAFT): its hover, the batch it makes (the first %s is "3 crafts of X", a side
+-- craft's naming the step after it), the one clause the bar says where a batch it started was
+-- stopped at the step's end, and (_BY_HAND) what the player does once the game refused the craft
+-- to addons: a clause after the bar's "Your move", the step banner's whole line.
 L["CRAFT_OPEN_PROFESSION"] = "Open %s"
 L["CRAFT_OPEN_PROFESSION_HINT"] = "Opens your %s window."
+L["CRAFT_LEVEL_CRAFT_NEXT"] = "Craft next step"
 L["CRAFT_LEVEL_CRAFT_MAKES"] = "Makes %s now."
 L["CRAFT_LEVEL_CRAFT_MAKES_FIRST"] = "Makes %s now, needed first for %s."
 L["CRAFT_LEVEL_STOPPED_STEP"] = "Crafting stopped at %d, the step's last point."
 L["CRAFT_LEVEL_STOPPED_RANK"] = "Crafting stopped at %d: train the next rank."
 L["CRAFT_LEVEL_STOPPED_END"] = "Crafting stopped at %d, the route's end."
+L["CRAFT_LEVEL_CRAFT_BY_HAND"] = "craft it in the profession window."
 L["CRAFT_BLOCKED_THROTTLED"] =
     "wait for the last craft to finish, then press again; if this keeps showing, reload."
 L["CRAFT_BLOCKED_HOUSE_CLOSED"] = "open the profession window this craft needs."
@@ -4331,6 +4471,9 @@ L["AUC_STATE_ADAPTER_DISABLED"] = "posting is switched off."
 L["AUC_STATE_ADAPTER_UNSUPPORTED"] = "The game will not let an addon post for you. Post in the auction house's own window."
 L["AUC_STATE_IN_COMBAT"] = "not while you are in combat."
 L["AUC_STATE_SWEEP_RUNNING"] = "A market scan is running; posting waits until it finishes."
+-- The same on Retail and WoW Forever (FirstOpen.lua): posting comes back once the house has
+-- answered, long before the scan is read, so it names no end (AH_POST_DEFER_SCAN_RUNNING's words).
+L["AUC_STATE_SWEEP_RUNNING_FOR_IT"] = "A market scan is running; posting waits for it."
 L["AUC_STATE_PLAYER_RESULTS"] = "waiting: you or another addon is searching."
 L["AUC_STATE_SEARCH_BUDGET"] = "no searches left this visit; close and reopen the auction house."
 L["AUC_STATE_THROTTLED"] = "The auction house is throttling. Waiting for a turn."
@@ -4345,6 +4488,9 @@ L["AUC_STATE_ALL_BLOCKED"] = "Nothing here can be posted right now. Each row say
 -- holds (AUC_VERDICT_CLOSE below from the cancel-scan run alone); `expiring` is the
 -- listing's own time-left band, which is the player's own fact rather than the market's.
 L["AUC_OWNED_UNDERCUT"] = "Undercut"
+-- The last line of such a row's hover on Retail and WoW Forever: a click opens the tab
+-- UI_DOCK_TAB_UNDERCUTS (use that translation) with this auction picked. A full sentence.
+L["AUC_OWNED_UNDERCUT_CLICK"] = "Click to open it on Undercuts."
 L["AUC_OWNED_LOWEST"] = "Lowest"
 -- A Lowest's status cell on Retail and WoW Forever where its column has room: the word, then
 -- how long ago the price it was compared with was read. %s is that age as the game writes it
@@ -4358,7 +4504,8 @@ L["AUC_OWNED_EXPIRING"] = "Expiring"
 L["AUC_OWNED_UNKNOWN"] = "Unchecked"
 -- The same on Retail and WoW Forever, where the Status column holds it whole.
 L["AUC_OWNED_NOT_CHECKED_YET"] = "Not checked yet"
--- A listing the addon holds no price for, for exactly that item or that version of it. A status cell: keep it as short as AUC_OWNED_UNKNOWN.
+-- A listing the addon holds no price for, for exactly that item or that version of it; on the Disenchant
+-- page an item or its materials without one. A status cell: keep it as short as AUC_OWNED_UNKNOWN.
 L["AUC_OWNED_NO_PRICE"] = "No price"
 L["AUC_OWNED_SOLD"] = "Sold"
 -- The queue's own row words, for the states the lane's own vocabularies do not
@@ -4448,6 +4595,12 @@ L["AUC_STATUS_LISTED"] = "%d listed"
 -- and rows whose posting is switched off for now (AUC_ROW_PAUSED).
 L["AUC_STATUS_PAUSED"] = "%d paused"
 L["AUC_STATUS_PRICED"] = "priced %d of %d"
+-- The same place while the addon's own scan of the auction house runs and it holds no price
+-- for this realm yet: what to do until the scan is over (_SHORT: its first half alone, where a
+-- large text size leaves no room for both). They stand beside the section's title: keep them
+-- short.
+L["AUC_STATUS_SCANNING"] = "Scanning prices, keep the auction house open"
+L["AUC_STATUS_SCANNING_SHORT"] = "Scanning prices"
 L["AUC_STATUS_SCANNED"] = "scanned %d of %d"
 L["AUC_STATUS_BUDGET_LEFT"] = "%d searches left"
 L["AUC_STATUS_BUDGET_LEFT_ONE"] = "%d search left"
@@ -4467,6 +4620,9 @@ L["AUC_LISTED_NAMED"] = "listed %s ×%d for %s"
 -- A press that set out to list several identical items, of which the game listed fewer:
 -- the item, how many listed, how many the press asked for, and for what.
 L["AUC_LISTED_PART"] = "listed %s ×%d of %d for %s"
+-- The same line once nothing in the list is left to post: how many items this visit's posts
+-- listed (two or more) and for how much in all; their deposits follow (AUC_OUTCOME_DEPOSIT).
+L["AUC_LISTED_RUN"] = "listed %d items for %s"
 L["AUC_POSTED_ITEM_FALLBACK"] = "Item %d"
 -- The cancel-scan section's own sentences.
 L["AUC_CANCEL_TITLE"] = "Cancel scan"
@@ -4551,6 +4707,11 @@ L["AUC_CANCEL_COST_LABEL"] = "Cancel fee"
 L["AUC_CANCEL_COST_BID"] = "this auction has a bid"
 L["AUC_CANCEL_COST_DEPOSIT"] = "your deposit"
 L["AUC_CANCEL_COST_BID_DEPOSIT"] = "plus your deposit: this auction has a bid"
+-- At the end of the line with the two prices, on Retail and WoW Forever, where the game keeps the
+-- deposit of an auction that is cancelled; _OF names it where the addon booked the post (%s is an
+-- amount of money, coin icons). Lower case: it follows the age on that line. Also Cancel next's hover.
+L["AUC_CANCEL_LOSES_DEPOSIT"] = "cancelling loses the deposit"
+L["AUC_CANCEL_LOSES_DEPOSIT_OF"] = "cancelling loses the %s deposit"
 
 -- The Dashboard's cards that keep their earlier words (UI/ViewDashboard.lua). Two
 -- absences, two sentences, never a zero: "not tracked in this version of WoW" is a client
@@ -4576,6 +4737,8 @@ L["UI_DASH_SYNC_PLAN_PLAIN"] = "Task list active"
 L["DESTROY_VALUE_UNKNOWN"] = "unknown"
 L["DESTROY_CONFIRM_VALUE"] = "this stack is worth %s; the expected gain is %s"
 L["DESTROY_PROGRESS"] = "%d of %d destroyed"
+-- The same on WoW Forever, whose task lists break items down by Disenchant alone.
+L["DISENCHANT_PROGRESS"] = "%d of %d disenchanted"
 L["DESTROY_COMBINE_STACKS"] = "your largest stack has %d of the %d needed for one go; combine your stacks first."
 L["DESTROY_GUIDED_PLAIN"] = "do it yourself from your bags; this list updates once it is done."
 -- The first %s is the spell's name, the second the item's, which the player picks in
@@ -4761,19 +4924,57 @@ L["SHOP_LIST_CANCEL"] = "Cancel"
 L["SHOP_LIST_COPY"] = "Copy to my lists"
 L["SHOP_USE_MARKET"] = "Use market value"
 L["SHOP_USE_BUYOUT"] = "Use min buyout"
-L["SHOP_FILL_BUYOUT"] = "Fill with min buyout"
--- The fill press greyed: no line of the list lacks a max price (said on its hover).
+-- The list's press that gives every line without a max price one, and its hover: %d is a
+-- percent, 125. The hover reads on from the press's words.
+L["SHOP_SET_CAPS"] = "Set max prices"
+L["SHOP_SET_CAPS_HINT"] = "To %d%% of market value, on lines with no max price."
+-- The same press greyed: no line of the list lacks a max price (said on its hover).
 L["SHOP_FILL_NONE"] = "Every line has a max price."
 L["SHOP_FIND_PLACEHOLDER"] = "Find an item to buy"
 L["SHOP_FIND_HINT"] = "Type part of a name or an item number, or shift-click or drag an item here."
 L["SHOP_EVERY_LINE_BOUGHT"] = "Every line is bought."
+-- The other end of a walk down a shopping list, in the same place: every line has been gone
+-- through, and the auction house could not fill this many of them. %d is the count, over one;
+-- _ONE is the single item's.
+L["SHOP_LINES_SHORT"] = "%d items could not be bought in full."
+L["SHOP_LINES_SHORT_ONE"] = "%d item could not be bought in full."
+-- The same title where all the list has left is goods that merchants sell for less.
+L["SHOP_LINES_MERCHANT"] = "Merchants sell the rest."
+-- The shopping list's Cost column (Retail and WoW Forever; %s an amount in the game's coins):
+-- the column's title; the mark before an amount worked out from the price held for an item
+-- nobody has looked up yet; and, in place of an amount, that the auction house lists fewer
+-- units than the line wants, at any price or at the player's max price (%d is how many). Each
+-- is a word or two in a narrow column. SHOP_SUM_*: what the whole list costs, over the Run the
+-- list press: ABOUT while some of it is worked out that way (the age of the price follows after
+-- a dot: "About 14g 20s · 24 m ago"), UNPRICED where %d lines have no price at all, %s being
+-- that figure or the ABOUT form of it ("About 14g 20s plus 2 with no price").
+L["SHOP_COL_COST"] = "Cost"
+L["SHOP_COST_ABOUT"] = "~%s"
+L["SHOP_COST_ONLY_LISTED"] = "Only %d listed"
+L["SHOP_COST_ONLY_AT_MAX"] = "%d under max"
+-- The same cell where a merchant sells the line's goods for less than the auction house: %s is
+-- what the line costs there ("12g 50s"). As short as the English.
+L["SHOP_COST_MERCHANT"] = "Merchant %s"
+L["SHOP_SUM_ABOUT"] = "About %s"
+L["SHOP_SUM_UNPRICED"] = "%s plus %d with no price"
+-- One short clause beside the amount and total on Shopping's bar, in the warning colour, where
+-- "up to 8s 40c each" (SHOP_FILL_UP_TO) can stand: why this purchase takes a second press. DEAR:
+-- its dearest unit is %d percent of the item's market value (or of its min buyout, where only
+-- that is known). HALF_GOLD: it takes more than half of the gold the player carried in.
+L["SHOP_FILL_DEAR_MARKET"] = "%d%% of market value"
+L["SHOP_FILL_DEAR_BUYOUT"] = "%d%% of min buyout"
+L["SHOP_FILL_HALF_GOLD"] = "over half your gold"
+-- MERCHANT: in that same place where a merchant asks less, and on the row's hover: %s is his price
+-- for one ("10c"). BUY_MERCHANT is the greyed Buy next's hover on such a line.
+L["SHOP_FILL_MERCHANT"] = "%s each at a merchant"
+L["SHOP_BUY_MERCHANT"] = "A merchant sells it for less."
 L["SHOP_LIST_PICK_FIRST"] = "Pick a list or a line first."
 L["SHOP_LIST_AT_TOP"] = "Already the first list."
 L["SHOP_LIST_AT_BOTTOM"] = "Already the last list."
--- The fill press's hover after a press that left some lines with no min buyout to take: %d is
--- how many. _ONE for a count of one. As short as the English.
-L["SHOP_FILL_NO_BUYOUT"] = "%d lines have no min buyout"
-L["SHOP_FILL_NO_BUYOUT_ONE"] = "%d line has no min buyout"
+-- That press's hover after it left some lines without one, their items having no price to set
+-- it from: %d is how many. _ONE for a count of one. As short as the English.
+L["SHOP_SET_CAPS_LEFT"] = "%d lines have no price"
+L["SHOP_SET_CAPS_LEFT_ONE"] = "%d line has no price"
 L["SHOP_RESET_BOUGHT"] = "Reset bought"
 L["SHOP_REMOVE_LINE"] = "Remove from list"
 L["SHOP_LINE_HELD"] = "A purchase on this line is not confirmed yet; check your bags and mail first."
@@ -4981,16 +5182,27 @@ L["AUC_CANCEL_YIELDED"] = "Another search interrupted your scan; press Scan my a
 -- row the player leads that second column says AUC_CANCEL_LOWEST_YOURS instead.
 L["AUC_CANCEL_COL_PRICE_EACH"] = "Yours each"
 L["AUC_CANCEL_COL_LOWEST_EACH"] = "Lowest each"
+-- The narrow column beside them on Retail and WoW Forever: how many units other sellers ask less
+-- for ("3", "500+"). One short word.
+L["AUC_COL_CHEAPER"] = "Cheaper"
+-- That column head's hover, one line: what its number counts.
+L["AUC_COL_CHEAPER_TIP"] = "Units listed for less than yours."
 -- Under "Lowest each" on a row whose Reason reads Lowest (AUC_OWNED_LOWEST): the lowest
 -- price for one is the player's own. One short word in lower case, in the form that
 -- stands for the column head's own word (the price).
 L["AUC_CANCEL_LOWEST_YOURS"] = "yours"
+-- The same cell where other sellers ask that very price as well: it is shared. One short word in
+-- lower case, for the price (AUC_CANCEL_LOWEST_YOURS).
+L["AUC_CANCEL_LOWEST_TIED"] = "tied"
 -- That row's hover, beside the price the next seller asks for one: the lowest after the
 -- player's own, so above it. A short label.
 L["AUC_CANCEL_NEXT_LOWEST"] = "Next lowest"
--- The bar line over a focused row whose price box offers a figure: name the editor's press
--- by its own caption (AUC_EDIT_ACCEPT), as the player sees it.
-L["AUC_STATE_NEEDS_PRICE"] = "type a price or press Use this price."
+-- The hover of a listing others match, beside how many units they list at exactly the player's
+-- price ("Others at your price  12"). A short label.
+L["AUC_CANCEL_OTHERS_SAME_PRICE"] = "Others at your price"
+-- The bar line over a focused row whose price box offers a figure: the presses beside the box
+-- that take one (AUC_EDIT_ACCEPT, AUC_STEPS_LEAD's steps) are what to pick from. Name none.
+L["AUC_STATE_NEEDS_PRICE"] = "type a price or pick one."
 L["AUC_STATE_NEEDS_PRICE_TYPED"] = "type a price above."
 L["AUC_PRESS_STACK"] = "stack %d of %d"
 -- A row of identical single items whose next press lists only part of what is left (its
@@ -5059,13 +5271,16 @@ L["AUC_DIFF_SEARCH_AGAIN"] = "Search again"
 L["AUC_COMBAT_BECAUSE"] = "Post works again when the fight ends."
 -- The same line on the Cancel scan bar: its press (UI_CONFIRM_CANCEL_NEXT's caption) by name.
 L["AUC_CANCEL_COMBAT_BECAUSE"] = "Cancel next works again when the fight ends."
--- A price the player typed that is under their own min price or the vendor price: the
--- bar's title and sentence before the press (the typed price is still what posts).
+-- A price the player typed or picked that is under their own min price: the bar's title and
+-- sentence before the press (it is still what posts).
 L["AUC_TITLE_TYPED_LOW"] = "Low price"
-L["AUC_TYPED_LOW_BAR"] = "Your price is under what your posting rules allow. Post lists it as typed."
--- The same bar sentence where only what a vendor pays stands over the typed price (the
--- detail line names both figures). Post is UI_CONFIRM_POST_NEXT's caption, as above.
+L["AUC_TYPED_LOW_BAR"] = "Your price is under what your posting rules allow."
+-- The bar's sentence where only what a vendor pays stands over the typed price (the detail
+-- line names both figures). Post is UI_CONFIRM_POST_NEXT's caption.
 L["AUC_TYPED_LOW_VENDOR_BAR"] = "A vendor pays more than your price nets after the cut. Post lists it as typed."
+-- After "Low price:" (AUC_TITLE_TYPED_LOW) over a post that follows other sellers far down:
+-- the min buyout the addon held for the item (an amount in coins) and how old that is.
+L["AUC_LOW_FALLEN"] = "min buyout was %s · %s"
 -- The detail line's figures for that price (each %s is an amount in coins).
 L["AUC_TYPED_UNDER_BOTH"] = "under your min price %s and the vendor price %s"
 L["AUC_TYPED_UNDER_MIN"] = "under your min price %s"
@@ -5117,13 +5332,17 @@ L["AUC_SOURCE_MAX_BUYOUT"] = "your max price %s · from min buyout · %s"
 L["AUC_SOURCE_MAX_MARKET"] = "your max price %s · from market value · %s"
 L["AUC_SOURCE_MAX_LAST"] = "your max price %s · from your last post · %s"
 L["AUC_SOURCE_ASKS"] = "over your max price"
--- The same over a row whose reading stands over its max price: the same press, by its caption.
-L["AUC_STATE_ASKS"] = "type a price or press Use this price."
+-- The same words over a row whose reading stands over its max price.
+L["AUC_STATE_ASKS"] = "type a price or pick one."
 L["AUC_ACCEPT_LOW"] = "Post anyway"
 -- Why a focused row waits for the player's price, on its detail line, while the bar
 -- beside it asks for the price.
 L["AUC_NEEDS_PRICE_UNREAD_WHY"] = "No listings could be read for this item yet."
 L["AUC_NEEDS_PRICE_WHY"] = "No price for this item yet."
+-- Beside a gear version ("of the Bear") that has no price of its own: the lowest buyout held
+-- for the item in any version (coins; use the words of TOOLTIP_LABEL_ANY_VARIANT), and how old
+-- that is. After the version's own listing (AUC_SOURCE_LIVE_AT), or alone where none is listed.
+L["AUC_SOURCE_ANY_VARIANT"] = "any variant %s · %s"
 -- Hovers: the searches-left counter, and the Price all items press.
 L["AUC_BUDGET_TIP"] = "How many more items the addon may look up on this visit to the auction house, counted across Shopping, Auctioning and Cancel scan. Reopening the auction house starts a new count."
 L["AUC_CHECK_PRICES_TIP"] = "Looks up every item in this list once, each using one of this visit's searches."
@@ -5247,10 +5466,12 @@ L["CRAFT_QUEUE_READY"] = "%s is open · %d crafts ready."
 L["CRAFT_QUEUE_READY_ONE"] = "%s is open · 1 craft ready."
 L["CRAFT_QUEUE_NOT_LISTED"] = "Open %s once so the game lists this recipe."
 L["CRAFT_QUEUE_OPEN_LINE"] = "Open %s to craft this."
--- What one press of the queue's Craft next makes, on its bar. As short as the adapter's
--- CRAFT_BATCH_SIZE: the count closes the sentence, and a longer one loses it to the
--- ellipsis on a narrow bar.
+-- What one press of the queue's Craft next makes, on its bar, in the words the next one opens with.
+-- Beside its presses there is little room, and where the sentence does not fit it goes: keep it short.
 L["CRAFT_QUEUE_PRESS_MAKES"] = "Each press makes %d."
+-- The same note where the batch casts for a minute or more: the crafts one press makes, then how long
+-- they take ("2 m", "1 h 5 m"; CRAFT_LEVEL_CASTING's words). It shares its row with four presses: keep it short.
+L["CRAFT_QUEUE_PRESS_MAKES_TIME"] = "Each press makes %d · %s crafting"
 L["CRAFT_QUEUE_REMOVE"] = "Remove"
 L["CRAFT_QUEUE_REMOVE_NONE"] = "select a row of your own to remove it."
 L["CRAFT_QUEUE_CLEAR"] = "Clear queue"
@@ -5282,7 +5503,14 @@ L["CRAFT_FIGURE_EACH"] = "Each"
 L["CRAFT_FIGURE_OLDEST"] = "oldest price: %s"
 L["CRAFT_FIGURE_VENDOR"] = "vendor"
 L["CRAFT_FIGURE_VENDOR_AGED"] = "vendor · seen %s"
+-- The same where another of the player's own characters was asked the price, on the line of a
+-- material or a recipe item and on its hover. `%s` is how long ago ("3 d ago", "just now") and may
+-- stand anywhere in the phrase. The other character saw the price and is not the seller.
+L["CRAFT_FIGURE_VENDOR_BY_OTHER"] = "vendor · seen by another character %s"
 L["CRAFT_AGE_SCAN"] = "your scan · %s"
+-- The one word before an age in a list cell on Retail and WoW Forever, for a price from the player's own
+-- scan ("scan · 2 h ago"), as CRAFT_FIGURE_VENDOR and CRAFT_FIGURE_TRAINER stand before theirs. Lower case.
+L["CRAFT_AGE_SCAN_WORD"] = "scan"
 -- WoW Forever's delivered row in a list cell (TOOLTIP_FOREVER_ITEM_AGE shortened): a
 -- delivery, not a scan, so it reads like CRAFT_AGE_UPDATED.
 L["CRAFT_AGE_LAST_SCANNED"] = "updated %s"
@@ -5291,10 +5519,18 @@ L["CRAFT_AGE_UPDATED"] = "updated %s"
 -- A guildmate's or groupmate's scan in a list cell: whose scan it was, then the age
 -- (TOOLTIP_PEER_AGED shortened the way CRAFT_AGE_SCAN shortens TOOLTIP_SCAN_AGED).
 L["CRAFT_AGE_PEER"] = "%s's scan · %s"
+-- Recipes tab: how a recipe's product stands at the auction house, in the narrow Sold/day cell where no
+-- estimate of its sales does: nobody lists one now, or how many auctions of it there are (%s, digits grouped). The
+-- first also ends the pane's Sells for line. Lower case; as short as the English.
+L["CRAFT_NONE_LISTED"] = "none listed"
+L["CRAFT_COUNT_LISTED"] = "%s listed"
 L["CRAFT_SHOP_LIST_NAME"] = "Crafting materials"
 L["CRAFT_SHOP_ADDED"] = "Added %d materials to your list '%s'."
 L["CRAFT_SHOP_ADDED_ONE"] = "Added %d material to your list '%s'."
 L["CRAFT_SHOP_ALREADY"] = "Your list '%s' already has every missing material."
+-- The bar beside a greyed Shop missing, whose hover says it whole (CRAFT_SHOP_ALREADY): what is missing is on the
+-- shopping list already. As short as the English: the bar has little room.
+L["CRAFT_SHOP_ON_LIST"] = "Already on your list."
 L["CRAFT_SHOP_FAILED"] = "Your shopping list could not be changed. Type /reload, then try again."
 L["CRAFT_NEEDS_EMPTY"] = "Queue a recipe to see what it takes."
 L["CRAFT_NEEDS_EMPTY_TITLE"] = "No materials yet"
@@ -5318,12 +5554,12 @@ L["CRAFT_FIGURE_EACH_SOURCE"] = "each · %s"
 L["CRAFT_FIGURE_EACH_BARE"] = "each"
 -- A material a recipe's cost takes as MADE from the character's own recipe instead of
 -- bought (Retail and WoW Forever): "made" stands where a figure's source would, then the
--- source and age of the oldest price behind it. "bought" leads a material line's words where
--- the material could also be made. Lower case: they continue a line ("each · made · …").
+-- source and age of the oldest price behind it. Where a material can be made or bought, the one
+-- word stands on the Recipes pane with a small arrow after it, and a click turns it into the
+-- other. Lower case: they stand among a line's words ("made · 16 m ago").
 L["CRAFT_FIGURE_MADE"] = "made"
 L["CRAFT_FIGURE_MADE_AGED"] = "made · %s"
 L["CRAFT_FIGURE_BOUGHT"] = "bought"
-L["CRAFT_FIGURE_BOUGHT_AGED"] = "bought · %s"
 -- The hover over a made-or-bought material line's words on the Recipes pane. "Shop this" is
 -- the pane's press (CRAFT_BOM_SHOP), set off in quotes in its own words: for a made material
 -- it lists what making it takes ("its materials": the materials of the material hovered).
@@ -5440,14 +5676,45 @@ L["PREF_CRAFT_MARKET"] = "By market value"
 L["PREF_CRAFT_MARKET_HINT"] = "Prices the profession window and the Crafting menu by market value,"
     .. " where an item has one, instead of min buyout."
 -- The profession window's best recipes (Retail and WoW Forever): BEST_TITLE heads the strip
--- under the selected recipe's table that names, best first, up to three known recipes with
--- the most profit per craft, and labels its Settings switch where that switch takes a row
--- of its own. PREF_CRAFT_BEST is that switch, on the "Selected recipe" line; its hover
--- says what it shows.
+-- under the selected recipe's table that names the craft that comes next, then, best first, up
+-- to three known recipes with the most profit per craft, and labels its Settings switch where
+-- that switch takes a row of its own: what is best to do now, not "most profitable", since the
+-- first line may be a craft for the queue or for a skill point. PREF_CRAFT_BEST is that switch,
+-- on the "Selected recipe" line; its hover says what it shows.
 L["CRAFT_OVERLAY_BEST_TITLE"] = "Best now"
+-- The strip's own lines. NEXT is the craft that comes next on the player's craft queue: the
+-- recipe, then how many. ROUTE is the leveling route's current step: the skill the step ends at,
+-- the recipe, how many crafts ("To 70: Linen Belt × 19"). ROUTE_NONE stands where the player has
+-- no route yet, the way in to one: `%d` is the skill it would lead to. Each is a press that opens
+-- this addon's window on that page. At their right end stands CRAFT_TAB_QUEUE, or for a queued
+-- craft short of something CRAFT_STATUS_SHORT, and for a step still to be learned a Status word
+-- (CRAFT_LEVEL_MARK_LEARN). The heading's right end holds CRAFT_LEARN_FOOTER.
+L["CRAFT_OVERLAY_NEXT"] = "%s × %d"
+L["CRAFT_OVERLAY_ROUTE"] = "To %d: %s × %d"
+L["CRAFT_OVERLAY_ROUTE_NONE"] = "Cheapest route to %d"
+-- The press under "Cost per craft" in the profession window. SHOP is its word until the recipe is
+-- queued: it opens a small box for how many crafts, queues them and puts the missing materials on
+-- the player's shopping list, with no other window opened (so never "go to Shopping"). Then it
+-- says how many of the recipe's materials are still to buy (MANY, ONE), or NONE. HINT and QUEUED
+-- are its hover before and after (in QUEUED `%d` is how many crafts are on the queue). COUNT stands
+-- beside the open box: how often to make the recipe, never how many pieces, since a craft of some
+-- recipes makes several (CRAFT_FIGURE_COST above the box is one craft's too).
+L["CRAFT_OVERLAY_SHOP"] = "Shop this"
+L["CRAFT_OVERLAY_SHOP_MANY"] = "%d materials to buy"
+L["CRAFT_OVERLAY_SHOP_ONE"] = "1 material to buy"
+L["CRAFT_OVERLAY_SHOP_NONE"] = "Nothing to buy"
+L["CRAFT_OVERLAY_SHOP_HINT"] = "Queues it and puts the materials you lack on your shopping list."
+L["CRAFT_OVERLAY_SHOP_COUNT"] = "How many crafts?"
+L["CRAFT_OVERLAY_SHOP_QUEUED"] = "%d on your queue. Click to change it; 0 takes it off."
+-- The hover of a recipe's row in the game's profession window while a craft can still win a skill
+-- point: how likely one is, and what one point costs in materials; _VENDORED where what a vendor
+-- pays for the product is taken off it (CRAFT_LEVEL_EXPECTED's "after vendoring").
+L["CRAFT_OVERLAY_POINT_CHANCE"] = "Chance of a skill point"
+L["CRAFT_OVERLAY_POINT_COST"] = "Cost per skill point"
+L["CRAFT_OVERLAY_POINT_COST_VENDORED"] = "Cost per skill point after vendoring"
 L["PREF_CRAFT_BEST"] = "Best recipes"
-L["PREF_CRAFT_BEST_HINT"] = "The three recipes you know with the most profit per craft, under the"
-    .. " selected recipe's table."
+L["PREF_CRAFT_BEST_HINT"] = "What to craft next and which recipes pay most, under the selected"
+    .. " recipe's table."
 L["CRAFT_FIGURE_BASIS_AGED"] = "%s · %s"
 -- A Queue row's Materials cell: how many of the recipe's materials (`%d`) the bags hold
 -- enough of for every queued craft of the row, over how many it takes (`%d`). "for all"
@@ -5516,18 +5783,22 @@ L["VENDOR_DOCK_NO_PRICES"] = "No market prices here yet. Scan the auction house 
 L["VENDOR_DOCK_WORTH_NONE"] = "Nothing you carry is worth far more at auction."
 L["VENDOR_DOCK_NO_PRICES_SHORT"] = "No auction prices yet: scan the auction house."
 -- The merchant dock's list of what to sell (Retail and WoW Forever): the words of an empty
--- list, and the muted line under a list that has no auction prices to judge by. Junk is the
--- game's grey items.
+-- list, and the muted line under a list that has no auction prices to judge by. Grey items and
+-- soulbound gear need no price and stand on it all the same: "other items" are what it leaves out.
 L["VENDOR_DOCK_SELL_EMPTY"] = "Nothing to sell here."
-L["VENDOR_DOCK_SELL_NO_PRICES"] = "No auction prices now, so only junk is listed."
-L["VENDOR_DOCK_SELL_NO_POOL"] = "This realm has no auction prices, so only junk is listed."
+L["VENDOR_DOCK_SELL_NO_PRICES"] = "No auction prices now, so other items are not listed."
+-- In the line's place where only the player's own scan of the auction house brings prices and
+-- none was made yet.
+L["VENDOR_DOCK_SELL_NO_SCAN"] = "Other items are listed after your first scan."
+L["VENDOR_DOCK_SELL_NO_POOL"] = "This realm has no auction prices, so other items are not listed."
 -- Under the list to sell while the vendor history is switched off: Sell is the press
 -- (VENDOR_DOCK_SELL_PRESS) that is then not offered. The panel's only line about it.
 L["VENDOR_DOCK_SELL_NO_HISTORY"] = "Sell needs the vendor history, which is off."
 -- The merchant dock (Retail and WoW Forever): its two tabs, the list to sell and the carried
 -- stacks the auction house pays far more for, each counting its list's rows (a count, never
 -- a figure; no count at zero), keep short so both fit one row in every language; the hover
--- of the press at the tabs' end, naming the Settings tab it opens (UI_SETTINGS_TAB_GAME);
+-- of the press at the tabs' end, naming what it opens in Settings, a tab or a group of one
+-- (UI_SETTINGS_TAB_SECTIONS, PREF_GROUP_BAGS);
 -- the Sell press, and the bar's whole line while no row is selected.
 L["VENDOR_DOCK_TAB_SELL"] = "To sell"
 L["VENDOR_DOCK_TAB_SELL_COUNT"] = "To sell (%d)"
@@ -5579,8 +5850,9 @@ L["VENDOR_DOCK_VISIT_ALL_BACK"] = "This visit: you bought back everything you so
 L["VENDOR_BOUGHT_BACK_NOT_COUNTED"] = "Bought back, not counted: %d."
 L["VENDOR_DOCK_SOURCE"] = "Auction values: min buyout or market value · %s"
 L["VENDOR_DOCK_SOURCE_OLDEST"] = "Auction values: min buyout or market value · oldest price: %s"
--- Retail and WoW Forever's one-line source line under the dock's list: %s is the age
--- (BBB:PriceAgeText); the two lines above are its hover there.
+-- Retail and WoW Forever's one-line source line under the dock's list: %s is the age, "2 m ago"
+-- (BBB:PriceAgeText); the two lines above are its hover there. Also under the notice of a stack
+-- just sold that was worth more at auction, for that stack's price.
 L["VENDOR_DOCK_SOURCE_CUT"] = "Auction prices: %s"
 L["VENDOR_DOCK_SOURCE_OLDEST_CUT"] = "Auction prices, oldest: %s"
 -- The same line under either list (To sell, Worth more), whose Auction figures are each stack
@@ -5816,6 +6088,8 @@ L["LOGISTICS_PAUSED_VENDOR"] = "Selling and buying from this list is paused for 
 L["LOGISTICS_PAUSED_VENDOR_SELL"] = "Selling from this list is paused for now. Use the merchant's own window meanwhile."
 L["LOGISTICS_PAUSED_VENDOR_BUY"] = "Buying from this list is paused for now. Use the merchant's own window meanwhile."
 L["LOGISTICS_PAUSED_DESTROY"] = "Destroying from this list is paused for now. Cast the spell from your spellbook meanwhile."
+-- The same on WoW Forever, whose task lists break items down by Disenchant alone.
+L["LOGISTICS_PAUSED_DISENCHANT"] = "Disenchanting from this list is paused for now. Cast the spell from your spellbook meanwhile."
 L["LOGISTICS_PAUSED_ROW"] = "this is paused for now."
 L["LOGISTICS_ROW_PAUSED"] = "Paused"
 -- Row fragments after the state word, lower case: a Warehouse move that came from the task
@@ -5844,6 +6118,54 @@ L["MAIL_HISTORY_TIP_COD_ASKED"] = "Asked on delivery"
 L["MAIL_HISTORY_KEEPS"] = "This character keeps its last %d letters here; older ones drop off."
 L["MAIL_HISTORY_REFUSED_ONE"] = "1 more letter this session was not kept: the history is full of this session's mail."
 L["MAIL_HISTORY_REFUSED"] = "%d more letters this session were not kept: the history is full of this session's mail."
+-- What one mailbox visit brought in (MailNotices.lua; Retail and WoW Forever), one chat line and
+-- the line under the Mail page's Opened list. The parts that apply are joined with commas and end in
+-- a full stop: "84g 20s from 17 sales, 3 bought, 8 returned." `%s` is the gold the letters of the
+-- auctions sold held, which is not what they sold for: the house took its cut and gave the deposit
+-- back. The others are auctions won and goods that came back. MAIL_VISIT_FULL follows where no bag slot
+-- is free: how many letters are still in the mailbox. MAIL_VISIT_LAST's `%s` is that sum on the page.
+L["MAIL_VISIT_SOLD"] = "%s from %d sales"
+L["MAIL_VISIT_SOLD_ONE"] = "%s from 1 sale"
+L["MAIL_VISIT_BOUGHT"] = "%d bought"
+L["MAIL_VISIT_BOUGHT_ONE"] = "1 bought"
+L["MAIL_VISIT_RETURNED"] = "%d returned"
+L["MAIL_VISIT_RETURNED_ONE"] = "1 returned"
+L["MAIL_VISIT_FULL"] = "Bags full, %d letters left."
+L["MAIL_VISIT_FULL_ONE"] = "Bags full, 1 letter left."
+L["MAIL_VISIT_LAST"] = "Last visit: %s"
+-- The Mail section's To send list (MailLocal.lua, UI/MailLocalFrame.lua; Retail and WoW Forever):
+-- the crafting materials this character carries, one row a kind, and which of the player's characters
+-- each goes to. MAIL_LOCAL_CHIP stands before the Opened and Sent chips; MAIL_LOCAL_AUCTION is the
+-- one row of goods to auction. In the To column MAIL_LOCAL_CHOOSE asks for a character and
+-- MAIL_LOCAL_SEVERAL stands for more than one. EVERY_KIND and SELLS_TOO are ticks in that column's
+-- menu: the character picked next also takes every kind without one, and the goods for auction;
+-- NOBODY takes the auction row away. PICK and TICKS follow "Your move:" on the bar, and PICK names the
+-- To column (UI_COL_TO) as it is titled. GUIDED's `%s` is the character's name: the stacks are attached,
+-- and the player sends the mail on the Send tab of the game's own window, which stands on its Inbox.
+-- SENT follows "Done:", `%s` the character a mail just went to.
+L["MAIL_LOCAL_CHIP"] = "To send"
+L["MAIL_LOCAL_HEADING"] = "Mail to send"
+L["MAIL_LOCAL_AUCTION"] = "For auction"
+-- The row of greens another of the player's characters can break down, whose name stands under To.
+L["MAIL_LOCAL_DISENCHANT"] = "To disenchant"
+L["MAIL_LOCAL_CHOOSE"] = "Choose"
+L["MAIL_LOCAL_SEVERAL"] = "Several"
+L["MAIL_LOCAL_EVERY_KIND"] = "Every kind without a character"
+L["MAIL_LOCAL_SELLS_TOO"] = "Goods for auction too"
+L["MAIL_LOCAL_NOBODY"] = "Nobody"
+L["MAIL_LOCAL_PICK"] = "choose a character under To."
+L["MAIL_LOCAL_TICKS"] = "tick what to send."
+L["MAIL_LOCAL_STACKS"] = "%d stacks"
+L["MAIL_LOCAL_STACKS_ONE"] = "1 stack"
+L["MAIL_LOCAL_GUIDED"] = "Attached. On the Send tab, type %s, then Send."
+L["MAIL_LOCAL_SENT"] = "%d stacks sent to %s."
+L["MAIL_LOCAL_SENT_ONE"] = "1 stack sent to %s."
+-- The bar after a press the game stopped at an item, which then leaves the list: "Not done: the
+-- game would not attach Wool Cloth." %s is the item's name.
+L["MAIL_LOCAL_NOT_ATTACHED"] = "the game would not attach %s."
+-- The bar after the game refused a mail, and that row's hover: "Not done: the mail to Bankalt was not
+-- sent. Cannot find mail recipient.", the last sentence the game's own. %s is the character's name.
+L["MAIL_LOCAL_REFUSED"] = "the mail to %s was not sent."
 L["MAIL_HISTORY_ITEM_FALLBACK"] = "Item %d"
 L["MAIL_HISTORY_ITEM_QTY"] = "%s ×%d"
 L["MAIL_ITEM_VERSION"] = "%s (version %d)"
@@ -5934,12 +6256,18 @@ L["UI_DASH_START_TITLE"] = "Start here"
 -- a press beside it: four lines at most in a translated client.
 L["UI_DASH_START_SCAN_OPENS"] = "Visit an auctioneer: the house is scanned when it opens, and"
     .. " tooltips then show prices."
+-- _OPENS on Retail and WoW Forever (FirstOpen.lua): the player waits there until the scan is
+-- over (LOGIN_NOTE_SCAN_WAIT's words).
+L["UI_DASH_START_SCAN_WAIT"] = "Visit an auctioneer and wait for the scan: tooltips then show prices."
 L["UI_DASH_START_SCAN_PRESS"] = "Visit an auctioneer and press Scan now: tooltips then show prices."
 -- The same first step on an install the desktop app writes, on every edition: its prices
 -- are delivered, scan or none, so the first thing to try is a tooltip. Never on an
 -- install without the app.
 L["UI_DASH_START_HOVER"] = "Hover over any item: its tooltip shows the price the desktop app"
     .. " delivered."
+-- The first step on Retail and WoW Forever (FirstOpen.lua) wherever prices are in, whichever
+-- source brought them: the desktop app, BootyBayBroker Data or a scan.
+L["UI_DASH_START_HOVER_PRICE"] = "Hover over any item to see its price."
 L["UI_DASH_START_VISIT"] = "Visit an auctioneer to count the auctions you have listed."
 L["UI_DASH_START_LISTS"] = "Make a shopping list of the items you want to buy."
 L["UI_DASH_START_RULES"] = "Set warehouse rules for what stays in your bags and what goes to"
@@ -6128,6 +6456,21 @@ L["UI_DASH_SCOPE_NOTE"] = "All characters on this game version."
 -- The last line of a Characters table row's hover: clicking the row narrows the page to
 -- that character (%s, a name). A full sentence.
 L["UI_DASH_SCOPE_HINT"] = "Click to show only %s."
+-- The same line where the row also answers a right-click: that opens a menu headed by the
+-- character's name with one press, UI_DASH_FORGET, which reads UI_DASH_FORGET_AGAIN until it is
+-- pressed a second time. The addon then leaves the character (a deleted one) out of every list
+-- and total; nothing in the game changes.
+L["UI_DASH_SCOPE_FORGET_HINT"] = "Click to show only %s, right-click to forget."
+L["UI_DASH_FORGET"] = "Forget"
+L["UI_DASH_FORGET_AGAIN"] = "Press again to forget"
+-- Which of the player's sides a WoW Forever character is on, after its name in a list that spans
+-- more than one ("Bankalt · RP Alliance"): the realm type as players of this language shorten it,
+-- then the faction (%s: FARMS_FACTION_ALLIANCE or _HORDE). _RPPVP is a type of its own, role
+-- playing and PvP at once.
+L["OWN_SIDE_PVE"] = "PvE %s"
+L["OWN_SIDE_PVP"] = "PvP %s"
+L["OWN_SIDE_RP"] = "RP %s"
+L["OWN_SIDE_RPPVP"] = "RP PvP %s"
 -- The first step on an install the desktop app delivers, before any price has reached
 -- the game: what brings one, then the same try as UI_DASH_START_HOVER. Four lines at most.
 L["UI_DASH_START_HOVER_LATER"] = "Once the desktop app delivers prices, hover over any item to"
@@ -6335,7 +6678,8 @@ L["MARKET_STAMP_SPAN"] = "newest %s, oldest %s"
 L["MARKET_UNPRICED"] = "%s items have no price to show."
 L["MARKET_UNPRICED_ONE"] = "%s item has no price to show."
 -- The Category list: its first row, and a subclass under its class (the game's own words
--- for both, "Trade Goods: Cloth").
+-- for both, "Trade Goods: Cloth"). The second also joins a section of the game's key page to the
+-- rows in it ("AddOns: Press the auction bar's button").
 L["MARKET_CATEGORY_ALL"] = "All categories"
 L["MARKET_CATEGORY_SUB"] = "%s: %s"
 -- The table's states. The title while the first reading of every price runs, with its bar,
@@ -6466,6 +6810,9 @@ L["UI_SETTINGS_VENDOR_NOTE_WORTH_MORE"] = "An item is worth more at auction if i
 -- AUC_BUDGET_TIP's twins. A tab and a nav label: short.
 L["UI_NAV_UNDERCUTS"] = "Undercuts"
 L["UI_DOCK_TAB_UNDERCUTS"] = "Undercuts"
+-- The same tab with how many of the player's auctions are undercut (UI_DOCK_TAB_UNDERCUTS: use
+-- that translation).
+L["UI_DOCK_TAB_UNDERCUTS_COUNT"] = "Undercuts (%d)"
 L["AUC_UNDERCUTS_TITLE"] = "Undercuts"
 L["AUC_BUDGET_TIP_UNDERCUTS"] = "How many more items the addon may look up on this visit to"
     .. " the auction house, counted across Shopping, Auctioning and Undercuts. Reopening the"
@@ -6481,20 +6828,13 @@ L["CMD_CANCELSCAN_UNAVAILABLE_UNDERCUTS"] = "The Undercuts check did not start, 
 -- UI_DASH_STATUS_APP_ON's twin, beside "Desktop app" on the Dashboard: the desktop app
 -- has written this install, the opposite of "Not connected". A state, never an instruction.
 L["UI_DASH_STATUS_APP_CONNECTED"] = "Connected"
--- The one chat line an install the desktop app writes says at the account's first login,
--- once: the prices now show when the player hovers an item, and typing /bbb opens the
--- addon's window (LOGIN_NOTE_WINDOW's words). %s is how old the newest price is ("3 m ago"
--- or "just now"): other prices may be older, so it says the newest, "updated" as the
--- tooltip's TOOLTIP_DELIVERY_AGED says it.
--- The second form where that age is unknown. The third where no instant dates the delivery:
--- its %s is TOOLTIP_DELIVERY_FETCHED_AGED as the tooltip says it ("delivered 3 m ago"),
--- when the prices arrived, right after the prices it dates. One chat line: 100 characters at
--- most.
-L["LOGIN_NOTE_APP_PRICED"] = "Item tooltips show prices, the newest updated %s. /bbb opens the window."
-L["LOGIN_NOTE_APP_PRICED_NO_AGE"] = "Item tooltips now show prices. /bbb opens the window."
-L["LOGIN_NOTE_APP_PRICED_DELIVERED"] = "Item tooltips show the prices %s. /bbb opens the window."
--- The same line where no price has arrived yet: they load with no step of the player's while
--- the desktop app runs, else at the next /reload; /bbb opens the window either way.
+-- The one chat line at an account's first login on Retail and WoW Forever where prices are in,
+-- whichever source brought them, said once: where to see one (UI_DASH_START_HOVER_PRICE's
+-- words), and that typing /bbb opens the addon's window. One chat line: 100 characters at most.
+L["LOGIN_NOTE_PRICED"] = "Hover over any item to see its price. /bbb opens the window."
+-- The same line on an install the desktop app writes where no price has arrived yet: they load
+-- with no step of the player's while the app runs, else at the next /reload; /bbb opens the
+-- window either way.
 L["LOGIN_NOTE_APP_LIVE"] = "Prices load within minutes while the desktop app runs. /bbb opens the window."
 L["LOGIN_NOTE_APP_RELOAD"] = "Prices load at your next /reload. /bbb opens the window."
 -- /bbb status's first line, the answer to "is it working":
@@ -6747,6 +7087,13 @@ L["PREF_WATCH_SOUND"] = "Play a sound when Watch finds a listing"
 L["PREF_WATCH_SOUND_HINT"] = "Watch also flashes the game's icon when it finds a listing."
 L["PREF_CHAT_WATCH_LABEL"] = "Watch"
 L["PREF_CHAT_WATCH"] = "Say in chat when Watch finds a listing"
+-- The switch of the line said after an update (NOTICE_UPDATED), under Chat at the end of the
+-- Vendor line, where two or three short words have room: what the chat then tells of, updates
+-- of this addon. In a narrow window it stands on a line of its own after the label, the first
+-- string. The last string is its hover.
+L["PREF_CHAT_NEWS_LABEL"] = "Updates"
+L["PREF_CHAT_NEWS"] = "Addon updates"
+L["PREF_CHAT_NEWS_HINT"] = "One line in chat after an update."
 -- The Watch tab shows the same two switches under its pane, each under a short word of
 -- its own (_SWITCH_SOUND, _SWITCH_CHAT: one or two words) with the Settings page's caption
 -- above on its hover. Why its sound switch is greyed: the Settings page's Sounds switch
@@ -6823,29 +7170,37 @@ L["CRAFT_LEVEL_CRAFTS_ONE"] = "about 1 craft"
 L["CRAFT_LEVEL_CASTING"] = "%s crafting"
 
 -- The card at the top of the section: the skill beside its bar ("147 / 300" at the cap;
--- "147 /" before the target's box, which the player types or steps, and its hover), the
--- rank's ceiling while the next rank is not yet trained (a fragment), the money lines and
--- the compact card's hover title. The headline is the expected cost net of selling what
--- the route makes to a vendor, and says so. "Cost if unlucky" heads the
--- figure that cost stays under in nine runs out of ten. "From your bags" is what the
--- materials already carried are worth (what using them gives up), shown only when the
--- route uses some; the vendor's line is drawn with a minus. On the hover, materials to
--- buy and the one-off costs (trainer fees, recipe items and stations) part To buy; the
--- note counts trainer fees not yet seen.
+-- "147 /" before the target's box, which the player types or steps, and its hover), and before
+-- it the rank's ceiling while the route goes past the rank trained (a fragment), or, where it
+-- ends there, the small press that takes it to the next rank's end ("to 150") and its hover.
+-- Then the two money lines. "To buy" is the gold to bring: what Shop missing buys, merchants'
+-- goods and trainers' fees. The expected cost is net of selling what the route makes to a
+-- vendor, and says so. The rest stand on the card's hover, each before its figure: the three
+-- parts of To buy; the part of it only an unlucky run uses ("Spares for bad luck"); "From your
+-- bags", what the materials already carried are worth; what a vendor pays; "Cost if unlucky",
+-- the figure the cost stays under in nine runs out of ten; and the gold the player carries,
+-- where it is less than To buy. The note counts trainer fees not yet seen.
 L["CRAFT_LEVEL_SKILL"] = "%s / %s"
 L["CRAFT_LEVEL_SKILL_TO"] = "%s /"
 L["CRAFT_LEVEL_TARGET_HINT"] = "The skill the route ends at."
 L["CRAFT_LEVEL_TRAINED_TO"] = "trained to %d"
+L["CRAFT_LEVEL_TO_RANK"] = "to %d"
+L["CRAFT_LEVEL_TO_RANK_HINT"] = "Extends the route to the end of the next rank."
 L["CRAFT_LEVEL_EXPECTED"] = "Expected cost after vendoring"
 L["CRAFT_LEVEL_NINETY"] = "Cost if unlucky"
--- The card's outlay: the materials still to buy plus the one-off costs, in cash.
 L["CRAFT_LEVEL_TO_BUY"] = "To buy"
-L["CRAFT_LEVEL_MATERIALS"] = "Materials to buy"
+L["CRAFT_LEVEL_FROM_AUCTION"] = "From the auction house"
+L["CRAFT_LEVEL_FROM_MERCHANTS"] = "From merchants"
+L["CRAFT_LEVEL_FROM_TRAINERS"] = "Trainer fees"
+L["CRAFT_LEVEL_SPARES"] = "Spares for bad luck"
 L["CRAFT_LEVEL_FROM_BAGS"] = "From your bags"
-L["CRAFT_LEVEL_ONE_OFF"] = "One-off costs"
 L["CRAFT_LEVEL_ONE_OFF_UNSEEN"] = "plus %d trainer fees not known yet"
 L["CRAFT_LEVEL_ONE_OFF_UNSEEN_ONE"] = "plus 1 trainer fee not known yet"
+-- The same where a book that teaches the next rank, with no price known, is among them.
+L["CRAFT_LEVEL_ONE_OFF_UNSEEN_BOOK"] = "plus %d costs not known yet"
+L["CRAFT_LEVEL_ONE_OFF_UNSEEN_BOOK_ONE"] = "plus 1 cost not known yet"
 L["CRAFT_LEVEL_BACK"] = "What a vendor pays for what you make"
+L["CRAFT_LEVEL_YOU_CARRY"] = "You carry"
 L["CRAFT_LEVEL_TOTALS_HOVER"] = "Where the cost goes"
 L["CRAFT_LEVEL_CHOOSER_HINT"] = "Choose which profession's route to show."
 -- The chooser's heading over the professions not learned yet, the overview's column for the
@@ -6869,6 +7224,14 @@ L["CRAFT_LEVEL_N_POINTS_ONE"] = "1 point"
 -- the first gap, recipes left out for a missing price. NAMES join two or three item names.
 L["CRAFT_LEVEL_BANNER_NO_FIGURES"] = "Route kept from your last prices."
 L["CRAFT_LEVEL_RANK_CEILING"] = "Train the next rank to pass %d."
+-- The same where no trainer teaches the profession's next rank (First Aid, Cooking and Fishing past 150):
+-- %s is the book that does, in the client's own name and in your language's quotes, %d the skill the
+-- present rank stops at. The second stands in until the game has named the book, the third where a
+-- quest gives the rank. Lower-case clauses with a full stop: they stand alone with a capital the addon
+-- puts on, and the last two after a colon in CRAFT_LEVEL_CHAT_STOPS.
+L["CRAFT_LEVEL_RANK_BOOK"] = "read \"%s\" to pass %d."
+L["CRAFT_LEVEL_RANK_BOOK_UNNAMED"] = "a book gives the next rank."
+L["CRAFT_LEVEL_RANK_QUEST"] = "a quest gives the next rank."
 L["CRAFT_LEVEL_GAP_VEINS"] = "Points %d to %d come from mining veins."
 L["CRAFT_LEVEL_GAP_NONE"] = "No recipe gives points %d to %d."
 L["CRAFT_LEVEL_GAP_UNPRICED"] = "No recipe with a price gives points %d to %d."
@@ -6885,6 +7248,8 @@ L["CRAFT_LEVEL_NAMES_THREE"] = "%s, %s and %s"
 -- where the title does not say what keeps the route away.
 L["CRAFT_LEVEL_NONE_TITLE"] = "Nothing to level by crafting"
 L["CRAFT_LEVEL_UNREAD_TITLE"] = "Open %s once"
+-- Under it once the press that opens that window opened none: %s is the profession.
+L["CRAFT_LEVEL_UNREAD_BY_HAND"] = "In the Professions window, click %s."
 L["CRAFT_LEVEL_NO_PRICES_TITLE"] = "No prices for a route yet"
 -- The no-prices clause, by what keeps the prices away.
 L["CRAFT_LEVEL_NO_PRICES_SCAN"] = "Scan the auction house."
@@ -6910,9 +7275,15 @@ L["CRAFT_LEVEL_CHANCE"] = "%d%%"
 L["CRAFT_LEVEL_CHANCE_RANGE"] = "%d – %d%%"
 L["CRAFT_LEVEL_MARK_KNOWN"] = "Known"
 L["CRAFT_LEVEL_MARK_LEARN"] = "Learn"
+-- The Learn mark of a recipe a trainer has shown to teach only from a profession skill still
+-- ahead (%d): as short as "Learn" allows, the column is narrow.
+L["CRAFT_LEVEL_MARK_LEARN_AT"] = "Learn at %d"
 L["CRAFT_LEVEL_MARK_RECIPE"] = "Buy recipe"
 L["CRAFT_LEVEL_MARK_STATION"] = "Place station"
 L["CRAFT_LEVEL_MARK_RANK"] = "Train rank"
+-- The same mark where no trainer teaches the profession's next rank: a book does, or a quest.
+L["CRAFT_LEVEL_MARK_RANK_BOOK"] = "Read book"
+L["CRAFT_LEVEL_MARK_RANK_QUEST"] = "Do quest"
 L["CRAFT_LEVEL_GAP_ROW_VEINS"] = "Mining veins: nothing to craft"
 L["CRAFT_LEVEL_GAP_ROW"] = "No recipe gives these points"
 L["CRAFT_LEVEL_GAP_ROW_UNPRICED"] = "No recipe with a price gives these points"
@@ -6952,6 +7323,8 @@ L["CRAFT_LEVEL_AUCTION_MORE"] = "What you make brings %s more at auction"
 L["CRAFT_LEVEL_REPLACED_NO_PRICE"] = "Your route changed: %s has no price now."
 L["CRAFT_LEVEL_REPLACED_GREY"] = "Your route changed: %s no longer gives points."
 L["CRAFT_LEVEL_REPLACED_TRAINER"] = "Your route changed: a trainer teaches %s only from %d."
+-- The route had been planned on guesses, and a trainer the player just visited showed the real fees.
+L["CRAFT_LEVEL_REPLACED_SHOWN"] = "Your route changed: the trainer's fees are known now."
 L["CRAFT_LEVEL_REPLACED_OTHER"] = "Your route changed: a step could no longer be followed."
 -- On the replaced route's hover, while the profession's list exists.
 L["CRAFT_LEVEL_REPLACED_LIST"] = "Your shopping list still holds the old route's materials."
@@ -7007,9 +7380,11 @@ L["CRAFT_LEVEL_UNUSED_SLOWER"] = "Using your %s %s on %s would save %s but take 
 L["CRAFT_LEVEL_LEFTOVER"] = "Crafting %s first with your %s %s saves %s."
 L["CRAFT_LEVEL_LEFTOVER_STEP"] = "%s: %s first, then your route"
 
--- A step's row hover: the Crafts figure (a fragment), and one sentence per thing the
--- step needs; FEE labels a trainer's fee.
+-- A step's row hover: the Crafts figure (a fragment), where the player's gold ends on it what the
+-- route takes up to that step's end beside the gold carried (GOLD_ENDS, two money figures), and one
+-- sentence per thing the step needs; FEE labels a trainer's fee.
 L["CRAFT_LEVEL_HOVER_CRAFTS"] = "about %s; up to %s if unlucky"
+L["CRAFT_LEVEL_GOLD_ENDS"] = "You need %s by the end of this step and carry %s."
 L["CRAFT_LEVEL_HOW_TRAINER"] = "Learn it from a %s trainer from skill %d."
 L["CRAFT_LEVEL_FEE"] = "Fee"
 L["CRAFT_LEVEL_HOW_UNSEEN"] = "No trainer has shown you this yet: skill %d is a guess and"
@@ -7057,30 +7432,20 @@ L["CRAFT_LEVEL_BASIS_CAP"] = "Only %d materials can be changed. Change one back 
 
 -- The bar: Shop missing (CRAFT_NEEDS_SHOP) writes the profession's own shopping list,
 -- named by SHOP_LIST ("Tailoring route"), its hover saying it adds spares for bad luck
--- (the Spare column's extra, a quantity, never a price markup); the note after the total
--- (what that total buys, spares included, in COL_SPARE's word and as short as the English:
--- a longer note pushes the bar's line onto a row of its own in a small window); Queue next
--- step
--- and what its hover and its sentence after a press say. A greyed press's reason is a
--- lower-case clause.
+-- (the Spare column's extra, a quantity, never a price markup). A greyed press's reason is a
+-- lower-case clause: Shop missing's here, the Craft press's further down.
 L["CRAFT_LEVEL_SHOP_HINT"] = "Adds what the route still needs to your list '%s', plus spares for"
     .. " bad luck."
 L["CRAFT_LEVEL_SHOP_LIST"] = "%s route"
-L["CRAFT_LEVEL_SHOP_NOTE"] = "to buy, incl. spares"
 L["CRAFT_LEVEL_SHOP_NONE"] = "you hold everything the route needs."
 L["CRAFT_LEVEL_SHOP_NO_ROUTE"] = "there is no route to shop for yet."
 -- Both presses wait for prices: which items the route buys is chosen at prices.
--- A merchant's share of what is short never goes on the auction list.
+-- A merchant's goods go on the list only where he never runs out of them. MERCHANT_MORE follows
+-- what a press said: so many other materials (kinds, not units) that merchants sell were not
+-- put on the list, so the player buys them there.
 L["CRAFT_LEVEL_NEEDS_PRICES"] = "the route needs prices first."
 L["CRAFT_LEVEL_SHOP_MERCHANT"] = "the %s materials still short are sold by a merchant."
 L["CRAFT_LEVEL_SHOP_MERCHANT_ONE"] = "the 1 material still short is sold by a merchant."
--- The note after the total when some of the materials are a merchant's (%s counts those
--- materials, not units): the total includes ("with") the spares and those materials' cost,
--- and Shop missing leaves them off the auction list. MERCHANT_MORE follows what a press said:
--- so many other materials (kinds, not units) that merchants sell were not put on the list, so
--- the player buys them there.
-L["CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT"] = "to buy, with spares and %s merchant materials"
-L["CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT_ONE"] = "to buy, with spares and 1 merchant material"
 L["CRAFT_LEVEL_SHOP_MERCHANT_MORE"] = "Buy %s other materials from merchants."
 L["CRAFT_LEVEL_SHOP_MERCHANT_MORE_ONE"] = "Buy 1 more material from a merchant."
 L["CRAFT_LEVEL_SHOP_ALREADY"] = "Your list '%s' already has it all."
@@ -7107,21 +7472,11 @@ L["CRAFT_LEVEL_SHOP_LOWERED_ONE"] = "Lowered 1 material on your list '%s'."
 L["CRAFT_LEVEL_SHOP_LOWERED"] = "Lowered %d materials on your list '%s'."
 L["CRAFT_LEVEL_SHOP_ADDED_LOWERED"] = "Added %d and lowered %d materials on your list '%s'."
 L["SHOP_IN_MAIL"] = "%d in the mail"
-L["CRAFT_LEVEL_QUEUE"] = "Queue next step"
-L["CRAFT_LEVEL_QUEUE_HINT"] = "Puts %s crafts of %s on your queue: points %d to %d."
-L["CRAFT_LEVEL_QUEUE_HINT_ONE"] = "Puts 1 craft of %s on your queue: point %d."
--- Part of the step is already queued: what the press adds, and the total.
-L["CRAFT_LEVEL_QUEUE_HINT_MORE"] = "Puts %s more crafts of %s on your queue, %s in all: points %d"
-    .. " to %d."
+-- Why the Craft press is greyed.
 L["CRAFT_LEVEL_QUEUE_LEARN_FIRST"] = "learn %s first."
 L["CRAFT_LEVEL_QUEUE_RANK_FIRST"] = "train the next rank to pass %d."
 L["CRAFT_LEVEL_QUEUE_GAP"] = "nothing to craft for these points."
-L["CRAFT_LEVEL_QUEUE_ALREADY"] = "%s crafts of it are already on your queue."
 L["CRAFT_LEVEL_QUEUE_NO_ROUTE"] = "there is no route yet."
-L["CRAFT_LEVEL_QUEUED"] = "On your queue: %s crafts of %s."
-L["CRAFT_LEVEL_QUEUED_ONE"] = "On your queue: 1 craft of %s."
-L["CRAFT_LEVEL_QUEUED_MORE"] = "On your queue: %s more crafts of %s, %s in all."
-L["CRAFT_LEVEL_QUEUE_ALREADY_ONE"] = "1 craft of it is already on your queue."
 -- A detail line's name for a recipe item the bags already hold (the route charges
 -- nothing for it). The card's hover where the expected cost is the simulated mean
 -- rather than the steps' sum: a pair label before the sum, then why the two differ.
@@ -7144,28 +7499,20 @@ L["CRAFT_LEVEL_REFUSE_QUEUE_NO_ROUTE"] = "There is no route yet."
 L["CRAFT_LEVEL_REFUSE_QUEUE_GAP"] = "Nothing can be crafted for these points."
 L["CRAFT_LEVEL_REFUSE_QUEUE_RANK"] = "Train the next rank to pass %d."
 L["CRAFT_LEVEL_REFUSE_QUEUE_LEARN"] = "Learn %s first."
-L["CRAFT_LEVEL_REFUSE_QUEUE_ALREADY"] = "%s crafts of it are already on your queue."
-L["CRAFT_LEVEL_REFUSE_QUEUE_ALREADY_ONE"] = "1 craft of it is already on your queue."
 -- A first solve shows in the list's working state, its bar the work done against the cap:
 -- a title, and a clause while combat pauses the solve.
 L["CRAFT_LEVEL_SOLVING_TITLE"] = "Working out your route"
 L["CRAFT_LEVEL_SOLVING_COMBAT"] = "Paused in combat."
 -- A step that needs a material the route makes first: the detail line's name, and its
--- source ("about 12 crafts", then why the queue leaves it out). Queue next step's hover
--- and the sentences after a press, which name what went on the queue ahead of the step.
+-- source ("about 12 crafts", then why the queue leaves it out). QUEUED_SIDE is one recipe's
+-- crafts inside the Craft press's hover (CRAFT_LEVEL_CRAFT_MAKES).
 L["CRAFT_LEVEL_MAKE_FIRST"] = "Make %s first"
 L["CRAFT_LEVEL_MAKE_FIRST_LEARN"] = "%s · learn it first"
 L["CRAFT_LEVEL_MAKE_LEFT"] = "%s · %d left over"
 L["CRAFT_LEVEL_MAKE_WITH"] = "%s · with %s"
 L["CRAFT_LEVEL_MAKE_FROM"] = "from %s %s"
-L["CRAFT_LEVEL_QUEUE_HINT_FIRST"] = "Anything it needs crafted first is queued before it."
-L["CRAFT_LEVEL_QUEUE_HINT_ONLY_FIRST"] = "Queues the items %s needs crafted first."
 L["CRAFT_LEVEL_QUEUED_SIDE"] = "%s crafts of %s"
 L["CRAFT_LEVEL_QUEUED_SIDE_ONE"] = "1 craft of %s"
-L["CRAFT_LEVEL_QUEUED_FIRST_ONLY"] = "On your queue: %s, to make first for %s."
-L["CRAFT_LEVEL_QUEUED_FIRST"] = "Queued before them: %s."
-L["CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN"] = "Learn %s first; it is not queued."
-L["CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN_MANY"] = "Learn %s first; they are not queued."
 -- The route's options (LevelingView.lua's Route options press and its menu): the press on
 -- a step's row that leaves its recipe out, the menu's titles and the lines that put a
 -- recipe back or let the route make an item again, the leave-out column's head that puts
@@ -7219,6 +7566,13 @@ L["CRAFT_LEVEL_FAVOR_RECIPES"] = "Recipes for Merchant's Favor"
 L["CRAFT_LEVEL_RANK_LEVEL"] = "The next rank needs character level %d."
 L["CRAFT_LEARN_FAVOR"] = "Sold for %s Merchant's Favor"
 L["CRAFT_LEARN_FAVOR_REFUSED"] = "Sold for %s Merchant's Favor; not to you yet"
+-- Crafting, To learn, the learn cost of a recipe a merchant sells for Merchant's Favor alone: the
+-- count and the currency in one short word, for a narrow cell ("240 Favor").
+L["CRAFT_LEARN_FAVOR_CELL"] = "%s Favor"
+-- The same cost with what it comes to in gold on its right, in the detail under the list and on
+-- the recipe's tooltip: %s is the count with the currency's whole name ("240 Merchant's Favor,
+-- about", then "9g 20s").
+L["CRAFT_LEARN_FAVOR_ABOUT"] = "%s, about"
 L["CRAFT_LEARN_SIDE_ALLIANCE"] = "Only the Alliance can learn it."
 L["CRAFT_LEARN_SIDE_HORDE"] = "Only the Horde can learn it."
 
@@ -7241,31 +7595,38 @@ L["BAG_SPACE_KEPT_VIEW"] = "Kept (%d)"
 L["BAG_SPACE_COL_LOSS"] = "You give up"
 -- Spliced fragments: a figure's source in brackets after a vendor figure, the stand-in
 -- for an item the game has not named yet, and what follows a row's source words after
--- " · ": that giving the stack up loses at least what the waiting loot is worth, and
--- that it sits in the reagent bag.
+-- " · ": that giving the stack up loses at least what the waiting loot is worth, that
+-- it sits in the reagent bag, or why it stands last: food, a potion, a bandage or the like
+-- the character still uses, arrows or shot, or a reagent its class's spells take (not a
+-- crafting reagent: players mix it up with the reagent bag, so keep "class" in it).
 L["BAG_SPACE_VENDOR_PRICE"] = "vendor price"
 L["BAG_SPACE_AN_ITEM"] = "an item"
 L["BAG_SPACE_OVER_LOOT"] = "not worth dropping"
 L["BAG_SPACE_REAGENT_ROW"] = "reagent bag"
+L["BAG_SPACE_SUPPLY_CONSUMABLE"] = "consumable"
+L["BAG_SPACE_SUPPLY_AMMUNITION"] = "ammunition"
+L["BAG_SPACE_SUPPLY_REAGENT"] = "class reagent"
 -- A reagent-bag row's hover.
 L["BAG_SPACE_REAGENT_HOVER"] = "Frees room for reagents only."
--- The line under the title: the free slots, or the loot still waiting against what the
--- list offers. In WORTH_MORE and LEAVE_IT the first %s is the item, the second its
--- value, the third where that value comes from (its age words); the _VENDOR forms name
--- a vendor's exact pay themselves. NO_AUCTION follows when nothing carried or waiting has
--- an auction figure.
+-- The line under the title: the free slots, or the loot still waiting. In WORTH_MORE and
+-- LEAVE_IT the first %s is the item, the second its value, the third where that value comes
+-- from (its age words); the _VENDOR forms name a vendor's exact pay themselves. LEAVE_IT's
+-- "slot" is a bag slot: none is free, and nothing that could go for the item is worth less.
+-- VERDICT_COMBINE is said of two part stacks of one item that fit in one. NO_AUCTION follows
+-- where the addon holds no auction price for this realm at all, FIRST_SCAN in its place where the
+-- player's own scan of the auction house would bring them.
 L["BAG_SPACE_VERDICT_NONE"] = "Free: %d of %d"
 L["BAG_SPACE_VERDICT_NONE_REAGENT"] = "Free: %d of %d · reagent bag %d of %d"
 L["BAG_SPACE_VERDICT_QUEST"] = "Quest item waiting: %s"
 L["BAG_SPACE_VERDICT_COMBINE"] = "Frees a slot, nothing lost"
 L["BAG_SPACE_VERDICT_WORTH_MORE"] = "Still to loot: %s, about %s (%s)"
 L["BAG_SPACE_VERDICT_WORTH_MORE_VENDOR"] = "Still to loot: %s, %s (vendor price)"
-L["BAG_SPACE_VERDICT_LEAVE_IT"] = "Still to loot: %s, about %s (%s)."
-    .. " Everything listed is worth more."
-L["BAG_SPACE_VERDICT_LEAVE_IT_VENDOR"] = "Still to loot: %s, %s (vendor price). Everything listed is worth more."
+L["BAG_SPACE_VERDICT_LEAVE_IT"] = "Still to loot: %s, about %s (%s). Not worth a slot."
+L["BAG_SPACE_VERDICT_LEAVE_IT_VENDOR"] = "Still to loot: %s, %s (vendor price). Not worth a slot."
 L["BAG_SPACE_VERDICT_UNKNOWN"] = "Still to loot: %s, no price"
 L["BAG_SPACE_WAITING_PLAIN"] = "Still to loot: %s"
 L["BAG_SPACE_NO_AUCTION"] = "No auction prices here, so only junk is listed"
+L["BAG_SPACE_FIRST_SCAN"] = "Only junk is listed until your first scan"
 -- The line over the press: with the combine picked, the two stacks' counts and the item;
 -- with a delete row picked, that deleting is permanent.
 L["BAG_SPACE_COMBINE_ROW"] = "Combine %d + %d %s"
@@ -7280,7 +7641,8 @@ L["BAG_SPACE_FAILED"] = "Not deleted: it is still in your bags."
 L["BAG_SPACE_COMBINE_FAILED"] = "Not combined."
 L["BAG_SPACE_UNKNOWN"] = "The game has not confirmed the delete. Check your bags."
 L["BAG_SPACE_COMBINE_UNKNOWN"] = "The game has not confirmed the combine. Check your bags."
--- The sentence that stands in place of the press while something stops it.
+-- The sentence that stands in place of the press while something stops it; NO_CANDIDATES in an
+-- empty list only where the bags hold nothing at all (LEFT_OUT and its counts say it otherwise).
 L["BAG_SPACE_MERCHANT"] = "Merchant open: sell it instead."
 L["BAG_SPACE_MERCHANT_NO_BUYER"] = "No merchant buys this. Close the merchant to delete it."
 L["BAG_SPACE_MERCHANT_COMBINE"] = "Close the merchant to combine."
@@ -7304,24 +7666,43 @@ L["BAG_SPACE_CLEARED_PRICE"] = "Its price changed. Pick it again."
 -- the first is also the greyed Keep's hover there.
 L["BAG_SPACE_KEPT_FULL"] = "Kept list is full (%d)."
 L["BAG_SPACE_KEEP_FAILED"] = "Could not save that."
--- The foot: how many stacks were left out; its hover lists the reasons, one count each.
--- Each count opens on its number.
-L["BAG_SPACE_LEFT_OUT"] = "Left out: %d"
+-- The foot: how many stacks the list does not offer, a number and its words as a sentence has them;
+-- its hover lists the reasons, one count each. Each count opens on its number, one or many. The
+-- merchant panel's empty To sell list reads the same words with nothing else beside them, its hover
+-- naming the items under each reason; there a count is mostly one.
+L["BAG_SPACE_LEFT_OUT"] = "%d left out"
 L["BAG_SPACE_OUT_QUEST_ONE"] = "%d quest item"
 L["BAG_SPACE_OUT_QUEST"] = "%d quest items"
 L["BAG_SPACE_OUT_TOOL_ONE"] = "%d tool"
 L["BAG_SPACE_OUT_TOOL"] = "%d tools"
+L["BAG_SPACE_OUT_BOUND_ONE"] = "%d bound"
 L["BAG_SPACE_OUT_BOUND"] = "%d bound"
 L["BAG_SPACE_OUT_KEPT"] = "%d kept"
 L["BAG_SPACE_OUT_UNPRICED"] = "%d with no price to judge by"
 L["BAG_SPACE_OUT_NO_VALUE"] = "%d with no sale value"
-L["BAG_SPACE_OUT_OPENS"] = "%d that open"
+L["BAG_SPACE_OUT_OPENS"] = "%d to open"
 L["BAG_SPACE_OUT_QUALITY"] = "%d rare or better"
+L["BAG_SPACE_OUT_REFUNDABLE_ONE"] = "%d refundable"
 L["BAG_SPACE_OUT_REFUNDABLE"] = "%d refundable"
 L["BAG_SPACE_OUT_SET"] = "%d in an equipment set"
 L["BAG_SPACE_OUT_LOCKED"] = "%d in use"
 L["BAG_SPACE_OUT_LOADING"] = "%d still loading"
 L["BAG_SPACE_OUT_UNREADABLE"] = "%d the game cannot read"
+-- More of these reasons, on the merchant panel's own hover alone: what its To sell list left in
+-- the bags. The auction house or its materials bring more for it; better than what the character
+-- wears; soulbound and no outgrown gear, in place of "bound" while the same list sells outgrown
+-- soulbound gear; under full durability; carrying an enchant or a gem; bought back at this visit;
+-- poor-quality items in a bag whose menu the player told to sit out the game's junk sale.
+L["VENDOR_OUT_WORTH"] = "%d worth more at auction"
+L["VENDOR_OUT_DISENCHANT"] = "%d worth more disenchanted"
+L["VENDOR_OUT_UPGRADE_ONE"] = "%d upgrade for you"
+L["VENDOR_OUT_UPGRADE"] = "%d upgrades for you"
+L["VENDOR_OUT_BOUND_ONE"] = "%d bound you may still want"
+L["VENDOR_OUT_BOUND"] = "%d bound you may still want"
+L["VENDOR_OUT_DAMAGED"] = "%d damaged"
+L["VENDOR_OUT_ENCHANTED"] = "%d enchanted"
+L["VENDOR_OUT_BOUGHT_BACK"] = "%d you bought back"
+L["VENDOR_OUT_JUNK_BAG"] = "%d in a bag whose junk you keep"
 -- The help row of /bbb space, after "  space — "; lower case like the other meanings.
 L["CMD_HELP_MEANING_SPACE"] = "what costs least to give up when your bags are full"
 -- Settings, In game tab, Bags group: the switch for the window a full-bags error brings up.
@@ -7345,14 +7726,20 @@ L["AUC_RULES_UNDERCUT_TIP"] = "0 matches the lowest listing's price."
 -- with nothing to count and with the stacks it sells.
 L["VENDOR_DOCK_SELL_ALL"] = "Sell all"
 L["VENDOR_DOCK_SELL_ALL_N"] = "Sell all (%d)"
+-- The press beside Sell all while soulbound gear the character has outgrown is listed, which
+-- Sell all never takes: its caption with nothing to count and with the pieces it sells, as short
+-- as Sell all's; then the last line of its hover, under the pieces' names: what a merchant pays
+-- for them all (%s, money).
+L["VENDOR_DOCK_SELL_GEAR"] = "Sell gear"
+L["VENDOR_DOCK_SELL_GEAR_N"] = "Sell gear (%d)"
+L["VENDOR_DOCK_GEAR_TOTAL"] = "%s in total"
 -- The bar's line before the vendor's total for those stacks: how many it sells, and of how
 -- many listed where it takes fewer.
 L["VENDOR_BATCH_STACK_ONE"] = "1 stack"
 L["VENDOR_BATCH_STACKS"] = "%d stacks"
 L["VENDOR_BATCH_STACKS_OF"] = "%d of %d stacks"
 -- The press's hover, its last line, where it takes fewer stacks than are listed: one press
--- sells only as many as the merchant's Buyback tab holds, so the rest wait for the next press
--- and every sale can still be bought back.
+-- sells only as many as the merchant's Buyback tab holds, so the rest wait for the next press.
 L["VENDOR_BATCH_TIP_ROOM"] = "One press sells only what fits on the Buyback tab."
 -- The bar's sentence after a press that stopped partway, lower case after the bar's state
 -- title: how many sold of how many the press named, then why it stopped. The first names
@@ -7364,8 +7751,9 @@ L["VENDOR_BATCH_STOPPED"] = "sold %d of %d; %s"
 -- many, and that the rest are still in the bags.
 L["VENDOR_BATCH_PARTIAL"] = "%d of %d sold; the rest are still in your bags."
 -- ── The crate and writ block on item tooltips (WoW Forever) ───────────────────
--- On a Waylaid Crate's tooltip, over its rows: one row for each bundle that fills it, each
--- the game's own words ("20 Tin Ore") with what it costs.
+-- On a Waylaid Crate's tooltip where the game's own list of what fills it cannot carry our prices:
+-- over our rows, one for each thing that fills it, each the game's own words ("20 Tin Ore") with
+-- what it costs.
 L["WAYLAID_FILL_LEAD"] = "BootyBayBroker · fill with"
 -- A bundle row's words, the cheapest of the bundles priced.
 L["WAYLAID_CHEAPEST"] = "%s · cheapest"
@@ -7375,17 +7763,91 @@ L["WAYLAID_BASIS_MARKET"] = "%s · market value"
 L["WAYLAID_BASIS_VENDOR"] = "%s · vendor"
 -- The currency a filled crate pays, where the game cannot name it.
 L["WAYLAID_FAVOR"] = "Merchant's Favor"
--- The cheapest bundle and the crate's own price over the Favor the crate pays: the currency's
--- name, then that Favor ("per Merchant's Favor (5), with the crate").
-L["WAYLAID_PER_FAVOR_WITH"] = "per %s (%d), with the crate"
--- The same where the crate itself has no price: the bundle alone.
-L["WAYLAID_PER_FAVOR_FILL"] = "per %s (%d), fill only"
+-- Under a crate's price block: the Favor the crate pays and the currency's name, with what one
+-- Favor costs on its right ("5 Merchant's Favor, each", then "3s 82c"). Short, as a price label
+-- reads: what follows is the price of one, not of all five.
+L["WAYLAID_FAVOR_EACH"] = "%d %s, each"
+-- The same row (%s) where the crate itself has no price, so the cost is what fills it alone.
+L["WAYLAID_FILL_ONLY"] = "%s · fill only"
+-- Stands where the price would, where nobody has the item listed at the auction house, no
+-- merchant sells it and the character cannot make it. Two or three words.
+L["WAYLAID_NONE_LISTED"] = "None listed"
+-- At the end of the crate's age row: the coins it pays when handed in, beside the Favor
+-- ("2s 50c back"). They are not taken off the cost above.
+L["WAYLAID_COINS_BACK"] = "%s back"
+-- The same on a writ's tooltip: the most its reward can hold ("up to 1g back"). "Up to" must
+-- stay: it is a maximum and no promise.
+L["WAYLAID_COINS_UP_TO"] = "up to %s back"
 -- On a Craftsman's Writ's tooltip: the lead row, the ordered item's price on its right.
 L["WAYLAID_WRIT_LEAD"] = "BootyBayBroker · ordered item"
--- The item and the writ's own price over the reputation the writ pays.
-L["WAYLAID_PER_REP_WITH"] = "per reputation (%d), with the writ"
+-- The item and the writ's own price over the reputation the writ pays (%d), the cost of one
+-- point on its right.
+L["WAYLAID_PER_REP"] = "per reputation (%d)"
 -- The same where the writ itself has no price: the item alone.
 L["WAYLAID_PER_REP_ITEM"] = "per reputation (%d), item only"
+-- The one line on a writ this character has already handed in: each counts once a character.
+L["WAYLAID_WRIT_DONE"] = "Already done"
+-- On a sealed crate's tooltip and in the Favor tab: where it is handed in, the place and its
+-- zone in the client's own words ("Hand in at Three Corners, Redridge Mountains").
+L["WAYLAID_HAND_IN"] = "Hand in at %s"
+-- The same where the camp stands beside the place named, not in it.
+L["WAYLAID_HAND_IN_NEAR"] = "Hand in near %s"
+-- ── Crafting's Favor tab (WoW Forever) ─────────────────────────────────────
+-- The two chips over the tab's list: the Waylaid Crates, and the Craftsman's Writs this character
+-- has not handed in. The nouns the client's own item names use.
+L["CRAFT_FAVOR_CRATES"] = "Crates"
+L["CRAFT_FAVOR_WRITS"] = "Writs"
+-- One of them: the head over the list's names, the crate's or writ's own line in the detail under
+-- it, and what a row is short of ("Short 1 × Crate").
+L["CRAFT_FAVOR_CRATE"] = "Crate"
+L["CRAFT_FAVOR_WRIT"] = "Writ"
+-- The first words of the lines under the crate's or writ's own, each before one item's name as the
+-- client gives it, unchanged: "with Copper Ore", then "or Tin Ore" for each other thing that
+-- fills it. Lower case; a language that must bend the name after "with" says "and".
+L["CRAFT_FAVOR_WITH"] = "with"
+L["CRAFT_FAVOR_OR"] = "or"
+-- Head of the writ list's column of ranks, and the three ranks as the client words them on a
+-- writ ("Journeyman").
+L["CRAFT_FAVOR_RANK"] = "Rank"
+L["CRAFT_FAVOR_RANK_1"] = "Journeyman"
+L["CRAFT_FAVOR_RANK_2"] = "Expert"
+L["CRAFT_FAVOR_RANK_3"] = "Artisan"
+-- Heads of the last column, a price: what each Merchant's Favor costs with that crate and the
+-- cheapest way to fill it, and what each point of reputation costs with that writ. Not "please".
+L["CRAFT_FAVOR_EACH"] = "Per Favor"
+L["CRAFT_FAVOR_POINT"] = "Per reputation"
+-- A row's status: the bags hold the crate and what fills it, or the writ and its item. A count may
+-- follow after a dot ("Ready · 2").
+L["CRAFT_FAVOR_READY"] = "Ready"
+-- A crate's status where the game's own text no longer lists what the addon's table does, and why
+-- Shop this is then refused; the third says the same press waits for the game to load that text.
+L["CRAFT_FAVOR_CHANGED"] = "Changed"
+L["CRAFT_FAVOR_CHANGED_WHY"] = "The game changed what fills this crate."
+L["CRAFT_FAVOR_UNREAD"] = "The game has not shown what fills this crate yet."
+-- Why Shop this is refused where nothing is left to buy for the picked row.
+L["CRAFT_FAVOR_SHOP_HELD"] = "You hold everything it takes."
+-- Beside Shop this after the press, %s the player's shopping list the crate and its goods are on.
+L["CRAFT_FAVOR_ON_LIST"] = "On your list '%s'."
+-- On the title row over the writs: how many of them this character has handed in.
+L["CRAFT_FAVOR_DONE"] = "%d of %d done"
+-- A writ's status where another of the player's own characters, %s, has handed it in: each character
+-- can do a writ once.
+L["CRAFT_FAVOR_DONE_BY"] = "Done by %s"
+-- One rank's pay, under what a writ takes, each rank's joined by the client's separator: the rank,
+-- its reputation and the most coins its reward holds ("Expert: 225 reputation, up to 2g 50s").
+L["CRAFT_FAVOR_RANK_PAYS"] = "%s: %d reputation, up to %s"
+-- What the crates in the number box pay, in the detail under the list: the Favor (%s, always a
+-- multiple of five), and with the coins ("Pays 5 Merchant's Favor and 2s 50c"). The other two add
+-- where they are handed in, the place and its zone in the client's own words, to either: at it, or
+-- beside it ("Pays 5 Merchant's Favor and 2s 50c at Three Corners, Redridge Mountains").
+L["CRAFT_FAVOR_PAYS"] = "Pays %s Merchant's Favor"
+L["CRAFT_FAVOR_PAYS_COINS"] = "Pays %s Merchant's Favor and %s"
+L["CRAFT_FAVOR_PAYS_AT"] = "%s at %s"
+L["CRAFT_FAVOR_PAYS_NEAR"] = "%s near %s"
+-- The writ list where this character has handed in every one: a title, then the reason and what
+-- still pays.
+L["CRAFT_FAVOR_NONE_TITLE"] = "No writs left"
+L["CRAFT_FAVOR_NONE"] = "This character has done them all. Crates still pay Merchant's Favor."
 -- Settings, In game tab, Item tooltips group: the switch for the crate and writ rows, a row of
 -- its own.
 L["PREF_TOOLTIP_CRATES_LABEL"] = "Crates"
@@ -7406,13 +7868,42 @@ L["CRAFT_LEARN_PAYBACK_NEVER"] = "Never"
 -- recipe (%s a whole number of two or more, digits grouped).
 L["TOOLTIP_RECIPE_PROFIT"] = "profit per craft"
 L["TOOLTIP_RECIPE_LOSS"] = "loss per craft"
+-- The next of those rows, for a craft made at a camp station the player has none of: %s its item ("Loom"),
+-- its price at the row's end. The crafts below it pay for one of them too.
+L["TOOLTIP_RECIPE_STATION"] = "needs %s"
+-- In their place where the product binds when picked up, so it earns nothing: what one costs.
+L["TOOLTIP_RECIPE_COST"] = "cost per craft"
 L["TOOLTIP_RECIPE_PAYBACK_ONE"] = "pays for itself on the first craft"
 L["TOOLTIP_RECIPE_PAYBACK"] = "pays for itself in %s crafts"
+-- WoW Forever, on a recipe item: what the player's other characters with that profession make of it,
+-- two of them on one line joined by " · ", then "+2": "Brenna can learn it · Cora needs skill 185".
+-- %s is the character's name, %d the skill the recipe asks. _KNOWS: the character knows it already.
+L["TOOLTIP_RECIPE_CAN_LEARN"] = "%s can learn it"
+L["TOOLTIP_RECIPE_NEEDS_SKILL"] = "%s needs skill %d"
+L["TOOLTIP_RECIPE_KNOWS"] = "%s knows it"
+-- WoW Forever, a profession trainer's own window (CraftOverlayTrainer.lua, TrainerPress.lua). On a
+-- recipe's row, under its price: what one craft earns, %s an amount with its coin. Never the bare
+-- amount, which would read as a second price. Then the row's hover: the skill points the leveling
+-- route needs the lesson for (the route is the profession's, not a character level's), the skill the
+-- next rank lets it pass, and a camp station still to buy counted in TOOLTIP_RECIPE_PAYBACK (the
+-- first %s that sentence, the second the station's name).
+L["TRAINER_ROW_PROFIT"] = "Profit %s"
+L["TRAINER_HOVER_ROUTE"] = "Your route needs it from %d to %d."
+L["TRAINER_HOVER_ROUTE_RANK"] = "Your route needs it to pass %d."
+L["TRAINER_HOVER_WITH_STATION"] = "%s, %s included"
+-- What the press that learns the next lesson says where it learned nothing: the trainer no longer
+-- lists it for this character, the route no longer needs it, its price changed (%s, with coins), or
+-- the game does not let addons press it (the first %s is the lesson to pick in the trainer's window,
+-- the second that window's own button, in its own word: it teaches whatever is picked there).
+L["TRAINER_LEARN_GONE"] = "The trainer does not offer it now."
+L["TRAINER_LEARN_ROUTE"] = "Your route no longer needs it."
+L["TRAINER_LEARN_FEE"] = "It costs %s now."
+L["TRAINER_LEARN_REFUSED"] = "The game blocked this. Pick %s in the trainer's window, then press %s."
 -- Settings, In game tab, Item tooltips group: the switch for those tooltip rows, a row of its
 -- own, its label in the tab's label column. Keep both short.
 L["PREF_TOOLTIP_RECIPE_LABEL"] = "Recipe items"
 L["PREF_TOOLTIP_RECIPE"] = "On recipe items"
-L["PREF_TOOLTIP_RECIPE_HINT"] = "Shows the profit per craft and how many crafts pay for the recipe."
+L["PREF_TOOLTIP_RECIPE_HINT"] = "Shows the profit per craft and how many crafts pay for the recipe, also at a trainer, and which of your characters can learn it."
 -- An Auctioning bag row's last subline fragment in the dock's narrow column on Retail and WoW
 -- Forever: %s is the row's delivered sold per day estimate as a list cell draws it ("~2",
 -- "<1", "~1,234"; the "~" marks it as an estimate), followed by UI_COL_SOLD's short form in
@@ -7453,6 +7944,17 @@ L["CMD_HELP_MEANING_LOOT"] = "what you looted this session, its worth and gold p
 L["PREF_LOOT_SESSION_LABEL"] = "Loot session"
 L["PREF_LOOT_SESSION"] = "Loot session window"
 L["PREF_LOOT_SESSION_HINT"] = "Adds up the value of your loot and coin since you logged in."
+-- Settings, In game tab, Bags group: the switch for the gold coin the addon puts on one reward of
+-- the game's own quest pages, where a quest lets the player pick one of several items: the one
+-- that sells for the most. It stands on the bag value switch's line (PREF_BAGS) where that has
+-- room, its label then standing down; its label in the label column otherwise, its words beside
+-- the box, its hover. The words have half a line, shorter in most languages than the English
+-- needs: keep the verb, and where "quest" does not fit beside it ("Mark the most valuable
+-- reward"), say it in the hover. Keep the label one short word: even unseen it counts for the
+-- width of the tab's label column.
+L["PREF_QUEST_COIN_LABEL"] = "Quests"
+L["PREF_QUEST_COIN"] = "Mark the quest reward worth the most"
+L["PREF_QUEST_COIN_HINT"] = "Puts a gold coin on the reward that brings the most, from a vendor or at auction after the cut."
 -- The Settings switch, on Retail and WoW Forever, that lets the merchant dock's list to sell
 -- offer soulbound weapons and armor the character has outgrown, at what a vendor pays: the
 -- check's words, and its hover.
@@ -7476,6 +7978,10 @@ L["CRAFT_LEARN_UNSEEN"] = "not seen yet"
 -- number of two or more, digits grouped.
 L["CRAFT_LEARN_SAID_ONE"] = "Pays for itself on the first craft."
 L["CRAFT_LEARN_SAID"] = "Pays for itself in %s crafts."
+-- The same hover for a recipe made at a camp station the player has none of (%s its item: "Loom"), whose
+-- price stands at the line's end: the Pays back figure (CRAFT_COL_PAYBACK, that column's own words) counts
+-- one of it on top of the recipe.
+L["CRAFT_LEARN_STATION"] = "Pays back includes %s"
 -- A To learn row's hover: where the recipe is learned (%d the skill a trainer teaches it
 -- at; %s the name of the item that teaches it), then, where no cost is known, why.
 L["CRAFT_LEARN_FROM_TRAINER"] = "Trainer at %d"
@@ -7506,9 +8012,6 @@ L["WAYLAID_CARRIED"] = "Carried"
 -- A Waylaid Crate's bundle row priced at what making the bundle costs, by a recipe the
 -- character knows, because that is less than buying it: the game's words, then "made".
 L["WAYLAID_BASIS_MADE"] = "%s · made"
--- A Waylaid Crate's block, its row before the stamp: the Merchant's Favor the character holds,
--- the currency's name as the client spells it, then the count ("Merchant's Favor: 37").
-L["WAYLAID_FAVOR_HELD"] = "%s: %d"
 -- A To learn row's hover, Recipes tab, and its learn cost's source: the recipe item that
 -- teaches it is already in the character's bags, so learning it costs nothing. One clause.
 L["CRAFT_LEARN_HELD"] = "In your bags"
@@ -7545,12 +8048,15 @@ L["CRAFT_LEARN_FILTER_ANY"] = "Any source"
 L["CRAFT_LEARN_FILTER_TRAINER"] = "Trainer"
 L["CRAFT_LEARN_FILTER_ITEM"] = "Recipe item"
 L["CRAFT_LEARN_FILTER_BOUND"] = "Hide bind on pickup"
-L["CRAFT_LEARN_FILTER_BOUND_TIP"] = "Hides recipes whose product binds when picked up."
+L["CRAFT_LEARN_FILTER_BOUND_TIP"] = "Hides recipes whose product binds when picked up, and recipe items that bind and have no price."
 L["CRAFT_LEARN_HIDDEN"] = "%d hidden"
 -- A To learn row taught by a recipe item: the press under its cost line that puts the item on
 -- the crafting shopping list (CRAFT_SHOP_LIST_NAME) and opens it, then what the press did:
 -- %s the item's name and the list's name, in the order each sentence names them.
 L["CRAFT_LEARN_SHOP"] = "Shop recipe"
+-- In that press's place where the recipe is sold for Merchant's Favor alone: it opens the Favor tab on
+-- the crate that pays it cheapest, at as many as the recipe still takes.
+L["CRAFT_LEARN_GET_FAVOR"] = "Get Favor"
 L["CRAFT_LEARN_SHOP_ADDED"] = "Added %s to your list '%s'."
 L["CRAFT_LEARN_SHOP_ALREADY"] = "Your list '%s' already has %s."
 -- Crafting, Recipes tab (Retail and WoW Forever): a price the player typed for one recipe, where
@@ -7581,23 +8087,24 @@ L["CRAFT_BOM_CARRIED"] = "%d in bags"
 L["CRAFT_LEARN_WATCH"] = "Watch"
 L["CRAFT_LEARN_WATCH_ADDED"] = "Added %s to Watch's list."
 L["CRAFT_LEARN_WATCH_ALREADY"] = "Watch's list already has %s."
--- The item tooltip's row for the listing the player last looked at in the auction house this
--- session (Retail and WoW Forever). TOOLTIP_SEEN labels a muted row with a per-unit price at
--- its right, like the rows above it; %s is how long ago the house showed it (UI_AGE_AGO, "2 m
--- ago", or STATUS_AGE_JUST_NOW). "auction house" is the house the player stood at. Where
--- nothing else prices the item, TOOLTIP_SEEN_ONLY_LABEL leads instead, in the brand's gold with
--- the figure at its right and the age on the row under it. Keep the brand whole and both short:
--- the tooltip is narrow.
+-- The source and age of the listing the player last looked at in the auction house this session, on
+-- a price alert (Retail and WoW Forever): %s is how long ago the house showed it (UI_AGE_AGO, "2 m
+-- ago", or STATUS_AGE_JUST_NOW). "auction house" is the house the player stood at. The item
+-- tooltip says the same in TOOLTIP_YOU_SAW_AGED's words.
 L["TOOLTIP_SEEN"] = "seen at the auction house · %s"
-L["TOOLTIP_SEEN_ONLY_LABEL"] = "BootyBayBroker · seen at the auction house"
--- Settings, In game tab, Item tooltips group: the switch for that row, a row of its own after
--- Change over: its label in the label column, its words beside the box, its hover. Keep the
--- words as short as the English; a short form players use for the auction house is fine.
+-- Settings, In game tab, Item tooltips group: the switch for that price on item tooltips, a line of
+-- its own after Change over: its label in the label column, its words beside the box, its hover.
+-- Keep the words as short as the English; a short form players use for the auction house is fine.
 L["PREF_TOOLTIP_SEEN_LABEL"] = "Seen prices"
 L["PREF_TOOLTIP_SEEN"] = "Seen at the house"
 L["PREF_TOOLTIP_SEEN_HINT"] = "Listings you looked at in the auction house this session, and your page-by-page scans. Never uploaded."
--- The item tooltip's row for a page-by-page scan's figure (Retail and WoW Forever), drawn as
--- TOOLTIP_SEEN is, a per-unit price at its right: %s is how long ago that page was read
+-- The switch beside it for TOOLTIP_MERCHANT's row: its words beside the box are that row's, _LABEL
+-- shows only where it has a line of its own, _HINT is its hover.
+L["PREF_TOOLTIP_MERCHANT_LABEL"] = "Merchants"
+L["PREF_TOOLTIP_MERCHANT"] = "Show a merchant's price"
+L["PREF_TOOLTIP_MERCHANT_HINT"] = "Shown where a merchant asks less than the min buyout."
+-- The item tooltip's row for a page-by-page scan's figure (Retail and WoW Forever), under the
+-- price rows with a per-unit price at its right: %s is how long ago that page was read
 -- (UI_AGE_AGO, "2 m ago", or STATUS_AGE_JUST_NOW). "page scan" is the player's own reading of
 -- the auction house made page by page (SCANMSG_START_PAGED's words). Keep it short: the
 -- tooltip is narrow.
@@ -7638,12 +8145,10 @@ L["UI_DOCK_SCAN_FOREIGN"] = "Read from another addon's whole-market scan."
 -- Why Buy next over a deal of Watch's Deals mode (WoW Forever) bought nothing, read inside
 -- the press: _UNPRICED, what a vendor (the game's merchant) pays for one of the item cannot
 -- be read; _SHORT, a vendor no longer pays the player's Minimum profit more than the listing
--- costs; _UNPROVEN_SPENT, the player already bought one item this auction-house visit whose
--- vendor price no sale of theirs has confirmed. One short clause in lower case, like the other
--- reasons a purchase is refused (AH_BUY_OWN_AUCTION).
+-- costs. One short clause in lower case, like the other reasons a purchase is refused
+-- (AH_BUY_OWN_AUCTION).
 L["AH_BUY_DEAL_UNPRICED"] = "the vendor's price for this item is not known yet"
 L["AH_BUY_DEAL_SHORT"] = "this listing no longer makes your minimum profit at a vendor"
-L["AH_BUY_DEAL_UNPROVEN_SPENT"] = "you have bought one item with an unconfirmed vendor price this visit"
 -- Settings, Auction house tab, WoW Forever: the group for Watch's Deals mode, which shows an
 -- auction a vendor (the game's merchant) pays more for than it costs. _HEADING is the group's
 -- title; _GAIN its one row, the least that difference must be, typed as money (the same term
@@ -7684,30 +8189,22 @@ L["SHOP_DEALS_UNREADABLE"] = "Your Watch settings could not be read. Type /reloa
 -- A deal found, under its item: _VENDOR, the words before what a vendor pays for one;
 -- _PROFIT_ROW, before that less the listing's price. The vendor figure's hover is
 -- _VENDOR_PAID (%s: the short date of the player's own sale to a merchant, "Nov 18") or
--- _VENDOR_DATA (the game's item data). _UNPROVEN: one clause under them when no sale of the
--- player's has confirmed what a merchant pays; _UNPROVEN_HINT: its hover (only one such
--- purchase per auction-house visit, and selling the item to a merchant confirms the figure).
+-- _VENDOR_DATA (the game's item data).
 L["SHOP_DEALS_VENDOR"] = "Vendor pays"
 L["SHOP_DEALS_PROFIT_ROW"] = "Profit"
 L["SHOP_DEALS_VENDOR_PAID"] = "What a merchant paid you for one, %s."
 L["SHOP_DEALS_VENDOR_DATA"] = "The game's own figure."
-L["SHOP_DEALS_UNPROVEN"] = "Not yet confirmed by a sale of yours."
-L["SHOP_DEALS_UNPROVEN_HINT"] = "You can buy one unconfirmed deal per visit. Sell it to a merchant to confirm its vendor price."
 -- /bbb watch while Deals runs, counts only (a typed command, so not held to the chat budget):
 -- _RUNNING and _RUNNING_ONE, how many categories it reads; _COUNTS, pages read, then of the
 -- times Deals read a category (it reads them again and again, any category) how many reached
 -- that category's last page out of all it finished (no noun after either count, which can be
 -- 1), then the possible deals it checked with a search of their own, and the deals found;
--- _PASSED, items skipped because the game had not loaded them yet, and items with an
--- unconfirmed vendor price, skipped because only one such item can be bought per auction-house
--- visit and the player already bought it ("one" is one item with an unconfirmed vendor price,
--- any item, as in SHOP_DEALS_UNPROVEN_HINT).
+-- _PASSED, how many items it skipped because the game had not loaded their data yet.
 L["CMD_WATCH_DEALS_RUNNING"] = "Watching for deals in %d categories."
 L["CMD_WATCH_DEALS_RUNNING_ONE"] = "Watching for deals in 1 category."
 L["CMD_WATCH_DEALS_COUNTS"] = "Pages read: %d. Times a category was read to its last page: %d of"
     .. " %d. Possible deals checked: %d. Deals found: %d."
-L["CMD_WATCH_DEALS_PASSED"] = "Items skipped: %d not loaded yet, and %d with an unconfirmed vendor"
-    .. " price, since you can buy only one per visit."
+L["CMD_WATCH_DEALS_PASSED"] = "Items skipped: %d not loaded yet."
 -- The readout's last line: how many times Deals asked the game for an item's data, and how
 -- many item-key reads it counted.
 L["CMD_WATCH_DEALS_ASKS"] = "Item-data asks: %d. Item-key reads counted: %d."
@@ -7765,33 +8262,33 @@ L["CRAFT_LEVEL_ALSO_HERE"] = "%d more of this route's recipes can be learned her
 L["DESTROY_TAB_BAGS"] = "Bags"
 L["DESTROY_TAB_TASKS"] = "Task list"
 L["DESTROY_TAB_TASKS_COUNT"] = "Task list (%d)"
--- The Bags tab's three views, as chips: the stacks it lists, the ones it holds back until
--- the player adds them, and the kept items (BAG_SPACE_KEPT_VIEW). Keep them short.
-L["DESTROY_VIEW_LISTED"] = "Listed (%d)"
+-- The Bags tab's three views, as chips: the stacks ready to break down, the ones held back for
+-- the player's own pick, and the kept items (BAG_SPACE_KEPT_VIEW). Keep them short.
+L["DESTROY_VIEW_LISTED"] = "Ready (%d)"
 L["DESTROY_VIEW_HELD"] = "Held back (%d)"
 -- The list's column heads: how a stack is broken down (shown only where the character knows
--- two ways), what it brings at auction, how old that figure is, and why a stack is held
--- back. _AUCTION_TIP is the Auction head's hover.
+-- two ways), what it brings at auction, why a stack is held back, and _BEST: over the one way a
+-- held-back stack brings most by, with its sum ("Auction 5g 70s"). The heads beside them are
+-- VENDOR_COL_VENDOR_PAYS and DESTROY_METHOD_DISENCHANT. _AUCTION_TIP and _DISENCHANT_TIP are the
+-- Auction and the Disenchant head's hovers; in the last sentence the figure stands out in its row, by
+-- a brighter colour, only where it is that much more than every other way brings; %s is the player's
+-- Minimum profit in money ("3s 0c").
 L["DESTROY_COL_METHOD"] = "Method"
 L["DESTROY_COL_AUCTION"] = "Auction"
 L["DESTROY_COL_AUCTION_TIP"] = "After the auction house's cut."
-L["DESTROY_COL_UPDATED"] = "Updated"
+L["DESTROY_COL_DISENCHANT_TIP"] = "What its materials bring on average, after the auction house's cut. It is bright only when it pays at least a fifth and %s more."
+L["DESTROY_COL_BEST"] = "Best"
 L["DESTROY_COL_WHY"] = "Why"
 -- A row's Method cell: the game's three ways to break an item down. Keep them short.
 L["DESTROY_METHOD_DISENCHANT"] = "Disenchant"
 L["DESTROY_METHOD_MILL"] = "Mill"
 L["DESTROY_METHOD_PROSPECT"] = "Prospect"
--- The one press: it breaks down the stack the player picked. _CANCEL drops a spell left
--- waiting on the cursor. Keep them as short as the English.
+-- The one press: it disenchants the marked stack. _CANCEL drops a spell left waiting on the
+-- cursor. Keep them as short as the English.
 L["DESTROY_PRESS_DISENCHANT"] = "Disenchant next"
-L["DESTROY_PRESS_MILL"] = "Mill next"
-L["DESTROY_PRESS_PROSPECT"] = "Prospect next"
 L["DESTROY_PRESS_CANCEL"] = "Cancel spell"
 -- Keep's hover: the item leaves this list and Bag space's (BAG_SPACE_TITLE) list.
 L["DESTROY_KEEP_TIP"] = "Every version of this item stays off this list and off Bag space."
--- The Held back view's press, which lists the picked stack, and its hover.
-L["DESTROY_ADD"] = "Add"
-L["DESTROY_ADD_TIP"] = "Lists this one stack until it leaves your bags or you reload."
 -- Why a stack is held back, in the Why cell (several joined by commas). Keep them short.
 -- _WORN: a bound piece whose item level is not below the one worn in some slot it fits, said
 -- as the reason a player keeps it: it could be an upgrade.
@@ -7806,7 +8303,6 @@ L["DESTROY_WHY_WORN"] = "Could be an upgrade"
 -- The foot under the list: how many stacks it leaves out. Its hover names one reason a
 -- line; _ONE is the form for one stack. _SHORT: stacks under the size the game breaks down
 -- (the second %d, five).
-L["DESTROY_LEFT_OUT"] = "Left out: %d"
 L["DESTROY_OUT_SET"] = "%d in an equipment set"
 L["DESTROY_OUT_QUEST_ONE"] = "%d quest item"
 L["DESTROY_OUT_QUEST"] = "%d quest items"
@@ -7820,29 +8316,43 @@ L["DESTROY_OUT_COSMETIC"] = "%d cosmetic"
 L["DESTROY_OUT_REFUSED"] = "%d the game will not break down"
 L["DESTROY_OUT_UNREAD"] = "%d not read yet"
 L["DESTROY_OUT_SHORT"] = "%d under %d a stack"
--- The page's count line beside its title: stacks listed, then held back.
-L["DESTROY_META"] = "%d listed · %d held back"
 -- The line over the press. _UNKNOWN: the game did not say whether the stack was broken
--- down; _CURSOR: a spell waits for a target (beside DESTROY_PRESS_CANCEL); _LATCHED: the
--- game refused the press for the session; _BY_HAND: no press stands, %s the spell's own name
--- from the game ("Disenchant"), and "it" is the item.
+-- down; _CURSOR: a spell waits for a target (beside DESTROY_PRESS_CANCEL); _BY_HAND: no press
+-- stands, %s the spell's own name from the game ("Disenchant"), and "it" is the item.
 L["DESTROY_PRESS_COMBAT"] = "In combat."
 L["DESTROY_PRESS_UNKNOWN"] = "Not confirmed. Check your bags."
 L["DESTROY_PRESS_CURSOR"] = "A spell is waiting on your cursor."
-L["DESTROY_PRESS_LATCHED"] = "The game refused. Cast it from your spellbook."
 L["DESTROY_BY_HAND"] = "Cast %s, then click it in your bags."
+-- That line while no item of the list is marked, so the press is grey: pick one; pick one, since
+-- nothing says what the first of them bring at auction; or, where every item in the list brings more
+-- sold than disenchanted, that they do, _REST once some were disenchanted and _ALL before. _ONE_SELLS
+-- is the same of one item: the only one left, or the one the player picked.
+L["DESTROY_PICK"] = "Pick one to disenchant."
+L["DESTROY_PICK_NO_PRICE"] = "No auction price: pick one to start."
+L["DESTROY_REST_SELL"] = "The rest sell for more."
+L["DESTROY_ALL_SELL"] = "These sell for more."
+L["DESTROY_ONE_SELLS"] = "This sells for more."
 -- Why a press acted on nothing, one clause each: the stack moved or changed; the list no
--- longer holds it (the hover names why); its auction figure moved (%s the new figure, then
--- the one shown, both in coins); the cursor holds something; the game would not identify it.
+-- longer holds it (the hover names why); one of its figures moved (%s the new figure, then
+-- the one shown, both in coins); the cursor holds something; the bags have no place for the
+-- materials; the game would not identify it.
 L["DESTROY_STOP_CHANGED"] = "That stack changed."
 L["DESTROY_STOP_LEFT_OUT"] = "No longer listed."
 L["DESTROY_STOP_PRICE"] = "Its price changed: %s, was %s."
 L["DESTROY_STOP_CURSOR"] = "Your cursor is holding something."
+L["DESTROY_STOP_BAGS_FULL"] = "Your bags are full."
 L["DESTROY_STOP_IDENTITY"] = "The game would not name that stack."
 -- Under "Nothing to destroy" for a character with none of the game's ways to break an item
 -- down: _ONE where the game has Disenchant alone (WoW Forever), _ALL where it has all three.
+-- Where another character of the player's can, _TITLE is the title and DESTROY_OTHER_CAN the line under
+-- it, %s that character's name: "This character cannot disenchant", then "Averys can."
 L["DESTROY_NO_SPELL_ONE"] = "This character cannot disenchant."
 L["DESTROY_NO_SPELL_ALL"] = "This character cannot disenchant, mill or prospect."
+L["DESTROY_NO_SPELL_TITLE"] = "This character cannot disenchant"
+L["DESTROY_OTHER_CAN"] = "%s can."
+-- The empty page's title on WoW Forever, whose page breaks items down by Disenchant alone
+-- (LOGISTICS_DESTROY_NONE_TITLE elsewhere).
+L["DISENCHANT_NONE_TITLE"] = "Nothing to disenchant"
 -- The item lock (Retail and WoW Forever). A carried stack the player locked is never sold,
 -- posted, mailed, destroyed or moved away by the addon. "Locked" is the word players read
 -- for it everywhere.
@@ -7886,6 +8396,20 @@ L["ITEM_LOCK_SOLD"] = "Sold %s: it was locked."
 -- Keep" names that press. %s is the item's link.
 L["VENDOR_KEPT_SOLD_BUYBACK"] = "Buy back %s: it's marked Keep."
 L["VENDOR_KEPT_SOLD"] = "Sold %s: it's marked Keep."
+-- The hover of the merchant's own Sell All Junk button while an item marked Keep holds it back, the
+-- last line under "Kept" (VENDOR_DOCK_KEPT) and the items' names: the press that sells the rest.
+-- "Sell all" is VENDOR_DOCK_SELL_ALL as that press reads.
+L["ITEM_LOCK_JUNK_KEPT"] = "Sell all in BootyBayBroker skips it."
+-- An item the character still needs, sold by hand: by what needs it (the crafts queued on the
+-- Crafting section's Queue tab, the profession leveling route, an open quest, or more than one
+-- of these), then once the merchant's buyback list no longer holds the sale. %s is the item's
+-- link.
+L["VENDOR_NEEDED_SOLD_QUEUE"] = "Buy back %s: your craft queue needs it."
+L["VENDOR_NEEDED_SOLD_ROUTE"] = "Buy back %s: your leveling route needs it."
+L["VENDOR_NEEDED_SOLD_QUEST"] = "Buy back %s: a quest needs it."
+L["VENDOR_NEEDED_SOLD_CRATE"] = "Buy back %s: a crate needs it."
+L["VENDOR_NEEDED_SOLD_BUYBACK"] = "Buy back %s: you still need it."
+L["VENDOR_NEEDED_SOLD"] = "Sold %s: you still need it."
 -- Settings: the title of the tab that lists the locks.
 L["UI_SETTINGS_ITEM_LOCK"] = "Locked items"
 -- The line under "None" (UI_SETTINGS_HIDDEN_NONE) when nothing is locked: how to lock an item.
@@ -7962,7 +8486,8 @@ L["ITEM_LOCK_TRACE_READ_ONLY"] = "The lock trace was saved by a newer version an
 -- rows are ("it" is the command).
 L["CMD_HELP_MEANING_LOCK"] = "click items to lock or unlock them; type it again when done"
 -- The Crafting menu's refusal when a material the craft could consume is in a stack the
--- player locked (the game picks which stacks a craft uses): %s is the material's name.
+-- player locked (the game picks which stacks a craft uses): %s is the material's name. The same
+-- on the note that a cooldown ended, beside COOLDOWN_CARD_STOP: keep it short.
 L["CRAFT_LOCKED_ITEM"] = "Locked: %s"
 -- That row's hover, last: the way out ("it" is the locked material; "the game's own window" is
 -- the profession window, where the player crafts by hand).
@@ -7999,6 +8524,9 @@ L["NOTICE_ADDON_ON_DISK"] = "Version %s is installed. Type /reload to load it."
 -- may already be running: the player waits for its next sync, then types /reload.
 L["NOTICE_APPDATA_REPLACED"] = "The desktop app's settings file was replaced. Open the app; /reload"
     .. " after its next sync."
+-- Said once after an update, in chat, at the login. The first %s is the version now running
+-- ("0.98.0"), the second a link a player clicks: UI_SETTINGS_NEWS in square brackets, [What's new].
+L["NOTICE_UPDATED"] = "Updated to %s. %s"
 -- /bbb status's first line while the identity cannot key an upload. IDENTITY: the game has
 -- not yet named the realm (the chat line's words).
 L["CMD_STATUS_VERDICT_IDENTITY"] = "Prices and sync are paused until the game names your realm."
@@ -8425,22 +8953,40 @@ L["PREF_CHESTS_HINT"] = "Places where players have found chests; one is not alwa
 L["PREF_CHESTS_LOCKED_LABEL"] = "Locked chests"
 L["PREF_CHESTS_LOCKED"] = "Show them too"
 
--- ── What the leveling routes still need (Leveling.lua; WoW Forever) ─────────────
--- Over a carried stack a leveling route keeps, in the sell word's place: %s the profession
--- (the game's own name), %s how many units the route still needs.
+-- ── What the character still needs (Needs.lua; Retail and WoW Forever) ──────────
+-- Over a carried stack the character still needs, in the sell word's place: the reason it is
+-- offered nowhere. %s, the last one, is how many units are needed, those carried included.
+-- A leveling route (WoW Forever): the first %s is its profession (the game's own name).
 L["TOOLTIP_KEEP_ROUTE"] = "%s route needs %s"
--- The same where routes of more than one profession need the item (%s the units).
+-- The same where routes of more than one profession need the item.
 L["TOOLTIP_KEEP_ROUTES"] = "Leveling routes need %s"
--- Settings, on the Vendor panel's line (the Sections tab on Retail and WoW Forever): the switch
--- that keeps what the routes need off every list that sells. Its label, shown only where it
--- takes a row of its own.
+-- The crafts the player queued on the Crafting section's Queue tab.
+L["TOOLTIP_KEEP_QUEUE"] = "Craft queue needs %s"
+-- An open quest that asks for the item.
+L["TOOLTIP_KEEP_QUEST"] = "Quest needs %s"
+-- The same where a Waylaid Crate in the bags takes them.
+L["TOOLTIP_KEEP_CRATE"] = "Crate needs %s"
+-- More than one of these.
+L["TOOLTIP_KEEP_ANY"] = "You need %s"
+-- The same five over a merchant's goods: how many units are still to buy.
+L["TOOLTIP_BUY_ROUTE"] = "%s route needs %s more"
+L["TOOLTIP_BUY_ROUTES"] = "Leveling routes need %s more"
+L["TOOLTIP_BUY_QUEUE"] = "Craft queue needs %s more"
+L["TOOLTIP_BUY_QUEST"] = "Quest needs %s more"
+L["TOOLTIP_BUY_CRATE"] = "Crate needs %s more"
+L["TOOLTIP_BUY_ANY"] = "You need %s more"
+-- Settings, the Leveling step banner's switch (PREF_LEVELING_BANNER): its label, shown only where
+-- it takes a row of its own.
 L["PREF_LEVELING_KEEP_LABEL"] = "Leveling"
-L["PREF_LEVELING_KEEP"] = "Keep route items"
--- Its hover.
-L["PREF_LEVELING_KEEP_HINT"] = "Items your leveling routes still need are never marked or offered for sale, but extras can be."
--- Bag space's and the Destroy page's left-out count: stacks a leveling route keeps (%d).
-L["BAG_SPACE_OUT_ROUTE"] = "%d your leveling routes need"
-L["DESTROY_OUT_ROUTE"] = "%d your leveling routes need"
+-- Settings, on the Vendor panel's line (the Sections tab on Retail and WoW Forever): the switch
+-- that keeps what the character still needs off every list that sells.
+L["PREF_LEVELING_KEEP"] = "Keep needed items"
+-- Its hover on WoW Forever, then on Retail, which has no leveling routes.
+L["PREF_LEVELING_KEEP_HINT"] = "Only extras are offered for sale, never what your leveling routes, craft queue, quests or crates need."
+L["PREF_NEEDS_KEEP_HINT"] = "Only extras are offered for sale, never what your craft queue or quests need."
+-- Bag space's and the Destroy page's left-out count: stacks the character still needs (%d).
+L["BAG_SPACE_OUT_ROUTE"] = "%d you still need"
+L["DESTROY_OUT_ROUTE"] = "%d you still need"
 
 -- ── /bbb errors (Verify.lua) ────────────────────────────────────────────────
 -- The session's list of faults the addon caught and of actions the game blocked or
@@ -8507,15 +9053,47 @@ L["UI_LIST_COLUMNS"] = "Columns"
 -- /bbb new: the line over what the newest releases added. Its lines come from several
 -- releases, each named on its own line (WHATS_NEW_LINE), so it names no version.
 L["CMD_NEW_HEADER"] = "New in recent versions:"
--- One of those lines, in /bbb new and on Settings' Help tab: the first %s is the version
--- the line came in ("0.93.0"), the second is the line itself (a WHATS_NEW_* sentence).
+-- One of those lines in chat: the first %s is the version the line came in ("0.93.0"), the
+-- second is the line itself (a WHATS_NEW_* sentence).
 L["WHATS_NEW_LINE"] = "%s: %s"
+-- The line of a release that only fixed things, where the release running now is one: it
+-- stands after that version as the lines above do.
+L["WHATS_NEW_FIXES"] = "Fixes only."
 -- The help row of /bbb new, after "  new — ". Its lines come from the newest releases that
 -- added something, up to three of them: recent versions, never one newest version.
 L["CMD_HELP_MEANING_NEW"] = "what recent versions added"
--- Settings, Help tab: the heading over the same lines. No version: each line names its own.
+-- The heading over the same lines on Settings' Help tab, the link in the chat line after an
+-- update (NOTICE_UPDATED) and the hover of the version in the window's footer: all three open
+-- that list. No version: each line stands beside its own.
 L["UI_SETTINGS_NEWS"] = "What's new"
--- What the newest releases added, one line each (at most three a release), newest first.
+-- What the newest releases added, one line each, newest first.
+-- Addon 0.98.0. Every section, tab and press these lines name stands as it reads on the screen: use
+-- that translation, never a new one. "Ready" is the word on the item's row (AUC_ROW_READY), "Post"
+-- the press (UI_CONFIRM_POST_NEXT). The addon picks the item as the auction house opens.
+L["WHATS_NEW_FIRST_PICKED"] = "The auction house opens with your first Ready item picked: press Post."
+-- "Shopping" is the section (UI_NAV_SHOPPING), "Buy next" its press (UI_CONFIRM_BUY_NEXT). Goods that
+-- stack: cloth, ore, potions.
+L["WHATS_NEW_BUY_ONE_PRESS"] = "Shopping: one press of Buy next now buys goods that stack."
+-- A press that opens the switch PREF_LEVELING_KEEP. No list of the addon that sells offers these
+-- goods; the player can still sell them by hand.
+L["WHATS_NEW_KEEP_NEEDED"] = "What your craft queue and quests need is kept from being sold."
+-- "Undercuts" is the section (UI_NAV_UNDERCUTS), "Cancel next" its press (UI_CONFIRM_CANCEL_NEXT). Only
+-- the check starts by itself, never a cancel.
+L["WHATS_NEW_UNDERCUTS_CHECK"] = "Undercuts checks your auctions by itself; Cancel next needs one press."
+-- A press that opens the item tooltips' settings. The sums come up on the item's tooltip while the key
+-- is held; %s is TOOLTIP_DETAIL_KEY or TOOLTIP_DETAIL_KEYS.
+L["WHATS_NEW_SHIFT_SUMS"] = "Hold %s over an item to see what it sells for and costs to make."
+-- "Mail" is the section (UI_NAV_MAIL); each press sends one mail.
+L["WHATS_NEW_MAIL_MATERIALS"] = "Mail: send materials to your other characters, one press a mail."
+-- These three are WoW Forever's alone. The section once called "Destroy" (UI_NAV_DESTROY) is called
+-- "Disenchant" there (DESTROY_METHOD_DISENCHANT). "Greens" are uncommon items, as players say it.
+L["WHATS_NEW_DISENCHANT"] = "Destroy is now Disenchant: what each green brings, sold or broken down."
+-- "Leveling" is the section (UI_NAV_LEVELING), "Craft next step" its press (CRAFT_LEVEL_CRAFT_NEXT). A
+-- route's next craft is a part its step needs first, or the step's own recipe.
+L["WHATS_NEW_CRAFT_NEXT"] = "Leveling: Craft next step makes your route's next craft in one press."
+-- "Crafting" is the section (UI_NAV_CRAFTING), "Favor" its tab (CRAFT_TAB_FAVOR), and its crates are
+-- CRAFT_FAVOR_CRATES: the tab lists them by what one Merchant's Favor costs with each.
+L["WHATS_NEW_FAVOR_TAB"] = "Crafting has a Favor tab: Waylaid Crates by what each Favor costs."
 -- Addon 0.97.0: Keep on the merchant panel (VENDOR_DOCK_KEPT, VENDOR_DOCK_STOP_KEEPING). "Keep"
 -- and "Sell all" are the panel's presses as they read there (BAG_SPACE_KEEP, VENDOR_DOCK_SELL_ALL).
 -- Name both as presses, quoted where the language quotes a press, never as the sentence's verbs:
@@ -8523,23 +9101,24 @@ L["UI_SETTINGS_NEWS"] = "What's new"
 -- sell. It says only that Sell all leaves the item unsold.
 L["WHATS_NEW_VENDOR_KEEP"] = "At a merchant, press Keep on an item so Sell all skips it."
 -- Addon 0.96.0: the auction house tabs' default and order (PREF_GROUP_DOCK_TABS). "Auctioning"
--- and "Scan" are the tabs as they read there (UI_DOCK_TAB_AUCTIONING, UI_DOCK_TAB_SCAN);
--- "Settings, Sections" is the section and its tab (UI_NAV_SETTINGS, UI_SETTINGS_TAB_SECTIONS).
--- Name the Auctioning tab as a tab: "opens on Auctioning" read as starting to post.
-L["WHATS_NEW_DOCK_TABS"] = "The auction house opens on its Auctioning tab, and Scan is the last tab (Settings, Sections)."
+-- and "Scan" are the tabs as they read there (UI_DOCK_TAB_AUCTIONING, UI_DOCK_TAB_SCAN).
+-- Name the Auctioning tab as a tab: "opens on Auctioning" read as starting to post. The line is
+-- itself the press that opens the setting, so it says no way there.
+L["WHATS_NEW_DOCK_TABS"] = "The auction house opens on its Auctioning tab, and Scan is the last tab."
 -- Addon 0.95.0. "Undercuts" is the section's own name (UI_NAV_UNDERCUTS) and "Cancel next" its
 -- press (UI_CONFIRM_CANCEL_NEXT), named as they read there; "a bid" as the row's Reason says it
 -- (AUC_VERDICT_HAS_BID).
 L["WHATS_NEW_BID_SKIPPED"] = "Undercuts: Cancel next skips an auction with a bid unless you pick it."
--- Addon 0.95.0: the Lock the button switch (UI_SETTINGS_MINIMAP_LOCK). "Settings, General" is
--- the section and its tab (UI_NAV_SETTINGS, UI_SETTINGS_TAB_GENERAL).
-L["WHATS_NEW_MINIMAP_LOCK"] = "The minimap button can be locked in place (Settings, General)."
+-- Addon 0.95.0: the Lock the button switch (UI_SETTINGS_MINIMAP_LOCK); a press that opens it.
+L["WHATS_NEW_MINIMAP_LOCK"] = "The minimap button can be locked in place."
 
 -- The Leveling route's step banner (LevelingBanner.lua, WoW Forever): its Settings switch
 -- and its hover, the /bbb step help row, the hovers of its two arrows, and the same switch as
 -- a check on the Leveling page's head beside Route options (short: it shares that row). The
 -- route is the Leveling page's route for raising a profession's skill, not a character's level.
--- In the hover, "this window" is the addon's own window, where the switch is.
+-- In the hover, "this window" is the addon's own window, where the switch is. FEE is a
+-- trainer's fee under the lesson's name, beside a "Learn" press; OFFER is the banner's one line
+-- while the page shows CRAFT_LEVEL_OFFER or its quicker form.
 L["PREF_LEVELING_BANNER"] = "Leveling step banner"
 L["PREF_LEVELING_BANNER_HINT"] = "Shows the current step of your profession leveling route and its"
     .. " buttons, even when this window is closed."
@@ -8547,11 +9126,20 @@ L["CMD_HELP_MEANING_STEP"] = "your leveling route's current step on a banner"
 L["CRAFT_LEVEL_BANNER_PREV"] = "Previous step"
 L["CRAFT_LEVEL_BANNER_NEXT"] = "Next step"
 L["CRAFT_LEVEL_BANNER_CHECK"] = "Step banner"
+L["CRAFT_LEVEL_BANNER_FEE"] = "Fee: %s"
+L["CRAFT_LEVEL_BANNER_OFFER"] = "The Leveling page has a better route."
 -- The one chat line of the Leveling route (LevelingObserve.lua, WoW Forever), said once when
 -- a craft of the current step leaves the bags without what one more craft takes: the first
 -- `%s` is the material, the second the step's recipe, both the client's own names. No
 -- figure. Keep it to one chat row: the two names may run to 76 characters together.
 L["CRAFT_LEVEL_RAN_OUT_CHAT"] = "Not enough %s for %s."
+-- The one chat line as a profession reaches the skill its trained rank stops at, said once a rank:
+-- %s is the profession, %d that skill. The second form names the book that gives the next rank, the
+-- third is for a book with no name yet or a quest: its last %s is one of the two clauses beside
+-- CRAFT_LEVEL_RANK_BOOK. One chat row at most.
+L["CRAFT_LEVEL_CHAT_RANK"] = "%s stops at %d until you train the next rank."
+L["CRAFT_LEVEL_CHAT_BOOK"] = "%s stops at %d until you read \"%s\"."
+L["CRAFT_LEVEL_CHAT_STOPS"] = "%s stops at %d: %s"
 -- The Recipes tab's To learn detail (Crafting.lua, Retail and WoW Forever): the name cell of
 -- the line naming this account's other characters on this realm that already know the
 -- selected recipe; their names follow it in the line's next cell. A short label, as
@@ -8559,7 +9147,9 @@ L["CRAFT_LEVEL_RAN_OUT_CHAT"] = "Not enough %s for %s."
 L["CRAFT_LEARN_KNOWN_BY"] = "Known by"
 -- A trainer's fee another of this account's characters saw (LevelingObserve.lua, WoW Forever),
 -- wherever the fee shows: the Leveling page's step detail and the Recipes tab's To learn detail,
--- in place of where this character saw it. `%s` is how long ago it was read ("2 h ago").
+-- in place of where this character saw it. `%s` is how long ago it was read ("2 h ago"). The second
+-- also stands, joined to that age (AUC_STATUS_JOIN), under a merchant's price ("Vendor 2s") on the
+-- hover of a Leveling material, where another character was asked it.
 L["TRAINER_FEE_SEEN_BY_OTHER"] = "seen by another character · %s"
 L["TRAINER_FEE_BY_OTHER"] = "seen by another character"
 -- Starred items and their price alerts (PriceAlerts.lua, UI/AlertToast.lua).
@@ -8573,12 +9163,29 @@ L["ALERTS_REFUSE_LINES"] = "Alert below must be lower than Alert above."
 L["ALERTS_REFUSE_ITEM"] = "That item cannot be starred."
 L["ALERT_TOAST_TITLE"] = "Price alert"
 L["ALERT_TOAST_TITLE_MANY"] = "%d price alerts"
-L["ALERT_TOAST_UNDER"] = "Under %s"
+-- The note's line for "Alert below" (`%s` is that price, in coins): what the player asked to
+-- buy at, now reached. ALERT_TOAST_OVER is the one for "Alert above".
+L["ALERT_TOAST_YOUR_PRICE"] = "Your price: %s"
 L["ALERT_TOAST_OVER"] = "Over %s"
 L["ALERT_TOAST_MORE"] = "%d more"
 L["ALERT_TOAST_SHOP"] = "Add to Shopping"
 L["ALERT_TOAST_ADDED_TO"] = "Added to %s"
 L["ALERT_TOAST_ADDED"] = "Added to Shopping"
+-- The same note where a craft's long cooldown ended (Cooldowns.lua): a transmute, Mooncloth.
+-- Its item stands under the title. _ON: whose cooldown it is, another of the player's
+-- characters (`%s`). _SHOW opens that recipe in our window; where the bags lack its materials
+-- _BANK stands there instead, or CRAFT_BOM_SHORT. _STOP is a small press at the right end:
+-- it ends these notes for good. Its hover, and the card once it was pressed, say where they come
+-- back ("Settings, Sections" is UI_NAV_SETTINGS and UI_SETTINGS_TAB_SECTIONS). Keep _SHOW and
+-- _STOP short, and on no common word: they share a row, where "show" beside "show no more" reads
+-- as one question about the notes; _SHOW may name the recipe instead ("To the recipe").
+L["COOLDOWN_CARD_TITLE"] = "Cooldown ready"
+L["COOLDOWN_CARD_TITLE_MANY"] = "%d cooldowns ready"
+L["COOLDOWN_CARD_SHOW"] = "Show"
+L["COOLDOWN_CARD_ON"] = "On %s"
+L["COOLDOWN_CARD_BANK"] = "Materials in your bank"
+L["COOLDOWN_CARD_STOP"] = "Stop these notes"
+L["COOLDOWN_CARD_STOP_HINT"] = "Turn them back on in Settings, Sections."
 L["PREF_GROUP_ALERTS"] = "Alerts"
 L["PREF_ALERTS_LABEL"] = "Price alerts"
 -- Settings' Price alerts switch and its hover: a note when a starred item's price crosses the
@@ -8589,6 +9196,11 @@ L["PREF_ALERTS_LABEL"] = "Price alerts"
 L["PREF_ALERTS"] = "Show a note when a starred item hits its alert"
 L["PREF_ALERTS_HINT"] = "Shows a note on screen when an item's price crosses the Alert below or Alert above you"
     .. " set on its Market page. The note makes no sound and writes nothing in chat."
+-- Settings' switch for that note, under PREF_ALERTS, and its hover. As with PREF_ALERTS the
+-- switch's words stand whole on one row.
+L["PREF_COOLDOWNS_LABEL"] = "Cooldowns"
+L["PREF_COOLDOWNS"] = "Show a note when a craft's cooldown ends"
+L["PREF_COOLDOWNS_HINT"] = "For crafts that cool down for 20 hours or more, on all your characters."
 -- The Market's Deals and Starred views and its item page (decisions 105 and 106).
 L["MARKET_CHIP_BROWSE"] = "Browse"
 L["MARKET_CHIP_DEALS"] = "Deals"
@@ -8606,9 +9218,9 @@ L["MARKET_DEAL_FLIP_HINT"] = "Market value after the house's cut, less the min b
 L["MARKET_DEAL_VENDOR_HINT"] = "What a merchant pays, less the min buyout."
 L["MARKET_DEAL_ONE_CHEAP"] = "one cheap listing"
 -- The two tags' hovers: _ONE_CHEAP_HINT, a min buyout far below the item's usual price, whose
--- one listing may already be bought; _UNPROVEN_HINT, a vendor deal whose merchant price no sale
--- of this character's has confirmed, which Shop these adds only one of at a time ("Shop these"
--- is quoted as MARKET_SHOP_THESE is translated).
+-- one listing may already be bought; _UNPROVEN_HINT (Retail), a vendor deal whose merchant price
+-- no sale of this character's has confirmed, which Shop these adds only one of at a time ("Shop
+-- these" is quoted as MARKET_SHOP_THESE is translated).
 L["MARKET_DEAL_ONE_CHEAP_HINT"] = "One listing is far below the usual price and may already be gone."
 L["MARKET_DEAL_UNPROVEN"] = "unconfirmed"
 L["MARKET_DEAL_UNPROVEN_HINT"] = "Sell one to a merchant to confirm its vendor price. \"Shop these\" adds only one unconfirmed deal at a time."
@@ -8620,8 +9232,8 @@ L["MARKET_DEALS_STALE_TITLE"] = "No fresh deals"
 L["MARKET_DEALS_STALE"] = "Deals use prices from the last hour."
 L["MARKET_DEALS_STALE_HOUSE"] = "Scan the auction house."
 L["MARKET_DEALS_SCAN_TAB"] = "Go to Scan"
--- The band after Shop these left a picked unconfirmed vendor deal out: the deals list takes
--- one such deal until it is bought.
+-- The band after Shop these left a picked unconfirmed vendor deal out (Retail): the deals list
+-- takes one such deal until it is bought.
 L["MARKET_SHOP_LEFT"] = "Left out: Shop these adds one unconfirmed deal at a time."
 L["MARKET_STARRED_EMPTY_TITLE"] = "No starred items"
 L["MARKET_STARRED_EMPTY"] = "Star an item from its row menu or its page."
@@ -8646,6 +9258,13 @@ L["MARKET_ITEM_SHARE"] = "Share"
 L["MARKET_ITEM_SHARE_HINT"] = "Puts this item in your chat box for you to send."
 L["MARKET_ITEM_SHARE_BUYOUT"] = "min buyout %s"
 L["MARKET_ITEM_SHARE_MARKET"] = "market value %s"
+-- Share on gear that comes in versions, opened with no version named: %s is the two figures above,
+-- which are the lowest of any variant. Written into chat after the item's link, for strangers to read.
+L["MARKET_ITEM_SHARE_ANY"] = "any variant: %s"
+-- Why Share is greyed: only the player's own prices go into chat, never a guildmate's that the page
+-- shows. _VARIANT: for the version of the item he linked ("of the Bear").
+L["MARKET_ITEM_SHARE_NONE"] = "You have no price of your own for this item."
+L["MARKET_ITEM_SHARE_NONE_VARIANT"] = "You have no price of your own for this variant."
 L["MARKET_ITEM_KNOWN_BY"] = "Known by: %s"
 
 -- Sales (SaleNotices.lua, MyAuctionsView.lua; Retail and WoW Forever). The sale line,
@@ -8655,18 +9274,47 @@ L["MARKET_ITEM_KNOWN_BY"] = "Known by: %s"
 -- SALE_DUE_* words are when sale gold reaches the mailbox ("in about 40 m"), and
 -- UI_LAUNCHER_COMING's first `%s` is that gold, its second one of them.
 L["SALE_LINE_ONE"] = "Sold %d %s at %s each, %s after the cut"
+-- The same for one unit sold: the item, its price and what it brings after the house's cut.
+L["SALE_LINE_SINGLE"] = "Sold %s for %s, %s after the cut"
+-- Part or all of a stack sold and the game does not say how many: `%d` is the stack's size, then
+-- the item and its price each.
+L["SALE_LINE_UP_TO"] = "Sold up to %d %s at %s each"
 L["SALE_LINE_MANY"] = "Sold %d auctions, %s after the cut"
+-- Several sales in one turn with a stack among them, whose sum the addon cannot know.
+L["SALE_LINE_COUNT"] = "Sold %d auctions"
 L["SALE_DUE_IN"] = "in %s"
 L["SALE_DUE_ABOUT"] = "in about %s"
 L["SALE_DUE_NOW"] = "any moment"
 L["PREF_CHAT_SALES_LABEL"] = "Sales"
-L["PREF_CHAT_SALES"] = "Say in chat what each auction sold for"
-L["PREF_CHAT_SALES_HINT"] = "Only when the addon can tell how many sold and at what price."
+L["PREF_CHAT_SALES"] = "Say in chat what sold and what came in the mail"
+L["PREF_CHAT_SALES_HINT"] = "Sales only when the addon can tell the price."
+-- Mail the game is about to delete (MailNotices.lua; Retail and WoW Forever): one chat line at login,
+-- at most 100 characters. The first `%s` is a character's name, the second one of the three
+-- MAIL_ENDS_WHEN words; the last two lines are for other characters whose mail goes after that one's.
+-- PREF_CHAT_MAIL_ENDS is its switch in Settings, the _HINT that switch's hover.
+L["MAIL_ENDS_ONE"] = "Mail on %s will be deleted %s."
+L["MAIL_ENDS_TWO"] = "Mail on %s will be deleted %s, and soon on 1 more character."
+L["MAIL_ENDS_MANY"] = "Mail on %s will be deleted %s, and soon on %d more characters."
+L["MAIL_ENDS_WHEN_DAYS"] = "in %d days"
+L["MAIL_ENDS_WHEN_DAY"] = "in 1 day"
+L["MAIL_ENDS_WHEN_HOURS"] = "in less than a day"
+L["PREF_CHAT_MAIL_ENDS_LABEL"] = "Mail"
+L["PREF_CHAT_MAIL_ENDS"] = "Say at login when mail is about to be deleted"
+L["PREF_CHAT_MAIL_ENDS_HINT"] = "For every character, as of its last visit to a mailbox."
 L["UI_DASH_COMING_TITLE"] = "Gold on the way"
 L["UI_DASH_COMING_TOTAL"] = "After the cut"
 L["UI_DASH_COMING_SALES"] = "Sales"
 L["UI_DASH_COMING_NEXT"] = "Next arrives"
 L["UI_LAUNCHER_COMING"] = "Gold on the way: %s, next %s"
+-- The minimap button's hover, between that gold and its click hints: how many of the player's
+-- auctions are undercut; then a line a craft with a long cooldown, `%s (%s)` the item it makes
+-- and the character ("Mooncloth (Bankalt): ready in 1 d 4 h", the last `%s` the time left), and
+-- how many more crafts there are.
+L["UI_LAUNCHER_UNDERCUT_ONE"] = "Undercut: 1 auction"
+L["UI_LAUNCHER_UNDERCUT"] = "Undercut: %d auctions"
+L["UI_LAUNCHER_COOLDOWN_READY"] = "%s (%s): ready"
+L["UI_LAUNCHER_COOLDOWN_IN"] = "%s (%s): ready in %s"
+L["UI_LAUNCHER_COOLDOWN_MORE"] = "+%d more"
 L["UI_NAV_MY_AUCTIONS"] = "My auctions"
 L["UI_NAV_HINT_MY_AUCTIONS"] = "Your listings as the auction house last showed them, and sale gold on its way."
 L["MYAUC_EMPTY_TITLE"] = "No auctions read yet"
@@ -8675,6 +9323,16 @@ L["MYAUC_NONE_TITLE"] = "Nothing listed"
 L["MYAUC_NONE"] = "As of your last visit to the auction house."
 L["MYAUC_READ"] = "Read %s"
 L["MYAUC_TIME_UP_TO"] = "up to %s"
+-- My auctions, in the Time left column of an auction that sold: when its gold reaches the
+-- mailbox (`%s` a time such as "40 m", "~40 m" where it is an estimate). Short, in a narrow cell.
+L["MYAUC_GOLD_IN"] = "gold in %s"
+-- Its Status column, beside the words Undercut, Lowest and Sold of the Auctioning tab: part of a
+-- stack sold and the rest is still up; and an auction whose time ran out. A word or two.
+L["MYAUC_SOME_SOLD"] = "Some sold"
+L["MYAUC_ENDED"] = "Ended"
+-- The hover of the My auctions row in the sidebar, over the number it carries.
+L["MYAUC_BADGE"] = "%d auctions are undercut"
+L["MYAUC_BADGE_ONE"] = "%d auction is undercut"
 -- The depth at the house (decision 110, Retail and WoW Forever). TOOLTIP_SHOP_MAX: the item
 -- tooltip's row for an item on one of the player's Shopping lists; its figure is that line's
 -- max price, or "Any price". SHOP_STEP_*: the Shopping ladder, the band's rows as price steps:
@@ -8793,11 +9451,14 @@ L["CRAFT_MARGIN_PERCENT"] = "%s%%"
 L["CRAFT_OVERVIEW_HEAD"] = "%d of %d pay · median margin %s"
 L["CRAFT_OVERVIEW_HEAD_BARE"] = "%d of %d pay"
 L["CRAFT_OVERVIEW_BEST"] = "Best"
+-- Beside each of those recipes and its profit: about how many of its product sell a day, %s the tooltip's
+-- own estimate ("~38", "<1"). As short as the English: up to five stand on a line.
+L["CRAFT_OVERVIEW_SOLD"] = "%s/day"
 L["CRAFT_OVERVIEW_HINT"] = "Of the listed recipes with a profit figure, how many make more than they cost. Margin is profit each over cost each."
 
 -- The Market's Shop these (UI/MarketFrames.lua), said on the band: a picked deal left out
--- because the player's deals list already holds an unconfirmed vendor deal not yet bought,
--- and every picked deal gone from the Deals view when the press came.
+-- because the player's deals list already holds an unconfirmed vendor deal not yet bought
+-- (Retail), and every picked deal gone from the Deals view when the press came.
 L["MARKET_SHOP_LEFT_HELD"] = "Left out: your deals list already holds one unconfirmed deal."
 L["MARKET_SHOP_GONE"] = "No longer a deal."
 -- The price alert toast (UI/AlertToast.lua) after its press, where a list already held the

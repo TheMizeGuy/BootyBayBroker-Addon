@@ -100,6 +100,11 @@ function BBB:FlushGoldOnLogout()
     if state.pending then self:CaptureGold(true) end
 end
 
+-- The gear record's late look (GearRecord.lua) rides on a capture's timer, so that a login arms none for it.
+local function gearLook()
+    if type(BBB.GearRecordLook) == "function" then pcall(BBB.GearRecordLook, BBB) end
+end
+
 function BBB:OnGoldEvent(event)
     claimStateFor(self:GetCharacterKey())
     -- Before the debounce dedupe, so every event of a burst refreshes the held reading.
@@ -118,6 +123,7 @@ function BBB:OnGoldEvent(event)
         -- Firing as the world is left, this capture is a teardown reader: the logout
         -- flush no longer sees it pending, so it is the one that can file the balance.
         self:CaptureGold(held.leaving)
+        gearLook()
     end)
     -- No timer: capture now, then unwind. A bare clear would lose the logout flush, which
     -- is gated on `pending`; what an unarmable client loses is only the collapsing.
@@ -164,6 +170,11 @@ local localState = { owner = nil, pending = false }
 local function claimLocalFor(key)
     if not key or key == localState.owner then return end
     localState = { owner = key, pending = false }
+end
+
+--- Whether a capture's timer runs, either half's: as it fires it calls BBB:GearRecordLook too.
+function BBB:GoldCaptureDue()
+    return state.pending or localState.pending
 end
 
 -- The balance this client can vouch for now and when it was read, or nil (unreadable,
@@ -221,6 +232,7 @@ local function onLocalGoldEvent(event)
     local scheduled = BBB.ClientAfter(delay, function()
         armed.pending = false
         if armed == localState then BBB:SampleLocalGold() end
+        gearLook()
     end)
     if not scheduled then
         armed.pending = false

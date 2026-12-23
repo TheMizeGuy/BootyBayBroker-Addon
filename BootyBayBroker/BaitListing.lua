@@ -269,8 +269,9 @@ end
 --- a bait would vanish and the bait would be followed. A row the search set aside (one it
 --- could not read, a piece of gear whose version it could not tell) is not in the answer
 --- and is not counted: a listing behind one is at worst passed, and a post then waits,
---- where refusing to judge would follow every bait in such an answer. Nil where the client
---- has no rule or the answer cannot be judged.
+--- where refusing to judge would follow every bait in such an answer. Each level also keeps
+--- who sells at it (`sellers`, by name, and `sellerCount`; BBB.SellersAt). Nil where the
+--- client has no rule or the answer cannot be judged.
 function BBB:BaitLevelsOfSearchResult(result)
     if not self:BaitOffered() or type(result) ~= "table" or type(result.rows) ~= "table" then
         return nil
@@ -298,12 +299,50 @@ function BBB:BaitLevelsOfSearchResult(result)
                 levels[#levels + 1] = last
             end
             if row.hasAllInfo == false then last.unread = true end
+            if type(row.sellers) == "table" then
+                last.sellers = last.sellers or {}
+                for _, name in ipairs(row.sellers) do last.sellers[name] = true end
+                last.sellerCount = math.max(last.sellerCount or 0, whole(row.sellers.count) or 0)
+            end
         end
     end
     if type(result.ownLevels) == "table" and #result.ownLevels > 0 then
         levels.own = result.ownLevels
     end
     return levels
+end
+
+--- How many different other sellers a reading's levels (BBB:BaitLevelsOfSearchResult's) hold
+--- from the price `from` up, to `to` where given. Counted by name across the levels, so one
+--- seller's two listings are one seller; a level the game counts more sellers at than it names
+--- counts those, and two levels are never summed, since the unnamed ones may be the same
+--- people. A level whose owner went unread names nobody.
+function BBB.SellersFrom(levels, from, to)
+    from, to = whole(from), whole(to)
+    if type(levels) ~= "table" or from == nil then return 0 end
+    local seen, named, most = {}, 0, 0
+    for _, level in ipairs(levels) do
+        local unit = type(level) == "table" and whole(level.unit) or nil
+        if unit and to and unit > to then break end
+        if unit and unit >= from and level.unread ~= true then
+            for name in pairs(type(level.sellers) == "table" and level.sellers or {}) do
+                if not seen[name] then seen[name], named = true, named + 1 end
+            end
+            most = math.max(most, whole(level.sellerCount) or 0)
+        end
+    end
+    return math.max(named, most)
+end
+
+--- How many of them stand at `copper`: at that price, or over it by no more than
+--- BBB.BAIT_WALL_BAND_PERCENT or one step of the house's `grain`, since sellers who undercut each
+--- other by the least the house takes stand together.
+function BBB.SellersAt(levels, copper, grain)
+    copper = whole(copper)
+    if copper == nil then return 0 end
+    local band = whole(BBB.BAIT_WALL_BAND_PERCENT) or 5
+    return BBB.SellersFrom(levels, copper,
+        math.max(math.floor(copper * (100 + band) / 100), copper + (whole(grain) or 0)))
 end
 
 --- The rule over one search answer, at the step in force.

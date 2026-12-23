@@ -122,8 +122,9 @@ end
 
 -- ── What is held ────────────────────────────────────────────────────────────
 
--- `items[id]` and `variants[id][bonus]` are `{ unit, at }`: copper a unit, and the server
--- instant the house answered for it. One market's at a time.
+-- `items[id]` and `variants[id][bonus]` are `{ unit, at, cheapest }`: copper a unit, the server
+-- instant the house answered for it, and the bait's own unit where one was passed. One
+-- market's at a time.
 local held = { market = nil, count = 0, items = {}, variants = {} }
 
 local function forget()
@@ -184,7 +185,7 @@ local function variantOf(version, itemId, suffix)
     return ok and whole(bonus) or nil
 end
 
-local function keep(itemId, variant, unit, at)
+local function keep(itemId, variant, unit, at, cheapest)
     local entry
     if variant == 0 then
         entry = held.items[itemId]
@@ -204,24 +205,25 @@ local function keep(itemId, variant, unit, at)
             set[variant] = entry
         end
     end
-    entry[1], entry[2] = unit, at
+    entry[1], entry[2], entry[3] = unit, at, cheapest
     return true
 end
 
--- One reading's figure: past a bait, the first price another seller holds above it; else
--- the cheapest other seller's unit. Nil where the reading has no depth to judge
--- (BaitListing.lua), only the player's own listings, or nobody but the player past a bait.
+-- One reading's figure: past a bait, the first price another seller holds above it, and the
+-- bait's own; else the cheapest other seller's unit. Nil where the reading has no depth to
+-- judge (BaitListing.lua), only the player's own listings, or nobody but the player past a bait.
 local function figureOf(result)
     if not callable(BBB.BaitLevelsOfSearchResult) then return nil end
     local ok, levels = pcall(BBB.BaitLevelsOfSearchResult, BBB, result)
     if not ok or type(levels) ~= "table" or type(levels[1]) ~= "table" then return nil end
     local okBait, bait = pcall(BBB.BaitOfLevels, BBB, levels)
-    if okBait and type(bait) == "table" then return whole(bait.wallCopper) end
+    local cheapest = whole(levels[1].unit)
+    if okBait and type(bait) == "table" then return whole(bait.wallCopper), cheapest end
     if callable(BBB.BaitSoleOfLevels) then
         local okSole, sole = pcall(BBB.BaitSoleOfLevels, BBB, levels)
-        if okSole and type(sole) == "table" then return whole(sole.nextCopper) end
+        if okSole and type(sole) == "table" then return whole(sole.nextCopper), cheapest end
     end
-    return whole(levels[1].unit)
+    return cheapest
 end
 
 -- The functions told, with the item and its variant and no figure, that a reading was kept.
@@ -238,9 +240,10 @@ local function note(version, itemId, suffix, result)
     if not id or not describable(version, id) then return false end
     local variant = variantOf(version, id, suffix)
     if variant == nil then return false end
-    local unit, at = figureOf(result), serverNow()
+    local unit, cheapest = figureOf(result)
+    local at = serverNow()
     if not unit or not at then return false end
-    local kept = keep(id, variant, unit, at)
+    local kept = keep(id, variant, unit, at, cheapest)
     if kept then told(id, variant) end
     return kept
 end
@@ -511,9 +514,10 @@ end
 
 -- ── The reader ──────────────────────────────────────────────────────────────
 
---- BBB:AHSeenPrice(itemId, variant) -> unit, at
+--- BBB:AHSeenPrice(itemId, variant) -> unit, at, cheapest
 --- The figure the auction house showed the player for one item this session, past any
---- bait, and the server instant it answered; `variant` a WoW Forever price variant (a
+--- bait, the server instant it answered, and the bait's own where one was passed (a listing
+--- to buy, never what the item is worth); `variant` a WoW Forever price variant (a
 --- bonus list id), read only as itself, never as its item. For the item tooltip and a price
 --- alert's toast alone: no quote, total, mark or other decision reads it. Nil behind either kill switch, off
 --- Retail and WoW Forever, for another market than the one the figures were read at, and
@@ -538,5 +542,5 @@ function BBB:AHSeenPrice(itemId, variant)
         entry = set and set[bonus]
     end
     if entry == nil then return nil end
-    return entry[1], entry[2]
+    return entry[1], entry[2], entry[3]
 end

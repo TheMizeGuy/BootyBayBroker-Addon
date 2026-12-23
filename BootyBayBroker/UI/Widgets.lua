@@ -1319,6 +1319,7 @@ function UI.MoneyText(parent, opts)
     end
 
     region.BindCopper = ctl.bindCopper
+    region.SetUntrusted = ctl.moneyWords
     region._inkToken = opts.color or "text.hi"
     region.SetInk, region.SetRaised = ctl.cellSetInk, ctl.cellSetRaised
 
@@ -1369,6 +1370,13 @@ UI.MONEY_MISSING = "\226\128\148"
 function ctl.moneyMissing(region)
     applyText(region, UI.MONEY_MISSING)
     ctl.markMuted(region, true)
+end
+
+-- region:SetUntrusted on a figure cell: words in a figure's place take the cell's own ink, whatever
+-- it drew before.
+function ctl.moneyWords(self, value, maxBytes)
+    ctl.markMuted(self, false)
+    return labelSetUntrusted(self, value, maxBytes)
 end
 
 -- region:SetInk(token): the cell's own colour, for a pooled cell a list dresses for the
@@ -3097,6 +3105,82 @@ function ctl.paintTab(button)
     end
 end
 
+-- A TAB WHOSE WORD CHANGES (the bar's SetTabWords): its own caption, from the id or the key it
+-- was built with, and what it reads now, which is `_words` only while the row holds the width
+-- of its widest word (`_keepsWidest`, the row's own; `_held` is the press's).
+function ctl.tabCaption(button)
+    local own = button._own
+    if own == nil then return nil end
+    if own.id ~= nil then return UI.ButtonCaption(own.id) or UI.ColumnLabel(own.id) end
+    return label(own.key, own.fallback)
+end
+
+function ctl.tabWord(button)
+    if button._keepsWidest and button._words ~= nil then
+        local ok, text = pcall(button._words)
+        if ok and type(text) == "string" and text ~= "" then return text end
+    end
+    return ctl.tabCaption(button)
+end
+
+-- THE TAB'S MARK (the bar's SetBadge), one size, taking no room: after the word, on its line,
+-- where the tab holds more width than the word needs, else on the tab's top corner, high enough
+-- to clear the word's last letter whatever it is.
+ctl.TAB_BADGE = 10
+
+function ctl.placeTabBadge(button)
+    for _, mark in ipairs({ button.badge or false, button.spinner or false }) do
+        if mark then
+            mark = mark.frame or mark
+            call(mark, "ClearAllPoints")
+            if button._keepsWidest and button.caption ~= nil then
+                call(mark, "SetPoint", "LEFT", button.caption, "RIGHT", themeSpace("sm", 4), 0)
+            else
+                -- Past the tab's edge on purpose, so no part of its layout.
+                mark._decoration = true
+                if button.badgeMark ~= nil then button.badgeMark._decoration = true end
+                call(mark, "SetPoint", "TOPRIGHT", button, "TOPRIGHT", 1, 4)
+            end
+        end
+    end
+end
+
+-- "busy" turns (a client that turns nothing draws the mark standing), "paused" is the same mark
+-- standing still, and any other state draws its own glyph and hue over its ASCII mark.
+function ctl.drawTabBadge(button, state)
+    local waiting = state == "busy" or state == "paused"
+    if state == "busy" and button.spinner == nil then
+        local spinner = ctl.piece("spinner", button, { size = ctl.TAB_BADGE, token = "accent" })
+        local turns = spinner ~= nil and spinner.frame ~= nil and spinner.group ~= nil
+        if spinner ~= nil and not turns then spinner:Hide() end
+        button.spinner = turns and spinner or false
+    end
+    local turning = state == "busy" and button.spinner ~= false
+    if button.spinner then button.spinner:SetShown(turning) end
+    local still = state ~= nil and not turning
+    if button.badge == nil and still then
+        button.badge = UI.Label(button, { font = "small", width = ctl.TAB_BADGE,
+            justify = "CENTER" })
+        button.badgeMark = ctl.stateMark(button, button.badge, "small", ctl.TAB_BADGE)
+    end
+    if button.badge ~= nil then
+        ctl.markText(button.badge, still and stateGlyph(waiting and "info" or state) or nil)
+        ctl.showStateMark(button.badgeMark, button.badge,
+            waiting and "spinner" or UI.StateGlyphName(state), still)
+        call(button.badge, still and "Show" or "Hide")
+        local hue = still and not waiting and themeState(state) or nil
+        if hue ~= nil then
+            call(button.badge, "SetTextColor", hue.r, hue.g, hue.b, 1)
+            if button.badgeMark ~= nil then ctl.tintState(button.badgeMark, state, hue) end
+        elseif still then
+            paintText(button.badge, "accent")
+            if button.badgeMark ~= nil then ctl.tintGlyph(button.badgeMark, "accent") end
+        end
+    end
+    ctl.placeTabBadge(button)
+    return true
+end
+
 -- Whether the client cut a press's caption short.
 function ctl.captionCut(button)
     local caption = button.caption
@@ -3158,6 +3242,8 @@ function UI.TabBar(parent, opts)
     if not frame then return nil end
     frame.tabs = {}
     frame.order = {}
+    -- The tabs told a widest word (SetTabWords), in the order they were told.
+    frame._told = {}
     local nativeTabs = opts.native == true
         and templateCandidates(opts.tabTemplates) ~= nil
 
@@ -3266,8 +3352,24 @@ function UI.TabBar(parent, opts)
             local fine, measured = call(button, "GetWidth")
             return (fine and tonumber(measured)) or 0
         end
-        local ink = button.caption and UI.TextWidth(button.caption, 0) or 0
+        local ink = (button._keepsWidest and button._widestInk) or button._plainInk
+            or (button.caption and UI.TextWidth(button.caption, 0)) or 0
         return math.max(floor, math.ceil(ink + 2 * pad))
+    end
+
+    -- A word's width in the tabs' face, on one hidden label that keeps no word once it is
+    -- read: a word nobody sees is still a word on the frame tree.
+    local function inkOf(text)
+        if type(text) ~= "string" or text == "" then return 0 end
+        if frame._ruler == nil then
+            frame._ruler = UI.Label(frame, { font = "body", hideOnRefusal = false }) or false
+            if frame._ruler then call(frame._ruler, "Hide") end
+        end
+        if not frame._ruler then return 0 end
+        applyText(frame._ruler, text)
+        local ink = UI.TextWidth(frame._ruler, 0)
+        applyText(frame._ruler, nil)
+        return ink
     end
 
     -- The row's width on one line; folded inside `room`, the rows it takes and the widest.
@@ -3292,24 +3394,52 @@ function UI.TabBar(parent, opts)
         return total, rows, widest
     end
 
-    -- The padding and floor the row is laid at, and the room it folds inside (nil for one
-    -- row).
-    function frame:TabFit()
+    local function fitRow(self)
         local md, sm, floor = themeSpace("md", 8), themeSpace("sm", 4), ctl.TAB_FIT_FLOOR
         local room = opts.room
-        if not opts.fit or room == nil then return md, floor, nil end
+        if not opts.fit or room == nil then return md, floor, nil, 1 end
         if type(room) == "function" then
             local ok, answer = pcall(room)
             room = ok and answer or nil
         end
         room = tonumber(room)
-        if room == nil or rowWidth(self, md, floor) <= room then return md, floor, nil end
-        if not opts.wrap or rowWidth(self, sm, floor) <= room then return sm, floor, nil end
-        if rowWidth(self, sm, 0) <= room then return sm, 0, nil end
+        if room == nil or rowWidth(self, md, floor) <= room then return md, floor, nil, 1 end
+        if not opts.wrap or rowWidth(self, sm, floor) <= room then return sm, floor, nil, 1 end
+        if rowWidth(self, sm, 0) <= room then return sm, 0, nil, 1 end
         local _, loose, widest = rowWidth(self, md, floor, room)
         local _, tight = rowWidth(self, sm, floor, room)
-        if loose <= tight and widest <= room then return md, floor, room end
-        return sm, floor, room
+        if loose <= tight and widest <= room then return md, floor, room, loose end
+        return sm, floor, room, tight
+    end
+
+    -- The padding and floor the row is laid at, and the room it folds inside (nil for one
+    -- row).
+    function frame:TabFit()
+        local pad, floor, fold = fitRow(self)
+        return pad, floor, fold
+    end
+
+    -- Which told tabs keep the width of their widest word: each one the row holds in no more
+    -- lines than it takes without, a tab that yields tried after the others.
+    local function holdTold(self)
+        local told = self._told
+        if #told == 0 then return end
+        for _, button in ipairs(told) do
+            local ok, text = pcall(button._widest)
+            button._keepsWidest = nil
+            button._plainInk = inkOf(ctl.tabCaption(button))
+            button._widestInk = math.max(button._plainInk, inkOf(ok and text or nil))
+        end
+        local _, _, _, lines = fitRow(self)
+        for _, yields in ipairs({ false, true }) do
+            for _, button in ipairs(told) do
+                if (button._yields == true) == yields then
+                    button._keepsWidest = true
+                    local _, _, _, now = fitRow(self)
+                    if now > lines then button._keepsWidest = nil end
+                end
+            end
+        end
     end
 
     function frame:TabPadding()
@@ -3324,6 +3454,7 @@ function UI.TabBar(parent, opts)
     end
 
     function frame:Layout()
+        holdTold(self)
         local pad, floor, fold = self:TabFit()
         local left, top, rows, widest = 0, 0, 1, 0
         for i = 1, #self.order do
@@ -3360,7 +3491,39 @@ function UI.TabBar(parent, opts)
         self._rows, self._rowWidth = rows, widest
         if opts.fit then call(self, "SetWidth", widest) end
         if opts.wrap then call(self, "SetHeight", rows * height + (rows - 1) * gap) end
+        for _, button in ipairs(self._told) do
+            button:Refresh()
+            ctl.placeTabBadge(button)
+        end
         return widest
+    end
+
+    -- A TAB WHOSE WORD CHANGES WHILE IT STANDS (a percentage, a count): `words` answers what tab
+    -- `id` reads now (nil for its own caption), and `widest` the widest it will ever read, told
+    -- with the first call. The tab keeps that width whatever it reads, so its word moves no
+    -- other tab. A folding row that would take one more line for it keeps the tab as wide as
+    -- its own caption instead, and the tab then reads that (HoldsWidest answers false);
+    -- `yields` marks the tab that gives way before the others. Answers whether the tab took it.
+    function frame:SetTabWords(id, words, widest, yields)
+        local button = self.tabs[id]
+        if button == nil or button._native then return false end
+        if yields ~= nil then button._yields = yields == true end
+        button._words = type(words) == "function" and words or nil
+        local first = button._widest == nil
+        if first and type(widest) ~= "function" then return false end
+        if type(widest) == "function" then button._widest = widest end
+        if not first then return button:Refresh() end
+        button._own = { id = button._captionId, key = button._key, fallback = button._fallback }
+        self._told[#self._told + 1] = button
+        button:SetWords(function() return ctl.tabWord(button) end)
+        self:Layout()
+        return true
+    end
+
+    -- Whether the last layout kept tab `id` as wide as its widest word.
+    function frame:HoldsWidest(id)
+        local button = self.tabs[id]
+        return button ~= nil and button._keepsWidest == true
     end
 
     -- The same tabs in another order, laid out again; false, and nothing moves, for a list
@@ -3384,31 +3547,15 @@ function UI.TabBar(parent, opts)
         return true
     end
 
-    -- The badge is a state PILL on the tab, not a colour on its caption: state is
-    -- never carried by hue alone (Theme.lua rule 1), so it renders glyph + colour
-    -- and a client that lost the glyph still shows the mark.
+    -- The badge is a MARK on the tab, not a colour on its caption: state is never carried by
+    -- hue alone (Theme.lua rule 1). A theme state draws its glyph in its hue, "busy" the
+    -- turning mark of a wait, "paused" the same mark standing still; nil puts it away.
     function frame:SetBadge(id, state)
         local button = self.tabs[id]
         if not button then return false end
         if button._badgeState == state then return true end
         button._badgeState = state
-        if state == nil then
-            if button.badge then call(button.badge, "Hide") end
-            return true
-        end
-        if not button.badge then
-            button.badge = UI.Label(button, {
-                font = "small",
-                point = { "RIGHT", button, "RIGHT", -themeSpace("xs", 2), 0 },
-            })
-        end
-        if not button.badge then return false end
-        call(button.badge, "Show")
-        local descriptor = themeState(state)
-        if descriptor then
-            call(button.badge, "SetTextColor", descriptor.r, descriptor.g, descriptor.b, 1)
-        end
-        return applyText(button.badge, stateGlyph(state))
+        return ctl.drawTabBadge(button, state)
     end
 
     function frame:Select(id)
@@ -3446,6 +3593,18 @@ function UI.TabBar(parent, opts)
     end
 
     function frame:Selected() return self._selected end
+
+    -- The chosen tab marked as chosen, or not, while the surface shows something that is no
+    -- one tab's (the Settings page's search). The choice itself stands.
+    function frame:SetLit(lit)
+        local button = self.tabs[self._selected]
+        if button == nil or button._native then return false end
+        button._tabActive, button._pressStill = lit == true, lit == true or nil
+        button._textToken = lit == true and "text.hi" or "text.mid"
+        ctl.pressOffset(button, ctl.clickable(button))
+        ctl.paintTab(button)
+        return true
+    end
 
     function frame:Refresh()
         for i = 1, #self.order do
@@ -4288,6 +4447,23 @@ do
     function UI.FoldText(text)
         text = lower(text)
         if find(text, "[\195\197\208]") then text = gsub(text, "[\195\197\208][\128-\191]", FOLD) end
+        return text
+    end
+
+    -- What a search reads both of its sides through: the fold above with the accents off, so
+    -- "epee" finds "Épée" and "елка" "Ёлка". For searches alone: two characters' names may
+    -- differ by an accent and nothing else.
+    local BARE = { ["\195\166"] = "ae", ["\195\167"] = "c", ["\195\177"] = "n",
+        ["\195\184"] = "o", ["\195\189"] = "y", ["\195\191"] = "y", ["\195\159"] = "ss",
+        ["\197\147"] = "oe", ["\209\145"] = "\208\181" }
+    for letter, run in pairs({ a = { 0xA0, 0xA5 }, e = { 0xA8, 0xAB }, i = { 0xAC, 0xAF },
+        o = { 0xB2, 0xB6 }, u = { 0xB9, 0xBC } }) do
+        for b = run[1], run[2] do BARE["\195" .. char(b)] = letter end
+    end
+
+    function UI.SearchFold(text)
+        text = UI.FoldText(text)
+        if find(text, "[\195\197\209]") then text = gsub(text, "[\195\197\209][\128-\191]", BARE) end
         return text
     end
 end
@@ -7191,8 +7367,9 @@ function UI.Badge(parent, opts)
         local reason = self.reason ~= nil and self._reason ~= nil
         local cut = wordCut(self, word, count or reason)
         local lead = self._lead or 0
+        local bare = self._bare == true and not word
         local shape = (word and 1 or 0) + (count and 2 or 0) + (reason and 4 or 0)
-            + (cut and 8 or 0) + (lead > 0 and 16 or 0)
+            + (cut and 8 or 0) + (lead > 0 and 16 or 0) + (bare and 32 or 0)
         if self._tailShape == shape then return end
         self._tailShape = shape
         if self.text ~= nil and (self._wordCut ~= cut or self._wordLead ~= lead) then
@@ -7214,14 +7391,15 @@ function UI.Badge(parent, opts)
             if self.count then call(self.count, "Show") end
             if self.reason then call(self.reason, "Show") end
         end
-        local last = word and self.text or self.glyph or self
+        local last = word and self.text or (not bare and self.glyph) or self
         local lastPoint = (last == self) and "LEFT" or "RIGHT"
         if self.count then
             -- After a word the count stands a word's gap off, so "Ready 2" never reads
-            -- "Ready2"; after the mark alone it keeps the mark's gap.
+            -- "Ready2"; after the mark alone it keeps the mark's gap, and with no mark it
+            -- stands where the mark did.
             call(self.count, "ClearAllPoints")
             call(self.count, "SetPoint", "LEFT", last, lastPoint,
-                word and themeSpace("sm", 4) or xs, 0)
+                word and themeSpace("sm", 4) or (bare and lead) or xs, 0)
             if count then last, lastPoint = self.count, "RIGHT" end
         end
         if self.reason then
@@ -7354,16 +7532,29 @@ function UI.Badge(parent, opts)
 
     -- The mark's slot, then the word, the count and the reason at their gaps.
     local function partsWidth(self)
-        local width = UI.BADGE_GLYPH_SLOT
+        local bare = self._bare == true and not hasText(self.text)
+        local width = bare and 0 or UI.BADGE_GLYPH_SLOT
         if hasText(self.text) then width = width + xs + UI.TextWidth(self.text, 0) end
         if self._count ~= nil and hasText(self.count) then
-            width = width + (hasText(self.text) and themeSpace("sm", 4) or xs)
+            width = width + (hasText(self.text) and themeSpace("sm", 4) or (bare and 0) or xs)
                 + UI.TextWidth(self.count, 0)
         end
         if self._reason ~= nil and hasText(self.reason) then
             width = width + themeSpace("sm", 4) + UI.TextWidth(self.reason, 0)
         end
         return width
+    end
+
+    -- Draws a count with its mark or without (`on` false), for a caller with no room for both:
+    -- the count then takes the mark's place too. Undrawn, never forgotten: the state stands.
+    function frame:ShowMark(on)
+        local bare = on == false or nil
+        if self._bare == bare then return end
+        self._bare = bare
+        for _, region in pairs({ a = self.glyph, b = self.glyphMark }) do
+            call(region, "SetAlpha", bare and 0 or 1)
+        end
+        placeTail(self)
     end
 
     -- THE PADDED NATURAL WIDTH: the parts, then the pill's padding at both round ends
@@ -8701,9 +8892,14 @@ end
 -- caption; it acts in game and never opens anything outside it. `reason` (a UI.ReasonText
 -- id or a locale key, with `reasonFallback`) offers it GREYED, saying why on hover. A model
 -- without one lifts only a reason a model gave; one the surface wrote is the surface's to
--- lift.
+-- lift. `over(press)` is the surface that lays a press of its own over this one: told the press
+-- each time it stands, and nil once another step, or none, takes the place.
 function ctl.statePress(view, slot, action)
     local shownKey, reasonedKey = "_" .. slot .. "Shown", "_" .. slot .. "Reasoned"
+    local overKey = "_" .. slot .. "Over"
+    local over = type(action) == "table" and action.over or nil
+    if view[overKey] ~= nil and view[overKey] ~= over then pcall(view[overKey], nil) end
+    view[overKey] = over
     if type(action) ~= "table" or type(action.onClick) ~= "function" then
         view[shownKey] = false
         if view[slot] then call(view[slot], "Hide") end
@@ -8743,6 +8939,7 @@ function ctl.statePress(view, slot, action)
     end
     view[shownKey] = true
     call(press, "Show")
+    if over ~= nil then pcall(over, press) end
     return true
 end
 
@@ -9726,6 +9923,28 @@ function UI.Stack(parent, opts)
                 child._stackTop, child._stackHeight = nil, nil
                 child._stackFit, child._stackNeed = nil, nil
                 if child._stackOwner == self then child._stackOwner = nil end
+                return true
+            end
+        end
+        return false
+    end
+
+    -- `other` takes the place and the spec of `child`: for two that stand in for each other, since
+    -- one child alone may fill the stack. Answers whether `child` had a place to give.
+    function frame:Replace(child, other)
+        if type(child) ~= "table" or type(other) ~= "table" or child == other
+            or child._stackOwner ~= self then
+            return false
+        end
+        self:Remove(other)
+        for i = 1, #self._entries do
+            local entry = self._entries[i]
+            if entry.child == child then
+                self:Remove(child)
+                entry.child = other
+                table.insert(self._entries, i, entry)
+                other._stackOwner = self
+                other._stackFit = entry.spec.fill == true and entry.spec.fit == true or nil
                 return true
             end
         end
@@ -12114,8 +12333,9 @@ end
 --
 -- opts: point, width, font, color, figure ("market" for the market value's own age),
 -- still (true: the still phrase and no re-read chain of its own, for a surface that
--- quotes the chip again on its own clock; the parent's show still re-reads), lead (a
--- resolver for whose figure it is, said first: "set by your task list · market value").
+-- quotes the chip again on its own clock; the parent's show still re-reads), bare (true: the
+-- still phrase without its verb, "2 m ago"), lead (a resolver for whose figure it is, said
+-- first: "set by your task list · market value").
 UI.SOURCE_AGE_COARSE_SECONDS = 60
 
 function UI.SourceAgeChip(parent, opts)
@@ -12126,14 +12346,14 @@ function UI.SourceAgeChip(parent, opts)
     })
     if not chip then return nil end
     chip._figure = opts.figure
-    chip._still = opts.still == true
+    chip._still, chip._bare = opts.still == true, opts.bare == true
     chip._lead = type(opts.lead) == "function" and opts.lead or nil
 
     local function render(self)
         local text, ticking, trusted = nil, false, true
         if self._quote ~= nil then
             local ok, t, tick = pcall(BBB.PriceAgeText, BBB, self._quote, self._figure,
-                self._still)
+                self._still, self._bare)
             if ok then text, ticking = t, tick == true end
         elseif self._legendName ~= nil and type(BBB.SourceAttributionText) == "function" then
             local ok, t, builtIn = pcall(BBB.SourceAttributionText, BBB, self._legendName,

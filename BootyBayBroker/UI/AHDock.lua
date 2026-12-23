@@ -871,6 +871,9 @@ local function verdictIsThisVisits(last)
         and (ask("ReplicateWindowForeign") ~= true or last.origin == "foreign")
 end
 
+-- That reading, for the warning on the tab (UI/ScanTab.lua).
+function UI.ScanVerdictStands(last) return verdictIsThisVisits(last) end
+
 -- Did the store take a sweep at this house THIS session? Only that is unwritten until a
 -- reload or logout, so only then does Reload to save show. The lane's own reading
 -- (`BBB:ReplicateSweepUnsaved`), never the last verdict: a visit the store refused left
@@ -973,6 +976,12 @@ local function scanVerdict()
             local answered = live.listingsRead
                 and math.max(0, live.listingsRead - (tonumber(live.pending) or 0)) or live.rows
             local read = BBB.GroupDigits(("%.0f"):format(tonumber(answered) or 0))
+            -- Between two parts of a list all that has come is read, and no total is known.
+            if total and live.more == true then
+                return BBB.FormatLabel("UI_DOCK_SCAN_READING_MORE", "Read %s so far. Keep the"
+                    .. " auction house open until the scan finishes.",
+                    BBB:ListingPhrase(tonumber(answered) or 0)), "info", SCAN_STATE.running
+            end
             -- A Retail read is kept only whole, and a close can take its list away; on WoW
             -- Forever a close now would leave listings unread (the lane's keepOpen).
             if total and (live.keepOpen == true
@@ -992,9 +1001,15 @@ local function scanVerdict()
             return label("UI_DOCK_SCAN_WAITING",
                 "The auction house has not allowed a scan yet."), "warn", SCAN_STATE.waiting
         end
-        -- The request is out and nothing has come back: the bound the lane gives up at
-        -- (ReplicateScan.lua's answerDeadline, five minutes on Retail and WoW Forever), so a
-        -- long silence reads as expected.
+        -- The request is out and nothing has come back: how long this house's last scan took
+        -- (UI/ScanTab.lua), else the bound the lane gives up at (ReplicateScan.lua's
+        -- answerDeadline, five minutes on Retail and WoW Forever), so a long silence reads as
+        -- expected.
+        local took = ask("LastScanTook", thisHouseKey())
+        if type(took) == "number" then
+            return BBB.FormatLabel("UI_DOCK_SCAN_ASKED_TOOK", "Waiting for the auction house."
+                .. " Last time it took %d s.", took), "info", SCAN_STATE.running
+        end
         if retailOrForeverClient() then
             return label("UI_DOCK_SCAN_ASKED_BOUND_LONG", "Waiting for the auction house to"
                 .. " answer. It can take up to five minutes."), "info", SCAN_STATE.running
@@ -1174,8 +1189,7 @@ local function scanVerdict()
         -- are and that the scan Scan now offers is not needed, under a title that agrees.
         local delivered = deliveredAgeText()
         if delivered ~= nil then
-            return BBB.FormatLabel("UI_DOCK_SCAN_IDLE_DELIVERED",
-                "Prices are loaded, last updated %s.",
+            return BBB.FormatLabel("UI_DOCK_SCAN_IDLE_DELIVERED", "Updated %s.",
                 delivered), "info", SCAN_STATE.loaded, true
         end
         return label("UI_DOCK_SCAN_IDLE_MANUAL", "The automatic scan is off."), "info",
@@ -1256,6 +1270,8 @@ local SCAN_ROWS = {
 -- the right end, as Shopping's press stands under its list; the combat line takes the
 -- row's left.
 SCAN_ROWS.WIDE_MEASURE = 540
+-- The turning mark's size, in units (`turn`).
+SCAN_ROWS.MARK = 14
 -- The presses that stand left of Scan now on the wide layout's press row.
 SCAN_ROWS.FOOT_PRESSES = { "scanSave", "scanReload" }
 
@@ -1618,6 +1634,31 @@ local function armWaitTick(view, wait)
     return armed
 end
 
+-- Whether a scan is out and the house has not answered it yet.
+function SCAN_ROWS.unanswered()
+    local live = ask("ReplicateScanState")
+    return type(live) == "table" and not live.read
+end
+
+-- The turning mark in the state badge's place while `turning` (Retail and WoW Forever), as the
+-- action bar's wait draws its own (UI/Confirm.lua); a client that turns none keeps the badge.
+function SCAN_ROWS.turn(state, turning)
+    if state.badge == nil or BBB.FIRST_OPEN ~= true then return end
+    local material = UI.Material
+    if turning and state.spinner == nil then
+        local ok, mark = false, nil
+        if type(material) == "table" and type(material.spinner) == "function" then
+            ok, mark = pcall(material.spinner, state, { size = SCAN_ROWS.MARK, token = "text.hi",
+                point = { "CENTER", state.badge.glyph or state.badge, "CENTER", 0, 0 } })
+        end
+        state.spinner = ok and type(mark) == "table" and mark.group ~= nil and mark or false
+        if state.spinner == false and type(mark) == "table" then pcall(mark.Hide, mark) end
+    end
+    local up = turning and state.spinner ~= false
+    if state.spinner then pcall(state.spinner.SetShown, state.spinner, up) end
+    call(state.badge, up and "Hide" or "Show")
+end
+
 -- Repaint one mounted scan view. Called by the build, by the show edge below, by the
 -- scan lane's own state hook and by the countdown's one timer; nothing else polls.
 local function paintScan(view)
@@ -1635,6 +1676,7 @@ local function paintScan(view)
     if state ~= nil then
         if state.title then pcall(state.title.SetResolver, state.title, title) end
         if state.badge then pcall(state.badge.SetState, state.badge, tone) end
+        SCAN_ROWS.turn(state, title == SCAN_STATE.running and SCAN_ROWS.unanswered())
         -- The title answers the pointer only where its hover has something to say.
         local hovers = SCAN_TEXT.kept() ~= nil
         if state._hovers ~= hovers then
@@ -1678,10 +1720,12 @@ local function paintScan(view)
     view.walkable = walkable
     showCell(view.wait, walkable and SCAN_TEXT.waitWalk or SCAN_TEXT.wait, wait ~= nil)
     -- THE BAR, while the read is counted: the lane's own rows against the listings the
-    -- house advertised. It draws no number (the sentence above it carries both), so the
-    -- price fence's walk has nothing new to classify here.
+    -- house advertised, or its last scan's where the list still arrives in parts. None without a
+    -- share of the lane's: on a first scan it would fill at every part. It draws no number (the
+    -- sentence above it carries both), so the price fence's walk has nothing new to classify here.
     if view.bar ~= nil then
-        local seen = live and liveState.read and tonumber(liveState.listingsSeen) or nil
+        local seen = live and liveState.read and liveState.percent ~= nil
+            and tonumber(liveState.listingsExpected or liveState.listingsSeen) or nil
         if seen ~= nil and seen > 0 then
             local answered = liveState.listingsRead
                 and math.max(0, liveState.listingsRead - (tonumber(liveState.pending) or 0))
@@ -1782,6 +1826,7 @@ end
 -- Repaint every mounted scan view. Published because the hook below is installed on
 -- the addon table and has to reach this file-local.
 function UI.ScanSurfaceRefresh()
+    if type(UI.ScanTab) == "table" then pcall(UI.ScanTab.Refresh) end
     for _, view in ipairs(scanViews) do pcall(repaintScan, view) end
     -- And re-measure the dock: a dock sized at mount would clip the taller state.
     local dock = type(UI.DockById) == "function" and UI.DockById("auction") or nil
@@ -2561,6 +2606,91 @@ local function flushSelected(dock)
     return true
 end
 
+-- A TAB THAT SAYS MORE THAN ITS NAME: what the auction dock's tabs were last told to read
+-- and to wear, by id, kept from before the row is built. The Scan tab gives way first where a
+-- narrow row cannot hold every widest word: it has its mark besides.
+PANE.words, PANE.marks = {}, {}
+
+function PANE.bar()
+    local dock = docks.auction
+    local bar = dock ~= nil and dock.content ~= nil and dock.content.tabBar or nil
+    return type(bar) == "table" and type(bar.SetTabWords) == "function" and bar or nil
+end
+
+-- Tell the row, just built, all of it.
+function PANE.dress(bar)
+    if type(bar) ~= "table" or type(bar.SetTabWords) ~= "function" then return end
+    for _, id in ipairs(bar.order) do
+        local told = PANE.words[id]
+        if told ~= nil then
+            pcall(bar.SetTabWords, bar, id, told.words, told.widest, id == "scan")
+        end
+        if PANE.marks[id] ~= nil then pcall(bar.SetBadge, bar, id, PANE.marks[id]) end
+    end
+end
+
+--- What the auction dock's tab `id` reads while its word changes ("Scan 42%", "Undercuts (6)"):
+--- `words`, a resolver, or nil for the tab's own caption; `widest`, a resolver of the widest it
+--- will ever read, told with the first call. The tab keeps that width whatever it reads, so no
+--- other tab moves. Where the separate window's narrow row has no room to keep it, the tab
+--- stays on its own caption and UI.DockTabHolds answers false. May be called before the row is
+--- built, and as often as the word changes.
+function UI.SetDockTabWord(id, words, widest)
+    if type(id) ~= "string" then return false end
+    local told = PANE.words[id]
+    if told == nil then
+        if type(widest) ~= "function" then return false end
+        told = {}
+        PANE.words[id] = told
+    end
+    told.words = words
+    if type(widest) == "function" then told.widest = widest end
+    local bar = PANE.bar()
+    if bar == nil then return true end
+    local ok, took = pcall(bar.SetTabWords, bar, id, words, told.widest, id == "scan")
+    return ok and took ~= false
+end
+
+--- The mark beside that tab's word (UI.TabBar's SetBadge: "busy" turns, "paused" stands still,
+--- a state such as "warn"), or none for nil. It takes no room.
+function UI.SetDockTabMark(id, mark)
+    if type(id) ~= "string" then return false end
+    PANE.marks[id] = mark
+    local bar = PANE.bar()
+    if bar == nil then return true end
+    local ok, took = pcall(bar.SetBadge, bar, id, mark)
+    return ok and took == true
+end
+
+--- Whether that tab stands as wide as its widest word, so its changing word is drawn; nil
+--- before the row is built.
+function UI.DockTabHolds(id)
+    local bar = PANE.bar()
+    if bar == nil then return nil end
+    local ok, holds = pcall(bar.HoldsWidest, bar, id)
+    return ok and holds == true
+end
+
+-- Our tab in the house's own bottom row and the separate window's toggle, which takes its place:
+-- both wear the mark, and one of them stands in the row.
+function PANE.turnTab(dock)
+    local api = UI.AHPane
+    if dock == nil or dock.id ~= "auction" or type(api) ~= "table"
+        or type(api.TurnTab) ~= "function" then
+        return false
+    end
+    if dock.pane ~= nil then pcall(api.TurnTab, dock.pane.tab, PANE.owed == true) end
+    if dock.toggle ~= nil then pcall(api.TurnTab, dock.toggle, PANE.owed == true) end
+    return true
+end
+
+--- A mark that turns on our own tab in the game's row while `on`, for a player on one of the
+--- game's pages. Kept for the tab a later mount puts there; the tab keeps its width.
+function UI.SetHouseTabWaiting(on)
+    PANE.owed = on == true
+    return PANE.turnTab(docks.auction)
+end
+
 local function selectTab(dock, id)
     if dock.content == nil or dock.frames == nil then return false end
     dock.selected = id
@@ -2590,6 +2720,7 @@ local function selectTab(dock, id)
     -- Refit after painting so the selected surface's container is available.
     if type(dock.Refit) == "function" then dock:Refit() end
     flushSelected(dock)
+    if id == "scan" and type(UI.ScanTab) == "table" then pcall(UI.ScanTab.Refresh) end
     return true
 end
 
@@ -2609,6 +2740,29 @@ local function resolveSections(dock)
     return true
 end
 
+-- The Settings group of an auction house tab, where it has one of its own.
+PANE.SETTINGS_GROUPS = { auctioning = "auctioning", scan = "scan", watch = "deals" }
+
+-- The cog at the end of a dock's first row (UI.SettingsCog), opening Settings at the dock's own
+-- group (`spec.settings`), on Retail and WoW Forever. Beside tabs it shows on the pane alone,
+-- and only where they leave it its place: there `inset` short of the row's end, which is the
+-- house's own edge, so it ends with the page under it.
+local function buildCog(dock, row, inset)
+    if dock.spec.settings == nil or type(UI.SettingsCog) ~= "function" then return nil end
+    return UI.SettingsCog(row, { tab = dock.spec.settings.tab, group = dock.spec.settings.group,
+        size = tabHeight(), point = { "RIGHT", row, "RIGHT", -(inset or 0), 0 } })
+end
+
+local function placeCog(dock)
+    local bar = dock.content.tabBar
+    local cog = bar ~= nil and dock.content.settings or nil
+    if cog == nil then return end
+    local _, _, tabs = bar:Rows()
+    local wide = PANE.read(bar, "GetWidth")
+    call(cog, dock.mode == "pane" and type(wide) == "number"
+        and tabs + themeSpace("sm", 4) + tabHeight() + UI.DOCK_WELL_INSET <= wide and "Show" or "Hide")
+end
+
 -- THE PANE: the tab row stands in the house's header row with its bottom on the well's
 -- top (UI/AHPane.lua's `header`), and every surface `UI.DOCK_WELL_INSET` inside the well.
 local function placePane(dock)
@@ -2622,6 +2776,7 @@ local function placePane(dock)
             "BOTTOMRIGHT", pane.header, "BOTTOMRIGHT", 0, 0)
         call(bar, "SetHeight", content.bare and 0 or tabHeight(bar))
     end
+    placeCog(dock)
     for _, frame in pairs(dock.frames) do
         SCAN_ROWS.pin(frame, "TOPLEFT", pane.well, "TOPLEFT", inset, -inset,
             "BOTTOMRIGHT", pane.well, "BOTTOMRIGHT", -inset, inset)
@@ -2657,6 +2812,7 @@ local function placeWell(dock)
         call(bar, "SetPoint", "TOPRIGHT", content, "TOPRIGHT", -inset, -top)
         call(bar, "SetHeight", row)
     end
+    placeCog(dock)
     local below = top + row + (embedded and UI.DOCK_WELL_INSET
         or (content.bare and 0 or UI.DOCK_NAV_GAP))
     for _, frame in pairs(dock.frames) do
@@ -2782,6 +2938,14 @@ local function buildContent(dock, parent)
         else
             content.heading = buildHeading(content, tabs[1])
             content["tab_" .. tabs[1].id] = content.heading and content.heading.title or nil
+            local cog = content.heading and buildCog(dock, content.heading) or nil
+            if cog ~= nil then
+                content.settings = cog
+                local title = content.heading.title
+                call(title, "ClearAllPoints")
+                call(title, "SetPoint", "LEFT", content.heading, "LEFT", 0, 0)
+                call(title, "SetPoint", "RIGHT", cog, "LEFT", -themeSpace("sm", 4), 0)
+            end
         end
         placeWell(dock)
         return content
@@ -2806,6 +2970,10 @@ local function buildContent(dock, parent)
             local id = content.tabBar.order[i]
             content["tab_" .. id] = content.tabBar.tabs[id]
         end
+    end
+    if dock.id == "auction" then PANE.dress(content.tabBar) end
+    if content.tabBar ~= nil then
+        content.settings = buildCog(dock, content.tabBar, UI.DOCK_WELL_INSET)
     end
     placeWell(dock)
     return content
@@ -3750,6 +3918,36 @@ local function fitToggle(toggle)
     return width
 end
 
+-- The toggle's words: its name and, while a dock whose file counts what waits behind it
+-- (`spec.waiting`, a BBB method) is closed, that count: "BootyBayBroker (8)".
+local function captionToggle(dock, open)
+    local toggle, pair = dock.toggle, CAPTION[dock.toggleCaption or "toggle"]
+    local fn = dock.spec.waiting and BBB[dock.spec.waiting] or nil
+    if toggle == nil or pair == nil or type(fn) ~= "function" then return false end
+    local ok, count = false, 0
+    if not open then ok, count = pcall(fn, BBB) end
+    count = ok and tonumber(count) or 0
+    if (dock.toggleCount or 0) == count then return false end
+    dock.toggleCount = count
+    if count > 0 then
+        call(toggle, "SetWords", function()
+            return BBB.FormatLabel("UI_DOCK_IN_AH_COUNT", "BootyBayBroker (%d)", count)
+        end)
+    else
+        call(toggle, "SetKey", pair[1], pair[2])
+    end
+    fitToggle(toggle)
+    return true
+end
+
+--- What waits behind dock `id` may have moved: its closed toggle counts it again. A dock switched off
+--- in Settings has none.
+function UI.DockWaitingMoved(id)
+    local dock = docks[id]
+    if dock == nil or dock.atHost ~= true or UI.DockSwitchedOff(id) then return false end
+    return captionToggle(dock, dock.open == true)
+end
+
 -- The holder the toggle is parented to: it OWNS the `Tabs` array `PanelTabButtonTemplate`
 -- grows, and draws nothing. It hangs off UIParent.
 local function ensureToggleHolder(dock)
@@ -3897,6 +4095,7 @@ local function ensureToggle(dock, host)
     matchRowHeight(dock, last)
     call(dock.toggle, "Show")
     paintToggleState(dock, dock.open == true)
+    PANE.turnTab(dock)
     return dock.toggle
 end
 
@@ -3980,6 +4179,7 @@ local function showSurface(dock, shown)
     -- whose window is open is a selected tab. The toggle goes away only when the HOST
     -- does (`hostGone`), because then there is no row left to be the fourth tab of.
     paintToggleState(dock, shown and true or false)
+    captionToggle(dock, shown and true or false)
     return true
 end
 
@@ -4054,7 +4254,29 @@ function PANE.wanted(dock)
     -- Up, it stays: the library hid Blizzard's panes and only a Blizzard tab shows them
     -- again, so a separate window chosen meanwhile would leave the house empty under our
     -- tab. That choice takes the next visit.
-    return storedMount() ~= "companion" or (dock.mode == "pane" and UI.AHPane.IsUp(dock))
+    if storedMount() ~= "companion" and not PANE.gamepad() then return true end
+    return dock.mode == "pane" and UI.AHPane.IsUp(dock)
+end
+
+-- THE GAME'S CONTROLLER INTERFACE, as the item lock reads it (ItemLockBags.lua): a tab an addon
+-- opens inside the game's own window can leave the pad dead until a reload, so a visit under it
+-- takes the separate window as if the player had chosen that, which opens unless they closed it.
+function PANE.gamepad()
+    local bags = BBB.ItemLockBags
+    if type(bags) ~= "table" or type(bags.style) ~= "function" then return false end
+    local ok, style = pcall(bags.style)
+    return ok and style == "gamepad"
+end
+
+-- Whether a companion mounts closed: as the player left it, else by the edition's default, which
+-- a visit under a controller passes over.
+function PANE.mountsClosed(dock)
+    if dock.quiet then return true end
+    local state, key = windowState(), openField(dock)
+    if state == nil or key == nil or state[key] ~= false then return false end
+    if dock.id ~= "auction" or not PANE.gamepad() then return true end
+    local ok, section = pcall(BBB.ProfileTable, BBB, "ui")
+    return ok and type(section) == "table" and section[key] == false
 end
 
 -- Our tab in the house's row exactly while the pane is the mount (UI/AHPane.lua).
@@ -4097,6 +4319,7 @@ function PANE.shown(dock)
         if dock.mode == "companion" and dock.open ~= true then pcall(dock.Show, dock) end
         return false
     end
+    dock.itemPage = nil
     -- Read before the first build, whose tab bar selects its own first tab as it is made.
     local asked = dock.selected
     local api, host = UI.AHPane, dock.host
@@ -4130,6 +4353,32 @@ function PANE.shown(dock)
     return true
 end
 
+-- A RIGHT-CLICK IN THE BAGS IS NO CHOICE AGAINST OUR PAGE. The game changes the house's page
+-- before it puts the item in its Sell slot (AuctionHouseFrameMixin:SetPostItem), so our page
+-- goes, and stores that the player left it, inside that one call. UI/AHPane.lua's hook after
+-- the call tells it from a click on a tab: a yield stored in the same frame is put back, and
+-- the page the item stands on is kept as `itemPage`. A tab the player clicks from there is a
+-- choice of theirs again: the page is read while the house stands open and as it closes.
+function PANE.clock() return BBB.PlainValue(BBB.ClientCall(rawget(_G, "GetTime"))) end
+
+function PANE.itemTaken(dock)
+    local now = PANE.clock()
+    if dock.yieldedAt ~= nil and dock.yieldedAt == now then
+        PANE.store(true)
+        dock.itemPage = PANE.page(dock)
+    elseif dock.itemPage ~= nil then
+        -- Another item, which may stand on the game's other Sell page.
+        dock.itemPage = PANE.page(dock)
+    end
+    dock.yieldedAt = nil
+end
+
+function PANE.leftItem(dock)
+    if dock.itemPage == nil or PANE.page(dock) == dock.itemPage then return end
+    dock.itemPage = nil
+    PANE.store(false)
+end
+
 -- The pane frame went off screen: with the house still up it was a yield (a Blizzard
 -- tab, a bag right-click, another addon's tab); with the house going away the visit
 -- ended on our pane, and the frame's own shown flag is cleared so the next visit's show
@@ -4152,7 +4401,7 @@ function PANE.hidden(dock)
     -- A page that took the house while it was off the screen stores nothing, and keeps the
     -- house when it is back.
     if PANE.hostUp(dock.host) then
-        PANE.store(false)
+        if PANE.store(false) then dock.yieldedAt = PANE.clock() end
     elseif not PANE.parked(dock.host) then
         PANE.store(true)
         api.Settle(dock)
@@ -4166,6 +4415,7 @@ function PANE.handlers(dock)
     dock.paneHandlers = {
         shown = function() PANE.shown(dock) end,
         hidden = function() PANE.hidden(dock) end,
+        itemTaken = function() PANE.itemTaken(dock) end,
         -- After the house's own OnShow, both of its SetDisplayMode calls done: a
         -- remembered open this visit's listener left waiting.
         hostShown = function()
@@ -4197,6 +4447,7 @@ function PANE.mount(dock, host)
     end
     dock.mode, dock.host = "pane", host
     PANE.tab(dock, true)
+    PANE.turnTab(dock)
     return dock.mode
 end
 
@@ -4236,7 +4487,9 @@ end
 
 -- The visit's end: the listener's bookkeeping goes; what is stored is the pane frame's.
 function PANE.endVisit(dock)
+    PANE.leftItem(dock)
     dock.paneListened, dock.panePending, dock.pendingPage = nil, nil, nil
+    dock.itemPage, dock.yieldedAt = nil, nil
     return true
 end
 
@@ -4335,9 +4588,7 @@ local function mount(dock, host)
         -- field exists: a companion frame the player closed stays closed on the next
         -- visit, with the toggle still there to open it. A visit with nothing to show
         -- (`dock.quiet`) mounts closed too, and stores nothing.
-        local state = windowState()
-        local key = openField(dock)
-        if dock.quiet or (state ~= nil and key ~= nil and state[key] == false) then
+        if PANE.mountsClosed(dock) then
             showSurface(dock, false)
             dock.host, dock.mode = host, "companion"
             dock.open = false
@@ -4685,6 +4936,7 @@ function PANE.tick(dock)
     local host = dock.host
     if host == nil or PANE.flag(host) == false then return PANE.unwatch(dock) end
     if PANE.screenHidden() then return end
+    PANE.leftItem(dock)
     local on = hostOnScreen(host)
     -- A page chosen while the open waits ends the wait, whatever page stands later.
     if dock.panePending and not on and PANE.page(dock) ~= dock.pendingPage then
@@ -4818,11 +5070,13 @@ function UI.Dock(id, spec)
             priority = tonumber(spec.priority) or UI.DOCK_PRIORITY,
             sections = type(spec.sections) == "table" and spec.sections or {},
             sectionsAt = type(spec.sectionsAt) == "function" and spec.sectionsAt or nil,
+            waiting = type(spec.waiting) == "string" and spec.waiting or nil,
             statusTab = spec.statusTab == true,
             ownSurfaces = spec.ownSurfaces == true,
             privateEvents = spec.privateEvents == true,
             hostSkin = spec.hostSkin == true,
             edge = spec.edge == true,
+            settings = type(spec.settings) == "table" and spec.settings or nil,
         },
         surfaces = {},
         -- The layout mode each built section was last handed (`applyLayout`).
@@ -4865,6 +5119,9 @@ function UI.AHDock()
         sections = ahSections(),
         sectionsAt = ahSections,
         statusTab = true,
+        settings = { tab = "auction", group = function()
+            return PANE.SETTINGS_GROUPS[docks.auction and docks.auction.selected or ""]
+        end },
         -- A skinning suite flattens this host beside us (`skinDock`).
         hostSkin = true,
     })
@@ -4882,6 +5139,7 @@ function UI.MerchantDock()
         hideMethod = "OnMerchantDockClosed",
         priority = UI.DOCK_PRIORITY,
         sections = { "vendor" },
+        waiting = "VendorDockWaiting",
         ownSurfaces = true,
         privateEvents = true,
         edge = true,
@@ -4900,6 +5158,10 @@ function UI.BankDock()
         sections = { "warehouse" },
         ownSurfaces = true,
         privateEvents = true,
+        settings = { group = "panels", tab = function()
+            local info = type(BBB.PreferenceInfo) == "function" and BBB:PreferenceInfo("panel.bank")
+            return type(info) == "table" and info.page or "game"
+        end },
         hostSkin = true,
     })
 end
@@ -5006,27 +5268,49 @@ end
 
 -- Whether this merchant visit has nothing for the dock to list: VendorHistory.lua's own
 -- answer (`BBB:VendorDockShouldShow`), feature-detected. Only a plain `false` keeps the
--- panel shut; a build without the answer, or one that raises, shows it as before.
+-- panel shut; a build without the answer, or one that raises, shows it as before. Second,
+-- after how many seconds to ask it once more, or nil.
 local function merchantQuiet()
     local fn = BBB.VendorDockShouldShow
     if type(fn) ~= "function" then return false end
-    local ok, show = pcall(fn, BBB)
-    return ok and show == false
+    local ok, show, again = pcall(fn, BBB)
+    return ok and show == false, ok and tonumber(again) or nil
+end
+
+-- A visit that mounted closed over greys alone, asked once more: the panel opens then unless they
+-- were sold meanwhile. A panel the player opened or closed since is his (`quiet` is let go), and
+-- one he closed at an earlier merchant stays closed (`mount`).
+local function askMerchantAgain(dock, seconds)
+    local timer, asked = _G.C_Timer, {}
+    dock.asked = asked
+    if type(timer) ~= "table" or type(timer.After) ~= "function" then return end
+    pcall(timer.After, seconds, function()
+        if dock.asked ~= asked or dock.atHost ~= true or not dock.quiet
+            or UI.DockSwitchedOff("merchant") then
+            return
+        end
+        local ok, show = pcall(BBB.VendorDockShouldShow, BBB, true)
+        if not ok or show ~= true then return end
+        dock.quiet = nil
+        pcall(dock.Open, dock)
+    end)
 end
 
 -- The panel beside a vendor appears when BBB:VendorDockShouldShow says the visit has
 -- something for it: on every manifest a carried stack worth more at auction, a sold
--- stack's warning or a sale the history could not keep; on Retail and WoW Forever, with the
--- list to sell chosen, also a stack the auction house prices lower than a vendor pays (junk
--- alone never raises it). Otherwise the visit mounts it closed, the toggle still there to
--- open it by hand.
+-- stack's warning or a sale the history could not keep; on Retail and WoW Forever also a stack
+-- a merchant is the better way out for, greys alone a second later where none was sold meanwhile.
+-- Otherwise the visit mounts it closed, the toggle still there to open it by hand.
 function BBB:OnMerchantDockShow()
     local dock = UI.DockById("merchant")
     if dock == nil then return false end
     dock.atHost = true
     if UI.DockSwitchedOff("merchant") then return false end
-    dock.quiet = merchantQuiet() or nil
-    return dock:Open() ~= nil
+    local quiet, again = merchantQuiet()
+    dock.quiet, dock.asked = quiet or nil, nil
+    local opened = dock:Open() ~= nil
+    if quiet and again ~= nil then askMerchantAgain(dock, again) end
+    return opened
 end
 
 function BBB:OnMerchantDockClosed()

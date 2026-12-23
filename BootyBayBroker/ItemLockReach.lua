@@ -12,10 +12,11 @@
 -- the two over a held stack alone, and a padlock over a lock's own stack (in the mode, what a
 -- click does). Where a bag addon offers a way in (BagAddons.lua, the one file that names one),
 -- the padlock is drawn in its own buttons instead, and that file tells the put-back of the sorts
--- this file cannot hear. The mode starts with no bag button of ours from `/bbb lock` or Settings'
--- press, and a frame of ours near the top of the screen shows it is on and ends it. Blizzard's
--- own bag buttons are ItemLockBags.lua's alone: nothing here is made for them. Not a price
--- surface.
+-- this file cannot hear. The slot button under the pointer is told to that file, which learns from
+-- it the bag window of an addon it does not name (BagFinder.lua). The mode starts with no bag button
+-- of ours from `/bbb lock` or Settings' press, and a frame of ours near the top of the screen shows
+-- it is on and ends it. Blizzard's own bag buttons are ItemLockBags.lua's alone: nothing here is
+-- made for them. Not a price surface.
 --
 -- What it costs: a roaming cover takes every mouse button (letting the others through is a call
 -- the client restricts in combat), so at a merchant a left click on a locked stack in another
@@ -61,6 +62,7 @@ local R = {
     ctx = {},       -- what the last paint read: covering, targeted, choosing
     listeners = {},
     marksOn = nil,  -- whether the lock was on at the last repaint of their padlocks
+    pointedAt = nil,   -- the tooltip's owner R.pointed told of last
 }
 
 local function callable(value) return type(value) == "function" end
@@ -82,6 +84,9 @@ function R.read(frame, name, ...)
     if not done then return nil end
     return BBB.PlainValue(value)
 end
+
+-- Whether anything more may be asked of a frame: the client bars addon code from a forbidden one.
+function R.open(frame) return R.read(frame, "IsForbidden") == false end
 
 -- Whether the pointer is on the button: inside it and inside the nearest frame that clips it (a
 -- scroll frame's visible part), and the mouse's focus (GetMouseFoci) on it, on a frame of its own
@@ -154,7 +159,8 @@ function R.buttonOf(owner)
     if B.slotOf(owner) == nil then
         cover, source = nil, nil
         for _, frame in ipairs(R.foci() or {}) do
-            if type(frame) == "table" and B.slotOf(frame) ~= nil and R.within(frame, owner) then
+            if type(frame) == "table" and R.open(frame) and B.slotOf(frame) ~= nil
+                and R.within(frame, owner) then
                 cover, source = frame, frame
                 break
             end
@@ -173,11 +179,11 @@ function R.slotChild(frame, depth)
     local ok, kids = pcall(function() return { frame:GetChildren() } end)
     if not ok then return nil end
     for _, kid in ipairs(kids) do
-        if type(kid) == "table" and B.slotOf(kid) ~= nil then return kid end
+        if type(kid) == "table" and R.open(kid) and B.slotOf(kid) ~= nil then return kid end
     end
     if depth > 1 then
         for _, kid in ipairs(kids) do
-            local found = type(kid) == "table" and R.slotChild(kid, depth - 1) or nil
+            local found = type(kid) == "table" and R.open(kid) and R.slotChild(kid, depth - 1) or nil
             if found then return found end
         end
     end
@@ -213,6 +219,16 @@ end
 
 -- ── The hover ───────────────────────────────────────────────────────────────
 
+-- The slot button under the pointer, told once a hover and whether or not the lock is on: the ring
+-- is found by it too.
+function R.pointed(owner)
+    if owner == R.pointedAt or type(owner) ~= "table" or R.blizzard(owner) then return end
+    R.pointedAt = owner
+    local _, source = R.buttonOf(owner)
+    local reach = BBB.BagAddons
+    if source ~= nil and type(reach) == "table" and callable(reach.seen) then reach.seen(source) end
+end
+
 -- GameTooltip:SetBagItem, after the client ran it: a bag item button of another addon's showing
 -- a carried slot is the hover the covers follow. The slot is the button's own (GetBagID, GetID),
 -- the one ContainerFrameItemButton_OnClick uses. Any other fill ends the hover only where the
@@ -220,12 +236,14 @@ end
 -- A refresh of the hover that stands (the same button showing the same slot) does nothing: the
 -- events and the lock's changes repaint it.
 function R.filled(tooltip)
-    -- The lock switched off: no hover is followed and nothing is read.
+    local owner = R.read(tooltip, "GetOwner")
+    if owner ~= nil and not R.open(owner) then owner = nil end
+    pcall(R.pointed, owner)
+    -- The lock switched off: no hover is followed.
     if not B.on() then
         if R.owner ~= nil then R.leave() end
         return
     end
-    local owner = R.read(tooltip, "GetOwner")
     if owner ~= nil and owner == R.owner then
         local b, s = B.slotOf(R.source or owner)
         if b ~= nil and b == R.bag and s == R.slot then return end
@@ -357,7 +375,7 @@ function R.paintMark(owner, own, choosing)
     elseif choosing then
         look = "ghost"
     end
-    local drawn = R.marks[owner]
+    local drawn = R.worn(owner)
     local theirs = drawn ~= nil and B.visible(drawn)
     -- The bag addon's own padlock is a frame of ours: in the mode it lifts its shackle too.
     if theirs and look == "open" then
@@ -479,8 +497,12 @@ function R.clicked(name, mouseButton, upInside)
     R.paint()
 end
 
+-- The padlock a bag addon's button wears for the hovered stack: in the child that names the slot
+-- where a row of the addon's own takes the click.
+function R.worn(owner) return R.source and R.marks[R.source] or R.marks[owner] end
+
 function R.flash()
-    local drawn = R.owner and R.marks[R.owner]
+    local drawn = R.owner and R.worn(R.owner)
     if drawn and B.visible(drawn) then
         B.play(drawn)
     elseif R.mark then
@@ -723,12 +745,17 @@ function R.ownAt(bag, slot)
         and B.own(bag, slot)
 end
 
--- The padlock's frame for one of their buttons (`key`, the frame the game's tooltip names on hover),
--- hung from `parent`, its top-right corner on `anchor`'s.
+-- The padlock's frame for one of their buttons (`key`, the frame the game's tooltip names on hover,
+-- or the child of it that names the slot), hung from `parent`, its top-right corner on `anchor`'s.
 function R.lockMake(key, parent, anchor)
     local frame = R.markIn(key, parent)
-    if frame then pcall(frame.SetPoint, frame, "TOPRIGHT", anchor, "TOPRIGHT", 0, 0) end
+    if frame then R.lockMove(frame, anchor) end
     return frame
+end
+
+function R.lockMove(frame, anchor)
+    pcall(frame.ClearAllPoints, frame)
+    pcall(frame.SetPoint, frame, "TOPRIGHT", anchor, "TOPRIGHT", 0, 0)
 end
 
 function R.lockPaint(frame, _, bag, slot)
@@ -738,7 +765,7 @@ end
 -- A lock's change repaints the bag addons' padlocks through their own calls, out of combat.
 function R.repaintMarks()
     local reach = BBB.BagAddons
-    if type(reach) == "table" and callable(reach.refresh) then pcall(reach.refresh) end
+    if type(reach) == "table" and callable(reach.refresh) then pcall(reach.refresh, "lock") end
 end
 
 -- ── What the rest of the addon hears ────────────────────────────────────────
@@ -838,7 +865,8 @@ do
             cornerId = "bootybaybroker_lock",
             corner = { corner = "top_right", priority = 1 },
             label = function() return B.label("UI_SETTINGS_ITEM_LOCK", "Locked items") end,
-            make = R.lockMake, paint = R.lockPaint, wants = R.ownAt,
+            make = R.lockMake, move = R.lockMove, paint = R.lockPaint, wants = R.ownAt,
+            wanted = BBB.Containers.playerHoldsAny, dims = true,
         })
     end
 end

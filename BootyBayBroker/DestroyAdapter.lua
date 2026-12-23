@@ -605,20 +605,30 @@ local locallyIgnored = ActionKit.locallyIgnored
 -- Whether the spellbook says this character can perform the mechanic: `known`,
 -- `unlearned`, or `unknown` where the client publishes no reader (the first attempt then
 -- reports the truth). `C_SpellBook.IsSpellInSpellBook` first, asked with the deprecation
--- shim's own arguments; the `IsSpellKnown` global is the fallback.
+-- shim's own arguments; the `IsSpellKnown` global is the fallback. On WoW Forever the one
+-- answer on Disenchant (BBB:CanDisenchant).
 local function spellKnown(spellId)
+    if spellId == 13262 and callable(BBB.CanDisenchant) then
+        local can = BBB:CanDisenchant()
+        if can == nil then return "unknown" end
+        return can and "known" or "unlearned"
+    end
     local book = _G.C_SpellBook
     local enum = _G.Enum
     local banks = type(enum) == "table" and enum.SpellBookSpellBank or nil
     local player = type(banks) == "table" and banks.Player or nil
     if type(book) == "table" and callable(book.IsSpellInSpellBook) and player ~= nil then
-        local ok, value = pcall(book.IsSpellInSpellBook, spellId, player, false)
-        if ok and value ~= nil then return value and "known" or "unlearned" end
+        local ok, raw = pcall(book.IsSpellInSpellBook, spellId, player, false)
+        local value = nil
+        if ok then value = BBB.PlainValue(raw) end
+        if value ~= nil then return value and "known" or "unlearned" end
     end
     local f = _G.IsSpellKnown
     if not callable(f) then return "unknown" end
-    local ok, value = pcall(f, spellId)
-    if not ok or value == nil then return "unknown" end
+    local ok, raw = pcall(f, spellId)
+    local value = nil
+    if ok then value = BBB.PlainValue(raw) end
+    if value == nil then return "unknown" end
     return value and "known" or "unlearned"
 end
 

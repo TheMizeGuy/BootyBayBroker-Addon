@@ -2,9 +2,10 @@
 -- (no other manifest lists this file): a character whose identity cannot key an upload
 -- (docs/superpowers/specs/2026-11-20-identity-resilience.md § 6), what the desktop app
 -- carries for a running game (§ 9): the newer addon it installed and the operator's notice,
--- and the app's own AppData.lua put back as the packaged placeholder by an addon manager.
--- Each is one chat line, said once a session on a turn of its own; how the identity stands
--- is also kept in the account file for the desktop app (`identityHealth`).
+-- the app's own AppData.lua put back as the packaged placeholder by an addon manager, and
+-- what an update brought. Each is one chat line, said once a session on a turn of its own;
+-- of all that is due at a login, one is said (BBB:SayAtLogin). How the identity stands is
+-- also kept in the account file for the desktop app (`identityHealth`).
 local _, BBB = ...
 
 local clientCall = BBB.ClientCall
@@ -36,19 +37,31 @@ local CONFIRM_DELAY = 1.5
 local READING_HOLD = 1
 
 -- Session state: whether the identity line was said and since when this session found a
--- fault; a settle check waiting on its timer; whether the login's lines were scheduled, and
--- whether the replaced settings file's line was (the account file keeps `appDataReplacedSaid`
--- across sessions, until a policy is next accepted);
+-- fault; a settle check waiting on its timer; whether the login's loading screen has passed;
 -- the GetTime before which no line of this file is scheduled, and the GetTime the last line
 -- was said at; the disk versions and notice ids scheduled or said this session (nothing about
--- them is kept across sessions); the last identity reading and when it was taken.
+-- them is kept across sessions); the last identity reading and when it was taken; the lines
+-- offered for the login's turn, the GetTime it is due (`at`), and whether it is timed and
+-- over; whether the client hands this addon's chat links back.
 local voice = { said = false, since = nil, armed = false, confirming = false, landed = false,
-    replaced = false, nextAt = 0, saidAt = nil, disk = {}, notices = {}, reading = nil }
+    nextAt = 0, saidAt = nil, disk = {}, notices = {}, reading = nil,
+    login = { offered = {}, at = nil, timed = false, over = false }, linked = false }
 
 local function clientNow()
     local now = BBB.PlainValue(clientCall(rawget(_G, "GetTime")))
     if type(now) == "number" and now == now and now >= 0 and now < math.huge then return now end
     return nil
+end
+
+-- Print `speak()`'s words; false where it has none.
+local function utter(self, speak, clock)
+    local ok, text = pcall(speak)
+    if not ok or type(text) ~= "string" or text == "" or type(self.Print) ~= "function" then
+        return false
+    end
+    voice.saidAt = clock
+    pcall(self.Print, self, text)
+    return true
 end
 
 -- Say `speak()`'s answer `delay` seconds on and at least SAY_GAP after the last line this
@@ -67,13 +80,58 @@ local function sayLater(self, delay, speak)
             at = free
             return
         end
-        local ok, text = pcall(speak)
-        if ok and type(text) == "string" and text ~= "" and type(self.Print) == "function" then
-            voice.saidAt = clock
-            pcall(self.Print, self, text)
-        end
+        utter(self, speak, clock)
     end
     return BBB.ClientAfter(at - now, say)
+end
+
+-- ── One line at a login ──────────────────────────────────────────────────────
+
+-- What the addon may say unasked at a login, the most urgent first. One of them is said, the
+-- first with something to say; the others stay owed, to a later login or to the event that
+-- says them mid-session. The saved data's report has no later turn, since the next logout
+-- writes its own over it, so it goes before those that do.
+local LOGIN_ORDER = { "mail", "budget", "disk", "notice", "appData", "update", "first" }
+
+local function sayAtLogin(self)
+    local login = voice.login
+    login.over = true
+    -- The identity's line, decided before this turn, was the login's.
+    if voice.saidAt ~= nil then return end
+    for _, kind in ipairs(LOGIN_ORDER) do
+        local speak = login.offered[kind]
+        if speak ~= nil and utter(self, speak, clientNow() or 0) then return end
+    end
+end
+
+-- The login's turn, timed once a line is offered for it, as long as it is still to come;
+-- whether a timer runs.
+local function timeLogin(self)
+    local login, now = voice.login, clientNow()
+    if login.timed then return true end
+    local left = now and login.at and login.at - now or LOGIN_SAY_DELAY
+    if left <= 0 then
+        login.over = true
+        return false
+    end
+    login.timed = BBB.ClientAfter(left, function() sayAtLogin(self) end) == true
+    return login.timed
+end
+
+--- Offer a line for the login's one turn: `kind` is a word of LOGIN_ORDER, `speak()` answers
+--- the words, or nil for nothing to say. It is asked only where no more urgent line spoke, so
+--- what it marks as told was told. False once the turn has passed, or where no timer takes it.
+function BBB:SayAtLogin(kind, speak)
+    local login = voice.login
+    if login.over or type(speak) ~= "function" then return false end
+    for _, known in ipairs(LOGIN_ORDER) do
+        if known == kind then
+            if voice.landed and not timeLogin(self) then return false end
+            login.offered[kind] = speak
+            return true
+        end
+    end
+    return false
 end
 
 -- ── Identity ─────────────────────────────────────────────────────────────────
@@ -405,21 +463,31 @@ local function noticeSayable(self, notice)
     return true
 end
 
---- Say what the desktop app carries for a running game, each once a session on a turn of
---- its own: the addon version it installed where that is newer than this one, then the
---- operator's notice. At the login and whenever a live slot lands a policy (Bridge.lua
---- LiveResettle); `delay` defaults to the mid-session wait.
+-- Say `speak()`'s line about `key` once a session, `heard` holding the keys said: on the
+-- login's turn while that is still to come, where a more urgent line leaves it unsaid, else
+-- `delay` seconds on, on a turn of its own.
+local function sayOnce(self, kind, delay, heard, key, speak)
+    local function once()
+        local text = speak()
+        heard[key] = text ~= nil or nil
+        return text
+    end
+    if self:SayAtLogin(kind, once) then return end
+    heard[key] = true
+    sayLater(self, delay, once)
+end
+
+--- Say what the desktop app carries for a running game, each once a session: the addon
+--- version it installed where that is newer than this one, then the operator's notice. At the
+--- login and whenever a live slot lands a policy (Bridge.lua LiveResettle); `delay` defaults
+--- to the mid-session wait.
 function BBB:SayHelperNotices(delay)
     if not voice.landed then return end
     delay = tonumber(delay) or LANDED_SAY_DELAY
     local disk = clientCall(self.HelperAddonOnDisk, self)
     if type(disk) == "string" and not voice.disk[disk] and versionBelow(BBB.PACKAGE_VERSION, disk) then
-        voice.disk[disk] = true
-        sayLater(self, delay, function()
-            if clientCall(self.HelperAddonOnDisk, self) ~= disk then
-                voice.disk[disk] = nil
-                return nil
-            end
+        sayOnce(self, "disk", delay, voice.disk, disk, function()
+            if clientCall(self.HelperAddonOnDisk, self) ~= disk then return nil end
             return BBB.FormatLabel("NOTICE_ADDON_ON_DISK",
                 "Version %s is installed. Type /reload to load it.", disk)
         end)
@@ -427,11 +495,9 @@ function BBB:SayHelperNotices(delay)
     local notice = clientCall(self.HelperNotice, self)
     if noticeSayable(self, notice) and not voice.notices[notice.id] then
         local id = notice.id
-        voice.notices[id] = true
-        sayLater(self, delay, function()
+        sayOnce(self, "notice", delay, voice.notices, id, function()
             local current = clientCall(self.HelperNotice, self)
             if type(current) ~= "table" or current.id ~= id or not noticeSayable(self, current) then
-                voice.notices[id] = nil
                 return nil
             end
             -- In the addon's own ink: the chat list knows the line by it.
@@ -443,14 +509,13 @@ end
 
 -- The desktop app's own AppData.lua put back as the packaged placeholder (Bridge.lua
 -- AppDataReplaced): said once until a policy is next accepted (Bridge.lua appInfoAccepted
--- clears the mark), at the login, on a turn of its own, so a player who removed the
--- desktop app hears it once.
-local function sayAppDataReplaced(self)
-    if voice.replaced or clientCall(self.AppDataReplaced, self) ~= true then return end
+-- clears the account file's `appDataReplacedSaid`), at the login, so a player who removed
+-- the desktop app hears it once.
+local function offerAppDataReplaced(self)
+    if clientCall(self.AppDataReplaced, self) ~= true then return end
     local g = accountGlobal(self)
     if g and g.appDataReplacedSaid == true then return end
-    voice.replaced = true
-    sayLater(self, LOGIN_SAY_DELAY, function()
+    self:SayAtLogin("appData", function()
         if clientCall(self.AppDataReplaced, self) ~= true then return nil end
         local held = accountGlobal(self)
         if held then held.appDataReplacedSaid = true end
@@ -458,6 +523,102 @@ local function sayAppDataReplaced(self)
             "The desktop app's settings file was replaced. Open the app; /reload after its next"
             .. " sync.")
     end)
+end
+
+-- ── After an update ──────────────────────────────────────────────────────────
+
+--- Whether MAJOR.MINOR.PATCH `a` is numerically below `b` (Core.lua's WhatsNew asks).
+BBB.VersionBelow = versionBelow
+
+-- The account file's `news`: the version last told of (`told`) and when (`at`), and the one
+-- whose What's new was on screen (`read`). A file from before it holds none and is owed the
+-- line. A line comes once in seven days, sooner only for something that moved or left.
+local NEWS_EVERY = 7 * 24 * 60 * 60
+local NEWS_LINK = "addon:BootyBayBroker:news"
+
+local function newsCell(self, field)
+    local g = accountGlobal(self)
+    local held = g and g.news
+    return type(held) == "table" and held[field] or nil
+end
+
+local function keepNews(self, field, value)
+    local g = accountGlobal(self)
+    if not g then return end
+    if type(g.news) ~= "table" then g.news = {} end
+    g.news[field] = value
+end
+
+-- The version told of or read, or nil where the cell names none.
+local function newsVersion(self, field)
+    local version = newsCell(self, field)
+    return versionParts(version) and version or nil
+end
+
+--- The press on What's new as a chat line carries it; nil where the client hands no link of
+--- this addon's back.
+function BBB:WhatsNewLink()
+    if not voice.linked then return nil end
+    return BBB.PaletteText("token", "accent", "e8b04b", ("|H%s|h[%s]|h"):format(NEWS_LINK,
+        BBB.LocaleLabel("UI_SETTINGS_NEWS", "What's new")))
+end
+
+-- Whether an update is to be told of now, and the server's time.
+local function updateDue(self)
+    local since, read = newsVersion(self, "told"), newsVersion(self, "read")
+    if since == nil or (read ~= nil and versionBelow(since, read)) then since = read end
+    local version, _, _, moved = self:WhatsNew(nil, since)
+    if version == nil then return false end
+    local now, at = clientCall(self.ServerNow, self), tonumber(newsCell(self, "at"))
+    if not moved and at ~= nil and type(now) == "number" and now >= at and now - at < NEWS_EVERY then
+        return false
+    end
+    return true, now
+end
+
+local function updateLine(self)
+    local due, now = updateDue(self)
+    if not due then return nil end
+    keepNews(self, "told", BBB.PACKAGE_VERSION)
+    keepNews(self, "at", now)
+    return BBB.FormatLabel("NOTICE_UPDATED", "Updated to %s. %s", BBB.PACKAGE_VERSION,
+        self:WhatsNewLink())
+end
+
+local function offerUpdate(self)
+    -- Nothing changed for a new player, nor for one whose file the client refused to load.
+    if newsCell(self, "told") == nil and (clientCall(self.IsNewAccount, self) == true
+        or clientCall(self.SavedVariablesWasTooLarge, self) == true) then
+        keepNews(self, "told", BBB.PACKAGE_VERSION)
+        keepNews(self, "read", BBB.PACKAGE_VERSION)
+    elseif clientCall(self.Preference, self, "chat.news") == false then
+        -- Switched back on later, it tells of the next update.
+        keepNews(self, "told", BBB.PACKAGE_VERSION)
+    elseif voice.linked and clientCall(updateDue, self) == true then
+        self:SayAtLogin("update", function() return updateLine(self) end)
+    end
+end
+
+--- Whether What's new holds a line this account has not had on screen (the footer's dot).
+function BBB:WhatsNewUnread()
+    local read = newsVersion(self, "read")
+    if read == nil and clientCall(self.IsNewAccount, self) == true then return false end
+    return clientCall(self.WhatsNew, self, nil, read) ~= nil
+end
+
+--- What's new was on screen.
+function BBB:WhatsNewSeen()
+    if self:WhatsNewUnread() then keepNews(self, "read", BBB.PACKAGE_VERSION) end
+end
+
+-- The press on the line, which the client hands to every addon that listens: our own link
+-- opens the page, and another addon's is let pass.
+local function onChatLink(self, link)
+    if BBB.PlainValue(link) ~= NEWS_LINK then return end
+    local shell = self.UI
+    if type(shell) == "table" and type(shell.ShowSettings) == "function" then
+        shell.ShowSettings("help", "news")
+    end
 end
 
 -- ── The loading screens ──────────────────────────────────────────────────────
@@ -480,8 +641,13 @@ function BBB:OnIdentityCheckpoint()
     end
     if not voice.landed then
         voice.landed = true
-        sayAppDataReplaced(self)
+        local now = clientNow()
+        voice.login.at = now and now + LOGIN_SAY_DELAY
+        -- A line offered before the loading screen passed takes this turn too.
+        if next(voice.login.offered) ~= nil then timeLogin(self) end
+        offerAppDataReplaced(self)
         self:SayHelperNotices(LOGIN_SAY_DELAY)
+        offerUpdate(self)
     end
 end
 
@@ -489,5 +655,10 @@ end
 function BBB:InitNotices()
     if type(self.AddEventListener) ~= "function" then return false end
     pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD", "OnIdentityCheckpoint")
+    -- A clicked chat link of the `addon` type (Blizzard's ItemRefHandlersShared.lua).
+    local registry = rawget(_G, "EventRegistry")
+    if type(registry) == "table" and type(registry.RegisterCallback) == "function" then
+        voice.linked = pcall(registry.RegisterCallback, registry, "SetItemRef", onChatLink, self)
+    end
     return true
 end

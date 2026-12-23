@@ -337,13 +337,17 @@ local function goblinHouse()
     return ask("IsNeutralAuctionHouse") == true
 end
 
--- The held figure: the delivered min buyout of exactly this variant, the player's own
--- sources' (another player's figure never prices a post), supported by its row, read
--- within HELD_VERDICT_MAX_AGE_SECONDS. Answers `copper, quote` with the quote led by it.
+-- The held figure: the min buyout of exactly this variant by the player's own sources
+-- (another player's figure never prices a post, nor does one seller's price,
+-- BBB:QuoteOfOneSeller), supported by its row, read within HELD_VERDICT_MAX_AGE_SECONDS.
+-- Answers `copper, quote` with the quote led by it.
 local function heldFigure(version)
     if goblinHouse() then return nil end
     local quote = ask("OwnItemPriceQuote", version.itemId, version.variant)
-    if type(quote) ~= "table" or quote.variantExact ~= true then return nil end
+    if type(quote) ~= "table" or quote.variantExact ~= true
+        or ask("QuoteOfOneSeller", quote) ~= false then
+        return nil
+    end
     local figure = copper(quote.buyout)
     if not figure or quote.buyoutUnsupported then return nil end
     local at, now = ask("QuoteFigureStamp", quote), ask("ServerNow")
@@ -516,17 +520,18 @@ local function sellPriceOf(get, arg)
     return math.floor(price)
 end
 
--- What a vendor pays for one of the item at `location`: its link's figure, else its id's.
+-- What a vendor pays for one of the item at `location`: its link's figure, else its id's; 0
+-- for a good no merchant buys (BBB:MerchantRefuses).
 local function vendorPays(location)
     local get = api("C_Item", "GetItemInfo")
     if not get and callable(rawget(_G, "GetItemInfo")) then get = rawget(_G, "GetItemInfo") end
     local link = BBB.PlainValue(linkOf(location))
     if not get or type(link) ~= "string" then return nil end
+    local id = tonumber(link:match("item:(%d+)"))
+    local _, bag, slot = call(location, "GetBagAndSlot")
+    if ask("MerchantRefuses", id, BBB.PlainValue(bag), BBB.PlainValue(slot)) then return 0 end
     local price = sellPriceOf(get, link)
-    if price == nil then
-        local id = tonumber(link:match("item:(%d+)"))
-        price = id and sellPriceOf(get, id) or nil
-    end
+    if price == nil then price = id and sellPriceOf(get, id) or nil end
     return price
 end
 

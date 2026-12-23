@@ -207,7 +207,7 @@ local MAX_ITEM_VARIANT = 99999
 --   7   suffixID     — the Classic carrier: positive a random PROPERTY id, negative a
 --                      random SUFFIX id; the key grammar carries only the positive form.
 --   13  numBonusIDs  — the Retail carrier: any non-zero count is unrepresentable.
---   14  bonusID1     — read only by PriceVariantOf and LinkVersionOf.
+--   14  bonusID1     — read only by PriceVariantOf, LinkVersionOf and LinkVersionText.
 -- Both carriers are read on every client: the parser branches on the LINK, never the
 -- flavor. The grammar is documented, not observed live, so every unreadable component
 -- fails toward "not representable".
@@ -353,6 +353,37 @@ local function LinkVersionOf(link)
     local bonus = linkNumber(bonusIdField)
     if not bonus or bonus < 1 or bonus > MAX_ITEM_VARIANT then return nil, nil, "unreadable" end
     return id, bonus
+end
+
+-- LinkVersionText(link) -> id, version, readable
+--
+-- All a link says of which version of its item it is, as one text: its field 7 and every bonus id, on
+-- every client. For a caller that only compares links one client gave (the mails made in the game, which
+-- attach the very stacks they showed); no key of the website's, which are ParseItemLink's. `version` is
+-- nil for an item with neither, and `readable` false where any of it cannot be read.
+local MAX_BONUS_IDS = 64
+
+local function LinkVersionText(link)
+    if type(link) ~= "string" then return nil, nil, false end
+    local payload = link:match("item:([^|%[%]]*)")
+    if not payload then return nil, nil, false end
+    local fields = {}
+    for field in (payload .. ":"):gmatch("([^:]*):") do fields[#fields + 1] = field end
+    local id = linkNumber(fields[ITEM_ID_FIELD])
+    if not id or id < 1 or id > MAX_ITEM_ID then return nil, nil, false end
+    local suffix = linkNumber(fields[SUFFIX_FIELD])
+    local count = linkNumber(fields[BONUS_COUNT_FIELD])
+    if suffix == nil then suffix = 0 end
+    if count == nil then count = 0 end
+    if not suffix or not count or count < 0 or count > MAX_BONUS_IDS then return id, nil, false end
+    local bonus = {}
+    for i = 1, count do
+        bonus[i] = linkNumber(fields[BONUS_COUNT_FIELD + i])
+        if not bonus[i] then return id, nil, false end
+    end
+    if suffix == 0 and count == 0 then return id, nil, true end
+    table.sort(bonus)
+    return id, suffix .. "." .. table.concat(bonus, "."), true
 end
 
 -- ── The raw slot read (Bags.lua, Tooltip.lua, Inventory.lua) ────────────────
@@ -641,6 +672,17 @@ function Containers.playerHeldKey(itemKey)
     return not ok or held == true
 end
 
+-- Whether the player locked any stack, carried or away; false while the lock is switched off.
+function Containers.playerHoldsAny()
+    local lock = rawget(BBB, "ItemLock")
+    if type(lock) ~= "table" or type(lock.count) ~= "function"
+        or type(lock.enabled) ~= "function" then
+        return false
+    end
+    local ok, any = pcall(function() return lock.enabled() and lock.count() > 0 end)
+    return ok and any == true
+end
+
 -- The base item ids with a lock away from the carried bags (in a bank, the mail or
 -- anywhere else), as a set; the second answer is true where the lock's read raised, which
 -- names every item. An empty set where the lock did not load or is switched off.
@@ -669,6 +711,7 @@ Containers.bankContainersToScan = bankContainersToScan
 Containers.ParseItemLink = ParseItemLink
 Containers.PriceVariantOf = PriceVariantOf
 Containers.LinkVersionOf = LinkVersionOf
+Containers.LinkVersionText = LinkVersionText
 -- MoveAdapter.lua and Locations.lua bound their own container walks by this ceiling;
 -- Tooltip.lua reads both bounds for its stack-row bag index.
 Containers.MIN_CONTAINER_INDEX = MIN_CONTAINER_INDEX

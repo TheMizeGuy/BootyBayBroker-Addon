@@ -540,27 +540,47 @@ local function spelled(value)
     return value
 end
 
--- A roster row's label: the realm as the game spells it ("CAMWOW US2 Realm 6 PvP"), then
--- the character's name, each from the record, falling back to the stored key's own
--- segments (the key carries the space-stripped realm). The region prefix is the same on
--- every row, so it is left out.
-local function rosterLabel(row)
+-- Where a stored character stands (OwnCharacters.lua, Retail and WoW Forever): whether its
+-- realm is a WoW Forever world, its side and the side's words.
+local function sideOf(self, key, faction)
+    if type(self.CharacterSide) ~= "function" then return false end
+    local ok, ruled, side, words = pcall(self.CharacterSide, self, key, faction)
+    if not ok then return false end
+    return ruled, side, words
+end
+
+-- A roster row's label: the realm as the game spells it ("Area 52"), then the character's
+-- name, each from the record, falling back to the stored key's own segments (the key carries
+-- the space-stripped realm). The region prefix is the same on every row, so it is left out. On
+-- WoW Forever the name alone, with its side where the roster spans more than one (`several`):
+-- the inner realm name tells a player nothing.
+local function rosterLabel(self, row, several)
     local entry = row.entry
     local keyRealm, keyName = row.key:match("^[^/]*/(.+)/([^/]+)$")
     local realm = spelled(entry.realm) or spelled(entry.normalizedRealm) or keyRealm
     local name = spelled(entry.name) or keyName
+    local ruled, _, words = sideOf(self, row.key, entry.faction)
+    if ruled and name then
+        return (several and words) and (name .. BBB.JoinSeparator() .. words) or name
+    end
     if realm and name then return realm .. "/" .. name end
     return row.key:match("^[^/]*/(.+)$") or row.key
 end
 
 -- The other characters, newest capture first, bounded to a chat burst with a "… and N
 -- more" tail and a key tiebreak, the shape /bbb bmah uses. Counts and ages only, no
--- gold: chat is what a streaming player has on camera. Answers whether it printed.
+-- gold: chat is what a streaming player has on camera. A character the player forgot is not
+-- among them. Answers whether it printed.
 function BBB:PrintCharacterRoster(chars, currentKey)
     if type(chars) ~= "table" then return false end
-    local rows = {}
+    local rows, several = {}, false
+    local first = select(2, sideOf(self, currentKey, self:GetUploadFaction()))
     for key, entry in pairs(chars) do
-        if key ~= currentKey and type(entry) == "table" then
+        if key ~= currentKey and type(entry) == "table"
+            and not (self.CharacterForgotten and self:CharacterForgotten(key)) then
+            local side = select(2, sideOf(self, key, entry.faction))
+            first = first or side
+            several = several or (side ~= nil and side ~= first)
             rows[#rows + 1] = {
                 key = tostring(key),
                 at = normalizeStamp(entry, "capturedAt"),
@@ -579,7 +599,7 @@ function BBB:PrintCharacterRoster(chars, currentKey)
         math.floor(BBB.StoredBound(BBB.CHARACTERS_STATUS_MAX_LINES, 10))))
     for i = 1, shown do
         local row = rows[i]
-        local cells = { rosterLabel(row) }
+        local cells = { rosterLabel(self, row, several) }
         -- Spelled, not omitted: a nil cell would drop the column on a gold-only alt.
         cells[#cells + 1] = self:InventoryCountText(row.entry.inventory) or "—"
         local mailCell = self:MailboxCountText(row.entry.mail)
@@ -588,7 +608,7 @@ function BBB:PrintCharacterRoster(chars, currentKey)
         -- 0 folds back to nil ("never") here, unlike the BMAH printer: a character record
         -- legitimately has no capturedAt when the client publishes no clock.
         cells[#cells + 1] = ageText(self, row.at ~= 0 and row.at or nil)
-        self:Print("  " .. table.concat(cells, " · "))
+        self:Print("  " .. table.concat(cells, BBB.JoinSeparator()))
     end
     if #rows > shown then
         local rest = #rows - shown

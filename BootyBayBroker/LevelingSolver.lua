@@ -561,8 +561,8 @@ local function prepare(instance)
         end
     end
     P.makerList, P.sourcingCache, P.sourcingCount = makerList, {}, 0
-    -- Items only ever bought (nothing makes them and none is held): the walk charges them
-    -- as `take` would, without asking where a unit comes from.
+    -- Items only ever bought (nothing makes them and the bags have none, kept ones included): the
+    -- walk charges them as `take` would, without asking where a unit comes from.
     -- A cooldown recipe's product is made though nothing else makes it: never plain.
     local outputs = {}
     for i = 1, #P.recipes do
@@ -571,7 +571,9 @@ local function prepare(instance)
     end
     local plain = {}
     for id, it in pairs(P.items) do
-        if it.buy and it.have == 0 and not P.makersOf[id] and not outputs[id] then plain[id] = it.buy end
+        if it.buy and it.have == 0 and it.kept == 0 and not P.makersOf[id] and not outputs[id] then
+            plain[id] = it.buy
+        end
     end
     P.plain = plain
     local options = {}

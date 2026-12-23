@@ -2367,7 +2367,7 @@ function BBB:FarmsCheckText()
             "Changed since build %s: %s", tostring(session.pb), concat(changed, ", "))
     end
     if #parts == 0 then return nil end
-    return concat(parts, " · ")
+    return concat(parts, BBB.JoinSeparator())
 end
 
 -- ── What the page asks between paints ───────────────────────────────────────

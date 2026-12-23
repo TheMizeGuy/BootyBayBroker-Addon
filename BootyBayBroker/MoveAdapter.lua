@@ -406,6 +406,10 @@ local function bagTakes(bag, key)
     return kind ~= nil and kind > 0 and band(kind, family) ~= 0
 end
 
+--- Whether a free slot in the carried `bag` can take `itemId`: for a press that looks for a place for
+--- what it will bring before it acts (DestroyLocal.lua).
+function BBB.MoveBagTakes(bag, itemId) return bagTakes(bag, "i:" .. tostring(itemId)) == true end
+
 -- A free slot, or a stack of the same key with room for the whole quantity. A free slot
 -- always wins, and with `requireFree` (a split, which cannot swap) it is the only
 -- answer. A merge answer carries its occupant's `key` and `count`, so the click
@@ -1718,12 +1722,11 @@ local function commit(self, prepared)
     -- something means the next drop places THAT, and the stack this task named
     -- never moves. It is the PLAYER's item and nothing here puts it back, so the
     -- refusal is `cursor_busy` — `cursor_stuck`'s sentence says the cursor was
-    -- cleared, which is true only of the post-pickup check below.
-    if callable(_G.GetCursorInfo) then
-        local okCursor, kind = guarded(_G.GetCursorInfo)
-        if okCursor and kind ~= nil then
-            return commitRefusal(self, prepared, "cursor_busy")
-        end
+    -- cleared, which is true only of the post-pickup check below. A spell waiting
+    -- for its target counts too: the client would cast it on the stack picked up.
+    local okHeld, carriedKind = guarded(_G.GetCursorInfo)
+    if (okHeld and carriedKind ~= nil) or BBB.Containers.cursorVerdict() == "cursor_busy" then
+        return commitRefusal(self, prepared, "cursor_busy")
     end
 
     -- The WRITE pair, resolved here and nowhere else. Selected by callability on

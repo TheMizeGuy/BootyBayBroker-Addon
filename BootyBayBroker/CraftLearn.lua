@@ -240,12 +240,24 @@ end
 
 -- ── Cost and payback ────────────────────────────────────────────────────────
 
+-- What a merchant asks for recipe item `itemId` in Merchant's Favor, as gold: that Favor times
+-- what one costs this character now (CraftFavor.lua), `from` the figure that dates it. nil where
+-- no merchant showed it or nothing prices a crate.
+local function favorCost(self, itemId, memo)
+    local count = whole((ask(self.LevelingFavorFact, self, itemId)), 1)
+    if count == nil then return nil end
+    local each, from = ask(self.FavorUnitCost, self, memo)
+    if whole(each, 1) == nil then return nil end
+    return { copper = each * count, basis = "favor", favor = count, from = from }
+end
+
 --- What learning costs, as a figure `{ copper, basis, at?, quote? }`, or nil: the fee a trainer
 --- asked this character (basis "trainer", dated by that visit), else for a recipe item the
 --- character carries nothing (basis "held", as the Leveling route charges it), else the
 --- cheaper of a merchant's price this character saw and the item's own figure under
---- `memo`'s basis (CraftQuote's rule for a material). nil for a fee no trainer showed, an
---- item nothing prices, and every Retail source.
+--- `memo`'s basis (CraftQuote's rule for a material), else what its Merchant's Favor comes to
+--- (basis "favor"). nil for a fee no trainer showed, an item nothing prices, and every Retail
+--- source.
 function BBB:CraftLearnCost(learn, memo)
     if type(learn) ~= "table" then return nil end
     if learn.kind == "trainer" then
@@ -258,8 +270,17 @@ function BBB:CraftLearnCost(learn, memo)
     if learn.kind == "item" and whole(learn.item, 1) ~= nil then
         local figure = ask(self.CraftQuote, self, learn.item, memo, true)
         if type(figure) == "table" and whole(figure.copper, 0) ~= nil then return figure end
+        return favorCost(self, learn.item, memo)
     end
     return nil
+end
+
+--- A Merchant's Favor cost as one line: its words ("240 Merchant's Favor, about"), the gold to two
+--- figures, since the crates past the first cost more, and the figure that dates it.
+function BBB:CraftLearnFavorLine(figure)
+    return BBB.FormatLabel("CRAFT_LEARN_FAVOR_ABOUT", "%s, about",
+        BBB.FormatLabel("CRAFT_LEVEL_FAVOR_COST", "%s Merchant's Favor", grouped(figure.favor))),
+        ask(BBB.FarmRound, figure.copper) or figure.copper, figure.from
 end
 
 --- The whole crafts until `profit` a craft covers `cost`, at least one; nil for anything
@@ -279,6 +300,13 @@ local function paybackOf(self, cost, profit)
     if whole(cost, 1) == nil or type(profit) ~= "number" or profit ~= profit then return false end
     if profit <= 0 then return "never" end
     return self:CraftPaybackCrafts(cost, profit) or false
+end
+
+-- What a recipe is paid back for: `figure`, its own cost, and one camp station where it needs one
+-- that is not here (`station`), at its figure `price`. nil where either has no price.
+local function paidFor(figure, station, price)
+    if type(figure) ~= "table" or (station ~= nil and type(price) ~= "table") then return nil end
+    return figure.copper + (station ~= nil and price.copper or 0)
 end
 
 --- Where a To learn row's recipe item is, for its hover: "In your bags" where the character
@@ -353,10 +381,11 @@ local function stampOf(figure)
     return (ask(BBB.CraftFigureStamp, BBB, figure))
 end
 
--- The oldest figure behind a row's sums and `extra`, the one its age names.
-local function oldestOf(sums, extra)
+-- The oldest figure behind a row's sums, `extra` and `more`, the one its age names.
+local function oldestOf(sums, extra, more)
     local oldest, oldestAt = nil, nil
     local function consider(figure)
+        if type(figure) == "table" and figure.basis == "favor" then figure = figure.from end
         if type(figure) ~= "table" or figure.basis == "held" then return end
         local at = stampOf(figure)
         if oldest == nil or (at ~= nil and (oldestAt == nil or at < oldestAt)) then
@@ -371,28 +400,40 @@ local function oldestOf(sums, extra)
         if sums.sale ~= "vendor" then consider(sums.valueFigure) end
     end
     consider(extra)
+    consider(more)
     return oldest
 end
 
 --- The learn half of a Recipes row the tab built from a source and priced (`row.math`,
 --- `row.profit`): `learn` is the source's (the row's own where none is given). Sets
 --- `row.learn`, `row.learnFigure` (CraftLearnCost's figure, or nil), `row.learnCost` (its copper,
---- or false), `row.payback` (whole crafts, "never" at no profit, false where the cost or the
---- profit is missing or the cost is nothing) and `row.ageText` (the short source and age of the oldest figure behind
---- the materials, the product and the cost, or nil). While `memo` is not usable (no source
---- open, one closed mid-paint, the kill switch) none is set. Answers the row.
+--- or false), `row.learnFavor` (what its cell says where the cost is in Merchant's Favor, "240
+--- Favor"), `row.station` and `row.stationFigure` (the camp station the craft needs and this
+--- character lacks, `row.lacks`, and its figure), `row.payback` (whole crafts for the cost and one
+--- such station, "never" at no profit, false where the cost or the profit is missing or the cost is
+--- nothing) and `row.ageText` (the short source and age of the oldest figure behind all of them, or
+--- nil) with `row.ageSaid`, its hover's words (BBB:CraftFigureAgeText). While `memo` is not usable (no
+--- source open, one closed mid-paint, the kill switch) none is set. Answers the row.
 function BBB:CraftLearnAttach(row, memo, learn)
     if type(row) ~= "table" then return nil end
     if learn == nil then learn = row.learn end
     row.learn = type(learn) == "table" and learn or nil
-    row.learnFigure, row.learnCost, row.payback, row.ageText = nil, false, false, nil
+    row.learnFigure, row.learnCost, row.payback, row.ageText, row.ageSaid = nil, false, false, nil, nil
+    row.learnFavor, row.station, row.stationFigure = nil, nil, nil
     if not usable(self, memo) then return row end
     local figure = self:CraftLearnCost(row.learn, memo)
+    local station, price = ask(self.CraftStationLacked, self, row.lacks, memo)
     if not usable(self, memo) then return row end
     if figure ~= nil then row.learnFigure, row.learnCost = figure, figure.copper end
-    row.payback = paybackOf(self, figure and figure.copper, row.profit)
-    local oldest = oldestOf(row.math, figure)
-    if oldest ~= nil then row.ageText = (ask(self.CraftFigureAgeText, self, oldest)) end
+    if figure ~= nil and figure.basis == "favor" then
+        row.learnFavor = BBB.FormatLabel("CRAFT_LEARN_FAVOR_CELL", "%s Favor", grouped(figure.favor))
+    end
+    row.station, row.stationFigure = station, price
+    row.payback = paybackOf(self, paidFor(figure, station, price), row.profit)
+    -- Prices of a craft whose cost is not known stand in no cell of the row, so they date none.
+    local costed = type(row.math) == "table" and row.math.cost ~= nil
+    local oldest = oldestOf(costed and row.math or nil, figure, costed and price or nil)
+    if oldest ~= nil then row.ageText, row.ageSaid = ask(self.CraftFigureAgeText, self, oldest) end
     return row
 end
 
@@ -415,17 +456,21 @@ local function knownIn(self, lineName, spell)
 end
 
 --- The craft `itemId` teaches, priced through `memo`, for a profession this character has:
---- `{ spell, lineId, known, math, profit, cost, payback, oldest }`: `known` true, false, or nil
---- where that profession's recipes were never read; `cost` the item's CraftLearnCost figure and
---- `payback` its crafts ("never", or false) only where `known` is false, by the To learn
---- row's own rule (a carried item costs nothing); `oldest` the oldest figure behind all of
---- them. `carried` a CraftCarried() reading (walked where none is given). nil for an item
---- that teaches no craft with a product, a profession the character lacks, a craft not wholly
---- priced, or a memo not usable.
-function BBB:RecipeItemCraft(itemId, memo, carried)
+--- `{ spell, lineId, known, math, profit, station, stationFigure, cost, payback, oldest }`: `known`
+--- true, false, or nil where that profession's recipes were never read; `station` the camp station
+--- it is made at where this character lacks one, and its figure; `cost` the item's CraftLearnCost
+--- figure and `payback` its crafts ("never", or false) only where `known` is false, by the To learn
+--- row's own rule (a carried item costs nothing, one station counts on top); `oldest` the oldest
+--- figure behind all of them. `carried` a CraftCarried() reading (walked where none is given).
+--- `profit` is nil for a product that binds when picked up and no merchant buys, whose cost alone is
+--- known. nil for an item that teaches no craft with a product, a profession the character lacks, a
+--- craft not wholly priced, or a memo not usable. `another` says what others of the player's
+--- characters make of the item (RecipeItemCharacters): the profession is then not asked of this one,
+--- and at "learn" the payback is worked out whatever this one knows.
+function BBB:RecipeItemCraft(itemId, memo, carried, another)
     local lineId, r = ask(self.LevelingBookRecipeOfItem, self, itemId)
     if lineId == nil or type(r) ~= "table" or r.output == nil then return nil end
-    if whole((ask(self.LevelingSkill, self, lineId)), 0) == nil then return nil end
+    if another == nil and whole((ask(self.LevelingSkill, self, lineId)), 0) == nil then return nil end
     local known = knownIn(self, (ask(self.LevelingLineName, self, lineId)), r.spell)
     if type(memo) ~= "table" then memo = self:CraftQuoteMemo() end
     -- The craft prices its recipe's own items alone: `make` false, over the caller's reads.
@@ -433,24 +478,92 @@ function BBB:RecipeItemCraft(itemId, memo, carried)
     local sums = ask(self.CraftRowMath, self, { reagents = pairsOf(r.reagents),
         outputItemId = r.output.item or r.output[1], outputQty = r.output.qty or r.output[2],
         outlet = true }, bought)
-    if type(sums) ~= "table" or type(sums.profit) ~= "number"
-        or whole(math.abs(sums.profit), 0) == nil then
+    if type(sums) ~= "table" then return nil end
+    if sums.profit == nil and not (sums.never and whole(sums.cost, 1)) then return nil end
+    if sums.profit ~= nil and (type(sums.profit) ~= "number" or whole(math.abs(sums.profit), 0) == nil) then
         return nil
     end
+    if type(carried) ~= "table" then carried = ask(self.CraftCarried, self) end
+    local station, price = ask(self.CraftStationLacked, self,
+        (ask(self.CraftLacks, self, "s:" .. r.spell, carried)), memo)
     local cost, payback = nil, false
-    if known == false then
-        if type(carried) ~= "table" then carried = ask(self.CraftCarried, self) end
+    if known == false or another == "learn" then
         cost = self:CraftLearnCost(itemLearn(nil, itemId, carried), memo)
-        payback = paybackOf(self, cost and cost.copper, sums.profit)
+        payback = paybackOf(self, paidFor(cost, station, price), sums.profit)
     end
     if not usable(self, memo) then return nil end
     return { spell = r.spell, lineId = lineId, known = known, math = sums, profit = sums.profit,
-        cost = cost, payback = payback, oldest = oldestOf(sums, cost) }
+        station = station, stationFigure = price,
+        cost = cost, payback = payback, oldest = oldestOf(sums, cost, price) }
+end
+
+-- ── Which of the player's other characters it is for ────────────────────────
+
+-- What `who`, another of the player's characters of this side, makes of the recipe `r` of
+-- profession `lineId`: "learn" where its skill is enough and it does not know it, "skill" where
+-- skill alone is short, "knows"; nil where it lacks the profession, where its recipes were never
+-- read, and for a recipe that asks a standing, a specialisation or a level too, of which only
+-- "knows" can be said.
+local function makesOf(who, lineId, r)
+    local line = ask(BBB.LevelingLineName, BBB, lineId)
+    if type(line) ~= "string" then return nil end
+    local known = ask(BBB.CraftKnownOf, BBB, who.key, line, "s:" .. r.spell)
+    if known == true then return "knows" end
+    local skill, asks = type(who.skills) == "table" and who.skills[lineId] or nil, r.scroll
+    if known ~= false or type(skill) ~= "table" or asks.rep or asks.spec or asks.level then return nil end
+    return skill.rank >= asks.skill and "learn" or "skill"
+end
+
+local TURN = { learn = 1, skill = 2, knows = 3 }
+
+local SAYS = {
+    learn = function(who) return BBB.FormatLabel("TOOLTIP_RECIPE_CAN_LEARN", "%s can learn it", who.called) end,
+    skill = function(who, asked)
+        return BBB.FormatLabel("TOOLTIP_RECIPE_NEEDS_SKILL", "%s needs skill %d", who.called, asked)
+    end,
+    knows = function(who) return BBB.FormatLabel("TOOLTIP_RECIPE_KNOWS", "%s knows it", who.called) end,
+}
+
+--- Which of the player's other characters of this side the recipe item is for, in one line,
+--- "Brenna can learn it · Cora needs skill 185 · +1": those who can learn it first, then the
+--- nearest in skill, then those who know it, two at most. With it "learn" where one of them does not
+--- know it yet, else "knows". nil where none has the profession, and for an item that binds as it is
+--- picked up or that this side cannot learn, which none of them could use.
+function BBB:RecipeItemCharacters(itemId)
+    local lineId, r = ask(self.LevelingBookRecipeOfItem, self, itemId)
+    if lineId == nil or r.scroll.bop
+        or (r.scroll.side ~= nil and r.scroll.side ~= ask(self.GetUploadFaction, self)) then
+        return nil
+    end
+    local list, another = {}, "knows"
+    for _, who in ipairs(ask(self.OwnCharacters, self) or {}) do
+        local makes = not who.self and type(who.name) == "string" and makesOf(who, lineId, r) or nil
+        if makes ~= nil then
+            if makes ~= "knows" then another = "learn" end
+            local skill = type(who.skills) == "table" and who.skills[lineId] or nil
+            list[#list + 1] = { name = who.name, makes = makes, rank = skill and skill.rank or 0 }
+        end
+    end
+    if #list == 0 then return nil end
+    table.sort(list, function(a, b)
+        if a.makes ~= b.makes then return TURN[a.makes] < TURN[b.makes] end
+        if a.rank ~= b.rank then return a.rank > b.rank end
+        return a.name < b.name
+    end)
+    ask(self.CallOwnCharacters, self, list)
+    local parts = {}
+    for i = 1, math.min(2, #list) do
+        list[i].called = list[i].called or list[i].name
+        parts[i] = SAYS[list[i].makes](list[i], r.scroll.skill)
+    end
+    if #list > 2 then parts[3] = ("+%d"):format(#list - 2) end
+    return table.concat(parts, BBB.JoinSeparator()), another
 end
 
 -- One recipe item's figures for its tooltip's re-dispatches: the item, the basis, the frame
--- time they were read at and the source generation. A hit reads nothing else.
-local held = { item = nil, basis = nil, at = nil, generation = nil, craft = nil }
+-- time they were read at, the source generation, and the line that names the player's other
+-- characters. A hit reads nothing else.
+local held = { item = nil, basis = nil, at = nil, generation = nil, craft = nil, who = nil }
 local generation = 0
 
 local function frameTime()
@@ -463,12 +576,15 @@ local function heldCraft(self, itemId)
     local basis, now = ask(self.CraftOverlayBasis, self), frameTime()
     if held.item == itemId and held.basis == basis and held.generation == generation
         and now ~= nil and held.at ~= nil and now >= held.at and now - held.at < CACHE_SECONDS then
-        return held.craft
+        return held.craft, held.who
     end
-    local craft = self:RecipeItemCraft(itemId, self:CraftQuoteMemo(basis, nil, true))
+    local who, another = ask(self.RecipeItemCharacters, self, itemId)
+    local craft = self:RecipeItemCraft(itemId, self:CraftQuoteMemo(basis, nil, true), nil, another)
+    -- The figures are there to decide whether to learn it: nobody asks of a recipe already known.
+    if craft ~= nil and craft.known == true and who == nil then craft = nil end
     held.item, held.basis, held.at = itemId, basis, now
-    held.generation, held.craft = generation, craft
-    return craft
+    held.generation, held.craft, held.who = generation, craft, who
+    return craft, who
 end
 
 -- Whether the client says the item is no recipe; an answer it will not give leaves the
@@ -482,29 +598,52 @@ local function notARecipe(itemId)
     return type(classID) == "number" and classID ~= RECIPE_CLASS
 end
 
-local function recipeRows(tooltip, itemId, write)
+local function recipeRows(tooltip, itemId, write, fill)
     if BBB:TooltipOwnerIsBare(tooltip) then return end
     if not BBB:RecipeTooltipOffered() or BBB:Preference("tooltip.recipe") ~= true then return end
     if notARecipe(itemId) then return end
-    local craft = heldCraft(BBB, itemId)
+    local craft, who = heldCraft(BBB, itemId)
+    if who ~= nil then write.note(who) end
     if craft == nil then return end
-    local profit = craft.profit
-    local words = profit >= 0 and label("TOOLTIP_RECIPE_PROFIT", "profit per craft")
-        or label("TOOLTIP_RECIPE_LOSS", "loss per craft")
-    if type(craft.math) == "table" and craft.math.sale == "vendor" then
-        words = BBB.FormatLabel("CRAFT_FIGURE_BASIS_AGED", "%s · %s", words,
-            label("CRAFT_FIGURE_TO_VENDOR", "to a vendor"))
+    local profit, sums = craft.profit, craft.math
+    if sums.never and sums.cost and (profit == nil or profit < 0) then
+        -- A product that binds when picked up is made to be worn or used: what one costs counts.
+        write.figure(label("TOOLTIP_RECIPE_COST", "cost per craft"), sums.cost)
+    else
+        local words = profit >= 0 and label("TOOLTIP_RECIPE_PROFIT", "profit per craft")
+            or label("TOOLTIP_RECIPE_LOSS", "loss per craft")
+        if sums.sale == "vendor" then
+            words = BBB.FormatLabel("CRAFT_FIGURE_BASIS_AGED", "%s · %s", words,
+                label("CRAFT_FIGURE_TO_VENDOR", "to a vendor"))
+        end
+        write.figure(words, math.abs(profit))
     end
-    write.figure(words, math.abs(profit))
+    if craft.cost and craft.cost.basis == "favor" then write.figure(BBB:CraftLearnFavorLine(craft.cost)) end
+    -- The station it is made at, where none is carried or stands here, with its price; left out until
+    -- the client has its name, which this hover asked for.
+    local called = craft.station ~= nil and BBB:CraftItemName(craft.station) or nil
+    if called ~= nil then
+        local needs = BBB.FormatLabel("TOOLTIP_RECIPE_STATION", "needs %s", called)
+        if craft.stationFigure ~= nil then
+            write.figure(needs, craft.stationFigure.copper)
+        else
+            write.note(needs)
+        end
+    end
     if craft.payback == 1 then
         write.note(label("TOOLTIP_RECIPE_PAYBACK_ONE", "pays for itself on the first craft"))
     elseif whole(craft.payback, 2) ~= nil then
         write.note(BBB.FormatLabel("TOOLTIP_RECIPE_PAYBACK", "pays for itself in %s crafts",
             grouped(craft.payback)))
     end
-    local text = craft.oldest and ask(BBB.CraftFigureText, BBB, craft.oldest, true) or nil
-    if type(text) == "string" then
-        write.age(BBB.FormatLabel("CRAFT_FIGURE_OLDEST", "oldest price: %s", text))
+    local said, words = nil, nil
+    if craft.oldest ~= nil then
+        said, words = ask(BBB.CraftOldestText, BBB, { parts = { { figure = craft.oldest } } }, "bare")
+    end
+    if type(words) == "string" and words == fill.words then
+        write.dated()
+    elseif type(said) == "string" then
+        write.age(said)
     end
 end
 

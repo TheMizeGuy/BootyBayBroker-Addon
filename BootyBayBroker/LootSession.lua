@@ -918,7 +918,14 @@ function L.saleFigures(id, link, n)
     local ok, vendor, figures = pcall(BBB.StackSaleFigures, BBB, id, link, n)
     if not ok then return nil, nil end
     if type(vendor) ~= "number" or vendor ~= vendor or vendor < 0 then vendor = nil end
-    return vendor, type(figures) == "table" and figures or nil
+    figures = type(figures) == "table" and figures or nil
+    -- What one seller asks for a version is no worth: it counts at the item's cheapest of any.
+    if figures and figures.exact and L.callable(BBB.QuoteOfOneSeller)
+        and BBB:QuoteOfOneSeller(figures.quote) then
+        local read, _, any = pcall(BBB.StackSaleFigures, BBB, id, nil, n)
+        figures = read and type(any) == "table" and any or figures
+    end
+    return vendor, figures
 end
 
 function L.neverListable(id, memo)

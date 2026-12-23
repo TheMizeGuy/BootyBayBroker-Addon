@@ -1,10 +1,12 @@
 -- PriceAlerts.lua — starred items and their price lines, on Retail and WoW Forever (the
 -- Mainline manifest alone lists this file). A star puts an item on this market's Starred
 -- list; a line under it or over it raises one toast (UI/AlertToast.lua) when a NEW figure of
--- the player's own crosses it: a delivery landing (a live slot, a paste), the player's own
--- scan, or a listing the auction house showed (AHSeen.lua). A guildmate's figure and one
--- BootyBayBroker Data carried never fire one, nothing is judged on a timer, and a line fires once per crossing: the side it
--- last stood on is kept with it. Nothing here moves money, searches, prints or plays a sound.
+-- the player's own reaches the one or passes the other: a delivery landing (a live slot, a
+-- paste, the login's), the player's own scan, or a listing the auction house showed
+-- (AHSeen.lua). The line under goes by the min buyout the item's page shows, a listing to buy;
+-- the line over by the value rule. A guildmate's figure and one BootyBayBroker Data carried
+-- never fire one, no timer judges but the login's, and a line fires once per crossing: the side
+-- it last stood on is kept with it. Nothing here moves money, searches, prints or plays a sound.
 --
 --   BBB:AlertItemKey(itemId, variant) -> key       "<id>", or "<id>:<variant>" for a WoW
 --                                                   Forever price variant (a bonus list id,
@@ -36,7 +38,7 @@ local MAX_MARKETS = 20
 
 -- The file's private functions and state, in one table.
 local A = { STORE = "priceAlerts", VERSION = 1, ITEM_MAX = 2147483647, VARIANT_MAX = 99999,
-    MONEY_MAX = 50000000000, STAMP_MAX = 2 ^ 53, scratch = {},
+    MONEY_MAX = 50000000000, STAMP_MAX = 2 ^ 53, DAY = 86400, scratch = {}, before = {},
     changed = { order = {}, byOwner = {} } }
 
 local shared = {}
@@ -237,18 +239,28 @@ function A.stamp(at)
     return A.whole(at, 1, A.STAMP_MAX - 1)
 end
 
+-- Whether a figure was read within the last day: an older one is no news.
+function A.recent(figure)
+    local now = BBB:ServerNow()
+    return type(now) == "number" and now - figure.at <= A.DAY
+end
+
+-- One figure of the player's own, `{ copper, at, view, basis }`, where `view` carries what
+-- PriceAgeText words its source and age by; nil where it is no figure or cannot be dated.
+function A.figure(copper, source, asOf, fromScan, fetched, basis)
+    copper = A.whole(copper, 1, A.STAMP_MAX - 1)
+    if copper == nil or source == nil or source == "peer" then return nil end
+    local at, fetchedAt = A.stamp(asOf), A.stamp(fetched)
+    if at == nil and source == "delivered" then at = fetchedAt end
+    if at == nil then return nil end
+    return { copper = copper, at = at, basis = basis, view = { source = source, asOf = asOf,
+        fromScan = fromScan, fetchedAt = fetchedAt } }
+end
+
 -- The value rule's figure over the player's own sources, as BootyBayBrokerAPI.GetItemPrice
--- answers it: `copper, at, view, basis`, where `view` carries what PriceAgeText words its
--- source and age by and `basis` is "buyout" or "market". Another player's scan is left
--- out wherever it leads; a variant answers its own figure or nothing. Nil where nothing of
--- the player's own prices the item, where BootyBayBroker Data's figure would, or where its
--- figure cannot be dated.
-function A.own(self, id, variant)
-    local read = self.ItemUnitValue
-    if not A.callable(read) then return nil end
-    local ok, copper, basis, quote = pcall(read, self, id, A.scratch, variant)
-    if not ok or type(quote) ~= "table" then return nil end
-    if variant ~= nil and quote.variantExact ~= true then return nil end
+-- answers it, which the line over goes by: another player's scan is left out wherever it leads,
+-- and BootyBayBroker Data's figure is none.
+function A.worth(quote, copper, basis)
     local source, asOf, fromScan
     if quote.fromPeer == true then
         copper, basis = nil, nil
@@ -270,66 +282,120 @@ function A.own(self, id, variant)
     elseif basis == "buyout" then
         source, asOf, fromScan = quote.source, quote.asOf, quote.fromScan == true
     end
-    copper = A.whole(copper, 1, A.STAMP_MAX - 1)
-    if copper == nil or source == nil or source == "peer" then return nil end
     if quote.packaged == true and not fromScan then return nil end
-    local at = A.stamp(asOf)
-    local fetchedAt = A.stamp(quote.fetchedAt)
-    if at == nil and source == "delivered" then at = fetchedAt end
-    if at == nil then return nil end
-    return copper, at, { source = source, asOf = asOf, fromScan = fromScan,
-        fetchedAt = fetchedAt }, basis
+    return A.figure(copper, source, asOf, fromScan, quote.fetchedAt, basis)
 end
 
--- What the auction house showed the player for the key this session, past any bait:
--- `copper, at`, or nil.
+-- When the reading that found nobody listing the item was made, or nil where none did. WoW
+-- Forever's server keeps back a min buyout for other reasons too, which says nothing, and leaves
+-- an unlisted row the stamp of the last scan that carried it: the row's own word counts, dated by
+-- the whole delivery. A Retail row's instant is its delivery's.
+function A.unlistedSince(self, quote)
+    if quote.rowSource ~= "continuous" then return A.stamp(quote.rowAsOf) end
+    if quote.notListed ~= true or not A.callable(self.DeliveredObservedAt) then return nil end
+    local ok, at = pcall(self.DeliveredObservedAt, self)
+    return ok and A.stamp(at) or nil
+end
+
+-- The min buyout the item's page shows as the player's own, which the line under goes by. An
+-- item nobody lists answers `{ at }`, no copper: nothing to buy, so the line stands uncrossed. A
+-- listing far under the usual price is `lone`, and only off the player's own scan: delivered, one
+-- that cheap is likely gone. Nor does one read over a day ago say anything.
+function A.listing(self, quote)
+    local scan, found = quote.ownFromScan == true, nil
+    if quote.packaged == true and not scan then return nil end
+    if A.whole(quote.ownBuyout, 1, A.STAMP_MAX - 1) == nil then
+        local at = A.unlistedSince(self, quote)
+        found = at ~= nil and { at = at } or nil
+    elseif scan or quote.ownBuyoutFarUnder ~= true then
+        found = A.figure(quote.ownBuyout, quote.ownSource, quote.ownAsOf, scan, quote.fetchedAt,
+            "buyout")
+        if found ~= nil then found.lone = quote.ownBuyoutFarUnder == true end
+    end
+    return found ~= nil and A.recent(found) and found or nil
+end
+
+-- What the key's two lines are judged by, off one quote: `under`, `over`, either nil. A variant
+-- answers its own figures or none, and nobody lists it where nobody lists any version.
+function A.own(self, id, variant)
+    local read = self.ItemUnitValue
+    if not A.callable(read) then return nil end
+    local ok, copper, basis, quote = pcall(read, self, id, A.scratch, variant)
+    if not ok or type(quote) ~= "table" then return nil end
+    if variant ~= nil and quote.variantExact ~= true then
+        return quote.ownBuyout == nil and quote.notListed and A.listing(self, quote) or nil
+    end
+    return A.listing(self, quote), A.worth(quote, copper, basis)
+end
+
+-- The same two off what the auction house showed the player for the key this session: the
+-- line over past any bait, the line under at the cheapest listing, a bait included.
 function A.seen(self, id, variant)
     local read = self.AHSeenPrice
     if not A.callable(read) then return nil end
-    local ok, unit, at = pcall(read, self, id, variant)
+    local ok, unit, at, cheapest = pcall(read, self, id, variant)
     if not ok then return nil end
     unit, at = A.whole(unit, 1, A.STAMP_MAX - 1), A.stamp(at)
     if unit == nil or at == nil then return nil end
-    return unit, at
+    cheapest = A.whole(cheapest, 1, A.STAMP_MAX - 1)
+    return { copper = cheapest or unit, at = at, basis = "buyout", seen = true, lone = cheapest ~= nil },
+        { copper = unit, at = at, basis = "buyout", seen = true }
 end
 
--- The newest of the two: `copper, at`, or nil.
+-- The newest of the two readings for each line.
 function A.current(self, id, variant)
-    local copper, at = A.own(self, id, variant)
-    local unit, seenAt = A.seen(self, id, variant)
-    if unit ~= nil and (at == nil or seenAt > at) then return unit, seenAt end
-    return copper, at
+    local under, over = A.own(self, id, variant)
+    local seenUnder, seenOver = A.seen(self, id, variant)
+    if seenUnder ~= nil and (under == nil or seenUnder.at > under.at) then under = seenUnder end
+    if seenOver ~= nil and (over == nil or seenOver.at > over.at) then over = seenOver end
+    return under, over
 end
 
 -- ── Judging ─────────────────────────────────────────────────────────────────
 
--- Where `figure` stands against one line: "c" across it, "n" not.
+-- Where `figure` stands against one line, "c" across it or "n" not: at or below the line
+-- under, which nobody's listing is not; past the line over.
 function A.side(line, figure, under)
-    if under then return figure < line and "c" or "n" end
-    return figure > line and "c" or "n"
+    if under then return figure.copper ~= nil and figure.copper <= line and "c" or "n" end
+    return figure.copper > line and "c" or "n"
 end
 
--- The entry's sides under `figure`, the stamp it was read at, and the lines it crossed
--- onto ("below", "above"), in that order.
-function A.judge(entry, figure, at)
-    local crossed = {}
-    if entry.below ~= nil then
-        local now = A.side(entry.below, figure, true)
-        if now == "c" and entry.sb ~= "c" then crossed[#crossed + 1] = "below" end
-        entry.sb = now
-    end
-    if entry.above ~= nil then
-        local now = A.side(entry.above, figure, false)
-        if now == "c" and entry.sa ~= "c" then crossed[#crossed + 1] = "above" end
-        entry.sa = now
+-- Whether a figure is new to the entry.
+function A.fresh(entry, figure)
+    return figure ~= nil and (entry.at == nil or figure.at > entry.at)
+end
+
+-- The entry's sides under the figures new to it and the newest stamp judged; answers the
+-- crossings they made onto its lines, the line under first, or nil where nothing moved. That
+-- nobody lists the item is no figure: it leaves the newest one judged as it was, so that a listing
+-- as old as it, seen again, is still no news. A scan announces its prices before it knows which
+-- listing is far under the rest, both under one stamp: its second word on the line over is judged
+-- as if the first, a bait's, had not been said (`A.before`: the side the reading found it on).
+function A.judge(entry, index, under, over)
+    local crossed, at = nil, entry.at
+    for _, line in ipairs({ { "below", "sb", under }, { "above", "sa", over } }) do
+        local side, held, figure = line[1], line[2], line[3]
+        local now = entry[side] ~= nil and figure ~= nil
+            and A.side(entry[side], figure, side == "below") or nil
+        local from = nil
+        if now ~= nil and A.fresh(entry, figure) then
+            from = entry[held]
+            if side == "above" then A.before[entry.key] = { at = figure.at, side = from } end
+            if figure.copper ~= nil then at = math.max(at or 0, figure.at) end
+        elseif now == "c" and side == "above" and figure.at == entry.at and entry[held] ~= "c" then
+            local before = A.before[entry.key]
+            from = before ~= nil and before.at == figure.at and before.side or "c"
+        end
+        if from ~= nil then
+            crossed = crossed or {}
+            if now == "c" and from ~= "c" then
+                crossed[#crossed + 1] = A.crossing(entry, index, side, figure)
+            end
+            entry[held] = now
+        end
     end
     entry.at = at
     return crossed
-end
-
--- Whether a figure stamped `at` is new to the entry.
-function A.fresh(entry, at)
-    return entry.at == nil or at > entry.at
 end
 
 -- Whether a key names an item, no version, whose versions' figures differ (a WoW Forever
@@ -353,10 +419,10 @@ function A.live(self)
     return ok and (version == "retail" or version == "forever")
 end
 
-function A.crossing(entry, index, side, figure, at, view, basis, seen)
+function A.crossing(entry, index, side, figure)
     return { key = entry.key, itemId = entry.id, variant = entry.variant, side = side,
-        line = side == "below" and entry.below or entry.above, figure = figure, at = at,
-        view = view, basis = basis, seen = seen == true, order = index }
+        line = entry[side], figure = figure.copper, at = figure.at, view = figure.view,
+        basis = figure.basis, seen = figure.seen == true, order = index }
 end
 
 -- One batch to the toast: the lines crossed downward first, then in the order starred.
@@ -370,46 +436,43 @@ function A.fire(batch)
     if A.callable(shared.onFire) then pcall(shared.onFire, batch) end
 end
 
--- A price source of the player's own moved: every starred key with a line, judged by its
--- own figure where that figure is new.
+-- Judge one starred key by the two figures `read` answers for it, its crossings onto `batch`. A
+-- figure over a day old crosses neither line: WoW Forever's rows never expire, and a login would
+-- bring one up. A line set beside such a figure still starts from it (SetAlertLines).
+function A.meet(list, index, batch, read)
+    local entry = A.parse(list[index])
+    if entry == nil or (entry.below == nil and entry.above == nil)
+        or A.mixed(entry.id, entry.variant) then
+        return
+    end
+    local under, over = read(BBB, entry.id, entry.variant)
+    if over ~= nil and not A.recent(over) then over = nil end
+    local crossed = A.judge(entry, index, under, over)
+    if crossed == nil then return end
+    for _, crossing in ipairs(crossed) do batch[#batch + 1] = crossing end
+    list[index] = A.encode(entry)
+end
+
+-- A price source of the player's own moved, or the login's prices stand: every starred key
+-- with a line, judged by its own figures where they are new.
 function A.onSources()
     if not A.live(BBB) then return end
     local _, list = A.list(BBB)
     if list == nil then return end
     local batch = {}
-    for index, raw in ipairs(list) do
-        local entry = A.parse(raw)
-        if entry ~= nil and (entry.below ~= nil or entry.above ~= nil)
-            and not A.mixed(entry.id, entry.variant) then
-            local figure, at, view, basis = A.own(BBB, entry.id, entry.variant)
-            if figure ~= nil and A.fresh(entry, at) then
-                for _, side in ipairs(A.judge(entry, figure, at)) do
-                    batch[#batch + 1] = A.crossing(entry, index, side, figure, at, view, basis)
-                end
-                list[index] = A.encode(entry)
-            end
-        end
-    end
+    for index = 1, #list do A.meet(list, index, batch, A.own) end
     A.fire(batch)
+    if A.callable(shared.moved) then pcall(shared.moved) end
 end
 
 -- The auction house showed the player a listing of one item: that key, judged by it.
 function A.onSeen(itemId, variant)
     if not A.live(BBB) then return end
-    local key = BBB:AlertItemKey(itemId, variant)
     local _, list = A.list(BBB)
-    local entry, index = A.find(list, key)
-    if entry == nil or (entry.below == nil and entry.above == nil)
-        or A.mixed(entry.id, entry.variant) then
-        return
-    end
-    local unit, at = A.seen(BBB, entry.id, entry.variant)
-    if unit == nil or not A.fresh(entry, at) then return end
+    local _, index = A.find(list, BBB:AlertItemKey(itemId, variant))
+    if index == nil then return end
     local batch = {}
-    for _, side in ipairs(A.judge(entry, unit, at)) do
-        batch[#batch + 1] = A.crossing(entry, index, side, unit, at, nil, "buyout", true)
-    end
-    list[index] = A.encode(entry)
+    A.meet(list, index, batch, A.seen)
     A.fire(batch)
 end
 
@@ -484,26 +547,29 @@ function BBB:SetAlertLines(key, below, above)
         if #list >= MAX_STARRED then return A.refuse("full") end
         entry, index = { key = key, id = id, variant = variant, sb = "u", sa = "u" }, #list + 1
     end
-    -- A line set or moved stands where the newest figure held now puts it, so it fires on
-    -- the next figure that crosses it, never on the one the player set it beside, and the
-    -- key's stamp moves up to that figure's, so no figure older than it is judged after.
-    local figure, figureAt
+    -- A line set or moved stands where the newest figures held now put it, and the key's stamp
+    -- moves up to theirs, so no older one is judged after. A line under the price already
+    -- reached fires at once; a line over fires on the next figure that passes it, never on the
+    -- one the player set it beside.
+    local under, over, reached
     if (below ~= nil and below ~= entry.below) or (above ~= nil and above ~= entry.above) then
-        figure, figureAt = A.current(self, id, variant)
+        under, over = A.current(self, id, variant)
     end
     if below ~= entry.below then
         entry.below = below
-        entry.sb = (below ~= nil and figure ~= nil) and A.side(below, figure, true) or "u"
+        entry.sb = (below ~= nil and under ~= nil) and A.side(below, under, true) or "u"
+        if entry.sb == "c" then reached = A.crossing(entry, index, "below", under) end
     end
     if above ~= entry.above then
         entry.above = above
-        entry.sa = (above ~= nil and figure ~= nil) and A.side(above, figure, false) or "u"
+        entry.sa = (above ~= nil and over ~= nil) and A.side(above, over, false) or "u"
     end
-    if figure ~= nil and figureAt ~= nil and (entry.at == nil or figureAt > entry.at) then
-        entry.at = figureAt
+    for _, figure in ipairs({ under or over, over }) do
+        if A.fresh(entry, figure) then entry.at = figure.at end
     end
     list[index] = A.encode(entry)
     A.notify()
+    if reached ~= nil and A.live(self) and not A.mixed(id, variant) then A.fire({ reached }) end
     return true
 end
 
@@ -529,8 +595,8 @@ function BBB:UnregisterAlertsChanged(owner)
 end
 
 -- ── The toast's seam ────────────────────────────────────────────────────────
--- Handed to UI/AlertToast.lua at load, which sets `onFire` and `hide`; it names no price
--- reader.
+-- Handed to UI/AlertToast.lua at load, which sets `onFire`, `moved` and `hide`; the card names
+-- no price reader.
 
 -- Whether a toast may draw: the kill switches, the client and the player's switch.
 function shared.shown()
@@ -551,17 +617,32 @@ function shared.ageText(crossing)
         if type(age) ~= "string" then return nil end
         return BBB.FormatLabel("TOOLTIP_SEEN", "seen at the auction house · %s", age)
     end
-    local ok, text = pcall(BBB.PriceAgeText, BBB, crossing.view, nil, true)
+    local ok, text = pcall(BBB.PriceAgeText, BBB, crossing.view, nil, true, true)
     if ok and type(text) == "string" and text ~= "" then return text end
     return nil
+end
+
+-- Whether the crossing still holds: its line where the player set it, its figure readable.
+function shared.holds(crossing)
+    return shared.stillPriced(crossing) and shared.stillAlerted(crossing)
 end
 
 -- Whether the crossing's figure still reads from its source: a closed window, a kill
 -- switch or a forgotten sighting retracts it.
 function shared.stillPriced(crossing)
     if type(crossing) ~= "table" or not A.live(BBB) then return false end
-    if crossing.seen then return A.seen(BBB, crossing.itemId, crossing.variant) ~= nil end
-    return A.own(BBB, crossing.itemId, crossing.variant) ~= nil
+    local read = crossing.seen and A.seen or A.own
+    local under, over = read(BBB, crossing.itemId, crossing.variant)
+    if crossing.side == "below" then return under ~= nil and under.copper ~= nil end
+    return over ~= nil
+end
+
+-- Whether the crossing's figure is one listing far under the item's usual price, asked as it is
+-- drawn: a scan's prices stand a moment before what the usual price is.
+function shared.lone(crossing)
+    if crossing.side ~= "below" then return false end
+    local under = (crossing.seen and A.seen or A.own)(BBB, crossing.itemId, crossing.variant)
+    return under ~= nil and under.lone == true and under.copper == crossing.figure
 end
 
 -- Whether the key is still starred on this market with the crossed line where it stood: a
@@ -631,9 +712,19 @@ function shared.listName(lineKey)
     return nil
 end
 
+--- Whether any starred item is kept, whose alerts a login judges. The client may name its version
+--- after this is asked, so the version is left to the judging.
+function shared.awaits() return BBB.PRICE_ALERTS_ENABLED == true and A.store(BBB) ~= nil end
+
+--- The prices that came while the character was away, which no source announces: the card's
+--- word a few seconds after the world is first entered.
+function shared.login() A.onSources() end
+
 do
     local UI = BBB.UI
-    if type(UI) == "table" and A.callable(UI.BindAlertToast) then UI.BindAlertToast(shared) end
+    if type(UI) == "table" and A.callable(UI.BindAlertToast) then
+        UI.BindAlertToast("price", shared)
+    end
 end
 
 -- ── Wiring ──────────────────────────────────────────────────────────────────

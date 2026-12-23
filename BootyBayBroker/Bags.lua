@@ -298,10 +298,11 @@ local function figureStamp(addon, basis, quote)
 end
 
 -- What a vendor pays for one of the stack (VendorHistory.lua, resolved at call time; the
--- slot's own `link` where there is one), or nil while the client has not cached the item.
-local function vendorUnit(addon, itemId, link)
+-- slot's own `link` and `noValue` where there are any), or nil while the client has not cached
+-- the item.
+local function vendorUnit(addon, itemId, link, noValue)
     if type(addon.VendorSellValue) ~= "function" then return nil end
-    local ok, value = pcall(addon.VendorSellValue, addon, itemId, link)
+    local ok, value = pcall(addon.VendorSellValue, addon, itemId, link, noValue)
     if not ok or type(value) ~= "number" or value ~= value or value < 0
         or value == math.huge then
         return nil
@@ -347,28 +348,25 @@ function held.accept(tally, quote)
         or (tally.scanOpen and not quote.scanOpen) or (tally.peerOpen and not quote.peerOpen))
 end
 
--- The detailed reader keeps the contributing quotes. A tally reuses its one scratch quote.
+-- The average of a bracket's materials (BBB:DisenchantAverage), one with no price adding
+-- nothing. A tally reads each into its one scratch quote and ends where a source closed;
+-- without one the contributing quotes come back, `partial` where a material had no price.
 function held.materials(addon, tally, row)
-    local sum, oldest, lead, basis = 0, nil, nil, nil
     local figures = not tally and {} or nil
-    for i = 3, #row, 2 do
-        local unit, figure, quote = addon:ItemUnitValue(row[i], tally and tally.quote)
-        if tally and not held.accept(tally, quote) then
+    local copper, _, at, quote, basis = addon:DisenchantAverage(row, function(material)
+        local unit, figure, read = addon:ItemUnitValue(material, tally and tally.quote)
+        if tally and not held.accept(tally, read) then
             tally.closed = true
-            return nil
+            return false
         end
-        if type(unit) == "number" and unit > 0 then
-            sum = sum + unit * row[i + 1]
-            local at = figureStamp(addon, figure, quote)
-            if oldest == nil or (at and at < oldest) then
-                oldest, lead, basis = at, quote, figure
-            end
-            if figures then figures[#figures + 1] = { quote, figure } end
+        if figures and type(unit) == "number" and unit > 0 then
+            figures[#figures + 1] = { read, figure }
         elseif figures then
             figures.partial = true
         end
-    end
-    return math.floor((sum + 500) / 1000), oldest, lead, basis, figures
+        return unit, figure, read
+    end)
+    return copper, at, quote, basis, figures
 end
 
 -- Keep the measured dungeon yield when the copy's facts are absent.
@@ -442,7 +440,7 @@ local function tallySplit(addon, tally, itemId, count, isBound, bag, slot, noVal
         local key = link or itemId
         vendor = split.vendorUnit[key]
         if vendor == nil then
-            vendor = vendorUnit(addon, itemId, link) or false
+            vendor = vendorUnit(addon, itemId, link, noValue) or false
             split.vendorUnit[key] = vendor
         end
         if not vendor then walkMetUnread = true end
@@ -503,6 +501,10 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue
                         disenchants)
     local variant = stackPriceVariant(addon, itemId, link)
     local unit, basis, quote = addon:ItemUnitValue(itemId, tally.quote, variant)
+    -- What one seller asks for a version is no worth: it counts at the item's cheapest of any.
+    if variant ~= nil and addon:QuoteOfOneSeller(quote) then
+        unit, basis, quote = addon:ItemUnitValue(itemId, tally.quote)
+    end
     if not held.accept(tally, quote) then return false end
     local countKey = quote.variantExact and itemId * 100000 + variant or itemId
     if tally.split then
@@ -511,7 +513,7 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue
             disenchants)
     end
     if tally.boundRule and isBound == true then
-        local vendor = noValue ~= true and vendorUnit(addon, itemId, link) or 0
+        local vendor = noValue ~= true and vendorUnit(addon, itemId, link, noValue) or 0
         local copper, _, at = held.bound(addon, tally, itemId, vendor, disenchants, link)
         if tally.closed then return false end
         if copper > 0 then
@@ -634,8 +636,8 @@ function BBB:HeldCopyValue(itemId, isBound, disenchants, link, noValue)
     local id = valuedItemId(itemId)
     if id == nil then return nil end
     if isBound ~= true or not held.rule(self) then return self:ItemUnitValue(id) end
-    local vendor
-    if noValue == true then vendor = 0 else vendor = vendorUnit(self, id, BBB.PlainValue(link)) end
+    local vendor = 0
+    if noValue ~= true then vendor = vendorUnit(self, id, BBB.PlainValue(link), noValue) end
     local ok, copper, basis, _, quote, figure, figures, pending =
         pcall(held.bound, self, nil, id, vendor or 0, disenchants, link)
     if not ok then return nil end
@@ -998,16 +1000,27 @@ function foot.disenchantLine(tip, parts)
     end
 end
 
--- The row's hover: the parts of the figure on screen, as the walk answered them.
+-- The row's hover: what a click on it does over the parts of the figure on screen, as the walk
+-- answered them; with nothing priced there are none, and the click is all it says.
 function foot.fillParts(owner)
-    local parts = foot.parts
-    if not parts or type(BBB.FormatMoneyIcons) ~= "function" then return end
-    local auction = BBB:FormatMoneyIcons(parts.auction)
-    local vendor = BBB:FormatMoneyIcons(parts.vendor)
-    if not auction or not vendor then return end
+    local parts = type(BBB.FormatMoneyIcons) == "function" and foot.parts or nil
+    local auction = parts and BBB:FormatMoneyIcons(parts.auction)
+    local vendor = parts and BBB:FormatMoneyIcons(parts.vendor)
+    local priced = auction and vendor
+    if not priced and not foot.opens() then return end
     local tip = foot.openTip(owner)
     if not tip then return end
-    foot.tipLine(tip, "title", BBB.LocaleLabel("BAG_HOVER_TITLE", "Bag value"))
+    -- The line under the pointer says it is the bag value, so the title says what a click does.
+    foot.tipLine(tip, "title", foot.opens()
+        and BBB.LocaleLabel("BAG_HOVER_OPEN", "Click: open Bag space")
+        or BBB.LocaleLabel("BAG_HOVER_TITLE", "Bag value"))
+    if priced then foot.partLines(tip, parts, auction, vendor) end
+    pcall(tip.Show, tip)
+    foot.tipOwner = owner
+end
+
+-- The row hover's figures and what they leave out.
+function foot.partLines(tip, parts, auction, vendor)
     foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_AUCTION", "Auction house"), auction)
     foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_VENDOR", "Vendor"), vendor)
     foot.disenchantLine(tip, parts)
@@ -1021,8 +1034,6 @@ function foot.fillParts(owner)
             "%d items have no auction price here and are counted at vendor price.",
             parts.vendorOnly))
     end
-    pcall(tip.Show, tip)
-    foot.tipOwner = owner
 end
 
 -- The tickbox's hover: what it does, the rule in force and its profile.
@@ -1093,8 +1104,21 @@ function foot.build(frame)
     return box
 end
 
--- Give the row inside a window its hover and its box, or (`on` false) take both away.
--- The row takes the pointer's motion only: a click falls through to the window.
+-- Whether a click on the row opens the Bag space list (UI/BagSpaceFrame.lua, Retail and WoW
+-- Forever); where it does not, the row lets it through to the window.
+function foot.opens() return type(BBB.BagSpaceToggle) == "function" end
+
+-- The left button let go over the row it was pressed on: the list shown, or hidden again. One
+-- let go with an item on the cursor is the player's own business with that item.
+function foot.open(button, upInside)
+    if button ~= "LeftButton" or upInside == false or not foot.opens()
+        or BBB.Containers.cursorHeld() then
+        return
+    end
+    BBB.BagSpaceToggle()
+end
+
+-- Give the row inside a window its hover, its click and its box, or (`on` false) take them away.
 function foot.mount(frame, on)
     on = on and foot.split() and true or false
     if on and not foot.wired and type(frame.SetScript) == "function"
@@ -1103,12 +1127,14 @@ function foot.mount(frame, on)
             pcall(foot.fillParts, self)
         end) and pcall(frame.SetScript, frame, "OnLeave", function(self)
             pcall(foot.hideTip, self)
+        end) and pcall(frame.SetScript, frame, "OnMouseUp", function(_, button, upInside)
+            pcall(foot.open, button, upInside)
         end)
     end
     if foot.wired then
         pcall(frame.EnableMouse, frame, on)
         if on and type(frame.SetMouseClickEnabled) == "function" then
-            pcall(frame.SetMouseClickEnabled, frame, false)
+            pcall(frame.SetMouseClickEnabled, frame, foot.opens())
         end
     end
     local box = on and foot.build(frame) or foot.button
@@ -1941,10 +1967,10 @@ refresh = function(force)
         lastPlaced = placed
     end
     if walked then
-        -- A hover left open follows the figure, or goes where there are no parts.
+        -- A hover left open follows the figure, or goes where it has nothing left to say.
         foot.sync()
         if foot.tipIsOurs(frame) then
-            if foot.parts then foot.fillParts(frame) else foot.hideTip(frame) end
+            if foot.parts or foot.opens() then foot.fillParts(frame) else foot.hideTip(frame) end
         end
         armRetraction(frame, ageAt)
     end

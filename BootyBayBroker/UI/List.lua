@@ -288,7 +288,7 @@ function UI.RowCache(columns)
             local words = lowered[i]
             low = words and words[key]
             if low == nil then
-                low = hay:lower()
+                low = UI.SearchFold(hay)
                 if words == nil then
                     words = {}
                     lowered[i] = words
@@ -296,19 +296,20 @@ function UI.RowCache(columns)
                 words[key] = low
             end
         else
-            low = hay:lower()
+            low = UI.SearchFold(hay)
         end
         return low:find(wanted, 1, true) ~= nil
     end
 
     -- A provider's `setFilter`: rebuilds `index` as the ordinals 1..n whose `column` (a
     -- key, or a list of keys any one of which may match) holds `text`, ignoring case and
+    -- accents in every shipped language (UI.SearchFold) and
     -- read as plain text, never a pattern. `valueOf(i, key)` reads a key whose words live
     -- off the cache. No text keeps every row. The index comes back in ordinal order, so
     -- the list puts a standing sort back on it (`_reindexed` tells it to).
     function cache:FilterIndex(index, n, column, text, valueOf)
         if type(index) ~= "table" then return false end
-        local wanted = (type(text) == "string" and text ~= "") and text:lower() or nil
+        local wanted = (type(text) == "string" and text ~= "") and UI.SearchFold(text) or nil
         local several = type(column) == "table"
         local write = 0
         for i = 1, tonumber(n) or 0 do
@@ -606,8 +607,11 @@ local function buildCell(row, kind, column, iconSize)
     elseif kind == "moneyMark" then
         return composite.moneyCell(row, iconSize)
     end
-    return UI.Label(row, { width = width, justify = column.justify or "LEFT",
-        color = column.color, cell = true })
+    -- `font`: a count spelled with words ("24 of 40") wears the figures' face.
+    local cell = UI.Label(row, { width = width, justify = column.justify or "LEFT",
+        color = column.color, cell = true, font = column.font })
+    if cell ~= nil then cell._cellFont = column.font or "body" end
+    return cell
 end
 
 -- A POOLED CELL IS DRESSED FOR THE COLUMN IT SERVES NOW: cells are pooled by kind, so the
@@ -623,6 +627,11 @@ local function dressCell(cell, kind, column)
     local justify = DEFAULT_JUSTIFY[kind]
     if justify == nil or cell == nil then return end
     call(cell, "SetJustifyH", column.justify or justify)
+    local font = column.font or "body"
+    if cell._cellFont ~= nil and cell._cellFont ~= font then
+        cell._cellFont = font
+        UI.Theme.applyFont(cell, font)
+    end
     -- A figure cell keeps its colour itself, so the muted glyph it may be showing
     -- stays in its own ink.
     if type(cell.SetInk) == "function" then
@@ -2625,6 +2634,7 @@ local function columnsStructureEqual(a, b)
             or left.titleId ~= right.titleId or left.titleKey ~= right.titleKey
             or left.titleFallback ~= right.titleFallback
             or left.sortable ~= right.sortable or left.color ~= right.color
+            or left.font ~= right.font
             or left.glyphAfter ~= right.glyphAfter or left.cut ~= right.cut then
             return false
         end
@@ -2769,11 +2779,13 @@ local function sampleText(sample, face)
 end
 
 local function measureSample(column, iconSize)
-    local face = MEASURE_FACE[column.cell] or "body"
+    local face = column.font or MEASURE_FACE[column.cell] or "body"
     local text = sampleText(column.sample, face)
     local need = textWidthIn(face, text)
     if column.cell == "item" and need > 0 then need = need + (iconSize or 16) + 4 end
-    if column.cell == "glyph" and need > 0 then need = need + composite.GLYPH + composite.GAP end
+    if column.cell == "glyph" and need > 0 then
+        need = need + composite.GLYPH + (column.glyphGap or composite.GAP)
+    end
     if column.cell == "badge" and need > 0 then
         need = need + (tonumber(UI.BADGE_GLYPH_SLOT) or 12) + themeSpace("xs", 2)
         -- A sample that carries a reason after its word (the badge's own middle-dot
@@ -2797,7 +2809,7 @@ end
 local function measureWant(column, iconSize)
     column.wantW, column.wantIcon = nil, nil
     if column.want == nil then return end
-    local face = MEASURE_FACE[column.cell] or "body"
+    local face = column.font or MEASURE_FACE[column.cell] or "body"
     local need = textWidthIn(face, sampleText(column.want, face))
     if need <= 0 then return end
     column.wantW = need
@@ -2941,7 +2953,8 @@ end
 
 -- The glyph cell's parts laid at its width: the glyph's slot at one edge, the text in the rest.
 function composite.layGlyph(cell)
-    local room = (cell._w or 0) - composite.GLYPH - composite.GAP
+    local gap = cell._glyphGap or composite.GAP
+    local room = (cell._w or 0) - composite.GLYPH - gap
     if room < 1 then room = 1 end
     cell._room = room
     local glyph, text = cell.glyph, cell.text
@@ -2949,10 +2962,10 @@ function composite.layGlyph(cell)
     call(glyph, "ClearAllPoints")
     if cell._after then
         call(text, "SetPoint", "LEFT", cell, "LEFT", 0, 0)
-        call(glyph, "SetPoint", "LEFT", cell, "LEFT", room + composite.GAP, 0)
+        call(glyph, "SetPoint", "LEFT", cell, "LEFT", room + gap, 0)
     else
         call(glyph, "SetPoint", "LEFT", cell, "LEFT", 0, 0)
-        call(text, "SetPoint", "LEFT", cell, "LEFT", composite.GLYPH + composite.GAP, 0)
+        call(text, "SetPoint", "LEFT", cell, "LEFT", composite.GLYPH + gap, 0)
     end
     call(text, "SetWidth", room)
 end
@@ -2960,7 +2973,8 @@ end
 function composite.glyphCell(row, iconSize)
     local cell = createFrame("Frame", row)
     if cell == nil then return nil end
-    call(cell, "SetHeight", iconSize or composite.GLYPH)
+    -- As a badge cell stands: a compact row's icon is lower than its words.
+    call(cell, "SetHeight", math.max(iconSize or composite.GLYPH, themeRow("compact", 16)))
     cell.text = UI.Label(cell, { justify = "LEFT", cell = true })
     if cell.text == nil then return nil end
     composite.hear()
@@ -3050,7 +3064,7 @@ function composite.setGlyphWidth(self, width)
 end
 
 function composite.dressGlyph(self, column)
-    self._after = column.glyphAfter == true
+    self._after, self._glyphGap = column.glyphAfter == true, column.glyphGap
     self._cutMiddle = column.cut == "middle"
     self._glyphToken = column.color or "text.hi"
     call(self.text, "SetJustifyH", column.justify or "LEFT")
@@ -3190,6 +3204,13 @@ function composite.figureText(copper)
     local gold = text:find("GoldIcon", 1, true)
     local close = gold and text:find("|t", gold, true) or nil
     return text, close and text:sub(1, close + 1) or ""
+end
+
+--- A figure's coins as those cells draw them, its empty lower coins dropped, for a cell that
+--- holds words on other rows; nil for no figure.
+function UI.FigureText(copper)
+    local text = composite.figureText(copper)
+    return text
 end
 
 function composite.anyFigure() return 9999999 end
@@ -3590,7 +3611,10 @@ local function normalizeColumns(columns, iconSize, tight)
                 -- phrase at four units ("12 of 40 selected").
                 inset = (tonumber(column.inset) or 0) > 0 and tonumber(column.inset) or nil,
                 color = type(column.color) == "string" and column.color or nil,
+                font = type(column.font) == "string" and column.font or nil,
                 yields = column.yields == true or nil,
+                -- `yields = "words"`: gives way to them whether or not a column shrank.
+                yieldsWords = column.yields == "words" or nil,
                 shrinksFirst = column.shrinksFirst == true or nil,
                 figure = column.figure == true or positive(column.figure) or nil,
                 hint = type(column.hint) == "function" and column.hint
@@ -3598,6 +3622,7 @@ local function normalizeColumns(columns, iconSize, tight)
                     or nil,
                 hold = type(column.hold) == "table" and column.hold or nil,
                 glyphAfter = column.glyphAfter == true or nil,
+                glyphGap = tonumber(column.glyphGap),
                 cut = column.cut == "middle" and "middle" or nil,
                 lower = type(column.lower) == "function" and column.lower or nil,
                 leadSample = column.leadSample,
@@ -4258,13 +4283,15 @@ local function wordsCut(columns)
 end
 
 -- Which of `columns` stand at `width`, each laid (fitColumns). A `yields` column standing only
--- by a fixed column's shrink gives way where the words are cut beside it and whole without it.
+-- by a fixed column's shrink gives way where the words are cut beside it and whole without it;
+-- one that yields to "words" gives way there whatever it stands by.
 local function fitShown(list, columns, tails, width)
     local squeezed = fitColumns(list, columns, tails, width, nil)
-    if squeezed and wordsCut(columns) then
+    if wordsCut(columns) then
         local held = nil
         for i = 1, #columns do
-            if columns[i].shown and columns[i].yields then held = columns[i] end
+            local column = columns[i]
+            if column.shown and ((squeezed and column.yields) or column.yieldsWords) then held = column end
         end
         if held ~= nil then
             fitColumns(list, columns, tails, width, held)
@@ -4276,9 +4303,9 @@ end
 --- The keys `declared` would show in `list` at its width now, in the money form the list would
 --- draw it in, laid as a set handed over is laid; nothing on the list moves. A caller that holds
 --- its columns' measures asks it before handing a set over. nil with no width. Then the width
---- each shown key would be laid at.
-function UI.ListShownFor(list, declared)
-    local width = type(list) == "table" and listWidth(list) or nil
+--- each shown key would be laid at. `atWidth` asks for that width, one the list is not laid at yet.
+function UI.ListShownFor(list, declared, atWidth)
+    local width = type(list) == "table" and (tonumber(atWidth) or listWidth(list)) or nil
     if type(declared) ~= "table" or width == nil then return nil end
     local iconSize = iconSizeFor(list)
     local set = normalizeColumns(declared, iconSize, list._tightMoney)
@@ -4738,6 +4765,8 @@ function UI.List(parent, opts)
     -- `opts.onContext(id, index, row)`: a right-click on a row picks that row (never lets
     -- one go) and then calls it, for a list that offers a menu over its rows.
     frame._onContext = type(opts.onContext) == "function" and opts.onContext or nil
+    -- `opts.onRowPress(id, index)`: a plain left click on a row of a list that picks none.
+    frame._onRowPress = type(opts.onRowPress) == "function" and opts.onRowPress or nil
     -- `opts.keepsPick(id)`: answering true, a click on the row already picked keeps it picked
     -- and changes nothing, as the game's own lists do, rather than letting it go.
     frame._keepsPick = type(opts.keepsPick) == "function" and opts.keepsPick or nil
@@ -4863,6 +4892,11 @@ function UI.List(parent, opts)
         if list._keepsPick ~= nil and list._selected[row._id] ~= nil then
             local ok, keep = pcall(list._keepsPick, row._id)
             if ok and keep == true then return end
+        end
+        if list._onRowPress ~= nil and list._selectionMode == "none" and not held
+            and (button == nil or button == "LeftButton") then
+            pcall(list._onRowPress, row._id, row._index)
+            return
         end
         list:ToggleSelection(row._id)
     end

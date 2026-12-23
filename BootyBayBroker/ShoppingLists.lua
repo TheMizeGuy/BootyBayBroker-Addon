@@ -1,6 +1,6 @@
 -- ShoppingLists.lua — the player's own shopping lists: data and API, no frames, no price
 -- reads. UI/Shopping.lua merges them with the plan's buy tasks (two sources, two rows,
--- never summed); Crafting.lua adds a queue's shortfall through `ShoppingLocalAddItems`.
+-- never summed); crafting, leveling and the crates add what is short (`ShoppingLocalAddItems`).
 -- Account-wide at `db.global.shopping.lists`, created on first write (never through AceDB
 -- defaults) and read by no helper. Player-authored, so never evicted: a write past a
 -- `SHOPPING_LOCAL_*` cap is refused with a sentence. Every read validates the off-disk

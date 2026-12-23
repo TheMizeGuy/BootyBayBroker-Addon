@@ -4,22 +4,19 @@
 -- Forever capture nudge (`BBB:CraftKnownNudge`) are CraftOverlay.lua's, reached through
 -- `BBB:CraftOverlayRegister`. Draws one compact figure per learnt row of the pooled
 -- recipe list (re-derived on every row hand-over, so a recycled row never shows its last
--- recipe), a detail block in the first free place on the schematic form, and under it,
--- where the form has room, the profession's best recipes.
+-- recipe), a detail block in the first free place on the schematic form or on a shelf beside
+-- the window, and under it, where there is room, the strip: the craft that comes next, the
+-- profession's best recipes and the way to those left to learn (CraftOverlayNext.lua).
 -- Read-only toward Blizzard (CraftOverlay.lua's taint rule): only `hooksecurefunc`,
 -- `HookScript` and Blizzard's own callback registries; what it keeps about a Blizzard
--- frame lives here in weak-keyed tables. No price is read here.
+-- frame lives here in weak-keyed tables. A press opens this addon's own window: the client is
+-- never asked to open a recipe, which would shut the window the player stands in. No price is
+-- read here.
 
 local _, BBB = ...
 
 -- The Blizzard addon the window lives in (LoadOnDemand on both clients).
 local BLIZZARD_ADDON = "Blizzard_Professions"
-
--- The release lever for a click on a best recipe's line: the client's own OpenRecipe, never
--- the window's own selection, whose form Init would build the transaction the Create
--- button crafts from inside the addon's call. Off until a client shows the window it opens
--- leaves that button untainted.
-BBB.CRAFT_BEST_OPEN_ENABLED = false
 
 -- ── Small guards ────────────────────────────────────────────────────────────
 
@@ -62,6 +59,36 @@ local function part(object, key)
     local value = object[key]
     if type(value) == "table" then return value end
     return nil
+end
+
+local function rectOf(region)
+    local left, right = number(region, "GetLeft"), number(region, "GetRight")
+    local top, bottom = number(region, "GetTop"), number(region, "GetBottom")
+    if not (left and right and top and bottom) then return nil end
+    if right < left or top < bottom then return nil end
+    return { left = left, right = right, top = top, bottom = bottom }
+end
+
+local function overlaps(a, b)
+    return a.left < b.right and a.right > b.left and a.bottom < b.top and a.top > b.bottom
+end
+
+-- The regions (`method` "GetRegions") or the frames ("GetChildren") a frame of the game's holds.
+local function contents(frame, method)
+    if not callable(frame[method]) then return {} end
+    local ok, list = pcall(function() return { frame[method](frame) } end)
+    return ok and list or {}
+end
+
+-- What else stands on one of the game's material rows, as rectangles: another addon can hang a
+-- figure of its own there, reaching past the row's edge.
+local function rowExtras(row, into)
+    for _, method in ipairs({ "GetRegions", "GetChildren" }) do
+        for _, region in ipairs(contents(row, method)) do
+            local rect = type(region) == "table" and isVisible(region) and rectOf(region) or nil
+            if rect then into[#into + 1] = rect end
+        end
+    end
 end
 
 -- ── The window off the screen ───────────────────────────────────────────────
@@ -209,7 +236,9 @@ end
 -- `Count`, so a long name takes the row and the figure does not show rather than sit
 -- over it.
 
-local ROW = { INSET = 4, GAP = 8, LOCK_GAP = 2, LABEL_LEFT = 21 }
+local ROW = { INSET = 4, GAP = 8, LOCK_GAP = 2, LABEL_LEFT = 21, END = 70, GROUND = 0.6,
+    -- The game's own parts of a row (ProfessionsRecipeListRecipeTemplate).
+    PARTS = { "SkillUps", "LockedIcon", "Label", "Count", "SelectedOverlay", "HighlightOverlay" } }
 local CELL_OPTS = { height = 14 }
 
 -- Row frames that were ever given a cell, so a category or divider row taken from
@@ -264,14 +293,65 @@ local function rowRoom(frame)
     return right - used - ROW.GAP
 end
 
--- One row as the paint needs it: the frame, and the record of the learnt recipe it
--- shows (none for a category, a divider, padding or an unlearnt recipe).
+-- What a region answers to one of its own getters, or nil.
+local function askPlain(region, method)
+    if not callable(region[method]) then return nil end
+    local ok, answer = pcall(region[method], region)
+    return ok and BBB.PlainValue(answer) or nil
+end
+
+-- Whether a region draws in the row's last END units. One as wide as the row is a skin's ground,
+-- unless it is words set at that end; words not yet written draw nothing.
+local function writesAt(region, row)
+    local rect = rectOf(region)
+    if rect == nil or rect.right <= rect.left then return false end
+    local text, side = nil, nil
+    if askPlain(region, "GetObjectType") == "FontString" then
+        text, side = askPlain(region, "GetText"), askPlain(region, "GetJustifyH")
+    end
+    if text == "" then return false end
+    if rect.right - rect.left >= (row.right - row.left) * ROW.GROUND then return side == "RIGHT" end
+    return rect.right > row.right - ROW.END and rect.left < row.right
+end
+
+-- Whether something neither the game's nor ours (`own`) is drawn there by `frame`'s regions, or by
+-- those of a frame it holds, `deep` levels down.
+local function endTaken(frame, row, own, deep)
+    for _, region in ipairs(contents(frame, "GetRegions")) do
+        if type(region) == "table" and not own[region] and isVisible(region) and writesAt(region, row) then
+            return true
+        end
+    end
+    for _, child in ipairs(deep > 0 and contents(frame, "GetChildren") or {}) do
+        if type(child) == "table" and not own[child] and isVisible(child)
+            and endTaken(child, row, own, deep - 1) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Whether another addon writes at the row's right end, where our figure would lie over its own.
+local function rowTaken(frame, cell)
+    local row = rectOf(frame)
+    if row == nil then return false end
+    local own = { [cell.frame] = true }
+    for _, key in ipairs(ROW.PARTS) do
+        local region = part(frame, key)
+        if region then own[region] = true end
+    end
+    return endTaken(frame, row, own, 2)
+end
+
+-- One row as the paint needs it: the frame, and the learnt recipe it shows, its record and the
+-- difficulty the client gives it (none for a category, a divider, padding or an unlearnt recipe).
 local function rowEntry(frame, elementData)
     local entry = { frame = frame }
     local data = elementDataOf(elementData)
     local info = type(data) == "table" and data.recipeInfo or nil
     if type(info) ~= "table" or info.learned ~= true then return entry end
-    entry.record = readRecipe(shownRecipeID(info))
+    entry.id, entry.difficulty = shownRecipeID(info), info.relativeDifficulty
+    entry.record = readRecipe(entry.id)
     return entry
 end
 
@@ -315,23 +395,42 @@ local function hoverRow(frame, model, drawn)
     end
 end
 
+-- What the open window's recipes can still teach, read once a paint.
+local function teachingOf(paint)
+    if paint.teaching == nil then
+        local ok, answer = false, nil
+        if callable(BBB.CraftOverlayTeaching) and paint:ShowsRows() then
+            ok, answer = pcall(BBB.CraftOverlayTeaching, BBB)
+        end
+        paint.teaching = ok and type(answer) == "table" and answer or false
+    end
+    return paint.teaching or nil
+end
+
 -- Two phases, as the core asks: every row's money first, then every row's words. Rows
 -- the player switched off are not worked out.
 local function drawRows(paint, entries)
+    local teaching = teachingOf(paint)
     for _, entry in ipairs(entries) do
         if entry.record and paint:ShowsRows() then entry.math = paint:Math(entry.record) end
     end
     for _, entry in ipairs(entries) do
-        local model = entry.math and paint:Cell(entry.math) or nil
+        local model = entry.record and paint:Row(entry.math,
+            teaching and teaching:Chance(entry.id, entry.difficulty) or nil) or nil
         local cell = rowCell(entry.frame, model ~= nil)
         local hover, drawn = nil, false
         if cell then
             if model then
                 placeCell(cell, entry.frame)
-                -- The core sizes the cell's own frame to the figure it shows; one with no
-                -- room beside the row's words goes on the row's hover instead.
-                drawn = cell:SetFigure(model, rowRoom(entry.frame))
                 hover = model
+                -- The core sizes the cell's own frame to the words it shows; those with no
+                -- room beside the row's go on the row's hover instead, the chance first, and all
+                -- of them where another addon writes at that end.
+                if rowTaken(entry.frame, cell) then
+                    cell:Clear()
+                else
+                    drawn = cell:SetFigure(model, rowRoom(entry.frame))
+                end
             else
                 cell:Clear()
             end
@@ -388,26 +487,47 @@ local function paintList(box)
     if isVisible(box) then nudge() end
 end
 
--- One pass per frame at most, whatever number of rows the list handed over in it.
+-- One pass per frame at most, whatever number of rows the list handed over in it, and one more
+-- once they have stood LATE seconds: another addon may write on them after that frame. Rows handed
+-- over while that one is due mark the list, and it then arms the next: one timer at a time, and the
+-- last look within two LATEs of the last row.
+local LATE = 0.5
 local pending = setmetatable({}, { __mode = "k" })
+-- box -> 1 while a later look is due, 2 where rows have come since it was armed.
+local settling = setmetatable({}, { __mode = "k" })
+
+-- The list painted `delay` seconds on, then `done()`; false where the client has no timer.
+local function passAfter(delay, box, done)
+    local timers = rawget(_G, "C_Timer")
+    local after = type(timers) == "table" and timers.After or nil
+    return callable(after) and (pcall(after, delay, function()
+        done()
+        if isVisible(box) then paintList(box) end
+    end))
+end
+
+local function lookLater(box)
+    if settling[box] then
+        settling[box] = 2
+        return
+    end
+    settling[box] = 1
+    local armed = passAfter(LATE, box, function()
+        local again = settling[box] == 2
+        settling[box] = nil
+        if again and isVisible(box) then lookLater(box) end
+    end)
+    if not armed then settling[box] = nil end
+end
 
 local function schedulePass(box)
     if pending[box] then return end
-    local timers = rawget(_G, "C_Timer")
-    local after = type(timers) == "table" and timers.After or nil
-    if not callable(after) then
-        paintList(box)
-        return
-    end
     pending[box] = true
-    local ok = pcall(after, 0, function()
-        pending[box] = nil
-        if isVisible(box) then paintList(box) end
-    end)
-    if not ok then
+    if not passAfter(0, box, function() pending[box] = nil end) then
         pending[box] = nil
         paintList(box)
     end
+    lookLater(box)
 end
 
 -- A row handed a (possibly different) element: its own figure at once, so a
@@ -463,18 +583,6 @@ local function formState(form)
         forms[form] = state
     end
     return state
-end
-
-local function rectOf(region)
-    local left, right = number(region, "GetLeft"), number(region, "GetRight")
-    local top, bottom = number(region, "GetTop"), number(region, "GetBottom")
-    if not (left and right and top and bottom) then return nil end
-    if right < left or top < bottom then return nil end
-    return { left = left, right = right, top = top, bottom = bottom }
-end
-
-local function overlaps(a, b)
-    return a.left < b.right and a.right > b.left and a.bottom < b.top and a.top > b.bottom
 end
 
 -- The shelf, shown only when the block hangs outside the window, where the world behind
@@ -630,7 +738,7 @@ local function detailHolder(form)
     call(holder, "Hide")
     local okBlock, block = pcall(BBB.CraftOverlayDetailBlock, BBB, holder, {
         width = BLOCK_WIDTH, anchor = holder, point = "TOPLEFT",
-        relativePoint = "TOPLEFT", x = PAD, y = -PAD, switch = true,
+        relativePoint = "TOPLEFT", x = PAD, y = -PAD, switch = true, settings = true,
     })
     if not okBlock or type(block) ~= "table" then return nil end
     held = { holder = holder, block = block, shelf = buildShelf(holder), pad = PAD }
@@ -710,21 +818,24 @@ local function reagentExtent(form)
     return extent
 end
 
+-- The game's window, and the tabs that stand on its right edge (Forever's profession tabs).
+function HOST.withTabs()
+    local window = HOST.frame()
+    local out, tabs = { window }, { part(window, "ProfessionsOverviewTab") }
+    for _, tab in ipairs(part(window, "rightProfessionTabs") or {}) do tabs[#tabs + 1] = tab end
+    for _, tab in ipairs(tabs) do
+        if isVisible(tab) then out[#out + 1] = tab end
+    end
+    return out
+end
+
 -- Where the shelf goes when the form has no room: right of the window and of any
--- tab hung on its right edge (Forever's profession tabs), level with the form's top.
+-- tab hung on its right edge, level with the form's top.
 local function outsideLeft(formRect)
     local edge = formRect.right
-    local frame = rawget(_G, "ProfessionsFrame")
-    local frameRect = rectOf(frame)
-    if frameRect and frameRect.right > edge then edge = frameRect.right end
-    local tabs = { part(frame, "ProfessionsOverviewTab") }
-    local list = part(frame, "rightProfessionTabs")
-    for _, tab in ipairs(list or {}) do tabs[#tabs + 1] = tab end
-    for _, tab in ipairs(tabs) do
-        if isVisible(tab) then
-            local rect = rectOf(tab)
-            if rect and rect.right > edge then edge = rect.right end
-        end
+    for _, frame in ipairs(HOST.withTabs()) do
+        local rect = rectOf(frame)
+        if rect and rect.right > edge then edge = rect.right end
     end
     return edge + 4
 end
@@ -879,20 +990,6 @@ local function materialRows(form)
     return out
 end
 
--- What else stands on a material row, as rectangles: another addon can hang a figure of
--- its own on the game's row, reaching past the row's edge to where a cell would stand.
-local function rowExtras(slot, into)
-    for _, method in ipairs({ "GetRegions", "GetChildren" }) do
-        if callable(slot[method]) then
-            local ok, list = pcall(function() return { slot[method](slot) } end)
-            for _, region in ipairs(ok and list or {}) do
-                local rect = type(region) == "table" and isVisible(region) and rectOf(region) or nil
-                if rect then into[#into + 1] = rect end
-            end
-        end
-    end
-end
-
 -- What the cells last laid said, so a repaint that changes no word measures nothing.
 local function partsKey(parts)
     local words = {}
@@ -1029,16 +1126,17 @@ local function formLevel(form)
     return level
 end
 
--- ── The best recipes ────────────────────────────────────────────────────────
--- Up to three of the open profession's known recipes with the most profit per craft, in a
--- strip under the selected recipe's block where the form has room for it there; the
--- block's place is decided first and never moved for it. Which recipes is settled by a walk
--- over the ids the window's list is built from, PER_TURN a frame and never in a paint,
--- again when the line, the basis or the list changes or the last walk is REFRESH seconds
--- old; a paint prices only the KEEP it kept, through its own memo, so the strip's figures
--- are the rows' own and stand or fall with the block's.
+-- ── The strip ───────────────────────────────────────────────────────────────
+-- Under the selected recipe's block, the craft that comes next, then up to three of the open
+-- profession's known recipes with the most profit per craft, as many as the form has room for
+-- there (FOOT clear under the last), or all of them where the block stands on its shelf; the
+-- block's place is decided first and never moved for it. Which recipes is settled by a walk over
+-- the ids the window's list is built from, PER_TURN a frame and never in a paint, again when the
+-- line, the basis or the list changes or the last walk is REFRESH seconds old; a paint prices only
+-- the KEEP it kept, through its own memo, so the strip's figures are the rows' own and stand or
+-- fall with the block's.
 
-local BEST = { LINES = 3, KEEP = 6, PER_TURN = 25, MOST = 600, REFRESH = 60, NARROW = 180,
+local BEST = { LINES = 3, KEEP = 6, PER_TURN = 25, MOST = 600, REFRESH = 60, NARROW = 180, FOOT = 6,
     INSIDE = { details = true, below = true, beside = true, right = true } }
 
 local function clockNow()
@@ -1172,11 +1270,11 @@ local function bestRanked(form, state, paint)
 end
 
 -- This paint's lines: the ranked recipes priced through its own memo, best first, at most
--- LINES.
-local function bestLines(form, state, paint)
+-- LINES, without the recipe `named` a line above them names already.
+local function bestLines(form, state, paint, named)
     local lines = {}
     for _, id in ipairs(bestRanked(form, state, paint)) do
-        local record = readRecipe(id)
+        local record = id ~= named and readRecipe(id) or nil
         local line = record and paint:BestLine(record, paint:Math(record)) or nil
         if line then lines[#lines + 1] = line end
     end
@@ -1185,58 +1283,48 @@ local function bestLines(form, state, paint)
     return lines
 end
 
--- Where the strip may stand under the holder: the most lines, up to `count`, whose
--- rectangle is inside the form and clear of everything on it and of the materials' cells,
--- cut short of whatever stands in its way on the right where that leaves NARROW. Answers
--- the rectangle, how many lines and how wide each line may run (`BEST.reach`), or nil.
-local function bestRoom(form, held, strip, count, beside)
+-- Where the strip may stand under the holder: the most lines, up to `count`, that lie inside the
+-- form, each with a band clear of everything on it and of the materials' cells at least NARROW
+-- wide, and with none the heading alone where `alone`. Answers `{ lines, width, reach }`: `width`
+-- what every band has clear within the block's own, `reach[i]` how far line i's runs on toward the
+-- form's margin, where every shown region of the form answered its measures; or nil.
+local function stripRoom(form, held, strip, count, beside, alone)
     local formRect = rectOf(form)
     if formRect == nil or held.x == nil or held.y == nil or held.w == nil then return nil end
-    local holderRect = { left = formRect.left + held.x, top = formRect.top + held.y }
-    holderRect.right, holderRect.bottom = holderRect.left + held.w, holderRect.top - held.h
+    local left, top = formRect.left + held.x, formRect.top + held.y - held.h
+    if left < formRect.left + MARGIN then return nil end
     local taken, unread = occupants(form, held.holder, formRect)
     for _, rect in ipairs(beside or {}) do taken[#taken + 1] = rect end
-    local right = math.min(holderRect.right, formRect.right - MARGIN)
-    for lines = count, 1, -1 do
-        local rect = { left = holderRect.left, right = right, top = holderRect.bottom,
-            bottom = holderRect.bottom - strip:Height(lines) - PAD }
-        if rect.left >= formRect.left + MARGIN and rect.bottom >= formRect.bottom + MARGIN then
-            for _, other in ipairs(taken) do
-                if overlaps(rect, other) then
-                    rect.right = other.left > rect.left and math.min(rect.right, other.left)
-                        or rect.left
-                end
-            end
-            local clear = rect.right - rect.left - 2 * PAD >= BEST.NARROW
-            for _, other in ipairs(taken) do
-                if clear and overlaps(rect, other) then clear = false end
-            end
-            if clear then
-                return rect, lines, unread == 0 and BEST.reach(strip, rect, lines, taken, formRect)
-                    or nil
+    -- How wide the band between two heights under the holder runs clear, short of the margin.
+    local function band(from, to)
+        local right = formRect.right - MARGIN
+        for _, other in ipairs(taken) do
+            if other.bottom < top - from and other.top > top - to and other.right > left
+                and other.left < right then
+                right = other.left
             end
         end
+        return right - left - 2 * PAD
     end
-    return nil
+    local room = { lines = 0, width = held.w - 2 * PAD, reach = {} }
+    for index = 0, count do
+        local from, to = index > 0 and strip:Height(index - 1) or 0, strip:Height(index)
+        local clear = top - to >= formRect.bottom + BEST.FOOT and band(from, to) or 0
+        if clear < BEST.NARROW then
+            if index == 0 then return nil end
+            break
+        end
+        room.lines, room.width = index, math.min(room.width, clear)
+        room.reach[index] = unread == 0 and clear or nil
+    end
+    if room.lines == 0 and not alone then return nil end
+    return room
 end
 
--- How wide each of the strip's `lines` may run where its words need the room: from the
--- strip's edge on to the form's margin, short of whatever stands in that line's own band.
--- Only where every shown region of the form answered its measures (`bestRoom`).
-function BEST.reach(strip, rect, lines, taken, formRect)
-    local out = {}
-    for index = 1, lines do
-        local band = { left = rect.left, right = formRect.right - MARGIN,
-            top = rect.top - strip:Height(index - 1), bottom = rect.top - strip:Height(index) }
-        if index == lines then band.bottom = rect.bottom end
-        for _, other in ipairs(taken) do
-            if overlaps(band, other) then
-                band.right = math.max(rect.right, math.min(band.right, other.left))
-            end
-        end
-        out[index] = band.right - rect.left - 2 * PAD
-    end
-    return out
+-- A press of the strip: this addon's window on the page it leads to, off the game's window and
+-- the profession tabs on its edge.
+function BEST.pick(model)
+    if callable(BBB.CraftOverlayGo) then pcall(BBB.CraftOverlayGo, BBB, model.go, model.key, HOST.withTabs()) end
 end
 
 -- The holder's strip, built once; nil where the client cannot build it.
@@ -1244,53 +1332,52 @@ function BEST.strip(held)
     if held.best ~= nil then return held.best or nil end
     held.best = false
     if not callable(BBB.CraftOverlayBestStrip) then return nil end
-    local ok, strip = pcall(BBB.CraftOverlayBestStrip, BBB, held.holder, { onPick = BEST.open })
+    local ok, strip = pcall(BBB.CraftOverlayBestStrip, BBB, held.holder, { onPick = BEST.pick })
     if ok and type(strip) == "table" then held.best = strip end
     return held.best or nil
 end
 
--- The strip under the block: drawn where the paint shows it, the block stands inside the
--- form, a known recipe pays and the form has room under the block; cleared otherwise.
-local function drawBest(form, held, state, paint, beside)
+-- The strip under the block, where the paint shows it: the craft that comes next, then the best
+-- recipes, as many as there is room for, and last, in room nothing else wants, the way in to a
+-- route, which with nothing priced leads to a page that has none. It hangs PAD under the block, in
+-- the form and on the shelf, which grows by it.
+local function drawStrip(form, held, state, paint, beside)
     local strip = BEST.strip(held)
     if strip == nil then return end
-    local lines = nil
-    if paint ~= nil and state.height > 0 and BEST.INSIDE[state.where] == true
-        and paint:ShowsBest() and paint:Usable() then
-        lines = bestLines(form, state, paint)
-    end
-    local rect, count, reach = nil, 0, nil
-    if lines ~= nil and #lines > 0 then
-        rect, count, reach = bestRoom(form, held, strip, #lines, beside)
-    end
-    if rect == nil then
+    local shelved = state.where == "outside"
+    if shelved then padHolder(held, state.height, held.pad) end
+    if paint == nil or state.height <= 0 or not paint:ShowsBest()
+        or not (shelved or BEST.INSIDE[state.where]) then
         strip:Clear()
         return
     end
-    for index = #lines, count + 1, -1 do lines[index] = nil end
-    strip:SetLines(lines, rect.right - rect.left - 2 * PAD, BBB.CRAFT_BEST_OPEN_ENABLED == true,
-        reach)
-    strip:Place(held.holder, PAD)
-end
-
--- A click on a line, where the lever allows it: out of combat and while the client is not
--- switching what the window lists, the client's own OpenRecipe for that recipe.
-function BEST.open(recipeID)
-    if BBB.CRAFT_BEST_OPEN_ENABLED ~= true then return false end
-    local api = rawget(_G, "C_TradeSkillUI")
-    local open = type(api) == "table" and api.OpenRecipe or nil
-    local id = tonumber(recipeID)
-    if not callable(open) or id == nil then return false end
-    local combat = rawget(_G, "InCombatLockdown")
-    if not callable(combat) then return false end
-    local okCombat, inCombat = pcall(combat)
-    if not okCombat or BBB.PlainValue(inCombat) ~= false then return false end
-    local changing = api.IsDataSourceChanging
-    if callable(changing) then
-        local ok, answer = pcall(changing)
-        if not ok or BBB.PlainValue(answer) ~= false then return false end
+    local ok, leads = false, nil
+    if callable(BBB.CraftOverlayLeads) then ok, leads = pcall(BBB.CraftOverlayLeads, BBB) end
+    leads = ok and type(leads) == "table" and leads or {}
+    local lines = { leads.next }
+    if paint:Usable() then
+        for _, line in ipairs(bestLines(form, state, paint, leads.next and leads.next.recipe)) do
+            lines[#lines + 1] = line
+        end
+        lines[#lines + 1] = leads.way
     end
-    return (pcall(open, id))
+    local room = nil
+    if #lines > 0 or leads.learn ~= nil then
+        room = shelved and { width = BLOCK_WIDTH, lines = #lines }
+            or stripRoom(form, held, strip, #lines, beside, leads.learn ~= nil)
+    end
+    if room == nil then
+        strip:Clear()
+        return
+    end
+    for index = #lines, room.lines + 1, -1 do lines[index] = nil end
+    local height = strip:SetLines(lines, leads.learn, room)
+    if shelved then
+        padHolder(held, state.height + PAD + height, held.pad)
+        strip:Place(held.block.frame, 0, -PAD)
+    else
+        strip:Place(held.holder, PAD)
+    end
 end
 
 -- Draw the selected recipe's block, and re-place it where the form's layout may have
@@ -1324,7 +1411,7 @@ local function paintForm(form)
         state.height = 0
         call(held.holder, "Hide")
     end
-    drawBest(form, held, state, paint, cellRects(state, beside))
+    drawStrip(form, held, state, paint, cellRects(state, beside))
     if paint then
         paint:Finish(held.block.frame, function() paintForm(form) end)
     elseif callable(BBB.CraftOverlayStandDown) then
@@ -1504,6 +1591,7 @@ local function hookPage(page, box, form)
     if hooked[page] then return true end
     if not callable(page.HookScript) then return false end
     local ok = pcall(page.HookScript, page, "OnShow", function()
+        if callable(BBB.CraftOverlayVisit) then pcall(BBB.CraftOverlayVisit, BBB) end
         if type(box) == "table" and hooked[box] then schedulePass(box) end
         if type(form) == "table" and hooked[form] then
             formState(form).dirty = true
@@ -1531,12 +1619,13 @@ local function install(_, addonName)
     return any
 end
 
--- The list and the form painted now, where they are on screen and hooked.
-local function repaint()
+-- The list and the form painted now, where they are on screen and hooked; the form alone for
+-- `only` "form".
+local function repaint(_, only)
     local page = part(rawget(_G, "ProfessionsFrame"), "CraftingPage")
     local box = part(part(page, "RecipeList"), "ScrollBox")
     local form = part(page, "SchematicForm")
-    if box and hooked[box] and isVisible(box) then paintList(box) end
+    if only ~= "form" and box and hooked[box] and isVisible(box) then paintList(box) end
     if form and hooked[form] and isVisible(form) then paintForm(form) end
 end
 HOST.repaint = repaint

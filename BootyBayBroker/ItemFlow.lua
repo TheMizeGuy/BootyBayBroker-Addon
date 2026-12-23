@@ -159,7 +159,9 @@ end
 
 -- Whether `name` is one of this account's own characters, from the roster the addon keeps,
 -- compared case-blind (BBB.FoldCase). A `-Realm` suffix names the character's realm (a
--- character name has no hyphen; a realm name may); a bare name is on this realm.
+-- character name has no hyphen; a realm name may); a bare name is on this realm. On WoW Forever
+-- a side's characters stand under several realm names, so its own rule is asked first
+-- (OwnCharacters.lua).
 function IF.ownCharacter(name)
     name = IF.plain(name)
     if type(name) ~= "string" or name == "" then return false end
@@ -174,6 +176,7 @@ function IF.ownCharacter(name)
         and (suffix == nil or (realm ~= nil and realm == here)) then
         return true
     end
+    if type(BBB.IsOwnCharacter) == "function" and BBB:IsOwnCharacter(name) then return true end
     local db = BBB.db
     local roster = db and db.global and db.global.characters
     if type(roster) ~= "table" then return false end

@@ -137,14 +137,18 @@ function R.versionsDiffer(addon, id)
     return kind == "versions" or kind == "gear" or kind == "pet"
 end
 
---- The pass's own readings: the cut, the minimum, the clock and the floor.
+--- The pass's own readings: the cut, the minimum, the clock, the floor, what the carried bags
+--- say no merchant buys, and `refusalsListed`: whether such goods are listed for this game
+--- (WoW Forever), so that the game's vendor price needs no sale of the player's behind it.
 function R.context(addon, now)
     addon = addon or BBB
+    ask(addon, "ReadMerchantRefusals")
     local least = R.minProfit(addon)
     local fresh = BBB.StoredBound and BBB.StoredBound(BBB.MARKET_DEALS_FRESH_SECONDS, 3600)
         or 3600
     if now == nil then now = ask(addon, "ServerNow") end
-    return { cut = R.cutBps(addon), least = least, now = tonumber(now), fresh = fresh }
+    return { cut = R.cutBps(addon), least = least, now = tonumber(now), fresh = fresh,
+        refusalsListed = ask(addon, "MerchantRefusalsListed") == true }
 end
 
 -- Whether an item's held figure describes what a line buys: an item whose versions differ
@@ -162,7 +166,8 @@ end
 --- unread) and `proven` (that figure is a sale of this character's). A row is `{ itemId,
 --- kind ("flip" or "vendor"), profit, buyout, sells, maxPrice, proven, unconfirmed, stamp,
 --- auctions, suffix, marketAsOf }`: `sells` what the row sells one at (after the cut for a
---- flip), `maxPrice` the most a line pays and still keeps the minimum, `stamp` the older of
+--- flip), `maxPrice` the most a line pays and still keeps the minimum, `proven` false for a
+--- vendor figure that waits on a sale (never where `ctx.refusalsListed`), `stamp` the older of
 --- the figures the profit stands on (a flip's min buyout and market value), which the
 --- freshness floor holds and whose source and age `source`, `asOf`, `fromScan` and
 --- `fetchedAt` name; `own*`, `market*` and `row*` carry each figure's own provenance.
@@ -189,7 +194,8 @@ function R.judge(q, ctx, item)
     end
     local unit = whole(item.vendor, 1, 2 ^ 53)
     if unit ~= nil and unit - buyout >= least then
-        vendor = { profit = unit - buyout, sells = unit, proven = item.proven == true }
+        vendor = { profit = unit - buyout, sells = unit,
+            proven = item.proven == true or ctx.refusalsListed == true }
     end
     if not flip and not vendor then
         return nil, "short"
@@ -276,9 +282,9 @@ function R.sort(rows, key, dir)
 end
 
 --- The Shopping lines a press makes of `rows` (in the order given): one a row, its max
---- price the row's `maxPrice` and its quantity one, and at most one row a vendor sale of
---- this character has not proven, none where `held` (the deals list already holds such a
---- line not yet bought). Answers the lines and the rows left out.
+--- price the row's `maxPrice` and its quantity one, and at most one vendor row not `proven`,
+--- none where `held` (the deals list already holds such a line not yet bought). Answers the
+--- lines and the rows left out.
 function R.lines(rows, now, held)
     local out, left, unproven = {}, {}, held == true
     for _, row in ipairs(rows or {}) do

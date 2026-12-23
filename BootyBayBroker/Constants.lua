@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.97.0"
+BBB.PACKAGE_VERSION = "0.98.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -1119,6 +1119,15 @@ end
 
 BBB.ClientCall = clientCall
 BBB.ClientCallAll = clientCallAll
+
+--- The client's build as a whole number, or nil where it names none: what a refusal the client gave
+--- is kept for, since the next build may answer otherwise.
+function BBB.ClientBuild()
+    local ok, _, build = clientCallAll(rawget(_G, "GetBuildInfo"))
+    build = ok and tonumber((BBB.PlainValue(build))) or nil
+    if build ~= nil and build >= 1 and build < 2 ^ 31 and build == math.floor(build) then return build end
+    return nil
+end
 
 -- The player's name, normalized across the two Forever shapes: FrameXML reads
 -- `name, surname = UnitName(unit)` and joins them, while a live beta SavedVariables
@@ -2439,7 +2448,7 @@ BBB.VENDOR_PRICES_MAX = 300
 
 -- Re-creatable, per character, WoW Forever: what the game's own windows showed the
 -- leveling route (`BootyBayBrokerCharDB.leveling`, LevelingObserve.lua). The entries
--- each of its four tables keeps (profession lines; tally buckets), the recipes one
+-- each of its per-line tables keeps (profession lines; tally buckets), the recipes one
 -- trainer list keeps, and the bytes of one held route. Past a cap the oldest goes.
 BBB.LEVELING_MAX_LINES = 16
 BBB.LEVELING_TRAINER_MAX = 400

@@ -330,6 +330,62 @@ end
 -- is the global cooldown on a client that does not flag it, never a recipe's.
 local GLOBAL_COOLDOWN_SECONDS = 1.5
 
+-- What a cooldown's reading is held to. The client keeps its clock in 32 bits of
+-- milliseconds, so a cooldown begun before the computer was last started can read that much
+-- (49 days and 17 hours) too long: the excess is taken off, and an answer still longer than
+-- the cooldown can run is no answer.
+local bound = { WRAP = 2 ^ 32 / 1000, SLACK = 60, UNKNOWN = 31 * 86400,
+    longest = setmetatable({}, { __mode = "k" }) }
+
+--- `seconds` left of a cooldown that runs at most `most`, as it may stand, or nil.
+function BBB.SoundCooldown(seconds, most)
+    if seconds <= most + bound.SLACK then return seconds end
+    local left = seconds - bound.WRAP
+    if left > 0 and left <= most + bound.SLACK then return left end
+    return nil
+end
+
+-- The longest cooldown of a book line's recipes (LevelingBook.lua's), 0 for none.
+function bound.ofLine(line)
+    local most = bound.longest[line]
+    if most == nil then
+        most = 0
+        for _, recipe in ipairs(line.recipes) do most = math.max(most, recipe.cooldown or 0) end
+        bound.longest[line] = most
+    end
+    return most
+end
+
+--- How long recipe `recipeID`'s own cooldown runs, in seconds (0 for none), its book line's id
+--- and the longest a reading of it may say: WoW Forever's shipped book, where a profession's
+--- recipes may share one timer (its transmutes). Else the client's base cooldown alone, which
+--- names no shared timer and so holds no reading. Nil where neither knows one.
+function BBB:ProfessionCooldownLength(recipeID)
+    local id = positiveInteger(recipeID)
+    if id == nil then return nil end
+    local lineId = ask(self.LevelingBookLineOfSpell, self, id)
+    local line = lineId ~= nil and ask(self.LevelingBookLine, self, lineId) or nil
+    local recipe = type(line) == "table" and line.bySpell[id] or nil
+    if recipe ~= nil then return recipe.cooldown or 0, lineId, bound.ofLine(line) end
+    local base = readableNumber(ask(callable(rawget(_G, "GetSpellBaseCooldown")), id))
+    if base == nil or base <= 0 then return nil end
+    return base / 1000
+end
+
+-- The most a reading of `recipeID` may say.
+function bound.of(recipeID)
+    local _, _, most = BBB:ProfessionCooldownLength(recipeID)
+    return most ~= nil and most > 0 and most or bound.UNKNOWN
+end
+
+-- When a stored cooldown ends: a row an earlier build wrote off an answer too long is read
+-- as the answer should have been, or as none.
+function bound.stored(recipeID, readyAt, now)
+    if now == nil or readyAt <= now then return readyAt end
+    local left = BBB.SoundCooldown(readyAt - now, bound.of(recipeID))
+    return left ~= nil and math.floor(now + left) or nil
+end
+
 -- Seconds a spell cooldown has left, `startTime + duration - GetTime()`. An inactive
 -- cooldown, or only the global cooldown, is no recipe cooldown.
 local function spellRemaining(startTime, duration, isActive, isOnGCD)
@@ -342,10 +398,22 @@ local function spellRemaining(startTime, duration, isActive, isOnGCD)
     if now == nil then return nil end
     local left = start + total - now
     if left < 0 then return 0 end
-    return left
+    return BBB.SoundCooldown(left, total)
 end
 
 local function cooldownSeconds(recipeID, index)
+    -- A rung's answer as it may stand. Where one said a cooldown runs and not readably how
+    -- long, a later rung's "none left" is no answer either.
+    local doubt = false
+    local function sound(answered, seconds)
+        if seconds ~= nil and seconds > GLOBAL_COOLDOWN_SECONDS then
+            seconds = BBB.SoundCooldown(seconds, bound.of(recipeID))
+        elseif doubt or (seconds or 0) < 0 then
+            seconds = nil
+        end
+        doubt = doubt or (answered and seconds == nil)
+        return seconds
+    end
     -- EVERY RUNG FALLS THROUGH ON A NIL: nil is the documented answer for a recipe a
     -- reader does not track, and Retail publishes both the modern namespace and C_Spell.
     -- The modern read answers `cooldown, isDayCooldown, charges, maxCharges`, and a recipe
@@ -354,17 +422,16 @@ local function cooldownSeconds(recipeID, index)
     if modern and recipeID then
         local ok, cooldown, _, charges = pcall(modern, recipeID)
         if ok then
-            local n = readableNumber(cooldown)
-            if n ~= nil then
-                local left = readableNumber(charges)
-                if left ~= nil and left > 0 then return 0 end
-                return n
-            end
+            local n, left = readableNumber(cooldown), readableNumber(charges)
+            if n ~= nil and left ~= nil and left > 0 then return 0 end
+            n = sound(type(cooldown) ~= "nil", n)
+            if n ~= nil then return n end
         end
     end
     local legacy = callable(rawget(_G, "GetTradeSkillCooldown"))
     if legacy and index then
-        local n = readableNumber(ask(legacy, index))
+        local seconds = ask(legacy, index)
+        local n = sound(type(seconds) ~= "nil", readableNumber(seconds))
         if n ~= nil then return n end
     end
     -- C_Spell ahead of the bare global (moved in 11.0.0, expected gone in 12.x). They are
@@ -377,23 +444,43 @@ local function cooldownSeconds(recipeID, index)
                 return spellRemaining(info.startTime, info.duration, info.isActive,
                     info.isOnGCD)
             end)
-            if ok and n ~= nil then return n end
+            n = sound(true, ok and n or nil)
+            if n ~= nil then return n end
         end
     end
     local spell = callable(rawget(_G, "GetSpellCooldown"))
     if spell and recipeID then
         -- start, duration, enabled, modRate: both halves, or nothing.
         local ok, start, duration = pcall(spell, recipeID)
-        if ok then return spellRemaining(start, duration, nil, nil) end
+        if ok then
+            return sound(type(start) ~= "nil", spellRemaining(start, duration, nil, nil))
+        end
     end
     return nil
 end
 
---- Seconds the recipe `recipeID` has left on its cooldown as the client answers now (0 for
---- none left), or nil where no read answers. Reads only, whatever the lane's consent.
-function BBB:ProfessionCooldownSeconds(recipeID)
-    if not positiveInteger(recipeID) then return nil end
-    return cooldownSeconds(recipeID, nil)
+--- Seconds the recipe `recipeID`, or the row `index` of the older profession window, has left on
+--- its cooldown as the client answers now (0 for none left), or nil where no read answers. Reads
+--- only, whatever the lane's consent.
+function BBB:ProfessionCooldownSeconds(recipeID, index)
+    recipeID, index = positiveInteger(recipeID), positiveInteger(index)
+    if recipeID == nil and index == nil then return nil end
+    return cooldownSeconds(recipeID, index)
+end
+
+-- A stored line's cooldowns an earlier build wrote too long, put right before the line is
+-- uploaded again: a walk that finds none running leaves the row it finds.
+function bound.heal(line, now)
+    if type(line.cooldowns) ~= "table" then return end
+    for i = #line.cooldowns, 1, -1 do
+        local row = line.cooldowns[i]
+        local at = type(row) == "table" and readableNumber(row.readyAt) or nil
+        if at ~= nil then
+            local ends = bound.stored(row.spellId, at, now)
+            if ends == nil then table.remove(line.cooldowns, i) else row.readyAt = ends end
+        end
+    end
+    if #line.cooldowns == 0 then line.cooldowns = nil end
 end
 
 --- Offer one row's cooldown to the line; answers whether a readable cooldown was DROPPED,
@@ -1505,6 +1592,8 @@ function BBB:CaptureProfessions(hint)
         local line = store.lines[i]
         if type(line) ~= "table" or (line.id == nil and line.name == nil) then
             table.remove(store.lines, i)
+        else
+            bound.heal(line, now)
         end
     end
 
@@ -1591,18 +1680,21 @@ function BBB:ProfessionsState()
 end
 
 -- When each recipe cooldown the walks read ends, `{ [spellId] = readyAt }` on the server
--- clock, for the Recipes tab's detail (Crafting.lua): empty where the store cannot be read,
--- never creating it.
-function BBB:ProfessionCooldowns()
+-- clock, or that of the recipe `only` alone, for the Crafting pages (Cooldowns.lua,
+-- Crafting.lua): empty where the store cannot be read, never creating it.
+function BBB:ProfessionCooldowns(only)
     local out = {}
     local store = peekStore(self)
     if not store then return out end
+    local now = readableNumber(ask(self.ServerNow, self))
     for _, line in ipairs(store.lines) do
         if type(line) == "table" and type(line.cooldowns) == "table" then
             for _, row in ipairs(line.cooldowns) do
                 local spellId = type(row) == "table" and positiveInteger(row.spellId) or nil
-                local at = spellId and tonumber(row.readyAt) or nil
-                if at ~= nil and at == at and at < 2 ^ 53 then out[spellId] = at end
+                local at = spellId and (only == nil or spellId == only) and tonumber(row.readyAt) or nil
+                if at ~= nil and at == at and at < 2 ^ 53 then
+                    out[spellId] = bound.stored(spellId, at, now)
+                end
             end
         end
     end
@@ -1749,7 +1841,8 @@ end
 -- A cooldown recipe that raises no rank fires a list update the wait holds, and a window shut
 -- inside the wait is never walked again: a cast is read for its recipe's cooldown as it is
 -- cast, on each stored line holding the recipe and in the crafting menu's own reads. The
--- private frame hears the player alone, from a profession event until a cast finds no window.
+-- private frame hears the player alone, from a profession event until a cast finds no window and
+-- none under way: a craft's own cast may take a minute and outlast its window.
 local castFrame, castArmed = nil, false
 
 local function noteCastCooldown(self, spellId)
@@ -1770,12 +1863,16 @@ end
 
 local function onCast(frame, event, unit, _, spellId)
     if event ~= "UNIT_SPELLCAST_SUCCEEDED" or BBB.PlainValue(unit) ~= "player" then return end
+    local id = positiveInteger(BBB.PlainValue(spellId))
+    -- Cooldowns.lua (Retail and WoW Forever) keeps when the long ones end, the window shut or not.
+    if id and callable(BBB.CooldownCast) then pcall(BBB.CooldownCast, BBB, id) end
     if not windowShowing(BBB) then
+        local casting = BBB.ClientCall(rawget(_G, "UnitCastingInfo"), "player")
+        if BBB.PlainValue(casting) ~= nil then return end
         if callable(frame.UnregisterEvent) then pcall(frame.UnregisterEvent, frame, event) end
         castArmed = false
         return
     end
-    local id = positiveInteger(BBB.PlainValue(spellId))
     if not id or foreignWindow(BBB) then return end
     local function note()
         if callable(BBB.CraftRecipeCooldown) then pcall(BBB.CraftRecipeCooldown, BBB, id) end
@@ -1817,9 +1914,12 @@ end
 --- a learn with no window showing is the next showing's; anything else on an idle client
 --- is a fresh observation.
 function BBB:OnProfessionsPanelEvent(event, ...)
-    -- The in-game menu's index, whatever this lane's consent; contained.
+    -- The in-game menu's index and the long cooldowns, whatever this lane's consent; contained.
     if type(self.CraftKnownCapture) == "function" then
         pcall(self.CraftKnownCapture, self, event, ...)
+    end
+    if callable(self.CooldownWindow) then
+        pcall(self.CooldownWindow, self, event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE")
     end
     if event ~= "TRADE_SKILL_CLOSE" and event ~= "CRAFT_CLOSE" then armCastWatch(self) end
     if not self:ProfessionsSyncAllowed() then return end
@@ -1865,6 +1965,7 @@ local nudgeArmed, nudgeRetries = false, 0
 --- whether a capture started.
 function BBB:CaptureProfessionsNudged()
     armCastWatch(self)
+    if callable(self.CooldownWindow) then pcall(self.CooldownWindow, self, false) end
     if not self:ProfessionsSyncAllowed() then return false end
     if activeSweep and (foreignWindow(self) or not sweepOnPlannedWindows(activeSweep)) then
         closeSweep(activeSweep)

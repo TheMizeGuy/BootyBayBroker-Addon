@@ -28,19 +28,26 @@
 --   6. the re-creatable caches, same saves-a-slot rule: `global.pageScan` (the Scan tab's
 --      page-by-page readings, oldest market first), `global.peerPrices` (oldest received
 --      first), the dashboard's roll-ups and item snapshots, `global.auctioningTerms`
---      (oldest market first), `global.trainerFees` (the fees other characters saw, the line
---      read longest ago first), then `global.recipesKnown` (each character's copy of its
+--      (oldest market first), `global.merchantGoods` (what merchants asked, the side read
+--      longest ago first), `global.trainerFees` (the fees other characters saw, the line
+--      read longest ago first), `global.gearRecords` (what each character wore, the record
+--      written longest ago first), then `global.recipesKnown` (each character's copy of its
 --      known recipes, the oldest copy first);
 --   7. a STANDALONE install's sweep summaries (`global.localScanPrices`), oldest first,
 --      same rule, last because nothing of them was ever uploaded.
 -- Then it STOPS. Characters, locations, the Black Market, workflow receipts, the post
--- lane's bookkeeping (`global.ahActions`), the replaced settings file's said mark
--- (`global.appDataReplacedSaid`), the realm registry, the verify and record tables,
--- profiles, every consented upload table and everything the PLAYER wrote are never
--- dropped. A file still past the line is recorded as a BREACH and said at the
--- next login. The per-character file (its ledger, its loot sightings, its vendor and mail
--- histories, billed at their caps in support/savedvars_budget.lua) is its own chunk: the
--- net never walks it, and `SavedVarsCharacterReading` counts it for the status line.
+-- lane's bookkeeping (`global.ahActions`), when each character's long cooldowns end
+-- (`global.craftCooldowns`), the replaced settings file's said mark
+-- (`global.appDataReplacedSaid`), the update last told of (`global.news`), how long each
+-- house's last scan took (`global.scanner.houses`), what the bags said
+-- no merchant buys (`global.merchantRefused`), the client build that refused the Disenchant press
+-- (`global.disenchantRefused`), whom the player's goods are mailed to (`global.mailTo`), the
+-- realm registry, the verify and record tables, profiles, every consented upload table and
+-- everything the PLAYER wrote are never dropped. A file still past the line is recorded as a
+-- BREACH and said at the next login. The per-character file (its ledger, its loot sightings,
+-- its vendor and mail histories, billed at their caps in support/savedvars_budget.lua) is its
+-- own chunk: the net never walks it, and `SavedVarsCharacterReading` counts it for the status
+-- line.
 --
 -- EXACT, in at most two walks: the file is tallied once (literal -> occurrences), and
 -- an entry saves exactly the literals whose every occurrence lies inside it. The whole
@@ -243,6 +250,16 @@ local function readingStamp(reading)
     return at
 end
 
+-- The newest reading in a packed string whose entries each end in their time.
+local function newestIn(value)
+    local newest = 0
+    for at in (value .. ","):gmatch(":(%d+),") do
+        local n = tonumber(at)
+        if n ~= nil and n > newest then newest = n end
+    end
+    return newest
+end
+
 -- Every entry the ladder may drop, in order. When the client cannot name its locale,
 -- every name list waits for rung 4. Rung 1 drops the LARGEST list first (no record of
 -- the last-used locale); rungs 2 and 3 the OLDEST sweep.
@@ -365,6 +382,19 @@ local function ladder(root, locale)
     end
     table.sort(terms, byStampThenKey)
     for _, entry in ipairs(terms) do caches[#caches + 1] = entry end
+    -- Then what merchants asked the player's characters, the side read longest ago first.
+    local goods = {}
+    local asked = rawget(global, "merchantGoods")
+    if type(asked) == "table" then
+        for key, value in next, asked do
+            if type(value) == "string" then
+                goods[#goods + 1] = { parent = asked, key = key, kind = "cache",
+                    store = "merchantGoods", stamp = newestIn(value) }
+            end
+        end
+    end
+    table.sort(goods, byStampThenKey)
+    for _, entry in ipairs(goods) do caches[#caches + 1] = entry end
     -- Then a trainer's fees other characters saw, the line read longest ago first.
     local fees = {}
     local sides = rawget(global, "trainerFees")
@@ -373,13 +403,8 @@ local function ladder(root, locale)
             if type(lines) == "table" then
                 for key, value in next, lines do
                     if type(value) == "string" then
-                        local newest = 0
-                        for at in (value .. ","):gmatch(":(%d+),") do
-                            local n = tonumber(at)
-                            if n ~= nil and n > newest then newest = n end
-                        end
                         fees[#fees + 1] = { parent = lines, key = key, kind = "cache",
-                            store = "trainerFees", stamp = newest }
+                            store = "trainerFees", stamp = newestIn(value) }
                     end
                 end
             end
@@ -387,20 +412,23 @@ local function ladder(root, locale)
     end
     table.sort(fees, byStampThenKey)
     for _, entry in ipairs(fees) do caches[#caches + 1] = entry end
-    -- Last of the caches: each character's copy of its known recipes, the copy written
-    -- longest ago first, since another character's comes back only at its own next login.
-    local copies = {}
-    local known = rawget(global, "recipesKnown")
-    if type(known) == "table" then
-        for key, copy in next, known do
-            if type(copy) == "table" then
-                copies[#copies + 1] = { parent = known, key = key, kind = "cache",
-                    store = "recipesKnown", stamp = readingStamp(copy) }
+    -- Last of the caches: what each character wore, then its copy of its known recipes, the
+    -- one written longest ago first, since another character's comes back only at its own
+    -- next login.
+    for _, store in ipairs({ "gearRecords", "recipesKnown" }) do
+        local copies = {}
+        local held = rawget(global, store)
+        if type(held) == "table" then
+            for key, copy in next, held do
+                if type(copy) == "table" then
+                    copies[#copies + 1] = { parent = held, key = key, kind = "cache",
+                        store = store, stamp = readingStamp(copy) }
+                end
             end
         end
+        table.sort(copies, byStampThenKey)
+        for _, entry in ipairs(copies) do caches[#caches + 1] = entry end
     end
-    table.sort(copies, byStampThenKey)
-    for _, entry in ipairs(copies) do caches[#caches + 1] = entry end
 
     -- Rung 7: a standalone install's sweep summaries by `scannedAt`, oldest first
     -- (shape "summary": only the banked count).

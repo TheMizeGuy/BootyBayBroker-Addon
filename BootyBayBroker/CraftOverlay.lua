@@ -2,7 +2,9 @@
 -- game's own profession windows: the core both window adapters (CraftOverlayClassic.lua,
 -- CraftOverlayModern.lua) register with. It owns the paint verdict, one recipe's figures,
 -- the words and money strings, the addon-owned widgets and keeping them honest while
--- shown, the load-on-demand watcher and the WoW Forever capture nudge.
+-- shown, the load-on-demand watcher and the WoW Forever capture nudge. What the window leads
+-- on to (the next craft, the recipes left to learn, the shopping list) is
+-- CraftOverlayNext.lua's, on the clients that load it.
 -- Prices: this file and both adapters read none (tests/support/price_fence.lua keeps them
 -- off its allowlist); every figure is CraftQueue.lua's `BBB:CraftMathForRecord`.
 -- Read-only toward Blizzard: the Create button must run CraftRecipe / DoTradeSkill from
@@ -184,6 +186,9 @@ local function compactMoney(copper)
     return text
 end
 
+--- An amount as a row's figure writes it: its largest coin alone, cut toward zero.
+function BBB:CraftOverlayMoney(copper) return compactMoney(copper) end
+
 -- The exact amount with its three coins, the tooltip's own form.
 local function fullMoney(copper)
     if not callable(BBB.FormatMoneyIcons) then return nil end
@@ -229,19 +234,24 @@ local function itemName(itemId)
     return tostring(itemId)
 end
 
-local function figureWords(fn, value)
+local function figureWords(fn, value, ...)
     if not callable(fn) then return nil end
-    local ok, text = pcall(fn, BBB, value)
+    local ok, text = pcall(fn, BBB, value, ...)
     if ok and type(text) == "string" and text ~= "" then return text end
     return nil
 end
+
+-- Retail and WoW Forever write an age bare and in whole minutes ("16 m ago"); the Classic
+-- manifests keep its verb, and the block there its seconds.
+local function bareAges() return BBB.FIRST_OPEN == true end
 
 -- The oldest price behind a sum: the line's words ("oldest price: …"), the source and
 -- age alone, and when that price was seen: the last two are what two lines are
 -- compared by when the block lays them (Block:SetDetail).
 local function oldestWords(sums, still)
     if not callable(BBB.CraftOldestText) then return nil, nil, nil end
-    local ok, text, age, stamp = pcall(BBB.CraftOldestText, BBB, sums, still)
+    local bare = bareAges()
+    local ok, text, age, stamp = pcall(BBB.CraftOldestText, BBB, sums, still or bare, bare)
     if ok and type(text) == "string" and text ~= "" then
         return text, type(age) == "string" and age or text, tonumber(stamp)
     end
@@ -258,7 +268,9 @@ end
 -- ── A paint ─────────────────────────────────────────────────────────────────
 -- One memo per paint and the figures stand or fall together (CraftQueue.lua's rule):
 -- every row's `Math` first, then the texts, and if a source closed between reads no figure
--- in the pass shows. Another player's book (`BBB:CraftForeignWindow`) shows nothing.
+-- in the pass shows. Another player's book (`BBB:CraftForeignWindow`) shows nothing of the
+-- character's own: on Retail and WoW Forever the block costs the recipe on show, each
+-- material as bought, and that is all (`paint.book`).
 
 local Paint = {}
 Paint.__index = Paint
@@ -296,6 +308,14 @@ local function runeforging()
     return ok and (answer == true or answer == 1)
 end
 
+-- Whether the window that is not this character's own is a player's book, linked, the guild's
+-- or a guild member's, and not a crafter of the game's.
+local function crafterBook()
+    if not callable(BBB.CraftForeignRead) then return false end
+    local ok, read = pcall(BBB.CraftForeignRead, BBB)
+    return ok and type(read) == "string" and not read:find("IsNPCCrafting", 1, true)
+end
+
 --- A fresh paint: one memo on the player's basis, one read of whose window this is and
 --- of the player's switches over what it draws. The best recipes go with the block, on
 --- the clients whose window draws them (Retail and WoW Forever).
@@ -312,7 +332,14 @@ function BBB:CraftOverlayPaint()
         local ok, foreign = pcall(self.CraftForeignWindow, self)
         paint.foreign = ok and foreign == true
     end
-    if not paint.foreign and runeforging() then paint.foreign = true end
+    if paint.foreign then
+        paint.rows, paint.best = false, false
+        paint.book = BBB.FIRST_OPEN == true and crafterBook()
+        -- What this character could make for less is no crafter's cost.
+        if paint.book and paint.memo ~= nil then paint.memo.make = false end
+    elseif runeforging() then
+        paint.foreign = true
+    end
     return paint
 end
 
@@ -328,13 +355,18 @@ function Paint:ShowsBest() return self.best == true end
 --- What this paint's figures are priced by: "buyout" or "market".
 function Paint:Basis() return self.basis end
 
+-- Whether the open window's recipes take no figure at all: another's, and no crafter's book.
+local function shut(paint) return paint.off or (paint.foreign and not paint.book) end
+
 --- One recipe record's money for ONE craft (`BBB:CraftMathForRecord`), or nil where
 --- the record shows nothing: absent, not learnt, not a craft from a material list, a
 --- window that is not this character's, or a paint with both parts switched off.
 function Paint:Math(record)
-    if self.off or self.foreign or self.memo == nil then return nil end
+    if shut(self) or self.memo == nil then return nil end
     if not (self.rows or self.detail) then return nil end
     if type(record) ~= "table" or not callable(BBB.CraftMathForRecord) then return nil end
+    -- A recipe listed in a crafter's book is the crafter's to make.
+    if self.book then record.learned = true end
     local ok, result = pcall(BBB.CraftMathForRecord, BBB, record, self.memo)
     if not ok or type(result) ~= "table" then return nil end
     if not self.ticking and mathTicks(result) then self.ticking = true end
@@ -342,9 +374,9 @@ function Paint:Math(record)
 end
 
 --- Whether this paint's figures may show: some source answered, none that answered
---- earlier has closed since, and the window is this character's own.
+--- earlier has closed since, and the window is this character's own or a crafter's book.
 function Paint:Usable()
-    if self.off or self.foreign or self.memo == nil then return false end
+    if shut(self) or self.memo == nil then return false end
     if not callable(BBB.CraftQuotesUsable) then return false end
     local ok, usable = pcall(BBB.CraftQuotesUsable, BBB, self.memo)
     return ok and usable == true
@@ -401,15 +433,41 @@ function Paint:Cell(result)
     return { text = text, tone = tone, copper = copper, source = source }
 end
 
---- One recipe's line in the best recipes `{ recipeID, name, copper, money, source }`, or
---- nil: its profit for one craft where that is above nothing, the figure its row draws,
+--- A recipe row's whole model: its figure (`Cell`), before it the chance of a skill point
+--- (`chance`, a `Teach:Chance` answer or nil), and for the row's hover, unless the craft earns, what
+--- a point costs (`point`, `vendored` where a vendor's price for the product is taken off it) with
+--- the oldest price of the materials it is worked from (`pointSource`). A row with no figure says
+--- its chance alone.
+function Paint:Row(result, chance)
+    local model = self:Cell(result)
+    if not self.rows or type(chance) ~= "table" then return model end
+    model = model or {}
+    model.chance = chance
+    if model.tone ~= "profit" and type(result) == "table" and self:Usable()
+        and callable(BBB.CraftOverlayPointCost) then
+        local source = oldestWords({ parts = result.parts or {} }, true)
+        local ok, point, vendored = pcall(BBB.CraftOverlayPointCost, BBB, result, chance.p)
+        if ok and type(point) == "number" and type(source) == "string" and source ~= "" then
+            model.point, model.vendored, model.pointSource = point, vendored == true, source
+            self.drew = true
+        end
+    end
+    return model
+end
+
+--- One recipe's line in the best recipes `{ recipeID, name, copper, money, source, go, key }`,
+--- or nil: its profit for one craft where that is above nothing, the figure its row draws,
 --- in full, and the oldest price behind it in the block's words for the line's hover. A
---- profit with no source words is not handed out, since nothing would name its age.
+--- profit with no source words is not handed out, since nothing would name its age. A press
+--- of it leads to that recipe (`go`, `key`: `BBB:CraftOverlayGo`), unless the player hid the
+--- Crafting section.
 function Paint:BestLine(record, result)
     if not self.best or type(record) ~= "table" or type(result) ~= "table" then return nil end
     if type(result.profit) ~= "number" or result.profit <= 0 or not self:Usable() then
         return nil
     end
+    -- Never a product nobody lists now, nor a craft cooling: the Recipes tab's own rule.
+    if callable(BBB.CraftMayLead) and not BBB:CraftMayLead(record.key, result) then return nil end
     local money = fullMoney(result.profit)
     local source = oldestWords(result, true)
     if money == nil or type(source) ~= "string" or source == "" then return nil end
@@ -420,8 +478,9 @@ function Paint:BestLine(record, result)
             or tostring(record.recipeID)
     end
     self.drew = true
+    local reached = callable(UI.SectionReachable) and UI.SectionReachable("crafting") == true
     return { recipeID = record.recipeID, name = name, copper = result.profit, money = money,
-        source = source }
+        source = source, go = reached and "recipe" or nil, key = record.recipeID }
 end
 
 -- `age` is the source and age the line's `source` words carry, without "oldest
@@ -473,7 +532,8 @@ end
 
 -- A figure's source and age, led by its basis where it is the other one.
 local function sourceWords(paint, figure)
-    local words = figureWords(BBB.CraftFigureText, figure)
+    local bare = bareAges()
+    local words = figureWords(BBB.CraftFigureText, figure, bare, bare)
     if not otherBasis(paint, figure) then return words end
     local word = basisWord(figure.basis)
     if words == nil then return word end
@@ -557,10 +617,12 @@ end
 --- it must sit above the fold. On Retail and WoW Forever a block with figures also carries
 --- `basis`, the materials as `parts` (`partModels`; an adapter draws them beside the
 --- game's own rows where the cost is whole, `costed`, or asks `PartLines` for them as
---- lines) and `control`, whether the basis switch is offered.
+--- lines), `control`, whether the basis switch is offered, and `shop`, the press under the
+--- cost (`BBB:CraftOverlayShop`). In a crafter's book the block is the cost and its age.
 function Paint:Detail(record, result)
-    if self.off or self.foreign or not self.detail then return nil end
-    if type(record) ~= "table" or record.learned ~= true or record.produces == "none" then
+    if shut(self) or not self.detail then return nil end
+    if type(record) ~= "table" or (record.learned ~= true and not self.book)
+        or record.produces == "none" then
         return nil
     end
     -- NOTHING TO PRICE is not "no prices": a recipe with no material the game listed
@@ -577,7 +639,7 @@ function Paint:Detail(record, result)
         return detail
     end
 
-    if type(result.profit) == "number" then
+    if type(result.profit) == "number" and not self.book then
         local loss = result.profit < 0
         local source, age, stamp = oldestWords(result)
         lines[#lines + 1] = figureLine(loss and "loss" or "profit",
@@ -596,7 +658,7 @@ function Paint:Detail(record, result)
         lines[#lines + 1] = missingLine("cost", costLabel, result.missing)
     end
 
-    if record.produces == "item" then
+    if record.produces == "item" and not self.book then
         local qty = tonumber(result.outputQty) or 1
         local valueLabel = qty > 1
             and BBB.FormatLabel("CRAFT_OVERLAY_VALUE_MANY", "Sells for · %d made", qty)
@@ -634,16 +696,17 @@ function Paint:Detail(record, result)
         lines[#lines + 1] = noteLine(label("CRAFT_OVERLAY_MATS_UNREADABLE",
             "The game did not list what this takes."))
     end
+    -- Why the cost stands alone, which a crafter's book never asks.
+    local alone = nil
     if record.produces == "item" and record.qtyUnknown == true then
-        lines[#lines + 1] = noteLine(label("CRAFT_OVERLAY_QTY_UNKNOWN",
-            "The game did not say how many this makes: cost only."))
+        alone = label("CRAFT_OVERLAY_QTY_UNKNOWN",
+            "The game did not say how many this makes: cost only.")
     elseif record.produces == "target" then
-        lines[#lines + 1] = noteLine(label("CRAFT_OVERLAY_COST_ONLY",
-            "No item to sell: cost only."))
+        alone = label("CRAFT_OVERLAY_COST_ONLY", "No item to sell: cost only.")
     elseif record.produces == "unknown" then
-        lines[#lines + 1] = noteLine(label("CRAFT_OVERLAY_OUTPUT_UNKNOWN",
-            "The game did not name what this makes."))
+        alone = label("CRAFT_OVERLAY_OUTPUT_UNKNOWN", "The game did not name what this makes.")
     end
+    if alone ~= nil and not self.book then lines[#lines + 1] = noteLine(alone) end
 
     if BBB.FIRST_OPEN == true then
         detail.basis = self.basis
@@ -655,7 +718,20 @@ function Paint:Detail(record, result)
         for _, part in ipairs(detail.parts) do
             if not part.missing and not part.aged then detail.costed = false end
         end
-        detail.control = basisOffered()
+        detail.control = not self.book and basisOffered()
+        -- The verdict's own age is one the cost and the sale under it name.
+        local first, named = lines[1], costAged
+        for _, line in ipairs(lines) do
+            if line.kind == "value" and (line.source or "") == "" then named = false end
+        end
+        if first ~= nil and (first.kind == "profit" or first.kind == "loss") then first.below = named end
+        if not self.book and callable(BBB.CraftOverlayShop) then
+            local ok, shop = pcall(BBB.CraftOverlayShop, BBB, record)
+            if ok and type(shop) == "table" then
+                shop.set = function(count) return BBB:CraftOverlayShopSet(record, count) end
+                detail.shop = shop
+            end
+        end
     end
 
     for _, line in ipairs(lines) do
@@ -826,29 +902,43 @@ function Cell:NeededWidth()
     return stringWidth(self.text)
 end
 
---- Show `model` (a `paint:Cell` answer) or clear the cell for nil. With `room`, a figure
---- that does not fit is not shown rather than drawn over the game's words. Answers
---- whether the cell is showing.
+-- What a row's cell may say, the fullest first, each `{ words, whether the figure is in them }`: the
+-- chance of a skill point before the figure, the figure alone, and the chance alone where the row has
+-- no figure or its figure is a cost, whose word a long name leaves no room for.
+local function cellWords(model)
+    local text, chance = model.text, type(model.chance) == "table" and model.chance or nil
+    if chance == nil then return { { text, true } } end
+    local lead = ("|cff%02x%02x%02x%s|r"):format(math.floor(chance.r * 255 + 0.5),
+        math.floor(chance.g * 255 + 0.5), math.floor(chance.b * 255 + 0.5), chance.text)
+    if text == nil then return { { lead, false } } end
+    local out = { { lead .. "  " .. text, true }, { text, true } }
+    if model.tone == "cost" then out[3] = { lead, false } end
+    return out
+end
+
+--- Show `model` (a `paint:Cell` answer, and in its `chance` a `Teach:Chance` one) or clear the
+--- cell for nil. With `room`, words that do not fit are not shown rather than drawn over the
+--- game's: the chance leaves first. Answers whether the figure shows.
 function Cell:SetFigure(model, room)
-    if type(model) ~= "table" or type(model.text) ~= "string" then
-        self:Clear()
-        return false
-    end
-    call(self.text, "SetText", model.text)
-    paintTone(self.text, model.tone)
-    self.shown = true
-    self.model = model
     local limit = tonumber(room)
-    local needed = self:NeededWidth()
-    if limit ~= nil and needed > limit then
-        self:Clear()
-        return false
+    for _, words in ipairs(type(model) == "table" and cellWords(model) or {}) do
+        if type(words[1]) == "string" then
+            call(self.text, "SetText", words[1])
+            self.shown = true
+            local needed = self:NeededWidth()
+            if limit == nil or needed <= limit then
+                paintTone(self.text, model.tone or "muted")
+                self.model = model
+                -- The frame takes its figure's width, so the cell covers exactly the words it
+                -- draws: a right-justified text on a 1-wide frame would hang outside it.
+                call(self.frame, "SetWidth", math.max(1, math.ceil(needed)))
+                call(self.frame, "Show")
+                return words[2]
+            end
+        end
     end
-    -- The frame takes its figure's width, so the cell covers exactly the words it
-    -- draws: a right-justified text on a 1-wide frame would hang outside it.
-    call(self.frame, "SetWidth", math.max(1, math.ceil(needed)))
-    call(self.frame, "Show")
-    return true
+    self:Clear()
+    return false
 end
 
 --- Clear and hide.
@@ -892,10 +982,11 @@ end
 
 -- ── A row figure, on the row's own hover ────────────────────────────────────
 -- A figure with no room beside a long name (a translated client's, mostly) is not drawn
--- over the game's words; the row's hover says it instead. With the block switched off,
--- the hover of a row whose figure is drawn says it too, since nothing else names its
--- source and age. Each adapter hooks its own rows once and hands their hover here; the
--- figure is kept in a weak table and the switches are read at hover time.
+-- over the game's words; the row's hover says it instead. Where a craft can still win a skill
+-- point the hover names its chance, drawn or not, and what a point costs unless the craft earns.
+-- With the block switched off, the hover of a row whose figure is drawn says it too, since nothing
+-- else names its source and age. Each adapter hooks its own rows once and hands their hover here;
+-- the figure is kept in a weak table and the switches are read at hover time.
 
 local hoverFigures = setmetatable({}, { __mode = "k" })
 
@@ -904,36 +995,74 @@ local function gameTooltip()
     return type(tip) == "table" and tip or nil
 end
 
---- A game row's hover began: add its figure, where the row had no room for it or the
---- block is switched off, and under it the source and age behind it. A figure with no
---- source words is not shown: off the row cell, every figure names them. Nothing while
---- the rows are switched off.
+-- Whether the tooltip is up for `frame` or for a region of its own: the game opens a row's on
+-- the name it cut, and what a row adds goes under that name, never in its place. One whose owner
+-- the client will not name is nobody's here.
+local function tipOnRow(tip, frame)
+    local okOwned, owned = call(tip, "IsOwned", frame)
+    owned = okOwned and BBB.PlainValue(owned)
+    if owned ~= false then return owned == true end
+    local ok, owner = call(tip, "GetOwner")
+    owner = ok and BBB.PlainValue(owner) or nil
+    if type(owner) ~= "table" then return false end
+    if owner == frame then return true end
+    local okParent, parent = call(owner, "GetParent")
+    return okParent and BBB.PlainValue(parent) == frame
+end
+
+-- What a row's hover says, `{ word, figure, r, g, b }` a line, and the oldest price behind the money in
+-- it: the figure the row does not draw (or the block would name), the chance of a skill point, and
+-- what a point costs.
+local function rowSays(held, detail)
+    local model, out, source = held.model, {}, nil
+    if model.text ~= nil and type(model.source) == "string" and model.source ~= ""
+        and not (held.drawn and detail) then
+        local r, g, b = toneRGB(model.tone)
+        out[1] = { (model.tone == "profit" and label("CRAFT_FIGURE_PROFIT", "Profit"))
+            or (model.tone == "loss" and label("CRAFT_FIGURE_LOSS", "Loss")) or nil, model.text, r, g, b }
+        source = model.source
+    end
+    local chance = model.chance
+    if type(chance) == "table" then
+        out[#out + 1] = { label("CRAFT_OVERLAY_POINT_CHANCE", "Chance of a skill point"), chance.text,
+            chance.r, chance.g, chance.b }
+    end
+    if model.point ~= nil then
+        local r, g, b = toneRGB("value")
+        out[#out + 1] = { model.vendored
+            and label("CRAFT_OVERLAY_POINT_COST_VENDORED", "Cost per skill point after vendoring")
+            or label("CRAFT_OVERLAY_POINT_COST", "Cost per skill point"), fullMoney(model.point) or "", r, g, b }
+        source = source or model.pointSource
+    end
+    return out, source
+end
+
+--- A game row's hover began: add what its row does not say, and under it the source and age
+--- behind the figures. A figure with no source words is not shown: off the row cell, every
+--- figure names them. Nothing while the rows are switched off.
 function BBB:CraftOverlayRowEnter(frame)
     local held = type(frame) == "table" and hoverFigures[frame] or nil
     local tip = gameTooltip()
     if held == nil or tip == nil then return end
     held.said = false
-    local model = held.model
-    if type(model.source) ~= "string" or model.source == "" then return end
     local rows, detail = overlayParts(self)
-    if not rows or (held.drawn and detail) then return end
+    if not rows then return end
+    local says, source = rowSays(held, detail)
+    if #says == 0 then return end
     held.said = true
-    local okOwned, owned = call(tip, "IsOwned", frame)
-    if not (okOwned and BBB.PlainValue(owned) == true) then call(tip, "SetOwner", frame, "ANCHOR_RIGHT") end
+    if not tipOnRow(tip, frame) then call(tip, "SetOwner", frame, "ANCHOR_RIGHT") end
     -- The item tooltip's own register: the branded label in the game's gold, with the
     -- figure's word as the block's headline names it (a cost names itself), the figure in
     -- its hue, the source and age in the source line's ink.
-    local heading = label("CRAFT_OVERLAY_TITLE", "BootyBayBroker")
-    local word = (model.tone == "profit" and label("CRAFT_FIGURE_PROFIT", "Profit"))
-        or (model.tone == "loss" and label("CRAFT_FIGURE_LOSS", "Loss")) or nil
-    if word ~= nil then
-        heading = heading .. BBB.JoinSeparator() .. word
+    local brand = label("CRAFT_OVERLAY_TITLE", "BootyBayBroker")
+    for index, line in ipairs(says) do
+        local word = line[1]
+        if index == 1 then word = word and (brand .. BBB.JoinSeparator() .. word) or brand end
+        call(tip, "AddDoubleLine", word, line[2], TONES.brand[1], TONES.brand[2], TONES.brand[3],
+            line[3], line[4], line[5])
     end
-    local rr, rg, rb = toneRGB(model.tone)
     local sr, sg, sb = toneRGB("source")
-    call(tip, "AddDoubleLine", heading, model.text,
-        TONES.brand[1], TONES.brand[2], TONES.brand[3], rr, rg, rb)
-    call(tip, "AddLine", model.source, sr, sg, sb, true)
+    if source ~= nil then call(tip, "AddLine", source, sr, sg, sb, true) end
     call(tip, "Show")
 end
 
@@ -947,13 +1076,13 @@ function BBB:CraftOverlayRowLeave(frame)
     if okOwned and BBB.PlainValue(owned) == true then call(tip, "Hide") end
 end
 
---- Say `model` (a `paint:Cell` answer) on the game row `frame`'s own hover
---- (`CraftOverlayRowEnter`), or nothing for nil. `drawn` is true where the row's cell
---- shows the figure: its hover then says it only while the block is switched off.
+--- Say `model` (a `paint:Cell` answer, or a `paint:Row` one with its `chance` and `point`) on the
+--- game row `frame`'s own hover (`CraftOverlayRowEnter`), or nothing for nil. `drawn` is true
+--- where the row's cell shows the figure, which its hover then says only while the block is
+--- switched off.
 function BBB:CraftOverlayRowHover(frame, model, drawn)
     if type(frame) ~= "table" then return false end
-    hoverFigures[frame] = type(model) == "table" and { model = model, drawn = drawn == true }
-        or nil
+    hoverFigures[frame] = type(model) == "table" and { model = model, drawn = drawn == true } or nil
     return true
 end
 
@@ -1103,7 +1232,7 @@ end
 -- The detail block ───────────────────────────────────────────────────────────
 
 local BLOCK = {
-    WIDTH = 280, TITLE = 16, LINE = 14, SOURCE = 12, INDENT = 10, GAP = 6, SLOTS = 24,
+    WIDTH = 280, TITLE = 16, LINE = 14, SOURCE = 12, INDENT = 10, GAP = 6, SLOTS = 24, COG = 20,
     -- How far a source line rises into its figure's line, so it reads as that figure's.
     LIFT = 2,
 }
@@ -1200,8 +1329,10 @@ end
 -- Lay one figure line at `y` (negative, from the top): label left, money right, the source
 -- under the label unless `bare`. `row` is the headline form, laid beside the title; with
 -- `row.aged`, the label carries the source line's own words where both fit, and no source
--- line follows. Answers the height it took, and whether the source rode in the label.
-local function layFigure(block, slot, line, y, bare, row)
+-- line follows. `press` is the width of a press at the source row's right end: the row then
+-- stands whether or not there is a source, whose lead-in gives way to it. Answers the height
+-- it took, and whether the source rode in the label.
+local function layFigure(block, slot, line, y, bare, row, press)
     local width = block.width
     -- A material's line stands in from the cost it is part of.
     local inset = line.indent and BLOCK.INDENT or 0
@@ -1213,6 +1344,13 @@ local function layFigure(block, slot, line, y, bare, row)
     call(slot.value, "SetPoint", "TOPRIGHT", block.frame, "TOPRIGHT", 0, y - drop)
     call(slot.value, "Show")
     local valueWidth = stringWidth(slot.value)
+    -- The cog after the name stands only where the verdict keeps its words whole.
+    if row and block.cog then
+        call(slot.label, "SetText", line.label or "")
+        local fits = left + BLOCK.COG + stringWidth(slot.label) + BLOCK.GAP + valueWidth <= width
+        call(block.cog, fits and "Show" or "Hide")
+        if fits then left = left + BLOCK.COG end
+    end
     -- The label gets what the money leaves, and truncates rather than running under
     -- it: a translated label is the long one.
     local labelWidth = width - left - valueWidth - BLOCK.GAP
@@ -1237,10 +1375,13 @@ local function layFigure(block, slot, line, y, bare, row)
     local lineHeight = row and row.height or BLOCK.LINE
     local height = lineHeight
     if not bare and type(line.source) == "string" and line.source ~= "" then
+        local room = width - BLOCK.INDENT - inset - (press and press + BLOCK.GAP or 0)
         call(slot.source, "SetText", line.source)
+        if press and type(line.age) == "string" and stringWidth(slot.source) > room then
+            call(slot.source, "SetText", line.age)
+        end
         paintTone(slot.source, "source")
-        put(slot.source, block.frame, BLOCK.INDENT + inset, y - lineHeight + BLOCK.LIFT,
-            width - BLOCK.INDENT - inset)
+        put(slot.source, block.frame, BLOCK.INDENT + inset, y - lineHeight + BLOCK.LIFT, room)
         -- As tall as it folds to, and never under the one line it always had.
         local sourceHeight = textHeight(slot.source, BLOCK.SOURCE)
         if sourceHeight < BLOCK.SOURCE then sourceHeight = BLOCK.SOURCE end
@@ -1248,6 +1389,7 @@ local function layFigure(block, slot, line, y, bare, row)
     else
         call(slot.source, "SetText", "")
         call(slot.source, "Hide")
+        if press then height = height + BLOCK.SOURCE end
     end
     call(slot.note, "Hide")
     return height, aged
@@ -1261,6 +1403,202 @@ local function layNote(block, slot, line, y)
     local height = textHeight(slot.note, BLOCK.LINE)
     -- Wrapped GameFont text can draw a pixel below its reported height.
     return height > BLOCK.LINE and height + 1 or BLOCK.LINE
+end
+
+-- A small press of the block's own, words on a faint ground: what stands beside a line of the
+-- block, where a button of the game's would take two. `onClick` hears it. The ground reaches PAD
+-- past its words on either side and RISE over them.
+local PRESS = { HEIGHT = 13, RISE = 1, PAD = 4, REST = { 1, 1, 1, 0.08 }, OVER = { 1, 1, 1, 0.1 },
+    NEEDS = { "SetScript", "SetPoint", "ClearAllPoints", "SetSize", "Show", "Hide" } }
+
+local function smallPress(parent, font, onClick)
+    local create = rawget(_G, "CreateFrame")
+    if not callable(create) then return nil end
+    local ok, press = pcall(create, "Button", nil, parent)
+    if not ok or type(press) ~= "table" then return nil end
+    for _, method in ipairs(PRESS.NEEDS) do
+        if not callable(press[method]) then return nil end
+    end
+    local text = createText(press, font)
+    if text == nil then
+        call(press, "Hide")
+        return nil
+    end
+    call(text, "SetWordWrap", false)
+    call(text, "SetJustifyH", "CENTER")
+    call(text, "SetPoint", "TOP", press, "TOP", 0, -PRESS.RISE)
+    for layer, color in pairs({ BACKGROUND = PRESS.REST, HIGHLIGHT = PRESS.OVER }) do
+        local okGround, ground = call(press, "CreateTexture", nil, layer)
+        if okGround and type(ground) == "table" then
+            call(ground, "SetAllPoints", press)
+            call(ground, "SetColorTexture", color[1], color[2], color[3], color[4])
+        end
+    end
+    -- Nothing round it takes a click, so the press takes one a little past its ground.
+    call(press, "SetHitRectInsets", 0, 0, -2, -2)
+    call(press, "SetScript", "OnClick", function()
+        if callable(UI.Sound) then pcall(UI.Sound, "press") end
+        pcall(onClick)
+    end)
+    call(press, "Hide")
+    return { frame = press, text = text }
+end
+
+-- The press's width round `words`, written and measured once each time they change.
+local function pressWords(press, words)
+    if press.words ~= words then
+        call(press.text, "SetText", words)
+        paintTone(press.text, "value")
+        press.words = words
+        press.width = math.ceil(stringWidth(press.text)) + 2 * PRESS.PAD
+        press.height = math.max(PRESS.HEIGHT, textHeight(press.text, 0) + PRESS.RISE)
+    end
+    return press.width
+end
+
+-- The press under the cost, and the amount box it turns into: the number the recipe is queued
+-- at, marked, so a figure typed over it replaces it. Enter takes it, Escape, a click elsewhere
+-- and another recipe leave it. It holds the keyboard only while it is open.
+local SHOP = { BOX = 44, LETTERS = 4, FIELD = { 0, 0, 0, 0.6 }, RIM = { 1, 1, 1, 0.25 } }
+
+local function shopSay(control, words)
+    local tip = gameTooltip()
+    if tip == nil or type(words) ~= "string" then return end
+    local owner = control.open and control.box or control.press.frame
+    call(tip, "SetOwner", owner, "ANCHOR_RIGHT")
+    call(tip, "AddLine", words, 1, 1, 1, true)
+    call(tip, "Show")
+    control.said = owner
+end
+
+local function shopHush(control)
+    local owner = control.said
+    control.said = nil
+    if owner ~= nil and tipOwnedBy(gameTooltip(), owner) then call(gameTooltip(), "Hide") end
+end
+
+local function shopClose(control)
+    if not control.open then return end
+    control.open = nil
+    shopHush(control)
+    call(control.watch, "UnregisterEvent", "GLOBAL_MOUSE_DOWN")
+    call(control.box, "ClearFocus")
+    call(control.box, "Hide")
+    if control.shop ~= nil then call(control.press.frame, "Show") end
+end
+
+local function shopOpen(control)
+    local shop = control.shop
+    if shop == nil or control.open then return end
+    shopHush(control)
+    control.open = shop.key
+    -- The queue's number now, not the last paint's: Enter on it leaves the queue as it is.
+    local queued = tonumber((BBB:CraftQueueQty(shop.key))) or 0
+    call(control.box, "SetText", tostring(math.max(1, queued)))
+    call(control.press.frame, "Hide")
+    call(control.box, "Show")
+    call(control.box, "SetFocus")
+    call(control.box, "HighlightText")
+    call(control.watch, "RegisterEvent", "GLOBAL_MOUSE_DOWN")
+    shopSay(control, label("CRAFT_OVERLAY_SHOP_COUNT", "How many crafts?"))
+end
+
+local function shopTake(control)
+    local shop = control.shop
+    local ok, text = call(control.box, "GetText")
+    local count = ok and tonumber(text) or nil
+    if shop == nil or count == nil then return shopClose(control) end
+    local okSet, done, why = pcall(shop.set, count)
+    if okSet and done == true then
+        shopClose(control)
+    else
+        call(control.box, "HighlightText")
+        shopSay(control, okSet and why or label("CRAFT_SHOP_FAILED",
+            "Your shopping list could not be changed. Type /reload, then try again."))
+    end
+    BBB:CraftOverlayRepaint("form")
+end
+
+local function shopBox(control, parent)
+    local create = rawget(_G, "CreateFrame")
+    local ok, box = pcall(create, "EditBox", nil, parent)
+    if not ok or type(box) ~= "table" or not callable(box.SetFocus) then return nil end
+    call(box, "SetAutoFocus", false)
+    call(box, "SetFontObject", rawget(_G, FONT.value) or FONT.value)
+    call(box, "SetNumeric", true)
+    call(box, "SetMaxLetters", SHOP.LETTERS)
+    call(box, "SetJustifyH", "RIGHT")
+    call(box, "SetTextInsets", PRESS.PAD, PRESS.PAD, 0, 0)
+    call(box, "SetSize", SHOP.BOX, PRESS.HEIGHT)
+    for layer, spec in pairs({ BACKGROUND = { SHOP.RIM, 0 }, BORDER = { SHOP.FIELD, 1 } }) do
+        local okArt, art = call(box, "CreateTexture", nil, layer)
+        if okArt and type(art) == "table" then
+            call(art, "SetPoint", "TOPLEFT", box, "TOPLEFT", spec[2], -spec[2])
+            call(art, "SetPoint", "BOTTOMRIGHT", box, "BOTTOMRIGHT", -spec[2], spec[2])
+            call(art, "SetColorTexture", spec[1][1], spec[1][2], spec[1][3], spec[1][4])
+        end
+    end
+    call(box, "SetScript", "OnEnterPressed", function() pcall(shopTake, control) end)
+    for _, script in ipairs({ "OnEscapePressed", "OnEditFocusLost", "OnHide" }) do
+        call(box, "SetScript", script, function() pcall(shopClose, control) end)
+    end
+    call(box, "Hide")
+    return box
+end
+
+local function shopControl(block)
+    if block.shop ~= nil then return block.shop or nil end
+    block.shop = false
+    local control = {}
+    control.press = smallPress(block.frame, block.fonts.value, function() shopOpen(control) end)
+    if control.press == nil then return nil end
+    control.box = shopBox(control, block.frame)
+    control.watch = createFrame(block.frame)
+    if control.box == nil or control.watch == nil then
+        call(control.press.frame, "Hide")
+        return nil
+    end
+    call(control.watch, "SetScript", "OnEvent", function()
+        local ok, over = call(control.box, "IsMouseOver")
+        if ok and BBB.PlainValue(over) ~= true then pcall(shopClose, control) end
+    end)
+    call(control.press.frame, "SetScript", "OnEnter", function()
+        if control.shop ~= nil then pcall(shopSay, control, control.shop.hint) end
+    end)
+    call(control.press.frame, "SetScript", "OnLeave", function() pcall(shopHush, control) end)
+    block.shop = control
+    return control
+end
+
+-- The width the press under the cost takes for `shop`, or nil with none to lay. A box open for
+-- another recipe closes; one open for this recipe is left as it is, what was typed with it.
+local function shopWidth(block, shop)
+    local control = shop ~= nil and shopControl(block) or block.shop or nil
+    if not control then return nil end
+    if shop == nil or (control.open and control.open ~= shop.key) then shopClose(control) end
+    control.shop = shop
+    if shop == nil then
+        shopHush(control)
+        call(control.press.frame, "Hide")
+        control.at = nil
+        return nil
+    end
+    return math.max(control.open and SHOP.BOX or 0, pressWords(control.press, shop.words))
+end
+
+-- Stand the press, and the box it turns into, at the right end of the row at `y`.
+local function placeShop(block, y)
+    local control = block.shop
+    if not control or control.shop == nil then return end
+    call(control.press.frame, "SetSize", control.press.width, control.press.height)
+    if control.at ~= y then
+        control.at = y
+        for _, frame in ipairs({ control.press.frame, control.box }) do
+            call(frame, "ClearAllPoints")
+            call(frame, "SetPoint", "TOPRIGHT", block.frame, "TOPRIGHT", 0, y)
+        end
+    end
+    if not control.open then call(control.press.frame, "Show") end
 end
 
 local function syncBasis(control, basis)
@@ -1393,9 +1731,11 @@ end
 --- Show `detail` (a `paint:Detail` answer), or hide for nil; answers the height taken.
 --- The verdict sits on the title's own row. One source line per run of one age: a figure
 --- whose age (and price stamp, where both have one) matches the last laid source line lays
---- none, so every figure's age is named and none is read as another figure's. There is no
---- shorter form: a block with no room moves (the adapter's placement) rather than drop a
---- figure's source and age, which only the recipe rows may leave to the block.
+--- none, so every figure's age is named and none is read as another figure's; a verdict whose
+--- age the lines under it name (`below`) lays none either. There is no shorter form: a block
+--- with no room moves (the adapter's placement) rather than drop a figure's source and age,
+--- which only the recipe rows may leave to the block. The press a detail offers (`shop`)
+--- stands at the right end of the cost's source row.
 function Block:SetDetail(detail)
     if type(detail) ~= "table" or type(detail.lines) ~= "table" or #detail.lines == 0 then
         self:Clear()
@@ -1410,14 +1750,20 @@ function Block:SetDetail(detail)
     paintTone(self.title, "muted")
     -- On the verdict's row the name shares the verdict's line.
     put(self.title, self.frame, 0, headline and -(BLOCK.TITLE - BLOCK.LINE) or 0, self.width)
+    if self.cog then
+        call(self.cog, "ClearAllPoints")
+        call(self.cog, "SetPoint", "LEFT", self.title, "LEFT", math.ceil(stringWidth(self.title)), 0)
+        call(self.cog, "Show")
+    end
     local y = -BLOCK.TITLE
     local used = 0
+    local press, pressAt = shopWidth(self, detail.shop), nil
     for index, line in ipairs(detail.lines) do
         local slot = self:Slot(index)
         if slot == nil then break end
         used = index
         local height
-        local hasSource = type(line.source) == "string" and line.source ~= ""
+        local hasSource = type(line.source) == "string" and line.source ~= "" and not line.below
         local age = hasSource and (line.age or line.source) or nil
         local stamp = hasSource and tonumber(line.stamp) or nil
         local repeated = hasSource and age == lastAge
@@ -1428,10 +1774,14 @@ function Block:SetDetail(detail)
             y = 0
             -- `ageInHeadline` (the legacy pane, whose fold can cut the line under the
             -- verdict): the verdict names its age on its own row where both fit.
-            height = layFigure(self, slot, line, y, false, {
+            height = layFigure(self, slot, line, y, line.below == true, {
                 left = math.ceil(stringWidth(self.title)) + BLOCK.GAP,
                 drop = BLOCK.TITLE - BLOCK.LINE, height = BLOCK.TITLE,
                 aged = self.ageInHeadline == true })
+        elseif line.kind == "cost" and press ~= nil then
+            -- Its words level with the source's.
+            pressAt = y - BLOCK.LINE + BLOCK.LIFT + PRESS.RISE
+            height = layFigure(self, slot, line, y, repeated, nil, press)
         else
             height = layFigure(self, slot, line, y, repeated)
         end
@@ -1440,6 +1790,7 @@ function Block:SetDetail(detail)
         y = y - height
     end
     for index = used + 1, #self.slots do hideSlot(self.slots[index]) end
+    if pressAt ~= nil then placeShop(self, pressAt) else shopWidth(self, nil) end
     if self.switch and detail.control == true and detail.basis ~= nil then
         y = y - layBasis(self, detail.basis, y)
     else
@@ -1456,6 +1807,7 @@ end
 function Block:Clear()
     call(self.title, "SetText", "")
     for _, slot in ipairs(self.slots) do hideSlot(slot) end
+    shopWidth(self, nil)
     hideBasis(self)
     call(self.frame, "Hide")
     self.height = 0
@@ -1467,8 +1819,9 @@ function Block:Height() return self.height or 0 end
 
 --- The selected recipe's block: an addon frame parented to `host` with a title and a
 --- pool of figure lines, one per host. `opts`: width, anchor, point, relativePoint, x, y,
---- fonts, ageInHeadline, and `switch`, whether the block lays the basis switch a detail
---- offers. Methods: Place, SetDetail, Height, Clear.
+--- fonts, ageInHeadline, `switch`, whether the block lays the basis switch a detail offers,
+--- and `settings`, whether the cog that opens its settings stands after its name. Methods:
+--- Place, SetDetail, Height, Clear.
 function BBB:CraftOverlayDetailBlock(host, opts)
     if type(host) ~= "table" then return nil end
     local held = blocks[host]
@@ -1493,36 +1846,30 @@ function BBB:CraftOverlayDetailBlock(host, opts)
         switch = opts.switch == true }, Block)
     block:Place(opts.anchor or host, opts.point or "TOPLEFT",
         opts.relativePoint or "BOTTOMLEFT", opts.x or 0, opts.y or 0)
+    if opts.settings == true and callable(UI.SettingsCog) then
+        block.cog = UI.SettingsCog(frame, { tab = "game", group = "professions", size = BLOCK.COG,
+            line = BLOCK.SOURCE, glyphSize = 12 })
+    end
     block:Clear()
     blocks[host] = block
     return block
 end
 
--- The best recipes ───────────────────────────────────────────────────────────
--- Under the selected recipe's block: a heading, then up to three of the open profession's
--- recipes, best first, each its name and the profit its own row draws, in full. A line's
--- hover names the recipe and the oldest price behind its figure, as a row's does.
+-- The strip ──────────────────────────────────────────────────────────────────
+-- Under the selected recipe's block, one order whatever stands there: a heading with the recipes
+-- left to learn at its right end, then the craft that comes next, then up to three of the open
+-- profession's recipes, best first, each its name and the profit its own row draws, in full. A
+-- line that is a press (`onPick`) has the small presses' ground behind its name, a unit clear of the
+-- next one's; its hover names the oldest price behind its figure, as a row's does, and whatever of
+-- it was cut.
 
-local BEST = { TITLE = 14, LINE = 14, GAP = 4, SHADE = { 1, 1, 1, 0.08 } }
+local BEST = { TITLE = 14, LINE = 14, GAP = 2, SHADE = { 1, 1, 1, 0.08 } }
 
 local strips = setmetatable({}, { __mode = "k" })
 local stripLines = setmetatable({}, { __mode = "k" })
 
 local Strip = {}
 Strip.__index = Strip
-
-local function bestEnter(frame)
-    local line = stripLines[frame]
-    local model = line and line.model or nil
-    local tip = gameTooltip()
-    if model == nil or tip == nil then return end
-    call(tip, "SetOwner", frame, "ANCHOR_RIGHT")
-    call(tip, "AddLine", model.name or "", 1, 1, 1)
-    local r, g, b = toneRGB("source")
-    call(tip, "AddLine", model.source or "", r, g, b, true)
-    call(tip, "Show")
-    line.said = true
-end
 
 local function bestLeave(frame)
     local line = stripLines[frame]
@@ -1532,10 +1879,32 @@ local function bestLeave(frame)
     if tipOwnedBy(tip, frame) then call(tip, "Hide") end
 end
 
+local function bestEnter(frame)
+    local line = stripLines[frame]
+    local model = line and line.model or nil
+    local tip = gameTooltip()
+    if model == nil or tip == nil then return end
+    -- A line with no figure to date that shows all its words has nothing left to say.
+    if model.source == nil and not line.cut then return bestLeave(frame) end
+    call(tip, "SetOwner", frame, "ANCHOR_RIGHT")
+    call(tip, "AddLine", model.name or "", 1, 1, 1)
+    local r, g, b = toneRGB("source")
+    if model.source or model.note then
+        call(tip, "AddLine", model.source or model.note, r, g, b, true)
+    end
+    call(tip, "Show")
+    line.said = true
+end
+
+local function stripPick(strip, model)
+    if model ~= nil and model.go ~= nil and callable(strip.onPick) then pcall(strip.onPick, model) end
+end
+
 local function bestClick(frame)
     local line = stripLines[frame]
-    if line == nil or line.model == nil or not line.clickable then return end
-    if callable(line.strip.onPick) then pcall(line.strip.onPick, line.model.recipeID) end
+    if line == nil or line.model == nil then return end
+    if line.model.go ~= nil and callable(UI.Sound) then pcall(UI.Sound, "press") end
+    stripPick(line.strip, line.model)
 end
 
 -- One line of the strip, built on first need: nil where the client cannot build it.
@@ -1555,7 +1924,7 @@ local function stripLine(strip, index)
     call(name, "SetJustifyH", "LEFT")
     call(money, "SetJustifyH", "RIGHT")
     for _, text in ipairs({ name, money }) do call(text, "SetWordWrap", false) end
-    call(name, "SetPoint", "LEFT", frame, "LEFT", 0, 0)
+    call(name, "SetPoint", "LEFT", frame, "LEFT", PRESS.PAD, 0)
     call(money, "SetPoint", "RIGHT", frame, "RIGHT", 0, 0)
     local okShade, shade = call(frame, "CreateTexture", nil, "HIGHLIGHT")
     shade = okShade and type(shade) == "table" and shade or nil
@@ -1564,12 +1933,18 @@ local function stripLine(strip, index)
         call(shade, "SetColorTexture", BEST.SHADE[1], BEST.SHADE[2], BEST.SHADE[3],
             BEST.SHADE[4])
     end
+    local okGround, ground = call(frame, "CreateTexture", nil, "BACKGROUND")
+    ground = okGround and type(ground) == "table" and ground or nil
+    if ground then
+        call(ground, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, 0)
+        call(ground, "SetColorTexture", PRESS.REST[1], PRESS.REST[2], PRESS.REST[3], PRESS.REST[4])
+    end
     call(frame, "EnableMouse", true)
     call(frame, "SetScript", "OnEnter", function(owner) pcall(bestEnter, owner) end)
     call(frame, "SetScript", "OnLeave", function(owner) pcall(bestLeave, owner) end)
     call(frame, "SetScript", "OnClick", function(owner) pcall(bestClick, owner) end)
     call(frame, "Hide")
-    held = { frame = frame, name = name, money = money, shade = shade, strip = strip }
+    held = { frame = frame, name = name, money = money, shade = shade, ground = ground, strip = strip }
     stripLines[frame] = held
     strip.lines[index] = held
     return held
@@ -1586,58 +1961,113 @@ function Strip:Height(count)
     return BEST.GAP + BEST.TITLE + (tonumber(count) or 0) * BEST.LINE
 end
 
---- Lay `lines` (`paint:BestLine` answers, best first) `width` wide under the heading;
---- `clickable` lets a line take the click the strip's `onPick` hears. A line whose name
---- needs more room runs on as far as `reach[i]` allows, then its name gives way; its figure
---- is never cut. A line whose words are those it shows is not written again. Answers the
---- height taken, 0 with no line.
-function Strip:SetLines(lines, width, clickable, reach)
-    local count = type(lines) == "table" and #lines or 0
-    if count == 0 then
-        self:Clear()
-        return 0
+-- What a line's right end holds: its figure, else where the craft comes from.
+local function rightWords(model) return model.money or model.note or "" end
+
+-- Write a line's words where they changed, and measure them.
+local function lineWords(line, model)
+    local words = tostring(model.name) .. "|" .. rightWords(model)
+    if line.words ~= words then
+        line.words, line.width, line.drawn = words, nil, nil
+        call(line.name, "SetText", model.name or "")
+        paintTone(line.name, "value")
+        paintTone(line.money, model.money and "profit" or "muted")
+        local name = math.ceil(stringWidth(line.name))
+        call(line.money, "SetText", rightWords(model))
+        local right = math.ceil(stringWidth(line.money))
+        line.right = right > 0 and right + BLOCK.GAP or 0
+        line.wide = name
+        line.bare = PRESS.PAD + name + (callable(UI.FaceRoom) and UI.FaceRoom(name) or 0)
     end
-    width = math.max(1, math.floor(tonumber(width) or 1))
-    local heading = label("CRAFT_OVERLAY_BEST_TITLE", "Best now")
-    if self.heading ~= heading then
-        call(self.title, "SetText", heading)
-        self.heading = heading
+end
+
+-- What a line's words need where it may run `most` wide: a name with no room there beside what its
+-- craft asks, or where it comes from, keeps the line alone, and else gives way to the figure, which
+-- is never cut.
+local function lineNeed(line, model, most)
+    if model.money == nil and line.bare + line.right > most then return line.bare, 0 end
+    return line.bare + line.right, line.right
+end
+
+local function layLine(line, model, width)
+    if line.width == width then return end
+    line.width = width
+    local _, right = lineNeed(line, model, width)
+    line.cut = line.bare + line.right > width
+    call(line.money, right > 0 and "Show" or "Hide")
+    local room = math.max(1, width - right - PRESS.PAD)
+    call(line.name, "SetWidth", room)
+    call(line.ground, "SetSize", math.min(math.min(line.wide, room) + 2 * PRESS.PAD, width), BEST.LINE - 1)
+end
+
+-- The heading's row: what heads the lines, where there are any, and the recipes left to learn at
+-- its right end where both fit. Answers whether it drew anything.
+local function layHeading(strip, count, learn, width)
+    local heading = count > 0 and label("CRAFT_OVERLAY_BEST_TITLE", "Best now") or ""
+    if strip.heading ~= heading then
+        call(strip.title, "SetText", heading)
+        strip.heading = heading
     end
-    paintTone(self.title, "muted")
-    put(self.title, self.frame, 0, -BEST.GAP, width)
-    local laid, widest = 0, width
+    paintTone(strip.title, "muted")
+    local taken = 0
+    if learn ~= nil and strip.learn == nil then
+        strip.learn = smallPress(strip.frame, FONT.value, function() stripPick(strip, strip.learning) end) or false
+    end
+    local press = strip.learn or nil
+    if press ~= nil then
+        strip.learning = learn
+        local need = learn ~= nil and pressWords(press, learn.text) or 0
+        local lead = heading ~= "" and math.ceil(stringWidth(strip.title)) + BLOCK.GAP or 0
+        if need > 0 and lead + need <= width then
+            taken = need + BLOCK.GAP
+            call(press.frame, "SetSize", need, press.height)
+            call(press.frame, "ClearAllPoints")
+            call(press.frame, "SetPoint", "TOPRIGHT", strip.frame, "TOPLEFT", width, PRESS.RISE - BEST.GAP)
+            call(press.frame, "Show")
+        else
+            call(press.frame, "Hide")
+        end
+    end
+    put(strip.title, strip.frame, 0, -BEST.GAP, math.max(1, width - taken))
+    return heading ~= "" or taken > 0
+end
+
+--- Lay `lines` (`paint:BestLine` answers and the crafts `BBB:CraftOverlayLeads` names, each
+--- `{ name, money or note, source?, go?, key }`, a press where it has a `go`) under the heading,
+--- `learn` (`{ text, go, key }`) at its right end. `room` is what the adapter measured: `width`,
+--- which every row of the strip has clear, so their right ends stand in one column, and `reach[i]`,
+--- how far line i may run on past it where its words need more. Words that did not change are not
+--- written again. Answers the height taken, 0 with nothing laid.
+function Strip:SetLines(lines, learn, room)
+    lines = type(lines) == "table" and lines or {}
+    room = type(room) == "table" and room or {}
+    local width = math.max(1, math.floor(tonumber(room.width) or 1))
+    local reach, laid, widest = room.reach or {}, 0, width
     for index, model in ipairs(lines) do
         local line = stripLine(self, index)
         if line == nil then break end
         laid = index
-        local most = type(reach) == "table" and tonumber(reach[index]) or nil
-        local words = table.concat({ tostring(model.name), tostring(model.money), width,
-            tostring(most) }, "|")
-        local held = line.model
+        lineWords(line, model)
+    end
+    if not layHeading(self, laid, learn, width) and laid == 0 then
+        self:Clear()
+        return 0
+    end
+    for index = 1, laid do
+        local line, model, held = self.lines[index], lines[index], self.lines[index].model
+        local most = math.max(width, math.floor(tonumber(reach[index]) or width))
+        local wide = math.max(width, math.min(lineNeed(line, model, most), most))
         line.model = model
-        if line.words ~= words then
-            call(line.name, "SetText", model.name or "")
-            call(line.money, "SetText", model.money or "")
-            paintTone(line.name, "value")
-            paintTone(line.money, "profit")
-            local money = math.ceil(stringWidth(line.money)) + BLOCK.GAP
-            local name = math.ceil(stringWidth(line.name))
-            local need = name + (callable(UI.FaceRoom) and UI.FaceRoom(name) or 0) + money
-            line.width = width
-            if most ~= nil and need > width then
-                line.width = math.max(width, math.min(need, math.floor(most)))
-            end
-            call(line.name, "SetWidth", math.max(1, line.width - money))
-            line.words = words
-        end
-        if line.width > widest then widest = line.width end
+        layLine(line, model, wide)
+        if wide > widest then widest = wide end
         call(line.frame, "ClearAllPoints")
         call(line.frame, "SetPoint", "TOPLEFT", self.frame, "TOPLEFT", 0,
             -(BEST.GAP + BEST.TITLE + (index - 1) * BEST.LINE))
-        call(line.frame, "SetSize", line.width, BEST.LINE)
-        line.clickable = clickable == true
-        call(line.frame, "SetMouseClickEnabled", line.clickable)
-        if line.shade then call(line.shade, line.clickable and "Show" or "Hide") end
+        call(line.frame, "SetSize", wide, BEST.LINE)
+        call(line.frame, "SetMouseClickEnabled", model.go ~= nil)
+        local worn = model.go ~= nil and "Show" or "Hide"
+        call(line.shade, worn)
+        call(line.ground, worn)
         call(line.frame, "Show")
         -- An open hover, filled from the line it was opened on, says the line's new words.
         if line.said and (held == nil or held.name ~= model.name
@@ -1648,21 +2078,17 @@ function Strip:SetLines(lines, width, clickable, reach)
     for index = laid + 1, #self.lines do
         if self.lines[index] then hideLine(self.lines[index]) end
     end
-    if laid == 0 then
-        self:Clear()
-        return 0
-    end
     self.height = self:Height(laid)
     call(self.frame, "SetSize", widest, self.height)
     call(self.frame, "Show")
     return self.height
 end
 
---- Stand the strip under `anchor`, `x` in from its left edge.
-function Strip:Place(anchor, x)
+--- Stand the strip under `anchor`, `x` in from its left edge and `y` from its bottom.
+function Strip:Place(anchor, x, y)
     call(self.frame, "ClearAllPoints")
     call(self.frame, "SetPoint", "TOPLEFT", anchor or self.host, "BOTTOMLEFT",
-        tonumber(x) or 0, 0)
+        tonumber(x) or 0, tonumber(y) or 0)
 end
 
 --- Clear and hide.
@@ -1670,16 +2096,17 @@ function Strip:Clear()
     for _, line in ipairs(self.lines) do
         if line then hideLine(line) end
     end
+    if self.learn then call(self.learn.frame, "Hide") end
     call(self.frame, "Hide")
     self.height = 0
 end
 
---- Whether the strip shows lines.
+--- Whether the strip shows anything.
 function Strip:Shown() return (self.height or 0) > 0 end
 
---- The best recipes' strip: an addon frame parented to `host` with a heading and a pool
---- of lines, one per host. `opts.onPick(recipeID)` hears a click on a line laid
---- clickable. Methods: Height, SetLines, Place, Clear, Shown.
+--- The strip under a block: an addon frame parented to `host` with a heading and a pool of
+--- lines, one per host. `opts.onPick(model)` hears a press of a line or of the recipes left to
+--- learn, with the model it was laid from. Methods: Height, SetLines, Place, Clear, Shown.
 function BBB:CraftOverlayBestStrip(host, opts)
     if type(host) ~= "table" then return nil end
     local held = strips[host]
@@ -1827,13 +2254,14 @@ BBB._seams.CraftOverlayAdapters = function()
 end
 
 --- Repaint every profession window on screen now, through each adapter that installed
---- its painting (Preferences.lua, after a switch over the overlay changed). Safe with no
---- window open and in combat: a paint touches only the addon's own frames.
-function BBB:CraftOverlayRepaint()
+--- its painting (Preferences.lua, after a switch over the overlay changed); `part` "form"
+--- leaves the recipe rows as they are where a window parts the two. Safe with no window open
+--- and in combat: a paint touches only the addon's own frames.
+function BBB:CraftOverlayRepaint(part)
     for _, id in ipairs(order) do
         local adapter = adapters[id]
         if callable(adapter.repaint) and next(installed[id]) ~= nil then
-            pcall(adapter.repaint, adapter)
+            pcall(adapter.repaint, adapter, part)
         end
     end
 end

@@ -179,8 +179,11 @@ local NAV_HINT = {
             .. " anywhere.")
     end,
     crafting = function()
-        return label("UI_NAV_HINT_CRAFTING",
-            "Your craft queue and the materials it needs.")
+        -- Only the clients whose page lists recipes to learn load the file that answers this.
+        if type(BBB.CraftLearnOffered) == "function" and BBB:CraftLearnOffered() == true then
+            return label("UI_NAV_HINT_CRAFTING_LEARN", "Recipes to make or learn, and your queue.")
+        end
+        return label("UI_NAV_HINT_CRAFTING", "Your craft queue and the materials it needs.")
     end,
     leveling = function()
         return label("UI_NAV_HINT_LEVELING",
@@ -280,14 +283,14 @@ local TEXT = {
     densityCompact = function() return label("UI_SETTINGS_DENSITY_COMPACT", "Compact") end,
     sidebarLabel = function() return label("UI_SETTINGS_SIDEBAR_LABEL", "Sidebar") end,
     sidebar = function() return label("UI_SETTINGS_SIDEBAR", "Keep it expanded") end,
-    colour = function() return label("UI_SETTINGS_COLOUR", "Colour vision") end,
+    colour = function() return label("UI_SETTINGS_COLOUR", "Color vision") end,
     colourOff = function() return label("UI_SETTINGS_COLOUR_OFF", "Standard") end,
     colourDeuter = function() return label("UI_SETTINGS_COLOUR_DEUTER", "Deuteranopia") end,
     colourProtan = function() return label("UI_SETTINGS_COLOUR_PROTAN", "Protanopia") end,
     colourTritan = function() return label("UI_SETTINGS_COLOUR_TRITAN", "Tritanopia") end,
     access = function()
         return label("UI_SETTINGS_ACCESS",
-            "Status marks always show a symbol as well as a colour.")
+            "Status marks always show a symbol as well as a color.")
     end,
     minimapLabel = function() return label("UI_SETTINGS_MINIMAP_LABEL", "Minimap") end,
     minimap = function() return label("UI_SETTINGS_MINIMAP", "Show the button") end,
@@ -344,8 +347,10 @@ local TEXT = {
             "Toggle the BootyBayBroker window: %s · Press the auction bar's button: %s",
             keyOf("BBB_TOGGLE_WINDOW"), keyOf("BBB_PRESS_AUCTION_BAR"))
     end,
+    bindingSet = function() return label("UI_SETTINGS_KEYBINDING_SET", "Set keys") end,
     -- Where both are filed (the AddOns category, BINDING_HEADER_BOOTYBAYBROKER), so the
-    -- player finds them without searching a panel of hundreds of bindings.
+    -- player finds them without searching a panel of hundreds of bindings: said where the
+    -- press above cannot open that panel (grid.keys).
     bindingWhere = function()
         return label("UI_SETTINGS_KEYBINDING_WHERE",
             "Set them in the game menu: Key Bindings, then AddOns, then BootyBayBroker")
@@ -457,6 +462,7 @@ local TEXT = {
     -- The press at the tab row's end and the lines a registry control's hover adds
     -- (BBB:PreferenceInfo's `needs` and `command`).
     restore = function() return label("UI_SETTINGS_RESTORE", "Restore defaults") end,
+    restoreAgain = function() return label("UI_SETTINGS_RESTORE_AGAIN", "Press again") end,
     restoreNone = function()
         return label("UI_SETTINGS_RESTORE_NONE",
             "Everything on this page is already at its default.")
@@ -2437,6 +2443,7 @@ local function placeBadge(row)
     if type(badge.SetCount) == "function" then
         badge:SetCount(counted and row._badgeCount or nil)
     end
+    if type(badge.ShowMark) == "function" then badge:ShowMark(true) end
     -- On its pill the badge is as wide as the pill's padding needs, and the kit stands
     -- the mark that padding in; a badge with no pill stands the same distance further in.
     local pad = themeSpace("sm", 4)
@@ -2447,8 +2454,20 @@ local function placeBadge(row)
     end
     call(badge, "ClearAllPoints")
     if expanded then
-        call(badge, "SetPoint", "LEFT", row, "RIGHT",
-            -(NAV_INSET + NAV_BADGE_SLOT) + pad - lead, 0)
+        local x = -(NAV_INSET + NAV_BADGE_SLOT) + pad - lead
+        -- Where that column would cut the row's word, the pill stands at the row's inset and the
+        -- word takes the room its figure leaves; where that is too little still, the figure stands
+        -- without its mark.
+        local ends = themeRow("nav", 24) + UI.TextWidth(row.text, 0) + NAV_INSET - UI.WINDOW_NAV_ROW_WIDTH
+        local own = counted and type(badge.PaddedWidth) == "function" and -(NAV_INSET + badge:PaddedWidth()) or x
+        if own > x and ends > x then x = own end
+        if counted and x == own and ends > x and type(badge.ShowMark) == "function" then
+            badge:ShowMark(false)
+            call(badge, "SetWidth", badge:PaddedWidth())
+            badge:MarkLead()
+            x = -(NAV_INSET + badge:PaddedWidth())
+        end
+        call(badge, "SetPoint", "LEFT", row, "RIGHT", x, 0)
     else
         -- The mark alone, as far from the centred icon as the rail allows.
         call(badge, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, 0)
@@ -2646,9 +2665,11 @@ function UI.ShowSection(id)
 end
 
 -- What a section's nav badge says, READ-ONLY: `state, count` as the sidebar draws them, or
--- nil. The Dashboard's to-do card reads every section here, and refreshBadge tells the
--- open card when a badge moves. It builds no badge and needs no open window; a section the
--- shell pins `unsupported`, or one the player hid, answers nothing.
+-- nil, and third how many a press can work now (an ok badge's own count, and what a warn
+-- badge's entry says beside the blocked ones). The Dashboard's to-do card reads every section
+-- here, and refreshBadge tells the open card when a badge moves. It builds no badge and needs
+-- no open window; a section the shell pins `unsupported`, or one the player hid, answers
+-- nothing.
 function UI.SectionBadgeState(id)
     if type(id) ~= "string" or not SECTION_SET[id] or UI.SectionHidden(id) then return nil end
     local entry = sectionEntries[id]
@@ -2656,9 +2677,9 @@ function UI.SectionBadgeState(id)
     if window ~= nil and shownVariant(sectionRecord(window, id, false)) == "unsupported" then
         return nil
     end
-    local ok, state, count = pcall(entry.badge)
+    local ok, state, count, ready = pcall(entry.badge)
     if not ok or type(state) ~= "string" then return nil end
-    return state, tonumber(count)
+    return state, tonumber(count), tonumber(state == "ok" and count or ready)
 end
 
 -- Whether the window is on the player's screen (shown, and its parent too). A sidebar no
@@ -2801,6 +2822,7 @@ local function paintStatusBar(win)
         if win.fitReport ~= nil then win.fitReport() end
     end
     if win.version then win.version:Refresh() end
+    grid.news.mark(win)
 end
 
 local function buildStatusBar(win)
@@ -2823,6 +2845,7 @@ local function buildStatusBar(win)
         point = { "RIGHT", win.statusBar, "RIGHT", -(UI.WINDOW_HIT_TARGET + pad), 0 },
     })
     if win.version then win.version:SetResolver(TEXT.version) end
+    grid.news.press(win)
     -- An addon cannot open a browser, so the address opens ready to copy.
     local gap = themeSpace("sm", 4)
     local t = theme()
@@ -2832,8 +2855,8 @@ local function buildStatusBar(win)
         justify = "LEFT", captionLeft = pad,
         captionRight = type(outward) == "table" and grid.LINK_GLYPH_UNITS or nil,
         height = UI.WINDOW_HIT_TARGET,
-        point = { "RIGHT", win.version or win.statusBar, win.version and "LEFT" or "RIGHT",
-                  -gap, 0 },
+        point = { "RIGHT", win.versionPress or win.version or win.statusBar, win.version and "LEFT" or "RIGHT",
+                  win.versionPress and 0 or -gap, 0 },
         -- It sounds only when the address opens.
         sound = false,
         onClick = function()
@@ -3255,11 +3278,13 @@ local function placeNavFoot(win, sidebarHeight)
     end
 end
 
--- Whether section `id` has its row, asked once as the sidebar is built: an entry's
--- `navShown` answering false stands the row down until the next reload.
+-- Whether section `id` has its row, by its entry's `navShown`: asked as the sidebar is built,
+-- a false standing the row down until the next reload, and, where the entry is `navLive`, at
+-- each opening of the window (grid.nav.settle), so no row comes or goes under the pointer.
 function grid.navShown(id)
     local entry = sectionEntries[id]
     if type(entry) ~= "table" or type(entry.navShown) ~= "function" then return true end
+    if entry.navLive and window ~= nil and window._open then return window._navEligible[id] == true end
     local ok, shown = pcall(entry.navShown)
     return not ok or shown ~= false
 end
@@ -3321,10 +3346,11 @@ function UI.SectionHidden(id)
     return type(id) == "string" and grid.nav.hidden()[id] == true
 end
 
---- Whether a press may bring section `id` up: one the window registers and the player did not
---- hide.
+--- Whether a press may bring section `id` up: one the window registers, the player did not
+--- hide and, where its row comes and goes, that has its row.
 function UI.SectionReachable(id)
-    return UI.Section(id) ~= nil and not UI.SectionHidden(id)
+    local entry = UI.Section(id)
+    return entry ~= nil and not UI.SectionHidden(id) and (not entry.navLive or grid.navShown(id))
 end
 
 --- A press whose one job is to open section `id`, where its section is the one way to do what
@@ -3341,6 +3367,21 @@ function UI.SectionPress(press, id)
             "%s is hidden; show it again in Settings, Sections.", UI.SectionLabel(id) or id)
     end)
     return false
+end
+
+--- Something section `id` waited on is here: its row, which its entry's `navShown` kept off the
+--- built sidebar, stands at once where that says yes now. Never takes a row away.
+function UI.SectionRowArrived(id)
+    local win, entry = window, sectionEntries[id]
+    if win == nil or type(win._navEligible) ~= "table" or win._navEligible[id] or type(entry) ~= "table"
+        or type(entry.navShown) ~= "function" then
+        return false
+    end
+    local ok, shown = pcall(entry.navShown)
+    if not ok or shown == false then return false end
+    win._navEligible[id] = true
+    grid.nav.apply()
+    return true
 end
 
 -- The first section after `id` in the sidebar's order, round from the start, that the
@@ -3436,6 +3477,54 @@ function grid.nav.apply()
     win:RefreshBadges()
 end
 
+-- The menu of what the sidebar holds: a tick a section, Settings aside, the switches of
+-- Settings' Sections tab. The last one ticked stays so.
+function grid.nav.menu(win)
+    if BBB.FIRST_OPEN ~= true or type(UI.Menu) ~= "function" then return false end
+    win._navMenu = win._navMenu or UI.Menu(win.sidebar, {})
+    local function entries()
+        local list = { { kind = "title", text = TEXT.navShown } }
+        for i = 1, #SECTIONS do
+            local id = SECTIONS[i]
+            if grid.nav.keepable(id) and win._navEligible[id] then
+                local without = grid.nav.hidden()
+                local last = not without[id]
+                without[id] = true
+                last = last and not grid.nav.leaves(without)
+                list[#list + 1] = { kind = "check", text = NAV_BY_ID[id].text, disabled = last,
+                    hint = last and TEXT.navKeep or nil,
+                    checked = function() return not UI.SectionHidden(id) end,
+                    onToggle = function(on)
+                        grid.prefs.ask("SetPreference", "nav." .. id, on)
+                        win._navMenu:Rebind(entries())
+                    end }
+            end
+        end
+        return list
+    end
+    return win._navMenu ~= nil and win._navMenu:Open(entries()) == true
+end
+
+-- As the window opens: the rows that come and go (`navLive`) as they stand now, and the open
+-- section giving way to the first that has a row where its own went.
+function grid.nav.settle(win)
+    local moved = false
+    for i = 1, #SECTIONS do
+        local id = SECTIONS[i]
+        local entry = sectionEntries[id]
+        if type(entry) == "table" and entry.navLive then
+            local shown = grid.navShown(id)
+            moved = moved or shown ~= (win._navEligible[id] == true)
+            win._navEligible[id] = shown or nil
+            if not shown and win._section == id then
+                win:Select(UI.SectionHidden(DEFAULT_SECTION) and grid.nav.after(DEFAULT_SECTION)
+                    or DEFAULT_SECTION)
+            end
+        end
+    end
+    if moved then grid.nav.apply() end
+end
+
 -- One section's row, unplaced (the flow places it). Not a kit press, whose own hover
 -- ground would draw a second shape.
 function grid.navRow(win, entry)
@@ -3448,8 +3537,14 @@ function grid.navRow(win, entry)
     if not row then return nil end
     row._window, row._navText, row._navId = win, entry.text, entry.id
     call(row, "EnableMouse", true)
-    call(row, "RegisterForClicks", "LeftButtonUp")
-    call(row, "SetScript", "OnClick", function()
+    -- A right-click opens the menu of what the sidebar holds, on Retail and WoW Forever.
+    if BBB.FIRST_OPEN == true then
+        call(row, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
+    else
+        call(row, "RegisterForClicks", "LeftButtonUp")
+    end
+    call(row, "SetScript", "OnClick", function(_, button)
+        if button == "RightButton" then return grid.nav.menu(win) end
         if win._section ~= entry.id then grid.sound("tab") end
         win:Select(entry.id, true)
     end)
@@ -3499,9 +3594,9 @@ function grid.navFlow(win)
         if entry.group then
             header = win.navGroups[entry.group]
             if header ~= nil then header._navEmpty = true end
-        elseif win._navEligible[id] then
+        elseif win._navEligible[id] or win.navRows[id] ~= nil then
             local row = win.navRows[id] or win._navSpare[id]
-            if hidden[id] then
+            if hidden[id] or not win._navEligible[id] then
                 if row ~= nil then
                     navHoverLeave(row)
                     call(row, "Hide")
@@ -3726,7 +3821,17 @@ grid.SETTINGS_TABS = {
       groups = grid.PANELS_PAGE == "sections"
           and { "sections", "docktabs", "panels", "vendor", "alerts" }
           or { "sections", "docktabs", "alerts" } },
-    { id = "help", groups = { "help", "news" } },
+    { id = "help", groups = { "news", "help" } },
+}
+
+-- The words of the tabs that head a group or that a door from outside the page names.
+grid.TAB_WORDS = {
+    general = function() return label("UI_SETTINGS_TAB_GENERAL", "General") end,
+    game = function() return label("UI_SETTINGS_TAB_GAME", "In game") end,
+    auction = function() return label("UI_SETTINGS_TAB_AUCTION", "Auction house") end,
+    locks = function() return label("UI_SETTINGS_ITEM_LOCK", "Locked items") end,
+    sections = function() return label("UI_SETTINGS_TAB_SECTIONS", "Sections") end,
+    help = function() return label("UI_SETTINGS_TAB_HELP", "Help") end,
 }
 
 -- The groups whose rows are drawn from the registry, each with its heading.
@@ -3903,8 +4008,8 @@ end
 
 -- A sentence in a panel: a bounded, wrapping block (UI.TextBlock) whose width is the
 -- panel's, so it folds inside the panel rather than running past it.
-local function sentence(panel, resolver, color, font)
-    local block = UI.TextBlock(panel, { maxLines = 2, font = font or "small", color = color })
+local function sentence(panel, resolver, color, font, lines)
+    local block = UI.TextBlock(panel, { maxLines = lines or 2, font = font or "small", color = color })
     if block and resolver then block:SetResolver(resolver) end
     return block
 end
@@ -3960,14 +4065,19 @@ local function settingsWidth(section)
     return width
 end
 
+-- Whether every tab's groups share the one page: with no tab bar to choose by, and while the
+-- search shows what it found (UI/SettingsFind.lua).
+function grid.whole(section)
+    return section.tabs == nil or section.finding ~= nil
+end
+
 -- THE LABEL COLUMN, shared by every group of the shown tab: every labelled row starts
 -- its control at the same x, the longest label's measured end plus a gutter, so the
 -- controls line up down the page. A row not offered holds no label and measures nothing.
 local function labelColumn(section)
     local widest = 0
     for tab, regions in pairs(section.tabLabels or {}) do
-        -- With no tab bar every tab is on the one page, and shares its column.
-        if tab == section.tab or section.tabs == nil then
+        if tab == section.tab or grid.whole(section) then
             for i = 1, #regions do
                 local w = UI.TextWidth(regions[i], 0)
                 if w > widest then widest = w end
@@ -4010,6 +4120,14 @@ function grid.groupHead(panel)
     local rowH = themeRow("header", 22)
     placeAt(panel.heading, "LEFT", panel, 0, y + rowH / 2)
     return y + rowH
+end
+
+-- The same for a group that its own tab names: the tab's word heads it only on the one page of
+-- every tab, and on the tab itself it takes no room.
+function grid.tabHead(section, panel)
+    local whole = grid.whole(section)
+    call(panel.heading, whole and "Show" or "Hide")
+    return whole and grid.groupHead(panel) or 0
 end
 
 -- One labelled row at `y`, as tall as its control: the label in the column, the
@@ -4112,13 +4230,15 @@ local function layoutWindowPanel(section, width)
         y = layoutCheck(panel, section.minimapLabel, section.minimap, column, width, y + gapY)
     end
     -- The lock beside "Show the button" where the row has room, so the tab grows no taller
-    -- (at the shipped window no tab scrolls); under it, in the control column, where not.
+    -- (at the shipped window no tab scrolls), in the tab's second column where it fits there;
+    -- under it, in the control column, where not.
     local lock = section.minimapLock
     if lock then
-        local w = lock:Measure()
+        local w, step = lock:Measure(), themeSpace("lg", 12)
         local x = section.minimap
-            and column + (tonumber(call(section.minimap, "GetWidth")) or 0) + themeSpace("lg", 12)
+            and column + (tonumber(call(section.minimap, "GetWidth")) or 0) + step
         if x and x + w <= width then
+            x = math.max(x, grid.prefs.secondColumn(section, column, step, width)[lock] or x)
             call(lock, "SetWidth", w)
             placeAt(lock, "LEFT", panel, x, y - rowH / 2)
         else
@@ -5567,7 +5687,7 @@ end
 -- yields to (UI.Stack's), where the group stands alone on its tab; nil where every tab
 -- shares one page.
 function grid.lock.room(section)
-    if section.tabs == nil or type(section.Height) ~= "function" then return nil end
+    if grid.whole(section) or type(section.Height) ~= "function" then return nil end
     local height = tonumber(section:Height())
     if height == nil or height <= 0 then return nil end
     local pad = themeSpace("md", 8)
@@ -5651,7 +5771,8 @@ function grid.lock.layout(section, panel, width)
     grid.lock.fitPresses(panel)
     local gapY, gapX = themeSpace("sm", 4), themeSpace("md", 8)
     local rowH = grid.controlHeight()
-    local y, foot = 0, 0
+    local y = grid.tabHead(section, panel)
+    local foot = y
     local switch = panel.lockEnabled
     if switch ~= nil and switch.shown then
         foot = grid.lock.placeSwitch(panel, switch.check, width, y)
@@ -5711,7 +5832,7 @@ end
 function grid.lock.build(section, canvas)
     local api = grid.lock.api()
     if api == nil then return nil end
-    local panel = UI.Frame(canvas, {})
+    local panel = titledPanel(canvas, grid.TAB_WORDS.locks)
     if panel == nil then return nil end
     panel.rows = {}
     panel.well = UI.Frame(panel, {})
@@ -5754,7 +5875,7 @@ grid.navTab = {}
 
 function grid.navTab.build(section, canvas)
     if BBB.FIRST_OPEN ~= true then return nil end
-    local panel = UI.Frame(canvas, {})
+    local panel = titledPanel(canvas, grid.TAB_WORDS.sections)
     if panel == nil then return nil end
     panel.open = UI.Dropdown(panel, {
         dynamic = true, width = grid.hidden.WIDTH, height = grid.controlHeight(),
@@ -5789,8 +5910,22 @@ function grid.navTab.paint(panel)
         grid.prefs.ask("Preference", "nav.open") or grid.nav.LAST)
 end
 
--- The choice on the tab's first row; the switches under it from the control column, in as
--- many columns as fit, each as wide as the widest words, read down then across.
+-- The fewest lines `checks` take in `room`, read down then across, and how wide each column is:
+-- as its own widest words.
+function grid.navTab.columns(checks, room, gap)
+    for lines = 1, #checks do
+        local widths, total = {}, -gap
+        for i = 1, #checks do
+            local across = math.ceil(i / lines)
+            widths[across] = math.max(widths[across] or 0, checks[i]:Measure())
+        end
+        for i = 1, #widths do total = total + widths[i] + gap end
+        if total <= room or lines == #checks then return lines, widths end
+    end
+    return 0, {}
+end
+
+-- The choice on the tab's first row, and the switches under it from the control column.
 function grid.navTab.layout(section, panel, width)
     local gapY, gapX = themeSpace("sm", 4), themeSpace("lg", 12)
     local rowH = grid.controlHeight()
@@ -5801,25 +5936,20 @@ function grid.navTab.layout(section, panel, width)
         panel._wide = wide
         call(panel.open, "SetWidth", wide)
     end
-    local y = layoutRow(panel, panel.openLabel, panel.open, column, 0) + gapY
-    local shown, colW = {}, 0
+    local y = layoutRow(panel, panel.openLabel, panel.open, column,
+        grid.tabHead(section, panel)) + gapY
+    local shown = {}
     for i = 1, #panel.rows do
-        local row = panel.rows[i]
-        if row.shown then
-            shown[#shown + 1] = row
-            colW = math.max(colW, row.check:Measure())
-        end
+        if panel.rows[i].shown then shown[#shown + 1] = panel.rows[i].check end
     end
-    colW = math.min(colW, room)
-    local cols = math.max(1, math.floor((room + gapX) / (colW + gapX)))
-    local lines = math.ceil(#shown / cols)
+    local lines, widths = grid.navTab.columns(shown, room, gapX)
     placeAt(panel.shownLabel, "LEFT", panel, 0, y + rowH / 2)
+    local x = column
     for i = 1, #shown do
-        local check = shown[i].check
-        local across, down = math.floor((i - 1) / lines), (i - 1) % lines
-        call(check, "SetWidth", colW)
-        placeAt(check, "LEFT", panel, column + across * (colW + gapX),
-            y + down * (rowH + gapY) + rowH / 2)
+        local across, down = math.ceil(i / lines), (i - 1) % lines
+        if down == 0 and across > 1 then x = x + widths[across - 1] + gapX end
+        call(shown[i], "SetWidth", math.min(widths[across], room))
+        placeAt(shown[i], "LEFT", panel, x, y + down * (rowH + gapY) + rowH / 2)
     end
     return y + lines * rowH + math.max(lines - 1, 0) * gapY
 end
@@ -6031,6 +6161,52 @@ local HELP_ROWS = { "slash", "slashHelp", "status", "autoscan", "tooltip", "bags
 -- "does without" heading that shows only while one of them does.
 local WITHOUT_LINES = { "noEscape", "noMinimap", "themeNotes" }
 
+-- THE GAME'S OWN KEY PAGE, opened at the section our bindings stand in, on Retail and WoW
+-- Forever where the client has it: the player sets the key there, the addon never one. The
+-- game opens no options in a fight, so the press is greyed then.
+grid.keys = {}
+
+function grid.keys.page()
+    local settings = BBB.FIRST_OPEN == true and rawget(_G, "Settings") or nil
+    if type(settings) ~= "table" or type(settings.OpenToCategory) ~= "function" then return nil end
+    return settings.OpenToCategory, BBB.PlainValue(settings.KEYBINDINGS_CATEGORY_ID)
+end
+
+-- The section's name as the page lists it: the category's global string, else its own name.
+function grid.keys.section()
+    local count = BBB.PlainValue(BBB.ClientCall(rawget(_G, "GetNumBindings")))
+    for i = 1, type(count) == "number" and count or 0 do
+        local ok, action, category = BBB.ClientCallAll(rawget(_G, "GetBinding"), i)
+        category = ok and BBB.PlainValue(action) == "BBB_PRESS_AUCTION_BAR" and BBB.PlainValue(category) or nil
+        if type(category) == "string" then
+            local name = rawget(_G, category)
+            return type(name) == "string" and name or category
+        end
+    end
+    return nil
+end
+
+-- The section to unfold on that page and the names our two rows have there, for the press's
+-- hover: the page closes this window, and heads our rows with no name.
+function grid.keys.rows()
+    local rows = tostring(rawget(_G, "BINDING_NAME_BBB_TOGGLE_WINDOW")) .. BBB.JoinSeparator()
+        .. tostring(rawget(_G, "BINDING_NAME_BBB_PRESS_AUCTION_BAR"))
+    local section = grid.keys.section()
+    return section and BBB.FormatLabel("MARKET_CATEGORY_SUB", "%s: %s", section, rows) or rows
+end
+
+function grid.keys.open()
+    local open, id = grid.keys.page()
+    if id == nil or inCombat() then return end
+    pcall(open, id, grid.keys.section())
+end
+
+function grid.keys.paint(help)
+    if type(help) == "table" and help.setKeys ~= nil then
+        help.setKeys:SetReason(inCombat() and "IN_COMBAT" or nil)
+    end
+end
+
 -- A row's meaning from `x` to `pad` short of the group's right edge, folded there;
 -- answers the height it takes.
 function grid.placeRowText(block, panel, x, y, width, pad)
@@ -6081,6 +6257,11 @@ function grid.layoutHelpRows(panel, valueX, width, y, pad)
         local tall = math.max(keyH,
             grid.placeRowText(meaning, panel, valueX, y + gap / 2, width, pad))
         placeAt(key, "TOPLEFT", panel, pad, y + gap / 2)
+        if name == "bindingWhere" and panel.setKeys ~= nil then
+            -- Clear of the well's foot, which it stands on.
+            tall = grid.controlHeight() + gap
+            placeAt(panel.setKeys, "TOPLEFT", panel, valueX, y + gap / 2)
+        end
         local h = tall > 0 and (tall + gap) or 0
         if h > 0 and (keyH > 0 or ordinal == 0) then ordinal = ordinal + 1 end
         local band = panel[name .. "Band"]
@@ -6212,6 +6393,7 @@ local function refreshHelp(section)
     if help.binding ~= nil then
         help.binding:SetResolver(TEXT.binding)
     end
+    grid.keys.paint(help)
     local noEscape = UI.EscapeUnavailable() and true or false
     local noMinimap = UI.LauncherUnavailable() and true or false
     toggle(help.noEscape, noEscape, TEXT.noEscape)
@@ -6263,7 +6445,17 @@ local function buildHelpRows(help)
         local keyText = HELP_COMMANDS[name] or (name == "binding" and TEXT.keybindingLabel)
         if key and keyText then key:SetResolver(keyText) end
         help[name .. "Key"] = key
-        help[name] = sentence(rows, TEXT[name], "text.mid", "body")
+        if name == "bindingWhere" and select(2, grid.keys.page()) ~= nil then
+            help.setKeys = UI.Button(rows, { kind = "secondary", fit = true,
+                height = grid.controlHeight(), onClick = grid.keys.open })
+        end
+        if name == "bindingWhere" and help.setKeys ~= nil then
+            help.setKeys:SetWords(TEXT.bindingSet)
+            help.setKeys._hintFn = grid.keys.rows
+        else
+            -- Two actions and their keys: three lines in the longest languages.
+            help[name] = sentence(rows, TEXT[name], "text.mid", "body", name == "binding" and 3 or nil)
+        end
         if rows.surface ~= nil and type(material) == "table" and type(material.wash) == "function" then
             local ok, band = pcall(material.wash, rows, { token = "bg.row", blend = "BLEND",
                 shown = false })
@@ -6290,35 +6482,128 @@ function grid.buildReportRow(help)
     help.reportLabel = rowLabel(help, TEXT.report)
 end
 
--- WHAT'S NEW, on the Help tab (Retail and WoW Forever): the newest releases' lines, each
--- under the version it came in, as /bbb new prints them (Core.lua BBB:WhatsNew), each
--- resolved when it is drawn. The heading names no version: the lines come from several.
-grid.news = {}
+-- A press whose face is words another region draws (`words`, or `press._face` set later),
+-- sized by its caller or `opts` (UI.Frame's): the words, in `rest`, brighten under the pointer,
+-- the hover says `tip()`, and it sounds where `open()` opened something.
+function grid.wordPress(parent, words, rest, tip, open, opts)
+    opts = opts or {}
+    opts.kind = "Button"
+    local press = UI.Frame(parent, opts)
+    if press == nil then return nil end
+    press._face = words
+    call(press, "EnableMouse", true)
+    call(press, "RegisterForClicks", "LeftButtonUp")
+    call(press, "SetScript", "OnClick", function()
+        if open() then grid.sound("press") end
+    end)
+    local function ink(token)
+        paintWord(press._face, token)
+        if press.glyph ~= nil then grid.ink(press.glyph, token, true) end
+    end
+    local wire = type(press.HookScript) == "function" and "HookScript" or "SetScript"
+    call(press, wire, "OnEnter", function() ink("text.hi") end)
+    call(press, wire, "OnLeave", function() ink(rest) end)
+    if type(UI.AttachTooltip) == "function" then UI.AttachTooltip(press, { captionFn = tip }) end
+    return press
+end
+
+-- WHAT'S NEW, first on the Help tab (Retail and WoW Forever): the newest releases' lines
+-- (Core.lua BBB:WhatsNew), each version once in a column before its lines, resolved when
+-- drawn. A line about a setting stands in the press that opens it, through the door every cog
+-- uses and with the cog after its words. The page read takes the dot off the footer's version.
+grid.news = { COG = 20 }
+
+function grid.news.words()
+    return label("UI_SETTINGS_NEWS", "What's new")
+end
+
+function grid.news.door(panel, place)
+    local press = grid.wordPress(panel, nil, "text.mid",
+        function() return grid.opensWords(place[1], place[2]) end,
+        function() return UI.ShowSettings(place[1], place[2]) end)
+    if press ~= nil then press.glyph = grid.glyph(press, "navSettings", 12, { "RIGHT", "RIGHT", -2, 0 }) end
+    return press
+end
+
+-- A line at `y`, in its press as wide as its words and the cog where it has one; answers its
+-- height.
+function grid.news.place(panel, i, x, y, width, gap)
+    local block, press, cog = panel.lines[i], panel.doors[i], grid.news.COG
+    if press == nil or block == nil then return placeBlock(block, panel, x, y, width) end
+    local words = math.min(math.ceil(UI.TextWidth(block.text, 0)) + 1, math.max(width - x - cog, 1))
+    local h = grid.placeRowText(block, press, 0, 0, words + cog, cog)
+    placeAt(press, "TOPLEFT", panel, x, y)
+    call(press, "SetSize", words + cog, h)
+    -- Half of what parts it from the lines beside it.
+    call(press, "SetHitRectInsets", 0, 0, -gap / 2, -gap / 2)
+    return h
+end
 
 function grid.news.build(section, canvas)
     if BBB.FIRST_OPEN ~= true or type(BBB.WhatsNew) ~= "function" then return nil end
-    local ok, version, lines = pcall(BBB.WhatsNew, BBB)
+    local ok, version, lines, versions, _, doors = pcall(BBB.WhatsNew, BBB)
     if not ok or version == nil then return nil end
-    local panel = titledPanel(canvas, function()
-        return BBB.LocaleLabel("UI_SETTINGS_NEWS", "What's new")
-    end)
+    local panel = titledPanel(canvas, grid.news.words)
     if panel == nil then return nil end
-    panel.lines = {}
+    panel.lines, panel.tags, panel.doors = {}, {}, {}
     for i = 1, #lines do
-        panel.lines[i] = sentence(panel, function()
-            return BBB:WhatsNewLine(i) or ""
+        local door = doors[i] ~= nil and grid.news.door(panel, doors[i]) or nil
+        local line = sentence(door or panel, function()
+            local _, now = BBB:WhatsNew()
+            return now and now[i] or ""
         end, "text.mid", "body")
+        panel.lines[i], panel.doors[i] = line, door
+        if door ~= nil then door._face = line and line.text end
+        if i == 1 or versions[i] ~= versions[i - 1] then
+            panel.tags[i] = UI.Label(panel, { font = "body", color = "text.low" })
+            if panel.tags[i] then panel.tags[i]:SetResolver(function() return versions[i] end) end
+        end
     end
     function panel:ContentHeight()
         local width, gap = settingsWidth(section), themeSpace("sm", 4)
+        local x = 0
+        for _, tag in pairs(self.tags) do x = math.max(x, math.ceil(UI.TextWidth(tag, 0))) end
+        x = x + themeSpace("lg", 12)
         local y = grid.groupHead(self)
         for i = 1, #self.lines do
             if i > 1 then y = y + gap end
-            y = y + placeBlock(self.lines[i], self, 0, y, width)
+            placeAt(self.tags[i], "TOPLEFT", self, 0, y)
+            y = y + grid.news.place(self, i, x, y, width, gap)
         end
         return y
     end
+    local function seen(self)
+        if call(self, "IsVisible") ~= true or type(BBB.WhatsNewSeen) ~= "function" then return end
+        BBB:WhatsNewSeen()
+        if window ~= nil then grid.news.mark(window) end
+    end
+    call(panel, type(panel.HookScript) == "function" and "HookScript" or "SetScript", "OnShow", seen)
     return panel
+end
+
+-- The footer's version as a press on the same page, named on its hover, a dot before it until
+-- the page was read.
+function grid.news.press(win)
+    if BBB.FIRST_OPEN ~= true or win.version == nil then return end
+    local dotX, dotSize = 6, 5
+    local press = grid.wordPress(win.statusBar, win.version, "text.low", grid.news.words,
+        function() return UI.ShowSettings("help", "news") end, { height = UI.WINDOW_HIT_TARGET,
+            point = { { "LEFT", win.version, "LEFT", -math.ceil(dotX + dotSize / 2), 0 },
+                { "RIGHT", win.version, "RIGHT", 0, 0 } } })
+    if press == nil then return end
+    local material = UI.Material
+    if type(material) == "table" and type(material.dot) == "function" then
+        local ok, dot = pcall(material.dot, press, { token = "accent", size = dotSize,
+            point = { "CENTER", win.version, "LEFT", -dotX, 0 } })
+        if ok and type(dot) == "table" then press.dot = dot end
+    end
+    win.versionPress = press
+end
+
+function grid.news.mark(win)
+    local press = win.versionPress
+    if press == nil or press.dot == nil then return end
+    press.dot:SetShown(type(BBB.WhatsNewUnread) == "function" and BBB:WhatsNewUnread() == true)
 end
 
 -- The Auction house window group: where the lists open at the auction house (the mount
@@ -6733,23 +7018,26 @@ function grid.prefs.paint(row)
             row.status:Refresh()
             grid.prefs.statusDue(row)
         end
-        local usable = grid.prefs.ask("PreferenceUsable", id) == true
-        row.check:SetUIEnabled(usable)
-        if not usable and def.needs ~= nil then
-            local parent = grid.prefs.ask("PreferenceInfo", def.needs)
-            local ok, words = pcall(type(parent) == "table" and parent.text or nil)
-            row.reason = TEXT.needs(ok and type(words) == "string" and words or def.needs)
-        end
     else
         row.choice:Choose(value)
         if row.hint ~= nil then row.hint:Refresh() end
     end
+    -- What depends on a switch that is off greys with it, a choice as a switch.
+    local usable = grid.prefs.ask("PreferenceUsable", id) == true
+    for _, control in ipairs(row.check and { row.check } or row.choice.boxes) do
+        control:SetUIEnabled(usable)
+    end
+    if not usable and def.needs ~= nil then
+        local parent = grid.prefs.ask("PreferenceInfo", def.needs)
+        local ok, words = pcall(type(parent) == "table" and parent.text or nil)
+        row.reason = TEXT.needs(ok and type(words) == "string" and words or def.needs)
+    end
     return true
 end
 
--- A switch declared `beside` another stands on that switch's line, a gutter after its
--- words or at `at` where that is further right, where the line has room, its label
--- standing down; else on a row of its own under its label. `line` is that switch's line as
+-- A switch declared `beside` another entry stands on that one's line, a gutter after its
+-- words or choices or at `at` where that is further right, where the line has room, its
+-- label standing down; else on a row of its own under its label. `line` is that line as
 -- placed this pass. Answers whether it did.
 function grid.prefs.beside(panel, row, line, step, right, at)
     if row.def.beside == nil or row.check == nil then return false end
@@ -6769,12 +7057,14 @@ end
 -- THE SECOND COLUMN: on the shown tab, a switch that is the one other switch on its line
 -- stands at one x, a gutter after the widest such line, wherever it still fits there; a
 -- line of three or more keeps its own gutters, and one whose second takes a row of its own
--- sets no column. Answers { [row] = x }.
+-- sets no column. The Window group's minimap line is one of them. Answers { [row] = x }, that
+-- line's by its second switch.
 function grid.prefs.secondColumn(section, column, step, right)
     local rows, lines = section.prefRows, {}
     for i = 1, #rows do
         local row = rows[i]
-        if row.shown and row.check ~= nil and (row.tab == section.tab or section.tabs == nil) then
+        if row.shown and row.found ~= false and row.check ~= nil
+            and (row.tab == section.tab or grid.whole(section)) then
             local beside = row.def.beside
             if beside == nil then
                 lines[row.id] = { host = row, count = 0 }
@@ -6783,6 +7073,11 @@ function grid.prefs.secondColumn(section, column, step, right)
                 line.count, line.second = line.count + 1, row
             end
         end
+    end
+    if section.minimap and section.minimapLock and section.window._found ~= false
+        and (section.tab == "general" or grid.whole(section)) then
+        lines[section.minimapLock] = { host = { check = section.minimap, indent = 0 }, count = 1,
+            second = { check = section.minimapLock } }
     end
     local x = nil
     for _, line in pairs(lines) do
@@ -6796,12 +7091,20 @@ function grid.prefs.secondColumn(section, column, step, right)
         end
     end
     local out = {}
-    for _, line in pairs(lines) do
+    for id, line in pairs(lines) do
         if line.count == 1 and x ~= nil and x + line.second.check:Measure() <= right then
-            out[line.second] = x
+            out[id == section.minimapLock and id or line.second] = x
         end
     end
     return out
+end
+
+-- Whether a switch is declared on row `id`'s line, drawn now or not.
+function grid.prefs.shares(panel, id)
+    for i = 1, #panel.prefRows do
+        if panel.prefRows[i].def.beside == id then return true end
+    end
+    return false
 end
 
 -- A registry group's rows down the label column: a dependent switch one step in from
@@ -6816,8 +7119,8 @@ function grid.prefs.layout(section, panel, width)
     local aligned = grid.prefs.secondColumn(section, column, step, width)
     for i = 1, #panel.prefRows do
         local row = panel.prefRows[i]
-        if row.shown and not grid.prefs.beside(panel, row, lines[row.def.beside], step, width,
-            aligned[row]) then
+        if row.shown and row.found ~= false and not grid.prefs.beside(panel, row,
+            lines[row.def.beside], step, width, aligned[row]) then
             if placed > 0 then y = y + gapY end
             placed = placed + 1
             if row.check ~= nil then
@@ -6830,8 +7133,14 @@ function grid.prefs.layout(section, panel, width)
                         x + UI.CHECK_BOX_SIZE + themeSpace("sm", 4), y, width)
                 end
             else
-                y = layoutChoices(panel, row.choice, column, width, y)
-                y = grid.placeUnder(row.hint, panel, row.choice._x or column, y, width)
+                -- One step in from the switch it hangs under, where its track fits there and no
+                -- switch shares its line, which needs that room in the longest languages.
+                local x = column + row.indent * step
+                if x + row.choice.group:Width() > width or grid.prefs.shares(panel, row.id) then x = column end
+                y = layoutChoices(panel, row.choice, x, width, y)
+                local track = row.choice._x or column
+                lines[row.id] = { y = y - grid.controlHeight(), right = track + row.choice.group:Width() }
+                y = grid.placeUnder(row.hint, panel, track, y, width)
             end
         end
     end
@@ -6852,10 +7161,11 @@ function grid.prefs.page(id)
     return tab and tab.page or nil
 end
 
--- The shown tab's offered groups and no others, the first with no rule over it. With no
--- tab bar to choose by, every tab's offered groups show, in tab order, as one page.
+-- The shown tab's offered groups and no others, the first with no rule over it. On the one
+-- page of every tab (grid.whole) every tab's offered groups show, in tab order, a search's
+-- without those it left out, and a line of their own where it left out them all.
 function grid.prefs.showGroups(section)
-    local all = section.tabs == nil
+    local all = grid.whole(section)
     local first = true
     for i = 1, #grid.SETTINGS_TABS do
         local tab = grid.SETTINGS_TABS[i]
@@ -6864,6 +7174,7 @@ function grid.prefs.showGroups(section)
             local panel = section[tab.groups[j]]
             if panel ~= nil then
                 local shown = (all or tab.id == section.tab) and panel._offered ~= false
+                    and panel._found ~= false
                 call(panel, shown and "Show" or "Hide")
                 if shown then
                     panel._ruled, panel._stack = not first, section
@@ -6872,6 +7183,9 @@ function grid.prefs.showGroups(section)
                 end
             end
         end
+    end
+    if section.foundNone ~= nil then
+        call(section.foundNone, section.finding ~= nil and first and "Show" or "Hide")
     end
 end
 
@@ -6890,21 +7204,23 @@ function grid.prefs.pristine(page)
     return true
 end
 
--- The Restore defaults press for the shown tab: away on Help, and with no tab bar (every
--- tab on one page, so a press could not say which page it puts back); greyed with its
+-- The Restore defaults press for the shown tab: away on Help, and where every tab is on one
+-- page (a press could not say which page it puts back); greyed with its
 -- reason while the page has nothing to put back, or while what it could not put back
 -- stands unchanged since the press.
 function grid.prefs.paintRestore(section)
     local press = section.restore
     if press == nil then return end
     local page = grid.prefs.page(section.tab)
-    if page == nil or section.tabs == nil or type(BBB.ResetPreferences) ~= "function" then
+    if page == nil or grid.whole(section) or type(BBB.ResetPreferences) ~= "function" then
+        grid.prefs.standDown(section)
         call(press, "Hide")
         return
     end
     call(press, "Show")
     local held = section.restoreHeld
     if grid.prefs.pristine(page) then
+        grid.prefs.standDown(section)
         press:SetReason("UI_SETTINGS_RESTORE_NONE", TEXT.restoreNone())
     elseif held ~= nil and held.page == page then
         -- An already-resolved sentence: as its own key it resolves to itself.
@@ -6912,6 +7228,47 @@ function grid.prefs.paintRestore(section)
     else
         press:SetReason(nil)
     end
+end
+
+-- RESTORE DEFAULTS ASKS ON ITSELF, on Retail and WoW Forever: a first press turns its words
+-- to "Press again" and the next one restores. It takes its words back after ten seconds,
+-- with its tab, and once nothing is left to restore; a double-click is one press.
+function grid.prefs.askRestore(win, section)
+    if BBB.FIRST_OPEN ~= true then return grid.prefs.restore(win, section) end
+    local now, asked = grid.lock.now(), section.restoreAsked
+    local age = asked ~= nil and now ~= nil and now - asked or nil
+    if age ~= nil and age < grid.lock.AGAIN_MIN then return false end
+    grid.prefs.standDown(section)
+    if asked ~= nil and (age == nil or age <= grid.lock.AGAIN_MAX) then
+        return grid.prefs.restore(win, section)
+    end
+    section.restoreAsked = now or 0
+    UI.ExpireConfirmation(section.restore, grid.lock.AGAIN_MAX, function()
+        grid.prefs.standDown(section)
+    end)
+    section.restore:Refresh()
+    return false
+end
+
+function grid.prefs.standDown(section)
+    if section.restoreAsked == nil then return end
+    section.restoreAsked = nil
+    section.restore:Refresh()
+end
+
+-- As wide as the wider of its two words, so nothing beside it moves as it asks.
+function grid.prefs.fitRestore(section)
+    local press = section.restore
+    if press == nil then return end
+    press._fitFloor = UI.BUTTON_FIT_FLOOR
+    if BBB.FIRST_OPEN == true then
+        press:SetWords(TEXT.restoreAgain)
+        press._fitFloor = press:FitWidth()
+    end
+    press:SetWords(function()
+        return section.restoreAsked ~= nil and TEXT.restoreAgain() or TEXT.restore()
+    end)
+    press._fitFloor = press:FitWidth()
 end
 
 -- The shown tab's settings back at their defaults, the page refreshed once after. A box
@@ -6951,7 +7308,9 @@ function grid.prefs.tabRoom(section)
         width = width + 2 * themeSpace("sm", 4)
     end
     local press = section.restore
-    if press ~= nil and call(press, "IsShown") == true then
+    -- A search puts the press away and keeps its room, so no tab moves for it.
+    if press ~= nil and (call(press, "IsShown") == true
+        or section.finding ~= nil and grid.prefs.page(section.tab) ~= nil) then
         width = width - press:FitWidth() - themeSpace("lg", 12)
     end
     return width
@@ -6991,6 +7350,8 @@ end
 -- A tab chosen: its groups, the press for its page, and the page back at its top.
 function grid.prefs.showTab(win, section, id)
     if section.tab == id then return false end
+    if section.finding ~= nil then grid.find.stop(section) end
+    grid.prefs.standDown(section)
     section.tab = id
     win._settingsTab = id
     if section.syncing then return true end
@@ -7043,6 +7404,7 @@ function grid.prefs.sync(section)
         end
         section.tab = "general"
     end
+    if section.finding ~= nil then grid.find.scan(section) end
     grid.prefs.showGroups(section)
     grid.prefs.paintRestore(section)
     grid.prefs.layTabs(section)
@@ -7226,6 +7588,12 @@ end
 
 if type(BBB.RegisterPreference) == "function" then grid.prefs.register() end
 
+-- The page's search (UI/SettingsFind.lua, Retail and WoW Forever).
+if type(BBB._settingsFind) == "function" then
+    BBB._settingsFind({ grid = grid, text = TEXT, commands = HELP_COMMANDS, call = call })
+    BBB._settingsFind = nil
+end
+
 local function buildSettings(win, host)
     local state = UI.WindowState()
     local md = themeSpace("md", 8)
@@ -7236,6 +7604,7 @@ local function buildSettings(win, host)
             titleResolver = NAV_BY_ID.settings.text,
             point = { { "TOPLEFT", host, "TOPLEFT", 0, 0 },
                       { "TOPRIGHT", host, "TOPRIGHT", 0, 0 } },
+            search = grid.find and grid.find.box(function() return win._sections.settings end) or nil,
         })
     end
     -- THE TAB ROW, under the title and standing on the card it opens into: the tabs at
@@ -7273,7 +7642,7 @@ local function buildSettings(win, host)
     })
     if not section then return nil end
     section.header, section.page, section.tabRow = header, page, tabRow
-    -- The page opens on General; the tab chosen since is the window's for the session.
+    -- The tab chosen since the page first opened is the window's for the session.
     section.tab = grid.prefs.tabOf(win._settingsTab) ~= nil and win._settingsTab or "general"
     section.tabLabels = { general = {}, game = {}, auction = {}, locks = {}, sections = {}, help = {} }
     section.prefRows, section.prefById, section.tabOffered = {}, {}, {}
@@ -7504,7 +7873,8 @@ local function buildSettings(win, host)
         -- difference the player cannot see is a difference they will report as a bug.
         help.noEscape = sentence(help, nil, "text.low")
         help.noMinimap = sentence(help, nil, "text.low")
-        help.themeNotes = sentence(help, nil, "text.low")
+        -- Retail and WoW Forever leave it to /bbb status (Core.lua).
+        if BBB.FIRST_OPEN ~= true then help.themeNotes = sentence(help, nil, "text.low") end
     end
     section.help = help
     section.news = grid.news.build(section, canvas)
@@ -7546,9 +7916,9 @@ local function buildSettings(win, host)
     section.restore = UI.Button(tabRow, {
         kind = "secondary", fit = true, height = tabHeight,
         point = { "TOPRIGHT", tabRow, "TOPRIGHT", 0, 0 },
-        onClick = function() grid.prefs.restore(win, section) end,
+        onClick = function() grid.prefs.askRestore(win, section) end,
     })
-    if section.restore then section.restore:SetWords(TEXT.restore) end
+    grid.prefs.fitRestore(section)
     section.tabs = UI.TabBar(tabRow, {
         tabs = grid.prefs.tabSpecs(section),
         -- As wide as their words; the chosen tab wears the card it opens into.
@@ -7561,6 +7931,9 @@ local function buildSettings(win, host)
         self._width = tonumber(width)
         grid.prefs.layTabs(section)
     end)
+    if grid.find ~= nil and header ~= nil and header.search ~= nil then
+        grid.find.build(section, canvas)
+    end
 
     function section:PreferenceControl(id) return grid.prefs.control(self, id) end
 
@@ -7568,6 +7941,7 @@ local function buildSettings(win, host)
     -- moves every caption's measured width, so the section re-lays itself.
     function section:OnThemeChanged(kind)
         if kind ~= nil and kind ~= "scale" then return end
+        grid.prefs.fitRestore(self)
         grid.prefs.layTabs(self)
         self:Reflow()
     end
@@ -7614,6 +7988,13 @@ holdSection("settings", {
         end
         if type(panel.Reflow) == "function" then panel:Reflow() end
         return true
+    end,
+    -- The page left, or the window closed: it opens again on its tab.
+    deactivate = function()
+        local panel = window and window._sections and window._sections.settings
+        if type(panel) ~= "table" then return end
+        grid.prefs.standDown(panel)
+        if panel.finding ~= nil then grid.find.leave(panel) end
     end,
 })
 
@@ -7708,6 +8089,25 @@ function UI.SlideWindowOffHouse()
     end
     local okHost, host = pcall(dock.Host, dock)
     if not okHost or type(host) ~= "table" then return false end
+    return UI.SlideWindowOff(host)
+end
+
+-- THE SAME STEP OFF THE GAME'S MAIL WINDOW, which opens at the screen's left edge as ours does: a
+-- window open on Mail (Retail and WoW Forever) as the mailbox opens, or opened there by the player.
+function UI.SlideWindowOffMail()
+    local win, host = window, rawget(_G, "MailFrame")
+    if BBB.FIRST_OPEN ~= true or win == nil or win._section ~= "mail" or call(win, "IsShown") ~= true
+        or type(host) ~= "table" or BBB.OnScreen(host, false) ~= true then
+        return false
+    end
+    return UI.SlideWindowOff(host)
+end
+
+--- The shown window slid right off `host`, a game window it stands on, as far as the screen
+--- allows, kept apart from the player's place as above. Answers whether it moved.
+function UI.SlideWindowOff(host)
+    local win = window
+    if win == nil or type(host) ~= "table" or call(win, "IsShown") ~= true then return false end
     local hl, hr, hb, ht = boxInParent(host)
     local wl, wr, wb, wt = boxInParent(win)
     if hl == nil or wl == nil then return false end
@@ -7865,7 +8265,11 @@ local function buildWindow()
         -- find out. Thirteen guarded reads on a click, and no timer anywhere.
         self:RefreshBadges()
         if player == true then
+            self._displaced = nil
             UI.SaveWindowState({ section = wanted }, true)
+            -- Settings asked for anew shows its tab, not what was last searched for.
+            local settings = wanted == "settings" and self._sections.settings
+            if settings and settings.finding ~= nil then grid.find.leave(settings) end
         end
         return wanted
     end
@@ -8080,7 +8484,13 @@ local function buildWindow()
         if type(UI.MarketCool) == "function" then pcall(UI.MarketCool) end
     end)
     call(win, hook, "OnShow", function(self)
+        -- A window opening is one of the live-slot lane's triggers (LiveSlots.lua): before the
+        -- rows settle and the page paints, so what it lands stands in this same opening.
+        if type(BBB.OnLiveSlotWindowShown) == "function" then
+            pcall(BBB.OnLiveSlotWindowShown, BBB)
+        end
         if not self._open then
+            grid.nav.settle(self)
             self._open = true
             grid.sound("windowOpen")
         end
@@ -8088,10 +8498,6 @@ local function buildWindow()
         if record ~= nil then activateSection(record) end
         self:RefreshBadges()
         paintStatusBar(self)
-        -- A window opening is one of the live-slot lane's triggers (LiveSlots.lua).
-        if type(BBB.OnLiveSlotWindowShown) == "function" then
-            pcall(BBB.OnLiveSlotWindowShown, BBB)
-        end
         if type(UI.MarketWarm) == "function" then pcall(UI.MarketWarm) end
     end)
 
@@ -8109,13 +8515,12 @@ local function buildWindow()
     -- BEFORE the first selection: a restored Settings section builds inside it and
     -- states whether Escape works, which is this registration's answer.
     registerEscape()
-    -- An optional section whose row this window did not build (its file stood it down) is not
+    -- A section whose row this window did not build (its file stood it down) is not
     -- restored: the window opens on its default instead. The section the player chose to open
     -- on comes first, and a hidden one gives way to the next (win:Select).
     local restored = grid.nav.opening() or UI.WindowState().section
     local nav = NAV_BY_ID[restored]
-    if type(nav) == "table" and nav.optional and win:NavRow(restored) == nil
-        and not UI.SectionHidden(restored) then
+    if type(nav) == "table" and win:NavRow(restored) == nil and not UI.SectionHidden(restored) then
         restored = DEFAULT_SECTION
     end
     win:Select(restored)
@@ -8188,6 +8593,7 @@ function BBB:OnUIWindowCombatStart()
     combat.fighting = true
     if not window then return false end
     syncReloadPresses()
+    grid.keys.paint(window._sections.settings and window._sections.settings.help)
     combatHeld = {}
     for _, button in ipairs(window:ConfirmButtons()) do
         local ok, ctx = pcall(button.Context, button)
@@ -8211,6 +8617,7 @@ function BBB:OnUIWindowCombatEnd()
     local held = combatHeld
     combatHeld = nil
     syncReloadPresses()
+    if window then grid.keys.paint(window._sections.settings and window._sections.settings.help) end
     -- The Market's warm-up stood down for the fight behind the open window.
     if window and call(window, "IsShown") == true and type(UI.MarketWarm) == "function" then
         pcall(UI.MarketWarm)
@@ -8329,13 +8736,81 @@ function BBB:ShowUIWindow()
     if window._slidDx == nil or call(window, "IsShown") ~= true then window:ApplyGeometry() end
     local shown = (call(window, "Show")) and true or false
     -- Above whatever the player last used in the window's strata.
-    if shown then call(window, "Raise") end
+    if shown then
+        call(window, "Raise")
+        UI.SlideWindowOffMail()
+    end
     return shown
+end
+
+-- A group a press asked for, lit for two seconds so the eye finds it on the page.
+grid.LIT_SECONDS = 2
+
+function grid.light(section, panel)
+    if section.lit ~= nil then section.lit:Hide() end
+    local material, pad = UI.Material, themeSpace("sm", 4)
+    if panel._light == nil and type(material) == "table" and type(material.wash) == "function" then
+        local ok, wash = pcall(material.wash, panel, { token = "wash.select", shown = false, points = {
+            { "TOPLEFT", panel, "TOPLEFT", -pad, 0 }, { "BOTTOMRIGHT", panel, "BOTTOMRIGHT", pad, -pad } } })
+        panel._light = ok and type(wash) == "table" and wash or false
+    end
+    local wash = panel._light
+    if not wash then return end
+    section.lit = wash
+    wash:Show()
+    local mark = {}
+    section.litMark = mark
+    if not BBB.ClientAfter(grid.LIT_SECONDS, function()
+        if section.litMark == mark then wash:Hide() end
+    end) then
+        wash:Hide()
+    end
+end
+
+-- What a door to a group of Settings says on its hover: the tab's word, and on In game, which
+-- names no place to somebody who has not seen that tab, the group's.
+function grid.opensWords(tab, group)
+    local named = tab == "game" and grid.PREF_GROUPS[group] or grid.TAB_WORDS[tab]
+    return BBB.FormatLabel("VENDOR_DOCK_SETTINGS_TIP", "Opens Settings: %s", named())
+end
+
+--- The cog that opens Settings at the group of a panel outside this window, on Retail and WoW
+--- Forever: `opts.tab` (a word of grid.TAB_WORDS) and `opts.group`, each also a function
+--- answering it at the press, and the kit's `size`, `glyphSize` (14) and `point`. With
+--- `opts.line`, a line of text's height, it is the glyph alone, for the end of that line, and
+--- takes a click over a whole press's height. nil elsewhere.
+function UI.SettingsCog(parent, opts)
+    if BBB.FIRST_OPEN ~= true or type(UI.IconButton) ~= "function" then return nil end
+    local function asked(value)
+        if type(value) == "function" then return value() end
+        return value
+    end
+    local function words() return grid.opensWords(asked(opts.tab), asked(opts.group)) end
+    local function open() UI.ShowSettings(asked(opts.tab), asked(opts.group)) end
+    if opts.line == nil then
+        return UI.IconButton(parent, { glyph = "navSettings", size = opts.size,
+            glyphSize = opts.glyphSize or 14, point = opts.point, tooltipFn = words, onClick = open })
+    end
+    local press = grid.press(parent, { tinted = true, onClick = function()
+        grid.sound("press")
+        open()
+    end })
+    local glyph = press and grid.glyph(press, "navSettings", opts.glyphSize)
+    if glyph == nil then
+        call(press, "Hide")
+        return nil
+    end
+    press.glyph, press.marks[1] = glyph, glyph
+    call(press, "SetSize", opts.size, opts.line)
+    local over = (UI.WINDOW_HIT_TARGET - opts.line) / 2
+    call(press, "SetHitRectInsets", 0, 0, -over, -over)
+    if type(UI.AttachTooltip) == "function" then UI.AttachTooltip(press, { captionFn = words }) end
+    return press
 end
 
 -- The window opened on Settings at `tab` (an id of grid.SETTINGS_TABS); a tab it does not
 -- know opens Settings on the tab it would open on anyway. `group`, a group of that tab, is
--- brought into the card. Truthy once Settings is shown.
+-- brought into the card and lit. Truthy once Settings is shown.
 function UI.ShowSettings(tab, group)
     local ok, shown = pcall(BBB.ShowUIWindow, BBB)
     if not ok or not shown or window == nil then return false end
@@ -8352,14 +8827,109 @@ function UI.ShowSettings(tab, group)
             if type(top) == "number" then
                 pcall(section.Reveal, section, top, top + (tonumber(call(panel, "GetHeight")) or 0))
             end
+            grid.light(section, panel)
         end
     end
+    return true
+end
+
+--- The window opened on Settings with `words` in its search box (/bbb settings <words>).
+--- Truthy once the page shows what they find; false where the page has no search.
+function UI.FindSettings(words)
+    if grid.find == nil or type(words) ~= "string" or not UI.ShowSettings() then return false end
+    local box = window._sections.settings and window._sections.settings.header.search
+    if box == nil then return false end
+    box:SetQuery(words)
     return true
 end
 
 function BBB:HideUIWindow()
     if window == nil then return false end
     return (call(window, "Hide")) and true or false
+end
+
+-- ── Where the player stands (Retail and WoW Forever) ─────────────────────────
+--
+-- Another addon may put its own window over the auction house, a profession or the bank:
+-- nothing of ours that hangs on the game's window is then on screen, while our own page still
+-- does the work. The window's own open lands on that page, and at a mailbox on Mail while a
+-- mail is ready to send.
+
+-- Whether a press on section `id`'s page has something to do now, whatever is blocked beside it.
+function grid.nav.waiting(id)
+    local _, _, ready = UI.SectionBadgeState(id)
+    return (ready or 0) > 0
+end
+
+-- A game window's own shown flag; nil where the client does not say it plainly.
+function grid.nav.flag(frame)
+    if type(frame) ~= "table" then return nil end
+    return BBB.PlainValue(BBB.ClientCall(frame.IsShown, frame))
+end
+
+-- Whether a game window is out of sight. One whose state is not read plainly counts as in view,
+-- as it does for what of ours hangs on it.
+function grid.nav.away(frame) return not BBB.OnScreen(frame, true) end
+
+-- `show` brings up the part of the page the stop is for, held for that showing alone.
+grid.nav.STANDS = {
+    { id = "auctioning", here = function()
+        return BBB:AHVisitOpen() == true and grid.nav.away(_G.AuctionHouseFrame)
+    end },
+    { id = "crafting", here = function()
+        local host = _G.ProfessionsFrame
+        return grid.nav.flag(host) == true and grid.nav.away(host) and BBB:CraftOpenLine() ~= nil
+    end, show = function() BBB:ShowCraftProfession(BBB:CraftOpenLine()) end },
+    { id = "warehouse", here = function()
+        local dock = UI.DockById("bank")
+        return dock ~= nil and dock.atHost == true and grid.nav.away(_G.BankFrame)
+            and grid.nav.away(_G.AccountBankPanel) and grid.nav.waiting("warehouse")
+    end, show = function() BBB:SelectLogisticsTab("warehouse", "moves", { hold = true }) end },
+    { id = "mail", here = function()
+        -- Not the sidebar's count, where a refused mail of the task list stands before the
+        -- player's own.
+        return BBB:MailboxOpen() == true
+            and (BBB:MailLocalReady() > 0 or BBB:LogisticsTaskListWaiting("mail") > 0)
+    end },
+}
+
+-- The entry of STANDS the player stands at, or nil.
+function grid.nav.place()
+    if BBB.FIRST_OPEN ~= true or grid.nav.flag(_G.UIParent) == false then return nil end
+    for i = 1, #grid.nav.STANDS do
+        local place = grid.nav.STANDS[i]
+        local ok, here = pcall(place.here)
+        if ok and here == true and UI.SectionReachable(place.id) then return place end
+    end
+    return nil
+end
+
+--- The page for what the player stands at, by its section id: the auction house or a
+--- profession whose game window is out of sight, a bank out of sight with moves to make, a
+--- mailbox with a mail ready; nil in every other case, on a page with no row, and always on
+--- the Classic manifests.
+function BBB:WhereThePlayerStands()
+    local place = grid.nav.place()
+    return place and place.id or nil
+end
+
+-- The section the window's own open lands on, or nil for where the player left it, and what
+-- shows its part of that page: the section they chose in Settings, else the one for where they
+-- stand. The section that one took the place of comes back at the first open elsewhere, unless
+-- any press has opened another since.
+function grid.nav.landing(win)
+    local chosen = grid.nav.opening()
+    if chosen ~= nil then return chosen end
+    if win._section ~= win._landed then win._displaced = nil end
+    local place = grid.nav.place()
+    if place == nil then
+        local was = win._displaced
+        win._displaced, win._landed = nil, nil
+        return was
+    end
+    if win._section ~= place.id and win._displaced == nil then win._displaced = win._section end
+    win._landed = place.id
+    return place.id, place.show
 end
 
 -- TRUTHY ONLY WHEN IT ACTUALLY SHOWED OR HID A BUILT WINDOW. That is the whole
@@ -8372,10 +8942,11 @@ function BBB:ToggleUIWindow()
     if window == nil then return false end
     local shown = call(window, "IsShown")
     if shown == true then return self:HideUIWindow() end
-    -- The window's own open (the key, the minimap button, a bare /bbb) lands on the section
-    -- the player chose to open on, where they chose one.
-    local open = grid.nav.opening()
+    -- The window's own open: the key, the minimap button, a bare /bbb.
+    local open, show = grid.nav.landing(window)
     if open ~= nil and window._section ~= open then pcall(window.Select, window, open) end
+    -- Also where the window already stands on that page, left on another part of it.
+    if show ~= nil then pcall(show) end
     return self:ShowUIWindow()
 end
 
@@ -8432,10 +9003,16 @@ UI.LAUNCHER_BROKER_NAME = "BootyBayBroker"
 local LAUNCHER_BORDER = "Interface\\Minimap\\MiniMap-TrackingBorder"
 local LAUNCHER_ICON = "Interface\\AddOns\\BootyBayBroker\\Media\\MinimapIcon.tga"
 
--- The three hover hints, one per gesture, "Gesture: what it does"; resolvers holding their
--- literal keys and fallbacks.
+-- The hover's words: a hint per gesture, "Gesture: what it does", under what waits for the
+-- player; resolvers holding their literal keys and fallbacks.
 local LAUNCHER_TEXT = {
+    -- The page it opens on, where that is the one for where the player stands.
     open = function()
+        local shut = window == nil or call(window, "IsShown") ~= true
+        local page = shut and grid.nav.opening() == nil and BBB:WhereThePlayerStands() or nil
+        if page ~= nil then
+            return BBB.FormatLabel("UI_LAUNCHER_HINT_OPEN_PAGE", "Left-click: open %s", UI.SectionLabel(page))
+        end
         return label("UI_LAUNCHER_HINT_OPEN", "Left-click: open or close the window")
     end,
     more = function()
@@ -8448,6 +9025,18 @@ local LAUNCHER_TEXT = {
     coming = function(money, due)
         return BBB.FormatLabel("UI_LAUNCHER_COMING", "Gold on the way: %s, next %s", money, due)
     end,
+    undercut = function(n)
+        if n == 1 then return label("UI_LAUNCHER_UNDERCUT_ONE", "Undercut: 1 auction") end
+        return BBB.FormatLabel("UI_LAUNCHER_UNDERCUT", "Undercut: %d auctions", n)
+    end,
+    ready = function(item, character)
+        return BBB.FormatLabel("UI_LAUNCHER_COOLDOWN_READY", "%s (%s): ready", item, character)
+    end,
+    readyIn = function(item, character, span)
+        return BBB.FormatLabel("UI_LAUNCHER_COOLDOWN_IN", "%s (%s): ready in %s", item, character,
+            span)
+    end,
+    others = function(n) return BBB.FormatLabel("UI_LAUNCHER_COOLDOWN_MORE", "+%d more", n) end,
 }
 
 local launcher = nil
@@ -8456,14 +9045,55 @@ local launcherUnavailable = false
 -- holds the button, that library, the db table handed to it and the last persisted angle.
 local broker = {}
 
--- Every hint in one region, newline-joined, through UI.AttachTooltip's BODY resolver (what
--- a click does is body, never the reason slot).
+-- Everything in one region, newline-joined, through UI.AttachTooltip's BODY resolver (what a
+-- click does is body, never the reason slot): the gold on its way, the undercut auctions, the
+-- cooldowns, then the clicks, on Retail and WoW Forever in the ink of a note, so that what waits
+-- stands out. The drag has a hint on the Classic manifests alone.
 local function launcherHints(noDrag)
-    local hints = LAUNCHER_TEXT.open() .. "\n" .. LAUNCHER_TEXT.more()
-    if not noDrag then hints = hints .. "\n" .. LAUNCHER_TEXT.drag() end
-    local coming = broker.comingLine()
-    if coming ~= nil then return coming .. "\n" .. hints end
-    return hints
+    local lines = {}
+    lines[1] = broker.comingLine()
+    lines[#lines + 1] = broker.undercutLine()
+    broker.cooldownLines(lines)
+    for _, hint in ipairs({ LAUNCHER_TEXT.open(), LAUNCHER_TEXT.more() }) do
+        lines[#lines + 1] = BBB.FIRST_OPEN == true
+            and BBB.PaletteText("token", "text.low", "9b968c", hint) or hint
+    end
+    if not noDrag and BBB.FIRST_OPEN ~= true then lines[#lines + 1] = LAUNCHER_TEXT.drag() end
+    return table.concat(lines, "\n")
+end
+
+-- How many of the player's auctions the held prices call undercut (Undercuts.lua), or nil.
+function broker.undercutLine()
+    if type(BBB.UndercutHeldCount) ~= "function" then return nil end
+    local ok, n = pcall(BBB.UndercutHeldCount, BBB)
+    if not ok or type(n) ~= "number" or n < 1 then return nil end
+    return LAUNCHER_TEXT.undercut(math.floor(n))
+end
+
+-- The crafts the player's characters may make again, or soonest (Cooldowns.lua), onto
+-- `lines`: two, then how many more there are.
+broker.COOLDOWNS = 2
+
+function broker.cooldownLines(lines)
+    if type(BBB.CooldownRows) ~= "function" then return end
+    local ok, rows = pcall(BBB.CooldownRows, BBB)
+    if not ok or type(rows) ~= "table" then return end
+    for i = 1, math.min(#rows, broker.COOLDOWNS) do
+        local row = rows[i]
+        local text
+        if row.ready then
+            text = LAUNCHER_TEXT.ready(row.itemName, row.character)
+        else
+            local now = BBB:ServerNow()
+            local span = type(now) == "number"
+                and BBB.AgeSpanText(math.max(60, row.readyAt - now), { units = 2 }) or nil
+            text = span and LAUNCHER_TEXT.readyIn(row.itemName, row.character, span)
+        end
+        lines[#lines + 1] = text or nil
+    end
+    if #rows > broker.COOLDOWNS then
+        lines[#lines + 1] = LAUNCHER_TEXT.others(#rows - broker.COOLDOWNS)
+    end
 end
 
 -- The character playing's sale gold on its way and when the next of it is due, or nil.
@@ -8473,7 +9103,7 @@ function broker.comingLine()
     end
     local ok, coming = pcall(BBB.SaleNoticesComing, BBB)
     if not ok or type(coming) ~= "table" then return nil end
-    local okMoney, money = pcall(BBB.FormatMoneyIcons, BBB, coming.copper)
+    local okMoney, money = pcall(BBB.SaleNoticesMoney, BBB, coming)
     local okDue, due = pcall(BBB.SaleNoticesDueText, BBB, coming)
     if not (okMoney and okDue) or type(money) ~= "string" or type(due) ~= "string" then
         return nil
@@ -8650,6 +9280,7 @@ end
 -- A shape published after the mask, or in another addon's login handler after ours, comes with
 -- no mask or resize to follow: the native button is checked once more as the world is entered.
 function BBB:OnUIWindowEnteringWorld()
+    broker.retext()
     if broker.entered or launcher == nil or broker.icon ~= nil then return end
     broker.entered = true
     pcall(ring.reshape, launcher)
@@ -8857,7 +9488,7 @@ local function buildLauncherButton(map)
     return button
 end
 
--- Whether a drag would move the button now, which is when its hover offers one. A collector
+-- Whether a drag would move the button now, which is when a hover may offer one. A collector
 -- clears the drag scripts, or keeps them and takes the button off the ring (rule 8).
 -- LibDBIcon's button drags while it is the map's child and its db is not locked.
 function broker.canDrag(button)
@@ -8915,13 +9546,42 @@ function broker.library(name)
 end
 
 -- The broker's tooltip: the display that owns `tip` has already anchored it and shows it.
--- The drag hint only on our own minimap button, since a broker bar's drag is its own.
+-- The Classic manifests' drag hint only on our own minimap button, since a broker bar's drag
+-- is its own.
 function broker.tooltip(tip)
     if type(tip) ~= "table" or type(tip.AddLine) ~= "function" then return end
     grid.tipLine(tip, "title", TEXT.title())
     local onRing = launcher ~= nil and BBB.PlainValue(call(tip, "GetOwner")) == launcher
         and broker.canDrag(launcher)
     grid.tipLine(tip, "line", launcherHints(not onRing))
+end
+
+-- What a display bar (Titan Panel) draws beside the icon: the hover's first live line, the gold on
+-- its way or the undercut auctions, or no text. While gold is on its way it is worded anew each
+-- minute, as the time to the next of it runs down. Retail and WoW Forever, which have both.
+broker.TEXT_SECONDS = 60
+
+function broker.retext()
+    local object = broker.data
+    if object == nil then return end
+    local gold = broker.comingLine()
+    local text = gold or broker.undercutLine()
+    pcall(function() object.text = text end)
+    if gold == nil or broker.counting then return end
+    broker.counting = BBB.ClientAfter(broker.TEXT_SECONDS, function()
+        broker.counting = nil
+        broker.retext()
+    end) or nil
+end
+
+-- The object's text follows what it says: the sales heard (SaleNotices.lua) and the count of
+-- undercut auctions (Undercuts.lua). First worked out as the world is entered: before that neither
+-- the prices nor the character are sure, and the count stands for a minute.
+function broker.follow(object)
+    broker.data = object
+    for _, watch in ipairs({ "SaleNoticesWatch", "UndercutsWatch" }) do
+        if type(BBB[watch]) == "function" then pcall(BBB[watch], BBB, broker.retext) end
+    end
 end
 
 -- NewDataObject answers nil for a name already taken.
@@ -8978,8 +9638,8 @@ function UI.ApplyLauncherLock()
     return locked
 end
 
--- The button's hover for the compartment row (Constants.lua): the title, any gold on its
--- way and the click hints, in the same inks; no drag hint, since the row does not drag.
+-- The button's hover for the compartment row (Constants.lua), in the same inks; no drag
+-- hint, since the row does not drag.
 function UI.LauncherTooltip(tip) return broker.tooltip(tip) end
 
 -- LibDBIcon's button for our broker object, or nil. Register RAISES on a name already
@@ -9022,6 +9682,7 @@ function UI.BuildLauncher()
     broker.built = true
     local ldb = broker.library("LibDataBroker-1.1")
     local object = ldb and broker.object(ldb)
+    if object then broker.follow(object) end
     local map = minimapFrame()
     if map == nil then
         -- STATED, NOT SILENT — the same rule the Escape registration follows: a

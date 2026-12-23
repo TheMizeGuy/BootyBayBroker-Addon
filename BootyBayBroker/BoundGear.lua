@@ -1,9 +1,10 @@
 -- BoundGear.lua — which carried soulbound gear the list to sell may offer at vendor price: a
 -- common or uncommon weapon or armor piece under the item level worn in every slot it could
 -- go in. Never offered: a trinket; a piece with a use, an Equip: line or an item set; one
--- carrying an enchant or a gem; one in one of the game's equipment sets; cosmetic armor, a
--- profession tool or fishing pole, a quest item, or a piece the player keeps off the bag
--- space list. Retail and WoW Forever only: `_Mainline.toc` alone lists this file.
+-- carrying an enchant or a gem; one in one of the game's equipment sets; cosmetic armor, the
+-- clothes of the game's events (item level 1), a profession tool or fishing pole, a quest item, or
+-- a piece the player keeps off the bag space list. Retail and WoW Forever only: `_Mainline.toc`
+-- alone lists this file.
 --
 -- It reads no price and moves nothing. Every doubt leaves the piece off: a read that raises
 -- or answers a secret, a read the client should have and does not, and an item the client
@@ -20,6 +21,9 @@ local FISHING_POLE, COSMETIC = 20, 5
 local BIND_QUEST = 4
 local TRINKET, TWO_HAND = "INVTYPE_TRINKET", "INVTYPE_2HWEAPON"
 local TITANS_GRIP, RANGED_SLOT = 46917, 18
+-- The item level of the dresses, suits, crowns and masks of the game's events, which nothing else in
+-- the data tells from outgrown gear; no leveling piece that binds to its owner has it.
+local EVENT_LEVEL = 1
 
 -- The worn slots each equip location goes in. A location not here, and no ranged one, has
 -- none: a shirt, a tabard, a bag, a quiver, ammunition, the profession slots. A two-hander
@@ -70,7 +74,7 @@ function G.judge(piece, wornLevel)
     end
     local slots, level = piece.slots, piece.level
     if type(slots) ~= "table" or #slots == 0 then return false, "slot" end
-    if type(level) ~= "number" or level <= 0 then return false, "level" end
+    if type(level) ~= "number" or level <= EVENT_LEVEL then return false, "level" end
     if type(wornLevel) ~= "function" then return false, "worn" end
     for i = 1, #slots do
         local worn = wornLevel(slots[i])
@@ -331,6 +335,10 @@ local function questFlag(bag, slot)
     if id == nil then return nil end
     return id > 0
 end
+
+-- Shared with the list to sell and the tooltip's word (VendorHistory.lua): true, false, or nil for
+-- a read that raises or answers a secret, and for a link that does not parse.
+G.inSet, G.questFlag, G.enchanted = inSet, questFlag, enchanted
 
 -- Whether the slot's own tooltip data holds a line that opens on the client's Equip: text,
 -- and whether one opens on its Use: text, which a spell read that answers nothing cannot

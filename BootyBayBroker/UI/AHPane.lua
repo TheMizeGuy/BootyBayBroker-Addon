@@ -11,8 +11,9 @@
 -- shares one tab row and one selection through LibStub.
 --
 -- THE TAINT CONTRACT. This file writes into no table the client owns and calls no
--- Blizzard function: it creates frames of ours (parenting one to the house is not a
--- write), reads, hooks the house's OnShow, goes through the library's API (`CreateTab`,
+-- Blizzard function: it creates frames of ours (parenting one to the house or to our tab
+-- in its row is not a write), reads, hooks the house's OnShow, listens after its
+-- SetPostItem through hooksecurefunc, goes through the library's API (`CreateTab`,
 -- `SetSelected`, `GetButton`, `DoesIDExist`), and shows, hides, sizes and places the tab
 -- the library built for us (showing it runs the tab template's own OnShow, the resizer
 -- the library's CreateTab already ran on it). The library, on our stack,
@@ -53,6 +54,9 @@ Pane.TAB_MIN_WIDTH = 70
 -- The width our hidden tab keeps: a frame of no width has no rectangle on a client, and
 -- a tab another addon anchored to it would not be drawn.
 Pane.HIDDEN_TAB_WIDTH = 1
+-- The turning mark after our tab's word, in units: inside the 20 the resizer leaves beside the
+-- word, so the tab is as wide with it as without.
+Pane.TAB_MARK, Pane.TAB_MARK_GAP = 10, 4
 
 -- ── Guarded reads ───────────────────────────────────────────────────────────
 --
@@ -168,10 +172,11 @@ end
 local function caption() return label("UI_DOCK_IN_AH", "BootyBayBroker") end
 local function header() return label("AH_TAB_TITLE", "BootyBayBroker") end
 
--- The pane frame, our tab and the house's OnShow hook, once per session. `on.shown` and
+-- The pane frame, our tab and the house's two hooks, once per session. `on.shown` and
 -- `on.hidden` are the frame's OnShow and OnHide (the library shows it as our tab is
 -- selected and hides it from its own SetDisplayMode hook); `on.hostShown` runs after
--- the house's own OnShow. Answers the pane, or nil and why.
+-- the house's own OnShow, and `on.itemTaken` after its SetPostItem (a right-click in the
+-- bags), which a client without one never calls. Answers the pane, or nil and why.
 function Pane.Mount(dock, host, on)
     local pane = dock.pane
     if pane ~= nil then
@@ -194,6 +199,10 @@ function Pane.Mount(dock, host, on)
     -- house's row unless the rest of the mount stands. A hook with no tab does nothing.
     if not pcall(host.HookScript, host, "OnShow", function() pcall(on.hostShown) end) then
         return nil, "show hook refused"
+    end
+    local after = rawget(_G, "hooksecurefunc")
+    if type(after) == "function" and type(field(host, "SetPostItem")) == "function" then
+        pcall(after, host, "SetPostItem", function() pcall(on.itemTaken) end)
     end
     local created = pcall(lib.CreateTab, lib, Pane.TAB_ID, frame, caption(), header())
     local okTab, tab = pcall(lib.GetButton, lib, Pane.TAB_ID)
@@ -320,6 +329,31 @@ function Pane.ShowTab(pane)
     if pane.tabWidth ~= nil then call(tab, "SetWidth", pane.tabWidth) end
     pane.tabWidth = nil
     call(tab, "Show")
+    return true
+end
+
+-- A tab of ours in the row -> the frame of ours its mark turns in, or false where the client
+-- turns none: a mark that stands still would say nothing on a tab of the game's row.
+local marks = {}
+
+-- Turn a mark after the word of `tab`, our tab in the house's row or the separate window's toggle
+-- in its place, or put it away. No field is written on the tab.
+function Pane.TurnTab(tab, on)
+    if frameOrNil(tab) == nil then return false end
+    if marks[tab] == nil and on then
+        local material, size = UI.Material, Pane.TAB_MARK
+        local word = field(tab, "Text") or field(tab, "caption")
+        local holder = word ~= nil and UI.Frame(tab, { width = size, height = size,
+            point = { "LEFT", word, "RIGHT", Pane.TAB_MARK_GAP, 0 } }) or nil
+        local ok, spinner = false, nil
+        if holder ~= nil and type(material) == "table" and type(material.spinner) == "function" then
+            ok, spinner = pcall(material.spinner, holder, { size = size, token = "accent" })
+        end
+        marks[tab] = ok and type(spinner) == "table" and spinner.group ~= nil and holder or false
+        if holder ~= nil and not marks[tab] then call(holder, "Hide") end
+    end
+    if not marks[tab] then return false end
+    call(marks[tab], on and "Show" or "Hide")
     return true
 end
 

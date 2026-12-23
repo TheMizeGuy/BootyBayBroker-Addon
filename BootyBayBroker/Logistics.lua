@@ -444,12 +444,7 @@ function BBB:LogisticsIgnoredList()
     return out
 end
 
---- Skip `itemKey` always, or stop skipping it. Returns true, or false plus a closed word
---- (`invalid_key`, `no_scope`, `store_unreadable`, `not_ignored`, `full`, `markets_full`),
---- the shape `BBB:AllowMailRecipient` answers in. A full store refuses; nothing is dropped.
---- On a client that knows no realm yet the press holds for the session (`ignoredHeld`)
---- and a skip answers true and `session`.
-function BBB:SetLogisticsIgnored(itemKey, on)
+function ignoredHeld.set(self, itemKey, on)
     local key = ignoredKey(itemKey)
     if key == nil then return false, "invalid_key" end
     local scope = ignoredScope(self)
@@ -478,6 +473,21 @@ function BBB:SetLogisticsIgnored(itemKey, on)
         return true
     end
     return ignoredHeld.add(self, scope, key)
+end
+
+--- Skip `itemKey` always, or stop skipping it. Returns true, or false plus a closed word
+--- (`invalid_key`, `no_scope`, `store_unreadable`, `not_ignored`, `full`, `markets_full`),
+--- the shape `BBB:AllowMailRecipient` answers in. A full store refuses; nothing is dropped.
+--- On a client that knows no realm yet the press holds for the session (`ignoredHeld`)
+--- and a skip answers true and `session`.
+function BBB:SetLogisticsIgnored(itemKey, on)
+    local done, word = ignoredHeld.set(self, itemKey, on)
+    -- No bag event follows, and the ring (BagHighlight.lua) and the To send list (MailLocal.lua) rest
+    -- on the skip list.
+    for _, name in ipairs(done and { "RequestBagMarks", "MailLocalChanged" } or {}) do
+        if type(self[name]) == "function" then pcall(self[name], self) end
+    end
+    return done, word
 end
 
 --- IdentityRepair.lua's pass once the realm is known (`ctx` is its context): the
@@ -1983,6 +1993,8 @@ local TABBED = {
         keys = { bags = "DESTROY_TAB_BAGS", plan = "DESTROY_TAB_TASKS" },
         captions = { bags = "tabBags", plan = "tabPlan" },
         textMethod = "DestroyLocalText", builder = "DestroyLocalBuildPane",
+        -- Both tabs count what they hold in their own words: nothing beside the title repeats it.
+        counts = true,
         countText = function(count)
             return BBB.FormatLabel("DESTROY_TAB_TASKS_COUNT", "Task list (%d)", count)
         end,
@@ -4824,7 +4836,8 @@ end
 -- stand at the row's right as wide as their words.
 function S.setMeta(view, text)
     if view.meta == nil then return end
-    view.meta:SetUntrusted(text)
+    -- Emptied with nothing to say: the band bounds only a line that has words.
+    if type(text) == "string" and text ~= "" then view.meta:SetUntrusted(text) else view.meta:Clear() end
     call(view.container and view.container.titleRow, "Layout")
 end
 
@@ -4852,17 +4865,20 @@ local function mailSplit(view, height)
     if spec == nil or type(height) ~= "number" or height <= 0 then return end
     -- The selected mail's card is measured whole before anything is laid around it.
     S.capMail(view, nil)
-    local pane = view.mailHistory
+    local pane, paneSpec = S.mailPane(view)
     if type(pane) ~= "table" or type(pane.FixedHeight) ~= "function" then pane = nil end
     local paneFixed = pane ~= nil and pane:FixedHeight("whole") or 0
     -- The plan list and the pane, and the gap before each, with the bar as tall as it
     -- stands at rest (`grown` is what a state it says adds): the split is the same in every
-    -- state of the bar, so neither list's rows move when it says or clears one.
-    local bar = view.bar
+    -- state of the bar, so neither list's rows move when it says or clears one. The bar is
+    -- To send's own while that stands (`oneMailBar`), which is shorter while it says nothing.
+    local own = pane ~= nil and pane.bar or nil
+    local bar = own ~= nil and call(own, "IsShown") ~= false and own or view.bar
     local barNow = bar ~= nil and call(bar, "IsShown") ~= false
         and tonumber(call(bar, "ContentHeight")) or 0
     local rest = UI.ActionBarRestHeight(tonumber(call(bar, "GetWidth")), 1)
     local grown = barNow > rest and barNow - rest or 0
+    if own ~= nil and bar == own and barNow > 0 then grown = barNow - rest end
     local function listRoom()
         return height - S.stackedAround(view) - S.TEXT_GAP - SECTION_GAP - paneFixed + grown
     end
@@ -4907,7 +4923,7 @@ local function mailSplit(view, height)
     local rows = folded == "list" and 0
         or math.max(floor, math.min(MAIL_LIST_MIN, lists - grown - plan))
     spec.height = plan
-    if view.historySpec ~= nil then view.historySpec.min = paneFixed + rows end
+    if paneSpec ~= nil then paneSpec.min = paneFixed + rows end
     if pane ~= nil and type(pane.listSpec) == "table" then pane.listSpec.min = rows end
 end
 
@@ -4942,13 +4958,66 @@ function S.regateMail(view, height)
     end) or nil
 end
 
--- Show the list `view.mailList` names, its chips saying which.
+-- Which of Mail's lists stands: the one a mailbox visit landed on (`mailLanded`, S.enterMail), the one
+-- the player picked, else To send (MailLocal.lua, Retail and WoW Forever) while there is anything to
+-- send, else Opened. To send only while the player has another character to send to.
+function S.mailListOf(view)
+    local offered = view.mailSend ~= nil and ask(BBB, "MailLocalOffered") == true
+    local picked = view.mailLanded or view.mailList
+    if picked == "send" or picked == nil then
+        if not offered then return "opened" end
+        if picked == "send" then return picked end
+        local reading = ask(BBB, "MailLocalReading")
+        for _, group in ipairs(type(reading) == "table" and reading.groups or {}) do
+            if not group.here then return "send" end
+        end
+        return "opened"
+    end
+    return picked
+end
+
+-- The pane that list is drawn in, as it was last shown, and the place both panes share in the
+-- section's stack.
+function S.mailPane(view)
+    return view.mailShownList == "send" and view.mailSend or view.mailHistory, view.historySpec
+end
+
+-- Show that list, its chips saying which. The stack has one filling child: the pane shown.
 function S.showMailList(view)
-    local pane = view.mailHistory
-    if pane == nil then return end
+    local history, send = view.mailHistory, view.mailSend
+    if history == nil then return end
+    local list = S.mailListOf(view)
+    view.mailShownList = list
+    local pane, other = history, send
+    if list == "send" then pane, other = send, history end
+    call(other, "Hide")
+    call(view.stack, "Replace", other, pane)
     call(pane, "Show")
-    pane:SetKind(view.mailList or "opened")
-    pane:Refresh()
+    if list == "send" then
+        call(send, "Refresh")
+        return
+    end
+    history:SetKind(list)
+    history:Refresh()
+end
+
+-- One bar at a time: To send has its own, which gives way while the player works a mail of the task
+-- list (`busy`); beside Opened and Sent the section's own stands wherever there is such a list.
+function S.oneMailBar(view, busy)
+    if view.mailSend == nil then return end
+    local planned = view.state ~= nil and STATE_VARIANT[view.state] == nil
+    local send = view.mailShownList == "send"
+    call(view.bar, planned and (busy or not send) and "Show" or "Hide")
+    if send then call(view.mailSend, "SetBarShown", not (planned and busy)) end
+end
+
+-- Mail comes on screen. At a mailbox with a mail ready it is To send, beside the game's own window;
+-- anywhere else, and once nothing is ready, the list the player picked.
+function S.enterMail(view)
+    if view.container == nil then return end
+    view.mailLanded = (ask(BBB, "MailLocalReady") or 0) > 0 and "send" or nil
+    S.showMailList(view)
+    if type(UI.SlideWindowOffMail) == "function" then UI.SlideWindowOffMail() end
 end
 
 local function reflow(view)
@@ -5108,6 +5177,11 @@ function BBB:RefreshLogisticsSection(sectionId)
         -- has arrived" would be a count of nothing.
         if tabbed and view.tab == tabbed.localTab and view.localPane ~= nil then
             view.metaBase = call(view.localPane, "MetaText")
+        elseif tabbed and tabbed.counts then
+            -- Only what no tab says: how many of its rows the lock leaves out.
+            local hidden = STATE_VARIANT[state] == nil and self:LogisticsLockHidden(sectionId) or 0
+            view.metaBase = hidden > 0 and BBB.FormatLabel("UI_NAV_BADGE_COUNT", "%s: %d",
+                label("ITEM_LOCK_REASON", "Locked"), hidden) or nil
         else
             view.metaBase = STATE_VARIANT[state] == nil
                 and self:LogisticsFooterText(sectionId, pending) or nil
@@ -5198,6 +5272,12 @@ function BBB:RefreshLogisticsSection(sectionId)
     end
 
     if replaced then row = nil end
+    if sectionId == "mail" then
+        -- A row that is done, skipped or blocked stays picked, but no press works it.
+        local word = row ~= nil and rowStateOf(self, row, sequence, view) or nil
+        view.mailBusy = word ~= nil and word ~= "done" and word ~= "skipped" and word ~= "blocked"
+        S.oneMailBar(view, view.mailBusy)
+    end
     if row == nil or row.blocked then
         clearDetail(view)
     else
@@ -5319,17 +5399,22 @@ function BBB:SelectLogisticsTab(sectionId, tab, opts)
     return true
 end
 
---- Show one of the character's own lists of mail ("opened", "sent") in the Mail section.
---- Answers false for any other word, or for a list a build without MailHistory.lua cannot
---- show.
+--- Show one of the Mail section's own lists: "opened", "sent", or "send" where the player has a
+--- character to send to (MailLocal.lua). Answers false for any other word, or for a list this build
+--- cannot show.
 function BBB:SelectMailList(kind)
-    if kind ~= "opened" and kind ~= "sent" then return false end
+    if kind ~= "opened" and kind ~= "sent" and kind ~= "send" then return false end
     local view = views.mail
     if view == nil then return false end
     if view.container ~= nil and view.mailHistory == nil then return false end
-    view.mailList = kind
+    if kind == "send" and (ask(self, "MailLocalOffered") ~= true
+        or (view.container ~= nil and view.mailSend == nil)) then
+        return false
+    end
+    view.mailList, view.mailLanded = kind, nil
     if view.container ~= nil then
         S.showMailList(view)
+        S.oneMailBar(view, view.mailBusy)
         reflow(view)
     end
     return true
@@ -5797,6 +5882,10 @@ local function ensureObserveListener()
             S.fighting = event == "PLAYER_REGEN_DISABLED"
             S.syncReloadPins()
         end
+        -- The game's mail window stands where ours does: one open on Mail steps beside it.
+        if event == "MAIL_SHOW" and type(UI.SlideWindowOffMail) == "function" then
+            BBB.ClientAfter(0, UI.SlideWindowOffMail)
+        end
         local only = EVENT_SECTION[event]
         for _, sectionId in ipairs(SECTIONS) do
             local view = views[sectionId]
@@ -5810,6 +5899,12 @@ local function ensureObserveListener()
     -- client does not publish, and one protected block would lose the survivors.
     for _, event in ipairs(OBSERVED_EVENTS) do pcall(frame.RegisterEvent, frame, event) end
     observeListener = frame
+    -- The mails To send holds ready move with the bags and the player's picks, at a mailbox alone.
+    if type(BBB.MailLocal) == "table" and type(BBB.MailLocal.watch) == "function" then
+        BBB.MailLocal.watch(function()
+            if ask(BBB, "MailboxOpen") == true then announceBadge("mail") end
+        end)
+    end
     return frame
 end
 
@@ -6114,6 +6209,13 @@ local function buildSection(self, sectionId, container, win)
             onSelect = function(id) self:SelectMailList(id) end,
         })
         view.mailHistory = container.mailHistory
+        -- What the character carries for the player's others (MailLocal.lua), in the same place
+        -- (S.showMailList).
+        container.mailSend = ask(self, "MailLocalBuildPane", stack, {
+            onSelect = function(id) self:SelectMailList(id) end,
+            onHeight = function() reflow(view) end,
+        })
+        view.mailSend = container.mailSend
         if view.mailHistory ~= nil then
             view.historySpec = { fill = true, min = MAIL_LIST_MIN }
             stack:Add(container.mailHistory, view.historySpec)
@@ -6129,7 +6231,7 @@ local function buildSection(self, sectionId, container, win)
             -- The pane lays its own stack to the size it was just handed in this call:
             -- left to the client's size notice, its list stands a frame over a bar that
             -- grew.
-            S.layPane(frame, view.mailHistory)
+            S.layPane(frame, (S.mailPane(view)))
             S.regateMail(view, frame:Height())
             return answer
         end
@@ -6190,8 +6292,11 @@ for i = 1, #SECTIONS do
         return buildSection(BBB, sectionId, container, win)
     end
     entry.activate = function()
+        if sectionId == "mail" then S.enterMail(views.mail) end
         return BBB:RefreshLogisticsSection(sectionId)
     end
+    -- New data under an open section: the player stays on the list they picked.
+    entry.refresh = function() return BBB:RefreshLogisticsSection(sectionId) end
     entry.deactivate = function()
         -- Selection is dropped on the way out, so a section reopened later cannot
         -- come back with a money panel standing over a plan that has since been
@@ -6227,9 +6332,11 @@ for i = 1, #SECTIONS do
         -- recomputed on every section selection and on every state pin.
         local state, blocked, ready = S.badgeReading(BBB, sectionId)
         -- The shell's contract (UI/Window.lua): warn with the blocked count while any row
-        -- is blocked, else ok with the count a press can work, else nothing.
-        if state == nil then return nil end
-        if blocked > 0 then return "warn", blocked end
+        -- is blocked, and the count a press can work beside them; else ok with that count,
+        -- else nothing.
+        if state ~= nil and blocked > 0 then return "warn", blocked, ready end
+        ready = state ~= nil and ready or 0
+        if sectionId == "mail" then ready = ready + (ask(BBB, "MailLocalReady") or 0) end
         if ready > 0 then return "ok", ready end
         return nil
     end
@@ -6242,6 +6349,12 @@ for i = 1, #SECTIONS do
         -- A switched-off family's rows are blocked by the switch: its own sentence.
         if state == "adapter-off" then return BBB:LogisticsStateText(sectionId, state) end
         return BBB:LogisticsStateText(sectionId, "blocked", blocked, total)
+    end
+    -- The Destroy page has its row only where somebody of the player's could use it
+    -- (DestroyLocal.lua), asked at each opening of the window.
+    if sectionId == "destroy" then
+        entry.navLive = true
+        entry.navShown = function() return ask(BBB, "DestroyPageWanted") ~= false end
     end
     -- File scope, as UI/ViewDashboard.lua registers: the seam holds a registration made
     -- before the window opens. Nil under the shell's kill switch, false on an unusable

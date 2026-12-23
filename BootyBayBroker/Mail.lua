@@ -1214,6 +1214,20 @@ local function settleEmptyReading(self)
     if empty then settleInvoicePresence(self, {}, {}, empty.complete, empty.hold) end
 end
 
+-- Whether the game deletes the letter at `i` when it runs out, where it sends another back: asked once a
+-- visit for one sender's letters alike, since a sweep follows every take.
+local function deletedAtEnd(i, letter)
+    local from = BBB.PlainValue(letter.sender)
+    local kind = type(from) == "string" and from .. (letter.returned and "\1r" or "\1-")
+        .. (letter.canReply and "y" or "-") .. (letter.isGM and "g" or "-") or nil
+    local asked = state.deletes or {}
+    state.deletes = asked
+    if kind ~= nil and asked[kind] ~= nil then return asked[kind] end
+    local answer = BBB.PlainValue(BBB.ClientCall(_G.InboxItemCanDelete, i))
+    if kind ~= nil and answer ~= nil then asked[kind] = answer == true end
+    return answer == true
+end
+
 -- Read the open mailbox and record this character's mail gold and items. Built into
 -- locals and written only once the read is trustworthy: an inbox the client cannot read
 -- answers 0 mails, exactly like one just emptied, and a stored 0 reads as fact
@@ -1256,6 +1270,9 @@ local function sweepInbox(self, atClose)
     local read, refused = 0, 0
     -- Every answering letter as MailHistory.lua reads it, COD included.
     local letters = {}
+    -- When a letter runs out, and whether the game destroys it then, for MailNotices.lua and
+    -- MailOnWay.lua (Retail and WoW Forever alone).
+    local dated = type(self.MailEndsObserveInbox) == "function" and self:ServerNow() or nil
     for i = 1, walk do
         -- GetInboxHeaderInfo: packageIcon, stationeryIcon, sender, subject, money,
         -- CODAmount, daysLeft, itemCount, wasRead, wasReturned, textCreated, canReply,
@@ -1282,6 +1299,11 @@ local function sweepInbox(self, atClose)
                 returned = rawWasReturned == true, canReply = rawCanReply == true,
                 isGM = rawIsGM == true, items = attachments and {} or nil }
             letters[#letters + 1] = letter
+            local days = dated and tonumber(BBB.PlainValue(rawDaysLeft))
+            if days and days == days and days >= 0 and days < 1000 then
+                letter.ends = math.floor(dated + days * 86400)
+                letter.lost = cod == 0 and (money > 0 or letter.count > 0) and deletedAtEnd(i, letter)
+            end
         end
         if not answered then
             -- This mail did not answer: counted, and the reading is marked partial rather
@@ -1323,6 +1345,8 @@ local function sweepInbox(self, atClose)
     local whole = refused == 0 and walk == n and state.mailOpen
     if whole then
         addonAnswer(self, "MailHistoryObserveInbox", letters, readCount(rawTotal))
+        addonAnswer(self, "MailEndsObserveInbox", letters)
+        addonAnswer(self, "MailOnWayReturned", letters)
         addonAnswer(self, "BoughtObserveInbox", letters, readCount(rawTotal))
     end
 
@@ -1530,6 +1554,7 @@ function BBB:OnMailShow()
     state.listRead = false
     -- A fresh throttle window per visit.
     state.rescanAt = nil
+    state.deletes = nil
     -- NO SWEEP HERE: the request has only just gone out, so the inbox reads 0 mails whether
     -- empty or unanswered, and gate one would trust that zero.
 end

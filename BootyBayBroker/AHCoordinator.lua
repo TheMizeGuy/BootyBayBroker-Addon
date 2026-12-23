@@ -253,7 +253,8 @@ function BBB:AHReady(family, unpaced)
 end
 
 -- The player-facing sentence for a readiness reason, resolved at call time: one home, so
--- every surface explains a refusal alike.
+-- every surface explains a refusal alike. A gate our own scan holds shut is named as that, in
+-- the words the bags list's rows have for it.
 function BBB:AHReadyText(reason)
     if reason == "ah_closed" then
         return BBB.LocaleLabel("AHC_NOT_READY_AH_CLOSED",
@@ -261,6 +262,9 @@ function BBB:AHReadyText(reason)
     elseif reason == "combat" then
         return BBB.LocaleLabel("AHC_NOT_READY_COMBAT",
             "not while you are in combat")
+    elseif reason == "throttled" and self:AHScanHoldsHouse() then
+        return BBB.LocaleLabel("AH_POST_DEFER_SCAN_RUNNING",
+            "a market scan is running; your searches wait for it")
     elseif reason == "throttled" then
         return BBB.LocaleLabel("AHC_NOT_READY_THROTTLED",
             "the auction house is throttling; waiting for a turn")
@@ -335,6 +339,31 @@ end
 local function currentGateOpen(self)
     local ok, generation = guarded(self.AHGeneration, self)
     return clientGateOpen(ok and generation or nil)
+end
+
+-- Our whole-market scan the house has not answered yet, by its visit's start, or nil: on Retail
+-- and WoW Forever the game takes no other request until it does.
+local function scanOut(self)
+    local okClient, uncounted = guarded(BBB.AHVisitUncounted, BBB)
+    if not okClient or uncounted ~= true then return nil end
+    local ok, scan = guarded(self.ReplicateScanState, self)
+    if not ok or type(scan) ~= "table" or scan.requested ~= true or scan.read == true then
+        return nil
+    end
+    local okLast, last = guarded(self.ReplicateLastVisit, self)
+    return okLast and type(last) == "table" and last.visitStartedAt or true
+end
+
+-- The scan a message of ours has gone out past (AHTakeToken, over an open gate): what shuts the
+-- gate after that is not that scan.
+local passedScan = nil
+
+--- Whether an unanswered whole-market scan of ours is what the game holds other requests for. One
+--- the house ignores leaves the gate open, and holds nothing.
+function BBB:AHScanHoldsHouse()
+    if currentGateOpen(self) then return false end
+    local out = scanOut(self)
+    return out ~= nil and out ~= passedScan
 end
 
 -- The surfaces that read BBB:AHReady, by their refresh method; each is asked for, since
@@ -509,6 +538,7 @@ function BBB:AHTakeToken(generation)
         lastLegacyQueryAt = at
     else
         modernSpend[#modernSpend + 1] = at
+        passedScan = scanOut(self)
     end
     visitSearches = visitSearches + 1
     return true, nil, nil
@@ -524,6 +554,11 @@ end
 function BBB:AHModernWindowSpend()
     pruneModernSpend(nowSeconds())
     return #modernSpend
+end
+
+--- How many it admits now: half for the minute after a dropped message.
+function BBB:AHModernWindowAllowance()
+    return modernAllowance(nowSeconds())
 end
 
 -- ── The foreign-query yield, legacy only ────────────────────────────────────

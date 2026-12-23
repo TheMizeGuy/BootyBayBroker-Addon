@@ -844,6 +844,14 @@ local function mechanismStore(self)
     return store
 end
 
+-- The same store for a read, which makes none: a surface asks at every paint, and only an answer of the
+-- client's is worth a table in the saved file.
+local function readMechanisms(addon) return addon.db.global.actionMechanism end
+local function storedMechanisms(self)
+    local ok, store = pcall(readMechanisms, self)
+    return ok and type(store) == "table" and store or nil
+end
+
 local function rememberMechanism(self, family, mechanism)
     local key = mechanismKey(self, family)
     sessionMechanisms[key] = mechanism
@@ -857,7 +865,7 @@ function BBB:StoredActionMechanism(family)
     local declared = FAMILIES[family]
     if not declared or declared.mechanism == nil then return nil end
     local key = mechanismKey(self, family)
-    local store = mechanismStore(self)
+    local store = storedMechanisms(self)
     local remembered = (store and store[key]) or sessionMechanisms[key]
     -- A stored forward for a family that declares none (an older destroy record) reads
     -- as no record, the widget catalog's rule too.

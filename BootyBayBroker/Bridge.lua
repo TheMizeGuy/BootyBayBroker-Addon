@@ -2286,11 +2286,11 @@ end
 -- the later one (packagedPrices.leads).
 packagedPrices.FRESH_SECONDS = 26 * 3600
 
--- Whether a delivered `bucket` is fresh: open, and fetched (downloadTime) less than
--- FRESH_SECONDS from the clock either way, since a WoW Forever delivery has no expiry to end
--- it. `now`, where the caller has read the clock, is that reading.
+-- Whether a delivered `bucket` is fresh: open, holding a row, and fetched (downloadTime) less
+-- than FRESH_SECONDS from the clock either way, since a WoW Forever delivery has no expiry to
+-- end it. `now`, where the caller has read the clock, is that reading.
 function packagedPrices.fresh(self, bucket, now)
-    if type(bucket) ~= "table" then return false end
+    if type(bucket) ~= "table" or next(bucket.rows) == nil then return false end
     now = now or self:ServerNow()
     local fetched = bucket.downloadTime
     return windowIsOpen(self, bucket, now) and validSafeInteger(fetched)
@@ -2309,11 +2309,12 @@ function packagedPrices.unserved(self, key, now)
 end
 
 -- Whether the held data `bucket` may lead `delivered`, a delivery that is not fresh, by their
--- newest readings (deliveredStamp): where no delivery is open, where only the data's reads (an
--- undated delivery cannot prove it is newer and yields), or where both read and the data's is
--- the later. Where the data's cannot be read, or neither can, the delivery keeps pricing.
+-- newest readings (deliveredStamp): where no delivery is open or the open one holds no row,
+-- where only the data's reads (an undated delivery cannot prove it is newer and yields), or
+-- where both read and the data's is the later. Where the data's cannot be read, or neither
+-- can, the delivery keeps pricing.
 function packagedPrices.leads(self, bucket, delivered, now)
-    if not windowIsOpen(self, delivered, now) then return true end
+    if not windowIsOpen(self, delivered, now) or next(delivered.rows) == nil then return true end
     local deliveredAt = deliveredStamp(self, delivered, now)
     local heldAt = deliveredStamp(self, bucket, now)
     if deliveredAt == nil then return heldAt ~= nil end
@@ -2949,6 +2950,33 @@ local function variantReading(self, bucket, itemId, variant)
     return row, buyout, observedStamp(self, row[VARIANT_STAMP_COL])
 end
 
+-- Whether the player's own scan of `scanAt` still says who lists `itemId`'s price variants
+-- beside `bucket`: not where that was read later, by the delivery's newest reading where it
+-- carries variants, else by the verdict its item row withholds the min buyout with. One that
+-- cannot be dated yields, as arbitrateBuyout has it.
+local function scanVersionsStand(self, bucket, itemId, scanAt)
+    if bucket == nil then return true end
+    local knownAt = bucket.variants ~= nil and deliveredStamp(self, bucket) or nil
+    if knownAt == nil then
+        local _, verdictAt, withheld = deliveredReading(self, bucket, itemId)
+        knownAt = withheld and verdictAt or nil
+    end
+    return knownAt == nil or (type(scanAt) == "number" and scanAt > knownAt)
+end
+
+-- What the player's own scan read of one price variant, behind scanSource's switch and beside
+-- `bucket` (scanVersionsStand): its min buyout and how many auctions stood behind it, or nil
+-- (ScanPrices.lua ScanVersionPrice).
+local function scanVersionReading(self, bucket, itemId, variant)
+    if not priceDeliveryEnabled(self) or type(self.ScanVersionPrice) ~= "function" then return nil end
+    local unit, auctions, scanAt = self:ScanVersionPrice(itemId, variant)
+    unit = drawableCopper(unit)
+    if unit == nil or unit == 0 or not scanVersionsStand(self, bucket, itemId, scanAt) then
+        return nil
+    end
+    return unit, auctions
+end
+
 -- GetPriceRow's row and column names as a caller outside this file gets them.
 local OWN_READ = {}
 local handedRow, handedFields = {}, {}
@@ -2983,7 +3011,9 @@ end
 --   scanLevel                    the sweep's own level for the item where it set its
 --                                min buyout aside (ScanPriceFor), nil for a variant's row;
 --   packaged                     true where the delivered half is BootyBayBroker Data's,
---                                else nil.
+--                                else nil;
+--   scanAuctions                 how many auctions stood behind a price variant's min buyout
+--                                from the player's own scan, nil for any other answer.
 -- The window returns come back even when this item has no row ("no window" differs
 -- from "not in the data"). A scan- or peer-only draw has no delivered half. An item no
 -- figure can describe (UNPRICEABLE_ITEM_IDS) answers like an unlisted one.
@@ -2991,8 +3021,10 @@ end
 -- delivery holds a figure for that variant, the answer is that variant's row: its min buyout, its market
 -- value and auction count by name, its own observation instant as `itemObservedAt`, and
 -- no sweep or peer figure, since both are keyed by the base item and describe any
--- variant; a newer any-variant sweep of the player's never displaces it. Anywhere else
--- the answer is exactly the base item's.
+-- variant; a newer any-variant sweep of the player's never displaces it. Where it holds
+-- none and the player's own scan read that variant after all the delivery knows of it
+-- (scanVersionsStand), the answer is that reading alone, with no delivered row, since that
+-- describes any variant. Anywhere else the answer is exactly the base item's.
 -- `row` and `fields` are copies, refilled at the next call, so nothing holding the addon
 -- table writes into the index; this file's own readers pass OWN_READ and read it in place.
 function BBB:GetPriceRow(itemId, variant, own)
@@ -3003,6 +3035,17 @@ function BBB:GetPriceRow(itemId, variant, own)
     peerOpen = peerOpen == true
     local unpriceable = UNPRICEABLE_ITEM_IDS[itemId] == true
     if unpriceable then scanBuyout, peerBuyout, scanLevel = nil, nil, nil end
+    if scanOpen and not unpriceable and priceVariantId(variant)
+        and not (bucket and variantReading(self, bucket, itemId, variant)) then
+        local unit, auctions = scanVersionReading(self, bucket, itemId, variant)
+        if unit then
+            return nil, nil, nil, bucket and bucket.downloadTime or nil,
+                bucket and bucket.observedAt or nil, unit, true, scanAt, scanEndsAt,
+                bucket ~= nil, true, nil, bucket ~= nil and continuousDelivery(self, bucket),
+                scanContinuous and true or false, false, peerAt, peerEndsAt, peerOpen, peerFrom,
+                unit, true, true, nil, nil, auctions
+        end
+    end
     if not bucket then
         if not scanOpen and not peerOpen then return nil end
         local buyout, fromScan, fromPeer, ownBuyout, ownFromScan = arbitrateWithPeer(self, nil,
@@ -3065,52 +3108,77 @@ local function decodeVariantsLastSeen(text)
     end
 end
 
---- BBB:PriceVariantLastSeen(itemId, variant) -> copper, at
---- The min buyout the newest sighting of one WoW Forever price variant saw and when, for
---- the item tooltip, and for the vendor warning, which it may raise and never clear: no
---- quote, total, mark or other decision reads it. nil behind every
---- read-time choke (currentBucket), on a finite chunk, off WoW Forever, for an item with
---- no base row or in UNPRICEABLE_ITEM_IDS, for an item whose string does not decode, for a
---- figure under one copper or an instant past the clock's lead, and whenever the variant
---- has a delivered row of its own: a last-seen figure never stands beside an exact one.
-function BBB:PriceVariantLastSeen(itemId, variant)
-    if not priceVariantId(variant) or not listableItemId(itemId) then return nil end
-    local ok, bucket = pcall(currentBucket, self)
-    if not ok or type(bucket) ~= "table" then return nil end
+-- `bucket`'s last sighting of one price variant, or nil; then true where the variant has a
+-- delivered row of its own.
+local function deliveredLastSeen(self, bucket, itemId, variant)
+    if bucket == nil then return nil end
     local memo = bucket.lastSeenMemo
-    if not memo or bucket.rows[itemId] == nil or not continuousDelivery(self, bucket) then
-        return nil
-    end
-    if variantReading(self, bucket, itemId, variant) then return nil end
+    if bucket.rows[itemId] == nil or not continuousDelivery(self, bucket) then return nil end
+    if variantReading(self, bucket, itemId, variant) then return nil, nil, true end
+    if not memo then return nil end
     local rows = memo[itemId]
     if rows == nil then
-        local decoded
-        ok, decoded = pcall(decodeVariantsLastSeen, bucket.variantsLastSeen[itemId])
+        local ok, decoded = pcall(decodeVariantsLastSeen, bucket.variantsLastSeen[itemId])
         rows = ok and decoded or false
         memo[itemId] = rows
     end
     local entry = rows and rows[variant]
     if not entry then return nil end
-    local copper = drawableCopper(entry[1])
+    return entry[1], entry[2]
+end
+
+--- BBB:PriceVariantLastSeen(itemId, variant) -> copper, at, own
+--- The min buyout the newest sighting of one WoW Forever price variant saw and when, or, with
+--- no variant, of the item itself: the delivery's, else the player's own scans' (ScanPrices.lua
+--- ScanLastSeen), `own` then true: what an earlier one saw that its newest does not list, or a
+--- variant its newest read before the delivery found it gone (scanVersionsStand).
+--- Display only, for the item tooltip and the posting editor's offer; the delivery's may also
+--- raise the vendor warning, never clear it. No quote, total, mark or other decision reads
+--- either. nil behind every read-time choke (currentBucket, openScanPrices), for an item in
+--- UNPRICEABLE_ITEM_IDS or one whose string does not decode, for a figure under one copper or
+--- an instant past the clock's lead, and whenever the variant has a price of its own
+--- (GetPriceRow): a last-seen figure never stands beside an exact one.
+function BBB:PriceVariantLastSeen(itemId, variant)
+    if not listableItemId(itemId) or not priceDeliveryEnabled(self)
+        or (variant ~= nil and not priceVariantId(variant)) then
+        return nil
+    end
+    local seen, seenAt, exact, own = nil, nil, false, nil
+    if variant ~= nil then
+        local ok, bucket = pcall(currentBucket, self)
+        bucket = ok and type(bucket) == "table" and bucket or nil
+        seen, seenAt, exact = deliveredLastSeen(self, bucket, itemId, variant)
+        exact = exact or scanVersionReading(self, bucket, itemId, variant) ~= nil
+    end
+    if exact then return nil end
+    if seen == nil and type(self.ScanLastSeen) == "function" then
+        local ok
+        ok, seen, seenAt = pcall(self.ScanLastSeen, self, itemId, variant)
+        if not ok then return nil end
+        own = true
+    end
+    local copper = drawableCopper(seen)
     if not copper or copper < 1 then return nil end
-    local at = observedStamp(self, entry[2])
+    local at = observedStamp(self, seenAt)
     if not at then return nil end
-    return copper, at
+    return copper, at, own
 end
 
 --- BBB:PriceVariantIds(itemId, into) -> n
---- The WoW Forever price variants (bonus list ids) the current realm's delivery holds a
---- figure for, for one item: ascending, into a caller-owned array (cleared past n).
---- 0 behind every read-time choke (the kill switch, the pool, the window: currentBucket),
---- on a finite chunk, on any client but WoW Forever, for an item with no base row or in
---- UNPRICEABLE_ITEM_IDS, and for an item whose string does not decode. A variant whose
---- buyout and market value are both empty or zero is not listed (variantReading's rule).
---- Ids only: each figure is read through the quote.
+--- The WoW Forever price variants (bonus list ids) the current realm's delivery or the
+--- player's own scan prices (GetPriceRow's rule), for one item: ascending, into a caller-owned
+--- array (cleared past n). 0 behind every read-time choke (the kill switch, the pool, the window:
+--- currentBucket, openScanPrices), on any client but WoW Forever and for an item in
+--- UNPRICEABLE_ITEM_IDS; the delivery lists none on a finite chunk, for an item with no base
+--- row and for one whose string does not decode. A variant whose buyout and market value are
+--- both empty or zero is not listed (variantReading's rule). Ids only: each figure is read
+--- through the quote.
 function BBB:PriceVariantIds(itemId, into)
     if type(into) ~= "table" then return 0 end
     local n = 0
     local ok, bucket = pcall(currentBucket, self)
-    local rows = ok and type(bucket) == "table" and decodedVariants(self, bucket, itemId)
+    bucket = ok and type(bucket) == "table" and bucket or nil
+    local rows = bucket and decodedVariants(self, bucket, itemId)
     if rows then
         for id in pairs(rows) do
             if variantReading(self, bucket, itemId, id) then
@@ -3119,9 +3187,31 @@ function BBB:PriceVariantIds(itemId, into)
             end
         end
     end
+    if type(self.ScanVersionIds) == "function" and priceDeliveryEnabled(self)
+        and listableItemId(itemId) then
+        local okOwn, last, scanAt = pcall(self.ScanVersionIds, self, itemId, into, n)
+        if not okOwn or last <= n or not scanVersionsStand(self, bucket, itemId, scanAt) then
+            last = n
+        end
+        for i = n + 1, last do
+            local id = into[i]
+            if not (rows and variantReading(self, bucket, itemId, id)) then
+                n = n + 1
+                into[n] = id
+            end
+        end
+    end
     for i = #into, n + 1, -1 do into[i] = nil end
     if n > 1 then table.sort(into) end
     return n
+end
+
+--- Lets go of one item's decoded variant rows, for a walk over every item for sale (Upgrades.lua), which
+--- would keep the whole house decoded until the next delivery; the next read decodes them again.
+function BBB:ReleaseVersionPrices(itemId)
+    local ok, bucket = pcall(currentBucket, self)
+    local memo = ok and type(bucket) == "table" and bucket.variantMemo
+    if memo and listableItemId(itemId) then memo[itemId] = nil end
 end
 
 -- Whether a bucket's market value by day ends on a day its delivery could carry: a whole UTC
@@ -3242,6 +3332,24 @@ function BBB:SalesEstimatesHeld()
     local ok, bucket = pcall(currentBucket, self)
     if not ok or type(bucket) ~= "table" or type(bucket.fieldCol) ~= "table" then return false end
     return bucket.fieldCol.soldPerDay ~= nil
+end
+
+--- The same for the price change's columns, and for the versions of an item with a figure of
+--- their own, a delivery's or the player's own scan's: what the tooltip switches of those rows
+--- are offered by (Preferences.lua).
+function BBB:PriceChangesHeld()
+    local ok, bucket = pcall(currentBucket, self)
+    local col = ok and type(bucket) == "table" and bucket.fieldCol
+    return type(col) == "table" and (col.trend1d or col.trend3d or col.trend7d) ~= nil
+end
+
+function BBB:PriceVariantsHeld()
+    local ok, bucket = pcall(currentBucket, self)
+    local held = ok and type(bucket) == "table" and bucket.variants
+    if type(held) == "table" and next(held) ~= nil then return true end
+    if type(self.ScanVersionsHeld) ~= "function" or not priceDeliveryEnabled(self) then return false end
+    local okOwn, own = pcall(self.ScanVersionsHeld, self)
+    return okOwn and own == true
 end
 
 -- Value of a named column for an item on the current realm, or nil.
@@ -3562,6 +3670,26 @@ function BBB:DeliveredFetchedAt()
     return pastQuoteStamp(self, bucket.downloadTime)
 end
 
+--- When the newest price held for this realm was read, whichever open source holds it: the
+--- delivery's newest reading (its arrival where nothing dates it), BootyBayBroker Data's, the
+--- player's own scan or a guildmate's; nil where none holds a price. A stamp, never a figure:
+--- the automatic scan waits for the player's rest by it (ScanRest.lua).
+function BBB:NewestPriceAt()
+    local newest = nil
+    local function consider(at)
+        if validExpiry(at) and (newest == nil or at > newest) then newest = at end
+    end
+    local bucket = currentBucket(self)
+    if bucket ~= nil and next(bucket.rows) ~= nil then
+        consider(deliveredStamp(self, bucket) or pastQuoteStamp(self, bucket.downloadTime))
+    end
+    local _, scanAt, _, scanOpen = scanSource(self, nil)
+    if scanOpen then consider(scanAt) end
+    local _, peerAt = openPeer(self)
+    consider(peerAt)
+    return newest
+end
+
 -- When the delivered half of a quote was observed: a continuous delivery's per-item
 -- instant, else a finite one's observedAt. Never downloadTime, which is when the chunk
 -- was fetched: the server omits observedAt exactly when no clock dates the rows.
@@ -3592,9 +3720,10 @@ end
 ---   reads these wherever `fromPeer` is true, or the quote they lead (OwnItemPriceQuote);
 --- * `rowSource` / `rowAsOf` — the delivered row's own provenance ("continuous" or
 ---   "delivered", and its stamp) whenever the bucket holds the row, whichever figure
----   leads: what `auctions` and `lastSeen` are dated by;
+---   leads: what `auctions` and `lastSeen` are dated by; `rowFromScan` true where they are
+---   the player's own scan's instead (a variant its scan priced);
 --- * `auctions` — the delivered row's auction count, a whole number in [0, 2^31) (zero
----   is a count), else nil;
+---   is a count), else nil; for a variant the player's own scan priced, that scan's;
 --- * `notListed` — a WoW Forever row carries the not-listed verdict (valueFlags bit 32);
 --- * `buyoutUnsupported` / `ownBuyoutUnsupported`, `marketUnsupported` — the delivered
 ---   row's own verdict (rowVerdict) says nothing supports `buyout` (`ownBuyout`), or
@@ -3627,9 +3756,10 @@ end
 --- * `lastSeen` — that row's last-seen buyout in copper, only where the tooltip draws its
 ---   last-seen line: the verdict, a figure of at least one copper, a confidence above
 ---   zero, no buyout leading, a market value, and the row's own stamp at or before now;
---- * `variantExact` — the figures are the delivered row of the price variant `variant`
----   names (GetPriceRow's rule), dated by that row's own instant and judged by no row
----   verdict; false where the quote is the base item's;
+--- * `variantExact` — the figures are the price variant's `variant` names (GetPriceRow's
+---   rule), its delivered row's, dated by that row's own instant and judged by no row
+---   verdict, or the player's own scan's (`fromScan`); false where the quote is the base
+---   item's;
 --- * `packaged` — true where the delivered half is BootyBayBroker Data's, else absent:
 ---   `market`, the row's cells, and `buyout` and `ownBuyout` wherever neither the player's
 ---   sweep nor a peer's scan leads them. Shown and named as a delivery's, never the player's
@@ -3648,7 +3778,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
     local row, fields, _, downloadTime, observedAt, buyout, fromScan, scanAt, _,
         deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous,
         fromPeer, peerAt, _, peerOpen, peerFrom, ownBuyout, ownFromScan, variantExact,
-        scanLevel, packaged = self:GetPriceRow(itemId, variant, OWN_READ)
+        scanLevel, packaged, scanAuctions = self:GetPriceRow(itemId, variant, OWN_READ)
     if not (deliveredOpen or scanOpen or peerOpen) then return nil end
     local quote = into
     if type(quote) == "table" then
@@ -3659,6 +3789,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         quote.buyout, quote.market, quote.marketSource, quote.marketAsOf = nil, nil, nil, nil
         quote.fetchedAt, quote.source, quote.asOf, quote.peerFrom = nil, nil, nil, nil
         quote.auctions, quote.rowSource, quote.rowAsOf, quote.lastSeen = nil, nil, nil, nil
+        quote.rowFromScan = nil
         quote.notListed = false
         quote.soldPerDay, quote.soldPerDayLow, quote.soldPerDayHigh = nil, nil, nil
         quote.soldPerDayTier = nil
@@ -3745,6 +3876,11 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         end
         quote.ownBuyout, quote.ownFromScan = quote.buyout, quote.fromScan
         quote.ownSource, quote.ownAsOf = quote.source, quote.asOf
+    end
+    -- A variant the player's own scan answered: its auctions are that scan's.
+    if quote.fromScan and variantExact then
+        quote.auctions = auctionCount(scanAuctions)
+        quote.rowSource, quote.rowAsOf, quote.rowFromScan = quote.source, quote.asOf, true
     end
     -- How a disagreeing row holds a buyout beside it (buyoutUnsupported): its own listed
     -- verdict, and for a newer reading (the player's sweep, a peer's) beside a row nothing
@@ -3838,6 +3974,14 @@ function BBB:OwnItemPriceQuote(itemId, variant, held)
     own.buyoutFarUnder = quote.ownBuyoutFarUnder == true
     own.buyoutLevel = quote.ownBuyoutLevel
     return own
+end
+
+--- Whether a quote the caller already holds is one seller's price: a price variant's the
+--- player's own scan read off fewer than two auctions, which nothing else has weighed. A
+--- caller that writes or posts a price leaves such a one for the player to take.
+function BBB:QuoteOfOneSeller(quote)
+    return type(quote) == "table" and quote.rowFromScan == true
+        and (tonumber(quote.auctions) or 1) < 2
 end
 
 --- When the figure `basis` names in a quote from ItemPriceQuote was read, for ordering
@@ -4029,7 +4173,7 @@ function BBB:PriceAgeText(quote, figure, still, bare)
     if figure == "market" then
         source, asOf, fromScan = quote.marketSource, quote.marketAsOf, false
     elseif figure == "row" then
-        source, asOf, fromScan = quote.rowSource, quote.rowAsOf, false
+        source, asOf, fromScan = quote.rowSource, quote.rowAsOf, quote.rowFromScan == true
     else
         source, asOf, fromScan = quote.source, quote.asOf, quote.fromScan == true
     end

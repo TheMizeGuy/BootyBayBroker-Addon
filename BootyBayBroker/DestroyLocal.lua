@@ -1,13 +1,13 @@
--- DestroyLocal.lua — the Destroy page's own list on Retail and WoW Forever: the carried
--- stacks this character can break down, the ones it holds back for the player's own add,
--- how many it leaves out and why, and what each stack brings at auction. Retail and WoW
--- Forever only: `_Mainline.toc` alone lists this file.
+-- DestroyLocal.lua — the own list of the Destroy page, which WoW Forever calls Disenchant: the
+-- carried stacks this character can break down, the ones it holds back for the player's own
+-- pick, how many it leaves out and why, and what each brings at a vendor, at auction and, on
+-- WoW Forever, disenchanted. Retail and WoW Forever only: `_Mainline.toc` alone lists this file.
 --
--- It moves nothing and saves nothing: Keep is Bag space's kept list, and an add is one
--- stack's GUID held in memory until that stack leaves the bags. It reads prices only
--- through BBB:StackSaleFigures. A read this file makes that is absent, raises, answers a
--- secret or names an item the client has not loaded leaves the piece out; BoundGear.lua's
--- facts keep their own meaning, where nil is each line's no.
+-- It moves nothing and saves nothing: Keep is Bag space's kept list. What a piece brings and
+-- which way is best are BBB:GearOutlets' to say, and BBB:StackSaleFigures' for a stack to mill
+-- or prospect; this file orders by them and dates them. A read this file makes that is absent,
+-- raises, answers a secret or names an item the client has not loaded leaves the piece out;
+-- BoundGear.lua's facts keep their own meaning, where nil is each line's no.
 
 local _, BBB = ...
 
@@ -19,7 +19,7 @@ end
 local D = {}
 BBB.DestroyLocal = D
 
--- Why a piece is held back for the player's own add, in the order the page names them.
+-- Why a piece is held back for the player's own pick, in the order the page names them.
 BBB.DESTROY_LOCAL_HELD = { "rare", "epic", "trinket", "use", "equip", "enchant", "item_set", "worn" }
 -- Why a stack is left out.
 BBB.DESTROY_LOCAL_OUT = { "player_locked", "unread", "locked", "quest", "equipment_set", "kept", "skipped", "tool",
@@ -33,12 +33,13 @@ D.METHODS = {
 }
 
 D.WEAPON, D.ARMOR, D.FISHING_POLE, D.COSMETIC = 2, 4, 20, 5
--- How many stacks this session holds by GUID, added or refused.
+-- Strange Dust: a bag that takes it takes everything a cast gives.
+D.DUST = 10940
+-- Enchanting's skill line.
+D.ENCHANTING = 333
+-- How many stacks the game refused are held by GUID, for the session.
 D.MAX_GUIDS = 200
-
--- The session's own: the GUIDs the player added, the ones the game refused, and the ones
--- the last walk held back, which alone an add may name.
-D.state = { added = {}, addedCount = 0, refused = {}, refusedCount = 0, held = {} }
+D.state = { refused = {}, refusedCount = 0 }
 
 local function callable(value) return type(value) == "function" end
 
@@ -113,15 +114,19 @@ local function identityUnread(piece)
 end
 
 --- The rule, pure: "listed"; "held" and every reason that holds the piece back; or "out" and
---- the first line that left it out. A held piece the player added this session
---- (`piece.added`) is listed, with its reasons. `piece` is BBB.DestroyLocal.piece's.
+--- the first line that left it out. `piece` is BBB.DestroyLocal.piece's.
 function D.judge(piece, wornLevel)
     if type(piece) ~= "table" or piece.raised then return "out", "unread" end
     if piece.playerHeld then return "out", "player_locked" end
     local method = methodOf(piece)
     if method == nil then return "out", "class" end
-    if identityUnread(piece) then return "out", "unread" end
-    if piece.route then return "out", "route" end
+    -- Neither a piece nobody can name nor one whose need could not be read is broken down.
+    if identityUnread(piece) or piece.route == nil then return "out", "unread" end
+    -- Milling and prospecting take five units a cast, so a stack the character needs part of stays
+    -- while five past the need are carried.
+    if piece.route and (method == "disenchant" or (tonumber(piece.spare) or 0) < 5) then
+        return "out", "route"
+    end
     if method ~= "disenchant" then
         if piece.locked == nil or piece.quest == nil or piece.kept == nil or piece.skipped == nil
             or piece.refundable == nil then
@@ -162,7 +167,6 @@ function D.judge(piece, wornLevel)
     if piece.refusedByGame ~= false or piece.refusedThisSession then return "out", "refused" end
     local reasons = heldReasons(piece, wornLevel)
     if #reasons == 0 then return "listed" end
-    if piece.added == true then return "listed", reasons end
     return "held", reasons
 end
 
@@ -180,8 +184,10 @@ end
 
 -- ── The client reads ────────────────────────────────────────────────────────
 
--- Whether the spellbook holds `spellId` for the player: its own answer, never the globals.
+-- Whether the spellbook holds `spellId` for the player: its own answer, never the globals. On WoW
+-- Forever the one answer on Disenchant (BBB:CanDisenchant), which the word on a stack follows too.
 local function spellKnown(spellId)
+    if spellId == 13262 and callable(BBB.CanDisenchant) then return BBB:CanDisenchant() == true end
     local book = rawget(_G, "C_SpellBook")
     if type(book) ~= "table" then return false end
     local inBook = rawget(book, "IsSpellInSpellBook")
@@ -255,6 +261,17 @@ local function refundOpen(bag, slot, location)
     return false
 end
 
+--- The same for the carried stack at (bag, slot), which the Mail page's list asks too.
+function D.refundOpen(bag, slot) return refundOpen(bag, slot, locationAt(bag, slot)) end
+
+local function readApi()
+    local containers = BBB.Containers
+    if type(containers) ~= "table" or not callable(containers.readApi) then return nil end
+    local ok, api = pcall(containers.readApi)
+    if ok and type(api) == "table" then return api end
+    return nil
+end
+
 -- Whether the item is cosmetic armor: nil where the client's read raised or answered a
 -- secret.
 local function cosmeticOf(itemId, classId, subclassId)
@@ -266,11 +283,12 @@ local function cosmeticOf(itemId, classId, subclassId)
     return flag(raw)
 end
 
--- The left text of every line of the slot's own tooltip data, or nil where the data is
--- absent, raises, answers a secret, is empty or has not loaded.
-local function tooltipTexts(bag, slot)
+-- The left text of every line of the slot's own tooltip data (with `reader` GetHyperlink, of the
+-- link's that stands in `bag`'s place), or nil where the data is absent, raises, answers a
+-- secret, is empty or has not loaded: true beside nil for the last.
+local function tooltipTexts(bag, slot, reader)
     local tips = rawget(_G, "C_TooltipInfo")
-    local read = type(tips) == "table" and rawget(tips, "GetBagItem") or nil
+    local read = type(tips) == "table" and rawget(tips, reader or "GetBagItem") or nil
     if not callable(read) then return nil end
     local ok, raw = pcall(read, bag, slot)
     local data = ok and plain(raw) or nil
@@ -288,7 +306,9 @@ local function tooltipTexts(bag, slot)
             if type(text) ~= "string" then return nil end
             texts[#texts + 1] = text
         end
-        if i == 1 and (type(text) ~= "string" or text == "" or text == loading) then return nil end
+        if i == 1 and (type(text) ~= "string" or text == "" or text == loading) then
+            return nil, type(text) == "string" and text == loading
+        end
     end
     return texts
 end
@@ -302,6 +322,26 @@ local function hasLine(texts, global)
         if texts[i] == wanted then return true end
     end
     return false
+end
+
+--- Whether the game itself refuses to disenchant the item `link` names, by the line on its
+--- tooltip: nil where that cannot be read, and then "loading" while the client has yet to load the
+--- tooltip, or "absent" on a client that has no such line or no such tooltip.
+function D.linkRefused(link)
+    local tips = rawget(_G, "C_TooltipInfo")
+    if rawequal(rawget(_G, "ITEM_DISENCHANT_NOT_DISENCHANTABLE"), nil) or type(tips) ~= "table"
+        or rawequal(rawget(tips, "GetHyperlink"), nil) then
+        return nil, "absent"
+    end
+    local texts, loading = tooltipTexts(link, nil, "GetHyperlink")
+    return hasLine(texts, "ITEM_DISENCHANT_NOT_DISENCHANTABLE"), loading and "loading" or nil
+end
+
+--- Whether it refuses the stack in (bag, slot), by that line or at a press this session.
+function D.slotRefused(bag, slot)
+    if hasLine(tooltipTexts(bag, slot), "ITEM_DISENCHANT_NOT_DISENCHANTABLE") then return true end
+    local guid = guidAt(locationAt(bag, slot))
+    return guid ~= nil and D.state.refused[guid] == true
 end
 
 -- Skipped in every task by the item key, or by the item id where no key names the version:
@@ -327,22 +367,31 @@ local function nameOf(link)
     return name
 end
 
---- One walk's memo: the methods known, BoundGear.lua's own memo and the figures read.
+--- One walk's memo: the methods known, BoundGear.lua's own memo, the materials whose price was
+--- dated and the oldest and the newest price behind each view's figures.
 function D.newMemo(methods)
     local known = {}
     for _, entry in ipairs(methods or {}) do known[entry.method] = entry end
-    return { known = known, gear = BBB.BoundGear.newMemo(), figures = {} }
+    return { known = known, gear = BBB.BoundGear.newMemo(), materials = {}, oldest = {}, newest = {} }
 end
 
--- Whether a held leveling route keeps the stack (Leveling.lua, WoW Forever), read once a walk.
+-- Whether the character still needs the stack (Needs.lua, Retail and WoW Forever), nil where that could
+-- not be read, and the units of its item carried past the need; read once a walk.
 function D.routeKept(bag, slot, memo)
     if memo.keep == nil then
-        local ok, walk = false, nil
+        local ok, walk = true, nil
         if callable(BBB.LevelingKeptStacks) then ok, walk = pcall(BBB.LevelingKeptStacks, BBB) end
-        memo.keep = ok and type(walk) == "table" and type(walk.kept) == "table" and walk or false
+        local read = ok and type(walk) == "table" and type(walk.kept) == "table"
+        memo.keep = read and walk or false
+        -- No walk at all says that nothing is needed; one that names a need it could not read holds all.
+        memo.needUnread = not read and not (ok and rawequal(walk, nil)) or read and walk.unread == true
     end
+    if memo.needUnread then return nil end
     local row = memo.keep and memo.keep.kept[bag]
-    return type(row) == "table" and row[slot] ~= nil
+    local id = type(row) == "table" and row[slot] or nil
+    if id == nil then return false end
+    local surplus = memo.keep.surplus
+    return true, type(surplus) == "table" and surplus[id] or nil
 end
 
 --- The facts the rule judges for one carried slot, or nil for an empty slot; and the worn
@@ -366,7 +415,7 @@ function D.piece(api, bag, slot, memo)
     piece.count = number(record.count)
     piece.locked = flag(record.locked)
     piece.playerHeld = BBB.Containers.playerHeld(bag, slot)
-    piece.route = D.routeKept(bag, slot, memo)
+    piece.route, piece.spare = D.routeKept(bag, slot, memo)
     piece.name = nameOf(piece.link)
     local location = locationAt(bag, slot)
     piece.guid = guidAt(location)
@@ -374,64 +423,253 @@ function D.piece(api, bag, slot, memo)
     piece.refundable = refundOpen(bag, slot, location)
     local texts = tooltipTexts(bag, slot)
     piece.refusedByGame = hasLine(texts, "ITEM_DISENCHANT_NOT_DISENCHANTABLE")
+    -- What the game's own data keeps out of Disenchant, crafted wands among it (WoW Forever).
+    local never = BBB.NoDisenchant
+    if type(never) == "table" and never[piece.itemId or 0] then piece.refusedByGame = true end
     piece.millable = hasLine(texts, "ITEM_MILLABLE")
     piece.prospectable = hasLine(texts, "ITEM_PROSPECTABLE")
     piece.skipped = skippedOf(piece.key, piece.itemId)
     local guid = piece.guid
     piece.refusedThisSession = guid ~= nil and D.state.refused[guid] == true
-    piece.added = guid ~= nil and D.state.added[guid] == true
     return piece, wornLevel
 end
 
--- What the stack brings at auction after the cut, with its source and age, or nil: the
--- min buyout's net where there is one, else the market value's.
-local function figureOf(piece, memo)
-    if piece.bound ~= false or BBB.IN_GAME_PRICE_DELIVERY_ENABLED == false
-        or not callable(BBB.StackSaleFigures) then
-        return nil
+-- ── What each way brings ────────────────────────────────────────────────────
+
+--- Whether this client's own tables say what a piece disenchants into (WoW Forever).
+function D.yields() return callable(BBB.DisenchantFigures) end
+
+local function ask(name, ...)
+    local read = BBB[name]
+    if not callable(read) then return nil end
+    local ok, a, b = pcall(read, BBB, ...)
+    if not ok then return nil end
+    return a, b
+end
+
+-- What `count` of an item brings at auction after the cut, off the player's own sources, with the
+-- quote it is read from and which of its figures it is: the min buyout's net where there is one,
+-- else the market value's.
+local function sale(itemId, link, count)
+    local vendor, figures = ask("StackSaleFigures", itemId, link, count)
+    if type(figures) ~= "table" then return vendor end
+    if figures.buyoutNet ~= nil then return vendor, figures.buyoutNet, figures.quote end
+    return vendor, figures.marketNet, figures.quote, "market"
+end
+
+-- What the row's stack brings by each way, in copper after the cut and nil where nothing says:
+-- `vendor`, `auction`, `disenchant`, and `best`, the one answer for that stack, or `why` it has none
+-- (BBB:GearOutlets'). `unpriced` where a material has no price, `loading` while the client loads the
+-- piece, `parts` its materials.
+local function weigh(row)
+    if row.method ~= "disenchant" then
+        local vendor, auction = sale(row.itemId, row.link, row.count)
+        row.vendor = type(vendor) == "number" and vendor > 0 and vendor or nil
+        row.auction = row.bound == false and auction or nil
+        local word = ask("StackSellAdvice", row.itemId, row.bag, row.slot)
+        row.best = (word == "auction" or word == "vendor") and word or nil
+        return
     end
-    local key = tostring(piece.link or piece.itemId) .. "#" .. tostring(piece.count)
-    local held = memo.figures[key]
-    if held ~= nil then return held or nil end
-    local figure = nil
-    local ok, _, figures = pcall(BBB.StackSaleFigures, BBB, piece.itemId, piece.link, piece.count)
-    -- A WoW Forever version is priced by its own delivered row alone, never its siblings'.
-    if ok and type(figures) == "table" and figures.exact ~= true
-        and BBB.Containers.PriceVariantOf(piece.link) ~= nil then
-        figures = nil
+    local out = ask("GearOutlets", row.itemId, row.link, row.bag, row.slot) or {}
+    row.vendor, row.auction, row.disenchant = out.vendor, out.auction, out.disenchant
+    row.best, row.why = out.best, out.why
+    -- Retail prices no version apart: a link's bonus ids leave it its item's figure, as on the tooltip.
+    if row.auction == nil and row.bound == false and not D.yields()
+        and ask("SlotNeverListable", row.bag, row.slot, row.itemId, false, {}) ~= true then
+        row.auction = select(2, sale(row.itemId, row.link, row.count))
     end
-    if ok and type(figures) == "table" then
-        local copper, basis = tonumber(figures.buyoutNet), nil
-        if copper == nil then copper, basis = tonumber(figures.marketNet), "market" end
-        if copper ~= nil and copper > 0 then
-            local okAge, age = pcall(BBB.PriceAgeText, BBB, figures.quote, basis, true, true)
-            local okText, text = pcall(BBB.FormatMoneyIcons, BBB, copper)
-            if okAge and type(age) == "string" and age ~= "" and okText
-                and type(text) == "string" and text ~= "" then
-                figure = { copper = copper, text = text, age = age, basis = basis or "buyout" }
-            end
+    local made, loading = ask("DisenchantFigures", row.itemId, row.link)
+    made = type(made) == "table" and made or nil
+    row.loading = loading == true or nil
+    row.unpriced = made ~= nil and made.net == nil or nil
+    row.parts = made and made.parts
+end
+
+-- Where a listed row stands: "best", its materials are the best way and bring the most of the
+-- figures drawn; "unpriced", they beat a vendor and nothing prices the piece at auction; "rest", which
+-- the page never marks by itself, among them every piece the shared answer gives a reason for: one
+-- better than the worn one, and one the answer failed for.
+local function groupOf(row)
+    if row.gain == nil or row.gain <= 0 or row.why ~= nil then return "rest" end
+    if row.best == "disenchant" then return "best" end
+    if row.best == nil and row.bound == false and row.auction == nil then return "unpriced" end
+    return "rest"
+end
+
+local PLACE = { best = 1, unpriced = 2, rest = 3 }
+
+-- The biggest gain first in each group, a row whose materials nothing prices last, then bag order.
+local function before(a, b)
+    if a.group ~= b.group then return PLACE[a.group] < PLACE[b.group] end
+    if a.gain ~= b.gain then
+        if a.gain == nil or b.gain == nil then return b.gain == nil end
+        return a.gain > b.gain
+    end
+    if a.bag ~= b.bag then return a.bag < b.bag end
+    return a.slot < b.slot
+end
+
+local WAYS = { "disenchant", "auction", "vendor" }
+
+-- The one way a held-back row draws: the best one, else the most of what its ways bring, and none
+-- while one of them has no price (the second answer is true then), nor for a piece better than the
+-- worn one, by the upgrade rule or by the hold-back line that says it may be, or one the shared answer
+-- failed for. Nothing advises breaking a blue or an epic, so where that would bring the most none is
+-- named either.
+local function wayOf(row)
+    if row.why == "upgrade" or row.why == "unread" then return nil end
+    for _, reason in ipairs(row.reasons) do
+        if reason == "worn" then return nil end
+    end
+    if row.best ~= nil then return row[row.best] ~= nil and row.best or nil end
+    local breaks = row.quality == 2
+    if row.loading or (not breaks and row.why == "disenchant") then return nil end
+    if (row.bound == false and row.auction == nil) or (breaks and row.unpriced) then return nil, true end
+    local most = nil
+    for _, way in ipairs(WAYS) do
+        if row[way] ~= nil and (most == nil or row[way] > row[most]) then most = way end
+    end
+    if most == "disenchant" and not breaks then return nil end
+    return most
+end
+
+-- The oldest and the newest price behind the figures `view` draws: one with no readable stamp is
+-- older than any.
+local function date(memo, view, quote, basis)
+    local at = tonumber((ask("QuoteFigureStamp", quote, basis))) or 0
+    local oldest, newest = memo.oldest[view], memo.newest[view]
+    if oldest == nil or at < oldest.at then memo.oldest[view] = { at = at, quote = quote, basis = basis } end
+    if newest == nil or at > newest.at then memo.newest[view] = { at = at, quote = quote, basis = basis } end
+end
+
+local function dateRow(memo, view, row)
+    local auction, disenchant = row.auction ~= nil, row.disenchant ~= nil
+    if view == "held" then auction, disenchant = row.way == "auction", row.way == "disenchant" end
+    if auction then
+        local _, _, quote, basis = sale(row.itemId, row.link, row.count)
+        date(memo, view, quote, basis)
+    end
+    if not disenchant then return end
+    for _, part in ipairs(row.parts or {}) do
+        local material = memo.materials[part.itemId]
+        if material == nil then
+            material = {}
+            _, _, material.quote, material.basis = sale(part.itemId, nil, 1)
+            memo.materials[part.itemId] = material
         end
+        date(memo, view, material.quote, material.basis)
     end
-    memo.figures[key] = figure or false
-    return figure
 end
 
 local function rowOf(piece, verdict, reasons, memo)
     local method = methodOf(piece)
     local entry = memo.known[method] or {}
-    return {
+    local row = {
         guid = piece.guid, bag = piece.bag, slot = piece.slot, link = piece.link, key = piece.key,
         itemId = piece.itemId, name = piece.name, count = piece.count, quality = piece.quality,
         bound = piece.bound, method = method, spellId = entry.spellId, minStack = entry.minStack,
-        added = verdict == "listed" and piece.added == true and reasons ~= nil or nil,
-        reasons = reasons, figure = figureOf(piece, memo),
+        reasons = reasons,
     }
+    weigh(row)
+    if verdict == "held" then
+        row.way, row.noPrice = wayOf(row)
+    else
+        if row.disenchant ~= nil then
+            row.gain = row.disenchant - math.max(row.vendor or 0, row.auction or 0)
+        end
+        row.group = groupOf(row)
+    end
+    dateRow(memo, verdict, row)
+    return row
+end
+
+-- ── Room for what a cast gives ──────────────────────────────────────────────
+
+-- The most of an item one stack holds, or nil where the client does not say.
+local function stackSize(itemId)
+    local read, size = fn("C_Item", "GetItemMaxStackSizeByID"), nil
+    if read ~= nil then
+        local ok, raw = pcall(read, itemId)
+        size = ok and number(raw) or nil
+    end
+    if size ~= nil then return size end
+    local info = fn("C_Item", "GetItemInfo", "GetItemInfo")
+    if info == nil then return nil end
+    local ok, _, _, _, _, _, _, _, raw = pcall(info, itemId)
+    return ok and number(raw) or nil
+end
+
+-- How many more of each of `parts` its carried stack with the most room takes, by item id.
+function D.stackRoom(api, parts)
+    local sizes, room = {}, {}
+    for _, part in ipairs(parts) do sizes[part.itemId] = stackSize(part.itemId) end
+    for _, bag in ipairs(BBB.Containers.carriedBags()) do
+        for slot = 1, BBB.Containers.slotCountOf(api, bag, BBB.DESTROY_MAX_SLOTS_SCANNED) do
+            local held = BBB.Containers.readSlot(api, bag, slot)
+            local size = held ~= nil and sizes[held.itemId] or nil
+            if size ~= nil and held.locked == false then
+                room[held.itemId] = math.max(room[held.itemId] or 0, size - held.count)
+            end
+        end
+    end
+    return room
+end
+
+-- Whether each of `row`'s materials has a place in the bags. A piece whose materials nothing names
+-- (Retail) asks for a free slot in a bag that takes such goods.
+function D.room(row)
+    local api, free, takes = readApi(), fn("C_Container", "GetContainerNumFreeSlots", "GetContainerNumFreeSlots"),
+        BBB.MoveBagTakes
+    if api == nil or free == nil or not callable(takes) then return false end
+    local parts = type(row.parts) == "table" and #row.parts > 0 and row.parts
+        or { { itemId = D.DUST, max = math.huge } }
+    local open, room = {}, nil
+    for _, bag in ipairs(BBB.Containers.carriedBags()) do
+        if (number((free(bag))) or 0) > 0 then open[#open + 1] = bag end
+    end
+    for _, part in ipairs(parts) do
+        local placed = false
+        for _, bag in ipairs(open) do placed = placed or takes(bag, part.itemId) end
+        if not placed then
+            room = room or D.stackRoom(api, parts)
+            if (room[part.itemId] or 0) < part.max then return false end
+        end
+    end
+    return true
+end
+
+--- Whether the bags have a place for what breaking `row`'s piece down gives: a free slot in a bag that
+--- takes it, else for each material it may give a carried stack with room for the most of it. The
+--- piece leaves the bags only once the loot window of its cast shut, so its own slot is no place, and
+--- a window shut over what fits nowhere loses both. False where a read cannot say.
+function BBB:DestroyLocalRoom(row)
+    if type(row) ~= "table" then return false end
+    local ok, room = pcall(D.room, row)
+    return ok and room == true
 end
 
 -- ── The page's reads ────────────────────────────────────────────────────────
 
+-- Whether this character can disenchant, by every witness WoW Forever has: true on any yes, false
+-- only where each of them says a plain no, nil otherwise. A wrong no would take the page from an
+-- enchanter, a wrong yes costs one cast the game refuses.
+function D.enchanter()
+    local state, any = ask("DisenchantKnownState"), nil
+    local read = fn("C_SpellBook", "ContainsAnyDisenchantSpell")
+    if read ~= nil then
+        local ok, raw = pcall(read)
+        if ok then any = plain(raw) end
+    end
+    local me = (ask("OwnCharacters") or {})[1]
+    local skills = type(me) == "table" and me.self == true and me.skills or nil
+    if state == "known" or any == true or (skills ~= nil and skills[D.ENCHANTING] ~= nil) then return true end
+    if state == "unlearned" and any == false and skills ~= nil then return false end
+    return nil
+end
+
 --- The methods this character can use now, in the page's order: `{ method, spellId,
---- minStack }` for each the switches allow and the spellbook holds.
+--- minStack }` for each the switches allow and the spellbook holds, Disenchant by
+--- BBB:CanDisenchant's plain yes on WoW Forever.
 function BBB:DestroyLocalMethods()
     local out = {}
     if BBB.DESTROY_LOCAL_ENABLED ~= true then return out end
@@ -450,21 +688,48 @@ function BBB:DestroyLocalActive()
     return #self:DestroyLocalMethods() > 0
 end
 
-local function readApi()
-    local containers = BBB.Containers
-    if type(containers) ~= "table" or not callable(containers.readApi) then return nil end
-    local ok, api = pcall(containers.readApi)
-    if ok and type(api) == "table" then return api end
+-- ── Who the page is for (WoW Forever) ───────────────────────────────────────
+
+--- The name of the player's other character on this side that can disenchant, the last seen first,
+--- or nil where none is known to.
+function BBB:DestroyWhoCan()
+    for _, character in ipairs(ask("OwnCharacters") or {}) do
+        if not character.self and character.canDisenchant == true and type(character.name) == "string" then
+            return character.name
+        end
+    end
     return nil
 end
 
---- The list as the bags hold it now: `{ loading, methods, listed = { row }, held = { row },
---- out = { [reason] = n } }`, rows in bag then slot order. A row is `{ guid, bag, slot, link,
---- key, itemId, name, count, quality, bound, method, spellId, minStack, added, reasons,
---- figure = { copper, text, age, basis } }`. `out` counts only the stacks the page could
---- break down by their kind and quality. `loading` while the client has no container read.
-function BBB:DestroyLocalRows()
-    local result = { loading = false, listed = {}, held = {}, out = {} }
+--- Whether the page has its row in the sidebar. On WoW Forever it goes only where every witness
+--- says plainly that this character cannot disenchant, no other character of the player's is known
+--- to, and no task list asks for it.
+function BBB:DestroyPageWanted()
+    if not D.yields() or D.enchanter() ~= false then return true end
+    if self:DestroyWhoCan() ~= nil then return true end
+    return #(ask("LogisticsRows", "destroy") or {}) > 0
+end
+
+
+--- The list as the bags hold it now: `{ loading, methods, priced, listed = { row }, held = { row },
+--- out = { [reason] = n }, age = { listed, held }, ages }`. A row is `{ guid, bag, slot, link, key,
+--- itemId, name, count, quality, bound, method, spellId, minStack, reasons }` and what each way
+--- brings, in copper after the auction house's cut: `vendor`, `auction`, `disenchant` (nil where
+--- nothing says, `unpriced` where a material has no price), `best` the best of them
+--- (BBB:StackSellAdvice's word), `why` its reason for having none, and `parts` its materials
+--- (BBB:DisenchantFigures'). A listed row's `group` is "best", "unpriced" (no auction price,
+--- its materials over the vendor) or "rest", and `gain` what its materials bring over every other
+--- way; the rows stand in that order, the biggest gain first, and in bag order where nothing prices
+--- them. A held row's `way` is the one it draws, with `noPrice` where a price missing leaves it none;
+--- those stand in bag order. `age` words the oldest price behind each view's figures, with its
+--- source, and `ages` says whether others there are newer. `out` counts only the stacks the page could
+--- break down by their kind and quality. `loading` while the client has no container read. `flown`,
+--- a row of an earlier reading, is the piece a cast is breaking down now: it stands in its view as it
+--- was drawn for as long as the bags hold it, whatever the client says of it meanwhile. `priced` is
+--- false where no price of this realm is held at all.
+function BBB:DestroyLocalRows(flown)
+    local result = { loading = false, listed = {}, held = {}, out = {}, age = {}, ages = {} }
+    result.priced = ask("HasPrices") ~= false
     result.methods = self:DestroyLocalMethods()
     if #result.methods == 0 then return result end
     local api = readApi()
@@ -473,51 +738,36 @@ function BBB:DestroyLocalRows()
         return result
     end
     local memo = D.newMemo(result.methods)
-    local seen, held = {}, {}
     local ceiling = BBB.DESTROY_MAX_SLOTS_SCANNED
     for _, bag in ipairs(BBB.Containers.carriedBags()) do
         for slot = 1, BBB.Containers.slotCountOf(api, bag, ceiling) do
             local ok, piece, wornLevel = pcall(D.piece, api, bag, slot, memo)
-            if ok and piece ~= nil then
-                if piece.guid ~= nil then seen[piece.guid] = true end
+            if ok and piece ~= nil and flown ~= nil and (piece.guid == flown.guid
+                or (piece.guid == nil and bag == flown.bag and slot == flown.slot)) then
+                local view = flown.reasons ~= nil and "held" or "listed"
+                dateRow(memo, view, flown)
+                result[view][#result[view] + 1] = flown
+            elseif ok and piece ~= nil then
                 local verdict, why = D.judge(piece, wornLevel)
-                if verdict == "listed" then
-                    result.listed[#result.listed + 1] = rowOf(piece, verdict, why, memo)
-                elseif verdict == "held" then
-                    held[piece.guid] = true
-                    result.held[#result.held + 1] = rowOf(piece, verdict, why, memo)
+                if verdict ~= "out" then
+                    result[verdict][#result[verdict] + 1] = rowOf(piece, verdict, why, memo)
                 elseif D.candidate(piece) then
                     result.out[why] = (result.out[why] or 0) + 1
                 end
             end
         end
     end
-    -- An add lasts while its stack stays in the bags.
-    local state = D.state
-    for guid in pairs(state.added) do
-        if not seen[guid] then
-            state.added[guid] = nil
-            state.addedCount = state.addedCount - 1
-        end
+    table.sort(result.listed, before)
+    for view, oldest in pairs(memo.oldest) do
+        local newest = memo.newest[view]
+        result.age[view] = ask("PriceAgeText", oldest.quote, oldest.basis, true, true)
+        result.ages[view] = ask("PriceAgeText", newest.quote, newest.basis, true, true) ~= result.age[view]
     end
-    state.held = held
     return result
 end
 
---- List one held-back stack, by its GUID, until it leaves the bags or the session ends.
---- Only a stack the last walk held back can be added. Answers true or false.
-function BBB:DestroyLocalAdd(guid)
-    guid = plain(guid)
-    if type(guid) ~= "string" or guid == "" then return false end
-    local state = D.state
-    if state.added[guid] then return true end
-    if not state.held[guid] or state.addedCount >= D.MAX_GUIDS then return false end
-    state.added[guid] = true
-    state.addedCount = state.addedCount + 1
-    return true
-end
-
---- The game refused to break this stack down: it leaves the list for the session.
+--- The game refused to break this stack down: it leaves the list for the session, and what it is
+--- worth another way is asked anew (the ring, the word on it).
 function BBB:DestroyLocalNoteRefused(guid)
     guid = plain(guid)
     if type(guid) ~= "string" or guid == "" then return false end
@@ -526,12 +776,20 @@ function BBB:DestroyLocalNoteRefused(guid)
     if state.refusedCount >= D.MAX_GUIDS then return false end
     state.refused[guid] = true
     state.refusedCount = state.refusedCount + 1
+    ask("RequestBagMarks")
     return true
 end
 
---- The click's final live revalidation, reads only: `target` (a row) re-read in the world
---- as it stands. Answers the row as it reads now, or nil, the word that stops the press and
---- the difference `{ field, was, now }` (`reason` for a rule that no longer lists it).
+-- Whether a held-back piece is held back for the very lines its row named.
+local function sameReasons(was, now)
+    return table.concat(was or {}, ",") == table.concat(now or {}, ",")
+end
+
+--- The click's final live revalidation, reads only: `target` (a row, listed or held back)
+--- re-read in the world as it stands. Answers the row as it reads now, or nil, the word that
+--- stops the press and the difference `{ field, was, now }` (`reason` for a rule that no longer
+--- lists it): any of its three figures, or which of them is best, stops it too, and so do bags with
+--- no place for what it gives.
 function BBB:DestroyLocalCheck(target)
     if type(target) ~= "table" then return nil, "no_target" end
     local methods = self:DestroyLocalMethods()
@@ -564,16 +822,34 @@ function BBB:DestroyLocalCheck(target)
     end
     if piece.playerHeld then return nil, "player_locked" end
     local verdict, why = D.judge(piece, wornLevel)
-    if verdict ~= "listed" or methodOf(piece) ~= target.method then
+    local shown = target.reasons ~= nil and "held" or "listed"
+    if verdict ~= shown or methodOf(piece) ~= target.method or not sameReasons(target.reasons, why) then
         local reason = type(why) == "table" and why[1] or why
         return nil, "left_out", { field = "rule", reason = reason }
     end
     local fresh = rowOf(piece, verdict, why, memo)
-    local was = type(target.figure) == "table" and target.figure.copper or nil
-    local now = fresh.figure and fresh.figure.copper or nil
-    if was ~= now then
-        return nil, "price_changed", { field = "price", was = was, now = now }
+    for _, way in ipairs(WAYS) do
+        if target[way] ~= fresh[way] then
+            return nil, "price_changed", { field = way, was = target[way], now = fresh[way] }
+        end
     end
+    if target.best ~= fresh.best or target.why ~= fresh.why then
+        return nil, "price_changed", { field = "best" }
+    end
+    if not self:DestroyLocalRoom(fresh) then return nil, "bags_full", { field = "room" } end
     fresh.shownAt = target.shownAt
     return fresh
+end
+
+-- A character that learns the spell gets the page's row at once.
+if D.yields() and callable(rawget(_G, "CreateFrame")) then
+    local ok, frame = pcall(_G.CreateFrame, "Frame")
+    if ok and type(frame) == "table" then
+        pcall(frame.SetScript, frame, "OnEvent", function()
+            local ui = BBB.UI
+            if type(ui) == "table" and callable(ui.SectionRowArrived) then pcall(ui.SectionRowArrived, "destroy") end
+        end)
+        pcall(frame.RegisterEvent, frame, "SPELLS_CHANGED")
+        pcall(frame.RegisterEvent, frame, "SKILL_LINES_CHANGED")
+    end
 end

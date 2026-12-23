@@ -14,7 +14,7 @@
 -- prices, known recipes, trainer facts and the colour check solve afresh, as does a held
 -- route that can no longer be followed, and a route's end moved solves for the new end
 -- before any route is shown for it. It moves no money and writes the player's queue and
--- lists only inside LevelingShopMissing and LevelingQueueNext. The view model holds
+-- lists only inside LevelingShopMissing and LevelingQueueCraft. The view model holds
 -- numbers, codes, ids, figures and the client's own names, never a sentence: the view
 -- words it.
 local _, BBB = ...
@@ -29,7 +29,8 @@ local Z90 = 1.2815515655446004
 local LEVELING_LONG_SHOT = 0.25
 -- What the route's choice charges a second of casting, in copper: a recipe's crafts take
 -- time, and time saved counts against the money it costs. Shown as time, never as money.
-local CAST_COPPER = 60
+-- CraftQueue.lua's figure, which the crafting pages make or buy a part by.
+local CAST_COPPER = tonumber(BBB.CRAFT_SECOND_COPPER) or 60
 -- The share of what a vendor pays beyond a product's own cost that still counts for the
 -- choice, at most: enough to tell two equally quick routes apart. It is lowered until no
 -- recipe's product could earn back more than KEEP_OF_EFFORT of that recipe's effort, so
@@ -72,10 +73,10 @@ local BPS = 10000
 local VEINS_LINE = 186
 local EPS = 1e-9
 
--- Whether a batch the Leveling page's Craft press started is stopped at its step's end
--- (LevelingObserve.lua). Ships off until its in-client steps are read: off, each batch is
--- sized to the points left and no stop is made.
-if BBB.LEVELING_CRAFT_STOP_ENABLED == nil then BBB.LEVELING_CRAFT_STOP_ENABLED = false end
+-- Whether a batch the Leveling route's Craft press started is stopped once its step's last
+-- point is in, on a client that has the call (LevelingObserve.lua): what a lucky batch would
+-- still make is saved. The batch's size never leans on it (BBB:LevelingCraftStep).
+if BBB.LEVELING_CRAFT_STOP_ENABLED == nil then BBB.LEVELING_CRAFT_STOP_ENABLED = true end
 
 local USABLE = {
     known = true, trainer = true, scroll_held = true, scroll = true, unseen = true, favor = true,
@@ -275,7 +276,7 @@ local function quote(item, memo)
 end
 
 -- Every item a book line can read, usable recipe or not: the reagents, the products, the
--- recipe items, the station items and the tools. Built once a line.
+-- recipe items, the station items, the tools and the book a rank is learned from. Built once a line.
 function M.readsOf(line)
     local reads = M.reads[line]
     if reads ~= nil then return M.withMakers(line, reads) end
@@ -295,6 +296,10 @@ function M.readsOf(line)
             local tool = M.toolEntry(category)
             if tool ~= nil then reads[tool.item] = true end
         end
+    end
+    for rank = 1, 4 do
+        local _, item = ask(BBB.LevelingBookRankSource, BBB, line.id, rank)
+        if item ~= nil then reads[item] = true end
     end
     M.reads[line] = reads
     return M.withMakers(line, reads)
@@ -393,6 +398,10 @@ function BBB:LevelingWatch(fn)
     watchers[#watchers + 1] = fn
     return true
 end
+
+--- A profession's recipes were read for the first time (CraftQueue.lua's walk of its window), which no
+--- event of the game's says: what asked for that window goes on.
+function BBB:LevelingRecipesRead() markDirty("recipes", nil) end
 
 local function cacheOf(lineId)
     local c = caches[lineId]
@@ -552,6 +561,8 @@ local function heldSpans(c, lineId)
         local spans, endSkill, pricing, options = parseHeld(text)
         c.held, c.heldEnd, c.heldPricing, c.heldOptions = spans or {}, endSkill, pricing, options
         c.heldText = type(text) == "string" and text or nil
+        local _, owed = ask(BBB.LevelingGuesses, BBB, lineId)
+        if owed then c.notice = { kind = "replaced", why = "shown", owed = true } end
     end
     return c.held
 end
@@ -1123,6 +1134,8 @@ local function buildInstance(ctx)
                 if not ctx.priced then figure = nil end
                 local sold = ask(BBB.LevelingBookItem, BBB, item)
                 local sell = type(sold) == "table" and tonumber(sold.sell) or 0
+                -- The book's price of a good no merchant buys is nobody's pay.
+                if sell > 0 and ask(BBB.MerchantRefuses, BBB, item) == true then sell = 0 end
                 local buy = figureCopper(figure)
                 local own = sell
                 if ctx.priced then
@@ -1282,7 +1295,9 @@ end
 -- A line's solve goes before its walk. No turn is armed at login or by a paint with nothing
 -- owed.
 
-local S = { job = nil, armed = false, line = nil, probe = nil, inline = false }
+local S = { job = nil, armed = false, line = nil, probe = nil, inline = false, trainer = nil,
+    -- An open trainer was told to wait while the page's own job went first.
+    waits = false }
 
 local function clockMs()
     local ms = ask(global("debugprofilestop"))
@@ -1308,6 +1323,10 @@ local function onScreen(lineId)
     end
     return S.line == lineId
 end
+
+-- Whether a line's jobs take their turns: its page is on screen, or its route is being worked
+-- out at an open trainer (BBB:LevelingAtTrainer).
+function M.wanted(lineId) return onScreen(lineId) or S.trainer == lineId end
 
 -- The job's own copy of the instance, its tick yielding the turn.
 local function jobInstance(job, instance)
@@ -1499,7 +1518,7 @@ end
 local function arm()
     local job = S.job
     if job == nil or S.armed or S.inline then return end
-    if not onScreen(job.line) then return end
+    if not M.wanted(job.line) then return end
     if inCombat() then
         job.combat = true
         return
@@ -1522,7 +1541,14 @@ turn = function()
     S.armed = false
     local job = S.job
     if job == nil then return end
-    if not onScreen(job.line) then return end
+    if not M.wanted(job.line) then
+        -- The page was left: a trainer who waited for its job is told, once.
+        if S.waits then
+            S.waits = false
+            notify("left", job.line)
+        end
+        return
+    end
     if inCombat() then
         if not job.combat then
             job.combat = true
@@ -1818,11 +1844,11 @@ end
 -- steps show (`c.display`, `c.plans`): each step's lines (`lines[k]`: what its crafts take,
 -- what the bags and earlier steps left for it, what is short), and one row per item the
 -- steps take from the bags or buy, then one for each unheld recipe item, station item and
--- tool the route pays for, never one that binds when picked up. A line draws on the units an
--- earlier step made before the bags, as the walk does, through the account the plans drew on
--- (M.stockOf), so a row's `have` is the bag units the route takes and its `buy` the lines'
--- shorts; its margin is the walk's own for the item at nine runs in ten, which the bags past the
--- route's need cover first. The page's rows and
+-- tool the route pays for, one that binds when picked up only at a merchant's price. A line draws
+-- on the units an earlier step made before the bags, as the walk does, through the account the
+-- plans drew on (M.stockOf), so a row's `have` is the bag units the route takes and its `buy` the
+-- lines' shorts; its margin is the walk's own for the item at nine runs in ten, which the bags past
+-- the route's need cover first. The page's rows and
 -- Shop missing's list are both this. Units bought and still in the mail count as held: a
 -- row's `coming` is how many there are, its `fromMail` how many of its `have` they are.
 -- With `last`, only the display steps up to that one are walked, and a margin is the walk's
@@ -1893,13 +1919,13 @@ function M.rows(c, haveFor, carried, last, comingFor)
     -- counts (the bags; the bank too on the modern family): the page and Shop missing ask the
     -- same count, so neither says to buy one already owned. One in the mail is held.
     for _, extra in ipairs(c.extras or {}) do
-        if (last == nil or (extra.at or 0) <= last) and not seen[extra.item] and not extra.bop
-            and not M.extraHeld(extra, carried) then
+        if (last == nil or (extra.at or 0) <= last) and not seen[extra.item]
+            and (not extra.bop or M.fromMerchant(extra.figure)) and not M.extraHeld(extra, carried) then
             seen[extra.item] = true
-            local coming = M.coming(extra.item)
+            local coming = comingFor and comingFor(extra.item) or M.coming(extra.item)
             local row = M.row(c, extra.item, coming > 0 and 1 or 0, coming > 0 and 0 or 1, 0,
                 extra.figure)
-            row.oneOff = extra.kind
+            row.oneOff, row.at, row.bop = extra.kind, extra.at, extra.bop or nil
             if coming > 0 then row.coming, row.fromMail = coming, 1 end
             rows[#rows + 1] = row
         end
@@ -1986,21 +2012,36 @@ function M.coming(item)
     return n > 0 and floor(n) or 0
 end
 
--- The route's materials for the view model: its rows, what buying them costs, and how many
--- go on the auction list and how many a merchant sells.
+-- Whether a merchant's price is what a figure is.
+function M.fromMerchant(figure)
+    return type(figure) == "table" and figure.basis == "vendor"
+end
+
+-- Whether Shop missing writes the row to the shopping list: what the auction house prices, and
+-- goods a merchant sells without limit, which Shopping marks as his; never what binds.
+function M.listed(row)
+    if row.bop then return false end
+    return M.auction[row.basis] == true or (row.merchant and row.figure.unlimited) == true
+end
+
+-- The route's materials for the view model: its rows, what buying them costs, how many go on the
+-- shopping list, how many a merchant sells that stay off it, and the first row still to buy that
+-- nothing prices (a rank's book, a tool).
 function M.materialsOf(rows)
-    local buy, count, merchant = 0, 0, 0
+    local buy, list = 0, { count = 0, merchant = 0 }
     for _, row in ipairs(rows) do
         buy = buy + (row.total or 0)
         if row.buy + row.spare > 0 then
-            if row.merchant then
-                merchant = merchant + 1
-            elseif M.auction[row.basis] then
-                count = count + 1
+            if M.listed(row) then
+                list.count = list.count + 1
+            elseif row.merchant then
+                list.merchant = list.merchant + 1
+            elseif list.unpriced == nil then
+                list.unpriced = row.item
             end
         end
     end
-    return { rows = rows, buy = buy, list = { count = count, merchant = merchant } }
+    return { rows = rows, buy = buy, list = list }
 end
 
 -- Each row an auction figure prices, given the item's other auction figure where it holds
@@ -2040,7 +2081,7 @@ local function baseModel(ctx, state)
     return {
         line = ctx.lineId, name = ctx.lineName, skill = ctx.skill, maxRank = ctx.maxRank,
         cap = ctx.line.cap, target = ctx.target, targetDefault = ctx.targetDefault,
-        state = state, figures = false, tally = tallyOf(ctx.lineId), queued = 0,
+        state = state, figures = false, tally = tallyOf(ctx.lineId),
         basis = { all = ctx.pricing.all, changed = ctx.pricing.changed, apart = ctx.pricing.ids },
         options = M.optionsModel(ctx),
     }
@@ -2101,7 +2142,7 @@ function M.paceModel(ctx, c, lib, vm)
     -- Both routes' money as the page counts it: the rank fees every route pays, and a tool an
     -- earlier step makes paid for by neither.
     vm.pace = { pace = opts.pace, net = vm.totals.net, seconds = vm.totals.seconds,
-        balancedNet = w.totals.net + (tonumber(vm.totals.ranks) or 0)
+        balancedNet = w.totals.net + (tonumber(vm.totals.ranks) or 0) + (tonumber(vm.totals.books) or 0)
             - M.madeFees(ctx, spans, w).total,
         balancedSeconds = M.walkSeconds({ instance = { rate = CAST_COPPER }, info = ctx.info }, w),
         same = heldText(trimmed(c.held or {}, ctx.skill, ctx.target), ctx.target, "b", "") == text }
@@ -2165,10 +2206,40 @@ local function gapWhyOf(ctx, from, to)
     return "none"
 end
 
+-- A rank no trainer teaches: a quest's costs nothing, a book's its item's price, nothing where the
+-- bags hold it, and counted among what is not known yet where nothing prices it. The page lists the
+-- book with the route's other one-offs (`acc.extras`, of step `acc.at`). Answers the cost added.
+function M.rankBook(ctx, rank, item, priced, acc)
+    if haveOf(item, ctx.carried) > 0 then return 0 end
+    local figure = priced and quote(item, ctx.memo) or nil
+    if acc.extras ~= nil then
+        acc.extras[#acc.extras + 1] = { item = item, kind = "recipe", figure = figure, at = acc.at }
+    end
+    if not priced then return 0 end
+    ctx.rankBooks = ctx.rankBooks or {}
+    ctx.rankBooks[item] = figure or false
+    if figure == nil then
+        rank.unseen, rank.unpriced = (rank.unseen or 0) + 1, true
+        acc.unseen, acc.booksUnseen = acc.unseen + 1, (acc.booksUnseen or 0) + 1
+        return 0
+    end
+    rank.figure = figure
+    acc.figures[#acc.figures + 1] = figure
+    acc.books = acc.books + figure.copper
+    return figure.copper
+end
+
 -- The rank ceiling `ceiling` opens, as a one-off of the step that owes it (`rank`): its fee
 -- where a trainer showed this character one, else counted among the fees not seen; the
--- character level it asks, and whether this character is under it. Answers the fee added.
+-- character level it asks, and whether this character is under it. One no trainer teaches is
+-- M.rankBook's, or a quest's. Answers the cost added; `acc.fees` sums the trainers' fees and
+-- `acc.books` the books.
 function M.rankInto(ctx, rank, ceiling, priced, acc)
+    local kind, item = ask(BBB.LevelingRankSource, BBB, ctx.lineId, ceiling)
+    if kind ~= nil then
+        rank.how, rank.item = rank.how or kind, rank.item or item
+        return item ~= nil and M.rankBook(ctx, rank, item, priced, acc) or 0
+    end
     local fee, level, at = ask(BBB.LevelingRankFact, BBB, ctx.lineId, floor(ceiling / RANK_STEP) + 1)
     fee, level = whole(fee, 0), whole(level, 1)
     if level ~= nil and (rank.level == nil or level > rank.level) then rank.level = level end
@@ -2454,6 +2525,22 @@ function M.madeFees(ctx, spans, eval)
     return out
 end
 
+-- The trainers' lessons a walk pays for, by the fees seen, each on the display step it is first
+-- used in (`step.lessons`). Every other one-off is a material row.
+function M.lessonsInto(ctx, eval, spans, steps)
+    for _, entry in ipairs(eval.learn or {}) do
+        local info = ctx.info[entry.recipe]
+        local fee = info ~= nil and info.learn ~= nil and info.learn.kind == "trainer" and tonumber(entry.fee) or 0
+        if fee > 0 then
+            local at, into = entry.atSkill or -1, nil
+            for k, span in ipairs(spans) do
+                if not span.gap and (into == nil or span.from <= at) then into = k end
+            end
+            if into ~= nil then steps[into].lessons = (steps[into].lessons or 0) + fee end
+        end
+    end
+end
+
 -- A walk's totals less `fee` of its one-off costs.
 function M.lessFees(t, fee)
     local out = {}
@@ -2618,7 +2705,8 @@ local function routeModel(ctx, c, eval, totals)
     local madeFees = priced and M.madeFees(ctx, spans, eval) or { total = 0 }
     local tentative, unseenFees, current = 0, {}, nil
     local ci, ceilings = 1, ctx.ceilings or {}
-    local rankAcc, favorAcc = { fees = 0, unseen = 0 }, { count = 0, recipes = 0 }
+    local rankAcc = { fees = 0, books = 0, unseen = 0, figures = figures, extras = extras }
+    local favorAcc = { count = 0, recipes = 0 }
     for k, span in ipairs(spans) do
         local step
         if span.gap then
@@ -2676,6 +2764,7 @@ local function routeModel(ctx, c, eval, totals)
                     step.rank = { at = ceilings[ci] }
                     step.marks[#step.marks + 1] = "rank"
                 end
+                rankAcc.at = k
                 local fee = M.rankInto(ctx, step.rank, ceilings[ci], priced, rankAcc)
                 if fee > 0 and type(step.cost) == "number" then step.cost = step.cost + fee end
                 ci = ci + 1
@@ -2842,7 +2931,8 @@ local function routeModel(ctx, c, eval, totals)
     vm.tentative = tentative
     local fees = rankAcc.unseen
     for _ in pairs(unseenFees) do fees = fees + 1 end
-    vm.feesUnseen = fees
+    -- The trainers' fees nobody knows yet, and the ranks' books nothing prices among them.
+    vm.feesUnseen, vm.booksUnseen = fees, rankAcc.booksUnseen or 0
     if favorAcc.recipes > 0 then vm.favor = favorAcc end
     local t = totals or eval.totals
     if madeFees.total > 0 then t = M.lessFees(t, madeFees.total) end
@@ -2870,11 +2960,14 @@ local function routeModel(ctx, c, eval, totals)
             or t.net
         vm.oldest = oldestOf(figures)
         vm.totals.auction = M.auctionOf(ctx, steps)
+        M.lessonsInto(ctx, eval, spans, steps)
         -- The ranks the route crosses are paid on the steps that owe them, outside the walk:
-        -- every route to this end pays the same.
-        vm.totals.ranks = rankAcc.fees
+        -- every route to this end pays the same. A rank's book is a row to buy, never a fee.
+        vm.totals.ranks, vm.totals.books = rankAcc.fees, rankAcc.books
         for _, key in ipairs({ "net", "p90", "mean", "fees", "expected" }) do
-            if type(vm.totals[key]) == "number" then vm.totals[key] = vm.totals[key] + rankAcc.fees end
+            if type(vm.totals[key]) == "number" then
+                vm.totals[key] = vm.totals[key] + rankAcc.fees + rankAcc.books
+            end
         end
     end
     return vm
@@ -3176,12 +3269,80 @@ function M.spreadKey(c, inst, instance, walkKey)
     return walkKey
 end
 
+-- Every recipe a route takes: its spans' own and what its walk makes first.
+function M.recipesIn(spans, eval)
+    local out, seen = {}, {}
+    local function add(spell)
+        if not seen[spell] then seen[spell], out[#out + 1] = true, spell end
+    end
+    for _, span in ipairs(spans or {}) do add(span.recipe) end
+    for _, step in ipairs(eval and eval.steps or {}) do
+        for _, mk in ipairs(step.makes or {}) do add(mk.recipe) end
+    end
+    return out
+end
+
+-- The recipes of the route held that were a guess when a solve last met it (no trainer had shown one to
+-- this character or another of its side: its skill guessed, its fee left out), kept with the route for
+-- later sessions; nil where nothing says what it was worked out on.
+function M.guessesOf(c, lineId)
+    if c.guesses == nil then c.guesses = ask(BBB.LevelingGuesses, BBB, lineId) end
+    return c.guesses
+end
+
+-- Whether a route takes one of those that a trainer has shown since.
+function M.guessShown(c, lineId, spans, eval)
+    local guesses = M.guessesOf(c, lineId) or {}
+    for _, spell in ipairs(M.recipesIn(spans, eval)) do
+        if guesses[spell] and (ask(BBB.LevelingTrainerFact, BBB, spell) ~= nil
+            or ask(BBB.LevelingTrainerFeeSeenElsewhere, BBB, spell) ~= nil) then
+            return true
+        end
+    end
+    return false
+end
+
+-- A solve has met the route held: which of its recipes are a guess still.
+function M.keepGuesses(ctx, c, held, shown)
+    local list, set = {}, {}
+    for _, spell in ipairs(M.recipesIn(held, shown)) do
+        local info = ctx.info[spell]
+        if info ~= nil and info.state == "unseen" then list[#list + 1], set[spell] = spell, true end
+    end
+    c.guesses = set
+    ask(BBB.LevelingSetGuesses, BBB, ctx.lineId, list, c.notice ~= nil and c.notice.owed == true)
+end
+
+-- Whether the player chose the route held over the better `offer`, or has goods of it bought and still
+-- in the mail: then it is never replaced for him.
+function M.keptByPlayer(ctx, c, offer, eval)
+    if c.declined ~= nil and M.stillDeclined(ctx, c.declined, offer, eval) then return true end
+    local items = {}
+    for item in pairs(eval.items or {}) do
+        if M.drawn(eval, item) then items[#items + 1] = item end
+    end
+    for _, spell in ipairs(M.recipesIn(offer.held, eval)) do
+        local info = ctx.info[spell] or {}
+        items[#items + 1] = info.learn and info.learn.item
+        items[#items + 1] = info.station and info.station.item
+        for _, category in ipairs(info.book and info.book.tools or {}) do
+            items[#items + 1] = ctx.tools[category] and ctx.tools[category].item or nil
+        end
+    end
+    for _, item in ipairs(items) do
+        if M.coming(item) > 0 then return true end
+    end
+    return false
+end
+
 -- A finished fresh solve met at this paint, with the walk of the route held for this same
 -- end (`eval`, nil when it cannot be followed, `kind` and `detail` its refusal): held when
--- the held one reaches less far or the fresh one fills a gap the held one has, else
--- offered past the margins. Both are compared under this paint's instance. Answers the
--- held spans, their walk and whether the fresh solve's own full walk is theirs at this
--- paint, or nil when the fresh route cannot be walked here either.
+-- the held one reaches less far or the fresh one fills a gap the held one has, or where it is
+-- better past the margins and the held one stood on a guess a trainer has since shown and the
+-- player has put nothing into it (M.keptByPlayer), else offered past the margins. Both are
+-- compared under this paint's instance. Answers the held spans, their walk and whether the fresh
+-- solve's own full walk is theirs at this paint, or nil when the fresh route cannot be walked
+-- here either.
 local function meetFresh(ctx, c, lib, held, eval, kind, detail, bagSig)
     local fresh = c.fresh
     c.freshNew = false
@@ -3199,6 +3360,10 @@ local function meetFresh(ctx, c, lib, held, eval, kind, detail, bagSig)
         if offer ~= nil then
             offer.steps, offer.fresh, offer.held, offer.target = spans, freshEval, held, ctx.target
             offer.pricing, offer.options = ctx.pricing.mark, ctx.options.mark
+            if M.guessShown(c, ctx.lineId, held, eval) and not M.keptByPlayer(ctx, c, offer, eval) then
+                c.notice = { kind = "replaced", why = "shown", owed = true }
+                return spans, paintWalk(lib, ctx.instance, spans, freshEval, own), own
+            end
             c.offer = offer
         end
         return held, eval, own
@@ -3303,6 +3468,7 @@ local function solveOrReprice(ctx, c, lib)
     if solving then ensureJob(lib, ctx, key, sig, bagSig) end
     if shown == nil then return nil end
     hold(c, ctx.lineId, held, ctx.target, mark, opts)
+    if c.freshSig == sig and not c.preview then M.keepGuesses(ctx, c, held, shown) end
     -- A standing offer, re-priced here too: it goes once it no longer saves past the margins.
     if c.offer and not metNow then
         if eval == nil then eval = M.wholeOf(ctx, c, lib, held, keyOf(held)) end
@@ -3315,7 +3481,10 @@ local function solveOrReprice(ctx, c, lib)
         end
         c.offer = offer
     end
-    if c.notice and c.notice.kind == "replaced" and c.notice.at ~= ctx.skill then c.notice = nil end
+    -- A replacement is said until the next point; one the page has not drawn yet, until it has.
+    if c.notice and c.notice.kind == "replaced" and not c.notice.owed and c.notice.at ~= ctx.skill then
+        c.notice = nil
+    end
     c.walkKey = keyOf(held)
     -- A fresh solve's own full walk of the route now held is that route's spread here, unless
     -- the bags split: the walk shown is then another.
@@ -3367,6 +3536,7 @@ local function probeOf(ctx, eval)
     for _, tool in pairs(ctx.tools or {}) do
         if tool then probe[tool.item] = figureCopper(tool.quote) or false end
     end
+    for item, figure in pairs(ctx.rankBooks or {}) do probe[item] = figureCopper(figure or nil) or false end
     return probe
 end
 
@@ -3742,7 +3912,11 @@ function M.schedule(c)
     local at = c.probeAt
     if at == nil then return end
     local line, job = at.ctx.lineId, S.job
-    if job ~= nil and job.kind ~= "probe" and (job.kind == "solve" or job.line == line) then return end
+    -- Another profession's solve goes first only while something still waits for it.
+    if job ~= nil and job.kind ~= "probe"
+        and (job.line == line or (job.kind == "solve" and M.wanted(job.line))) then
+        return
+    end
     local want = nil
     for _, w in ipairs(M.wantsOf(c)) do
         if want == nil and c.probed[w.id] == nil then want = w end
@@ -3990,21 +4164,6 @@ local function queueQty(recipe)
     return tonumber((ask(BBB.CraftQueueQty, BBB, "s:" .. recipe))) or 0
 end
 
--- The current step's crafts on the queue, and how many of its known side crafts the queue
--- still holds fewer of than the step needs.
-local function currentQueued(vm)
-    for _, step in ipairs(vm.steps or {}) do
-        if not step.gap then
-            local owed = 0
-            for _, side in ipairs(step.sideCrafts or {}) do
-                if side.known and queueQty(side.recipe) < side.queueCrafts then owed = owed + 1 end
-            end
-            return queueQty(step.recipe), owed
-        end
-    end
-    return 0, 0
-end
-
 --- The quote memo the route is painted under: the player's own pricing, market value for
 --- every item unless they chose min buyout, and every item's own word.
 function BBB:LevelingQuoteMemo()
@@ -4082,7 +4241,6 @@ function M.viewModel(self, lineId, memo, carried, quiet)
         and c.otherKnown == M.otherKnownMark(ctx.lineName) then
         local same = sameFigures(c, memo)
         if same and figuresUsable(memo) == c.usable then
-            c.vm.queued, c.vm.sidesOwed = currentQueued(c.vm)
             M.schedule(c)
             arm()
             progressInto(c.vm, lineId)
@@ -4101,7 +4259,6 @@ function M.viewModel(self, lineId, memo, carried, quiet)
     ctx.level = characterLevel()
     local vm = buildModel(ctx, c, lib)
     if vm == nil then return nil end
-    vm.queued, vm.sidesOwed = currentQueued(vm)
     if not quiet then arm() end
     progressInto(vm, lineId)
     c.vm, c.gen, c.skill, c.maxRank, c.lineName = vm, generation, skill, maxRank, ctx.lineName
@@ -4399,15 +4556,16 @@ function M.overviewPrice(prof, line, memo, carried, lib, key, shape, target)
     if made.total > 0 then totals = M.lessFees(totals, made.total) end
     out.cost = M.headline(eval, totals, ctx.instance.items)
     if out.cost == nil then return out end
-    local ranks, ci = { fees = 0, unseen = 0 }, 1
+    local ranks, ci = { fees = 0, books = 0, unseen = 0, figures = {} }, 1
     for _, span in ipairs(spans) do
         while ctx.ceilings[ci] ~= nil and span.from >= ctx.ceilings[ci] do
             M.rankInto(ctx, {}, ctx.ceilings[ci], true, ranks)
             ci = ci + 1
         end
     end
-    out.cost = out.cost + ranks.fees
-    out.oldest = M.walkOldest(ctx, eval)
+    out.cost = out.cost + ranks.fees + ranks.books
+    ranks.figures[#ranks.figures + 1] = M.walkOldest(ctx, eval)
+    out.oldest = oldestOf(ranks.figures)
     -- One item the walk read, which a later call reads to tell whether figures show at all.
     for item in pairs(eval.items or {}) do
         if ctx.figures[item] ~= nil and (out.probe == nil or item < out.probe) then out.probe = item end
@@ -4566,15 +4724,13 @@ function BBB:LevelingTakeOffer(lineId)
     local c = caches[lineId]
     -- A leftover put first is taken where no cheaper route stands on the page.
     local left = c ~= nil and (c.offer == nil or c.offerHidden) and M.leftoverShown(c) or nil
-    if left ~= nil then
-        hold(c, lineId, copySpans(left.steps), left.target, left.pricing, left.options)
-        c.leftover = nil
-        markDirty("switched", lineId)
-        return true
-    end
-    if c == nil or c.offer == nil then return false end
-    hold(c, lineId, copySpans(c.offer.steps), c.offer.target, c.offer.pricing, c.offer.options)
-    c.offer, c.notice = nil, nil
+    local taken = left or (c ~= nil and c.offer) or nil
+    if taken == nil then return false end
+    hold(c, lineId, copySpans(taken.steps), taken.target, taken.pricing, taken.options)
+    if left ~= nil then c.leftover = nil else c.offer, c.notice = nil, nil end
+    -- What the route now held was worked out on, the next paint says.
+    c.guesses = nil
+    if not c.preview then ask(self.LevelingSetGuesses, self, lineId, nil) end
     markDirty("switched", lineId)
     return true
 end
@@ -4597,6 +4753,20 @@ function BBB:LevelingDeclineOffer(lineId)
     if c == nil or c.offer == nil or at == nil then return false end
     c.declined = M.declineOf(at.ctx, c.offer, at.held)
     markDirty("declined", lineId)
+    return true
+end
+
+--- The page has drawn the notice that a trainer's fees changed the line's route: from here it goes with
+--- the next point, as any other. Answers whether it was owed.
+function BBB:LevelingNoticeDrawn(lineId)
+    local c = caches[lineId]
+    if c == nil or c.notice == nil or not c.notice.owed then return false end
+    c.notice.owed, c.notice.at = nil, c.skill
+    if c.guesses ~= nil then
+        local list = {}
+        for spell in pairs(c.guesses) do list[#list + 1] = spell end
+        ask(self.LevelingSetGuesses, self, lineId, list)
+    end
     return true
 end
 
@@ -4656,7 +4826,7 @@ function M.shopSpan(steps, word)
 end
 
 -- What the bar says Shop missing adds: the materials' own figures for the whole route, else
--- the span's rows walked over the same bags; `want` is each auction row's count. `step` is
+-- the span's rows walked over the same bags; `want` is each row's count (M.listed). `step` is
 -- the same for the current step alone, whatever span is kept, for the step's own Shop step.
 function M.shopOf(ctx, c, vm)
     local word = ask(BBB.LevelingRouteOption, BBB, ctx.lineId, "shop")
@@ -4674,69 +4844,29 @@ function M.shopFor(ctx, c, vm, word)
             ctx.carried, last).rows)
     end
     local shop = { short = m and m.list.count or 0, buy = m and m.buy or 0,
-        merchant = m and m.list.merchant or 0, span = last ~= nil and word or nil, want = {} }
+        merchant = m and m.list.merchant or 0, unpriced = m and m.list.unpriced or nil,
+        span = last ~= nil and word or nil, want = {} }
     for _, row in ipairs(m and m.rows or {}) do
-        if row.buy + row.spare > 0 and not row.merchant and M.auction[row.basis] then
+        if row.buy + row.spare > 0 and M.listed(row) then
             shop.want[row.item] = row.buy + row.spare
         end
     end
     return shop
 end
 
--- What Shop missing would do to the list named `listName` for `want` (item -> count, in
--- `rows` order where given): `adds`, each item short of its count by what the list's lines
--- still want; `lowers`, each line Shop missing wrote and nobody changed since (Bought.lua's
--- marks, the line's revision unmoved) that wants more than its item's count leaves it, at the
--- count it would keep (nil: removed), never one with a purchase not yet confirmed. `lines`
--- is the list's lines as read, `marks` the marks.
+-- What Shop missing would do to the list named `listName` for `want` (Bought.lua's one plan).
 function M.listPlan(listName, want, rows)
-    local plan = { adds = {}, lowers = {}, lines = {}, marks = {} }
-    local lists = type(listName) == "string" and ask(BBB.ShoppingLocalLists, BBB) or nil
-    for _, list in ipairs(type(lists) == "table" and lists or {}) do
-        if type(list) == "table" and type(list.name) == "string"
-            and list.name:lower() == listName:lower() then
-            plan.listId = list.id
-            plan.lines = type(list.lines) == "table" and list.lines or {}
-            break
-        end
-    end
-    local onList = {}
-    for _, entry in ipairs(plan.lines) do
-        local id = whole(entry.itemId, 1)
-        local left = tonumber(entry.remaining) or tonumber(entry.qty) or 0
-        if id ~= nil then onList[id] = (onList[id] or 0) + left end
-    end
-    for _, row in ipairs(rows or {}) do
-        local qty = row.qty - (onList[row.itemId] or 0)
-        if qty > 0 then plan.adds[#plan.adds + 1] = { itemId = row.itemId, qty = qty } end
-    end
-    local marks = ask(BBB.BoughtLineMarks, BBB)
-    plan.marks = type(marks) == "table" and marks or {}
-    local pending = {}
-    local held = ask(BBB.AHBuyPending, BBB)
-    for _, row in ipairs(type(held) == "table" and held or {}) do
-        if type(row) == "table" and row.taskUid ~= nil then pending[row.taskUid] = true end
-    end
-    for _, entry in ipairs(plan.lines) do
-        local mark = plan.marks[entry.id]
-        local left = tonumber(entry.remaining) or 0
-        if entry.suffix == nil and type(mark) == "table" and mark.item == entry.itemId
-            and mark.rev == entry.rev and not pending[entry.key] then
-            local others = (onList[entry.itemId] or 0) - left
-            local keep = (want[entry.itemId] or 0) - others
-            if keep < 0 then keep = 0 end
-            if keep < left then
-                local qty = (tonumber(entry.bought) or 0) + keep
-                plan.lowers[#plan.lowers + 1] = { key = entry.key, id = entry.id,
-                    item = entry.itemId, qty = qty > 0 and qty or nil }
-                onList[entry.itemId] = others + keep
-            end
-        end
-    end
-    return plan
+    return BBB:BoughtListPlan(listName, want, rows)
 end
 
-local function shopRefusal(code, merchant)
+-- An item by the client's own name, by its id until that has loaded.
+function M.nameOf(item)
+    local name = ask(BBB.CraftReagentName, BBB, { itemId = item })
+    return type(name) == "string" and name ~= "" and name or tostring(item)
+end
+
+-- `with`: how many a merchant sells, or the item nothing prices.
+local function shopRefusal(code, with)
     if code == "no_route" then
         return nil, code, BBB.LocaleLabel("CRAFT_LEVEL_REFUSE_NO_ROUTE",
             "There is no route to shop for yet.")
@@ -4746,12 +4876,15 @@ local function shopRefusal(code, merchant)
     elseif code == "none" then
         return nil, code, BBB.LocaleLabel("CRAFT_LEVEL_REFUSE_SHOP_NONE",
             "You hold everything the route needs.")
-    elseif code == "merchant" and merchant == 1 then
+    elseif code == "unpriced" then
+        local text = BBB.FormatLabel("CRAFT_FIGURE_COST_MISSING", "no price for %s", M.nameOf(with)) .. "."
+        return nil, code, ask(type(BBB.UI) == "table" and BBB.UI.OpenOnCapital or nil, text) or text
+    elseif code == "merchant" and with == 1 then
         return nil, code, BBB.LocaleLabel("CRAFT_LEVEL_REFUSE_SHOP_MERCHANT_ONE",
             "Nothing to add: the 1 material still short is sold by a merchant.")
     elseif code == "merchant" then
         return nil, code, BBB.FormatLabel("CRAFT_LEVEL_REFUSE_SHOP_MERCHANT",
-            "Nothing to add: the %d materials still short are sold by a merchant.", merchant)
+            "Nothing to add: the %d materials still short are sold by a merchant.", with)
     end
     return nil, code, BBB.LocaleLabel("CRAFT_LEVEL_REFUSE_NO_LISTS",
         "Your shopping lists cannot be changed right now. Type /reload, then try again.")
@@ -4762,10 +4895,12 @@ end
 --- route's "shop" option names (the whole route by default; `span` "step", the step's own
 --- Shop step: the current step alone, whatever the option holds, and it only adds, so no line
 --- is lowered or removed), counting units bought and still
---- in the mail as held: an item short of that on the list is added or its line raised, with
---- no max price, every row an auction figure prices; a line this press wrote and nobody
---- changed since is lowered to it, or removed where nothing of it is wanted. Answers the list
---- id, the count added, how many short materials a merchant sells (left off the list), the
+--- in the mail as held, with what the crafting menu's list holds for crafts of the route that
+--- stand on the craft queue too (BBB:CraftShopShared): an item short of that on the list is added
+--- or its line raised, with no max price, every row M.listed names; what this press put on a line
+--- comes off it as less is needed (Bought.lua). Answers the list
+--- id, the count added, how many short materials it left off (a merchant's, at a price that
+--- says nothing of how many he had), the
 --- count lowered and the count removed, or `nil, code, sentence`. Refused while the route has
 --- no figure: which items it buys or makes is a choice made at prices. With `quietOnly` it runs
 --- no build of the page's and refuses ("no_route") where the model it would read is not current.
@@ -4796,83 +4931,47 @@ function BBB:LevelingShopMissing(lineId, listName, quietOnly, span)
     local counted = {}
     local last = M.shopSpan(c.vm.steps, span == "step" and span
         or ask(self.LevelingRouteOption, self, lineId, "shop"))
+    -- What the crafting menu's list holds for this route's crafts that stand on the queue too is as good
+    -- as in the mail: no craft is shopped for twice.
+    local theirs, theirList, left = ask(self.CraftShopShared, self, lineId)
     local walked = M.rows(c, function(item)
         if counted[item] == nil then counted[item] = haveOf(item, carried) end
         return counted[item]
-    end, carried, last)
+    end, carried, last, function(item) return M.coming(item) + (theirs and theirs[item] or 0) end)
     local rows, want, merchant = {}, {}, 0
     for _, row in ipairs(walked.rows) do
         local qty = row.buy + row.spare
-        if qty > 0 and row.merchant then
-            merchant = merchant + 1
-        elseif qty > 0 and M.auction[row.basis] then
+        if qty > 0 and M.listed(row) then
             rows[#rows + 1] = { itemId = row.item, qty = qty }
             want[row.item] = qty
+        elseif qty > 0 and row.merchant then
+            merchant = merchant + 1
         end
     end
-    local plan = M.listPlan(listName, want, rows)
-    if span ~= nil then plan.lowers = {} end
-    if #rows == 0 and #plan.lowers == 0 and merchant > 0 then return shopRefusal("merchant", merchant) end
-    if #rows == 0 and #plan.lowers == 0 then return shopRefusal("none") end
-    local listId, added = plan.listId, 0
-    local before, mine = {}, {}
-    for _, entry in ipairs(plan.lines) do
-        before[entry.id] = entry.rev
-        local mark = plan.marks[entry.id]
-        mine[entry.id] = type(mark) == "table" and mark.item == entry.itemId and mark.rev == entry.rev
-    end
-    if #plan.adds > 0 then
-        local ok, id, count, sentence = pcall(self.ShoppingLocalAddItems, self, listName, plan.adds)
-        if not ok then return shopRefusal("store_unreadable") end
-        if id == nil then return nil, count, sentence end
-        listId, added = id, count
-        -- A line this press made, or one of its own it raised, stays its own at its new
-        -- revision; a line the player made or changed stays theirs.
-        local raised = {}
-        for _, add in ipairs(plan.adds) do raised[add.itemId] = true end
-        for _, entry in ipairs(M.listPlan(listName, want).lines) do
-            if entry.suffix == nil and raised[entry.itemId]
-                and (before[entry.id] == nil or (mine[entry.id] and before[entry.id] ~= entry.rev)) then
-                ask(self.BoughtSetLineMark, self, entry.id, entry.itemId, entry.rev)
-            end
+    if #rows == 0 and (span ~= nil or #M.listPlan(listName, want, rows).lowers == 0) then
+        ask(self.BoughtSetLeft, self, lineId, left or {})
+        if theirs ~= nil then
+            return nil, "listed", BBB.FormatLabel("CRAFT_LEVEL_SHOP_ALREADY", "Your list '%s' already has it all.",
+                theirList)
         end
+        local unpriced = M.materialsOf(walked.rows).list.unpriced
+        if unpriced ~= nil then return shopRefusal("unpriced", unpriced) end
+        if merchant > 0 then return shopRefusal("merchant", merchant) end
+        return shopRefusal("none")
     end
-    local lowered, removed = 0, 0
-    for _, low in ipairs(plan.lowers) do
-        local ok, done
-        if low.qty ~= nil then
-            ok, done = pcall(self.ShoppingLocalSetLine, self, low.key, { qty = low.qty })
-        else
-            ok, done = pcall(self.ShoppingLocalRemoveLine, self, low.key)
-        end
-        if ok and done == true then
-            if low.qty ~= nil then lowered = lowered + 1 else removed = removed + 1 end
-            local line = low.qty ~= nil and ask(self.ShoppingLocalLine, self, low.key) or nil
-            if type(line) == "table" then
-                ask(self.BoughtSetLineMark, self, low.id, low.item, line.rev)
-            else
-                ask(self.BoughtSetLineMark, self, low.id, nil, nil)
-            end
-        end
+    local listId, added, lowered, removed = self:BoughtListWrite(listName, want, rows, span ~= nil)
+    if listId == nil then
+        -- The list's own refusal, `lowered` its sentence, or a store it could not read.
+        if added == "store_unreadable" and lowered == nil then return shopRefusal(added) end
+        return nil, added, lowered
     end
-    M.forgetMarks()
+    ask(self.BoughtSetLeft, self, lineId, left or {})
     return listId, added, merchant, lowered, removed
 end
 
--- Unmark every line no list holds any more.
-function M.forgetMarks()
-    local marks = ask(BBB.BoughtLineMarks, BBB)
-    if type(marks) ~= "table" or next(marks) == nil then return end
-    local held = {}
-    local lists = ask(BBB.ShoppingLocalLists, BBB)
-    for _, list in ipairs(type(lists) == "table" and lists or {}) do
-        for _, entry in ipairs(type(list) == "table" and type(list.lines) == "table" and list.lines or {}) do
-            held[entry.id] = true
-        end
-    end
-    for id in pairs(marks) do
-        if not held[id] then ask(BBB.BoughtSetLineMark, BBB, id, nil, nil) end
-    end
+--- The name of the shopping list a route's Shop missing writes, by its profession's name.
+function BBB:LevelingShopListName(name)
+    return BBB.FormatLabel("CRAFT_LEVEL_SHOP_LIST", "%s route", name)
 end
 
 --- How many lines of the list named `listName` a Shop missing press would lower or remove
@@ -4931,7 +5030,7 @@ function M.missingTool(step, line)
     return nil
 end
 
-local function queueRefusal(code, step, skill)
+local function queueRefusal(code, step, skill, lineId)
     if code == "no_route" then
         return nil, code, BBB.LocaleLabel("CRAFT_LEVEL_REFUSE_QUEUE_NO_ROUTE",
             "There is no route yet.")
@@ -4942,114 +5041,96 @@ local function queueRefusal(code, step, skill)
         return nil, code, BBB.LocaleLabel("CRAFT_LEVEL_REFUSE_QUEUE_GAP",
             "Nothing can be crafted for these points.")
     elseif code == "rank" then
+        local other = ask(BBB.LevelingRankWords, BBB, lineId, skill)
+        local raise = type(BBB.UI) == "table" and BBB.UI.OpenOnCapital or nil
+        if other ~= nil then return nil, code, ask(raise, other) or other end
         return nil, code, BBB.FormatLabel("CRAFT_LEVEL_REFUSE_QUEUE_RANK",
             "Train the next rank to pass %d.", skill)
     elseif code == "learn" then
         return nil, code, BBB.FormatLabel("CRAFT_LEVEL_REFUSE_QUEUE_LEARN", "Learn %s first.",
             step and step.name or tostring(step and step.recipe))
-    elseif code == "tool" then
-        local name = ask(BBB.CraftReagentName, BBB, { itemId = step and step.item })
-        return nil, code, BBB.FormatLabel("CRAFT_LEVEL_REFUSE_QUEUE_TOOL", "Get %s first.",
-            type(name) == "string" and name ~= "" and name or tostring(step and step.item))
     end
-    local queued = step and step.queued or 0
-    if queued == 1 then
-        return nil, code, BBB.LocaleLabel("CRAFT_LEVEL_REFUSE_QUEUE_ALREADY_ONE",
-            "1 craft of it is already on your queue.")
-    end
-    return nil, code, BBB.FormatLabel("CRAFT_LEVEL_REFUSE_QUEUE_ALREADY",
-        "%s crafts of it are already on your queue.", tostring(queued))
+    return nil, code, BBB.FormatLabel("CRAFT_LEVEL_REFUSE_QUEUE_TOOL", "Get %s first.", M.nameOf(step and step.item))
 end
 
---- Queue the held route's current step: first the side crafts it needs that this
---- character knows (in the profession that knows one), each less what the queue already
---- holds of it, never a conversion, which is the game's own Use, then its own crafts
---- (`queueCrafts`) less what the queue holds, only for a recipe this character knows, with
---- every tool the step needs carried or worn as the press reads them, while the route has
---- figures. Answers the step's own crafts queued, the queue's total of its recipe and
---- `{ added = { { recipe, name, item, crafts } }, unknown = { same } }` for its side crafts,
---- or `nil, code, sentence`.
-function BBB:LevelingQueueNext(lineId, fromCraft)
-    local c = M.pressCache(lineId)
-    local vm = c and c.vm or nil
-    if vm == nil or vm.steps == nil or #vm.steps == 0 then return queueRefusal("no_route") end
-    if vm.figures ~= true then return queueRefusal("no_figures") end
-    local step = vm.steps[1]
-    if step.gap then return queueRefusal("gap") end
-    -- A preview's profession is not learned: nothing of it can be crafted yet.
-    if c.preview then return queueRefusal("learn", step) end
-    if vm.maxRank < vm.target and vm.skill >= vm.maxRank then
-        return queueRefusal("rank", step, vm.skill)
-    end
-    local known = knownSpells(c.ctx.lineName)
-    if not known[step.recipe] then return queueRefusal("learn", step) end
-    local missing = M.missingTool(step, bookLine(c.ctx.lineId))
-    if missing ~= nil then return queueRefusal("tool", { item = missing }) end
-    -- What the Craft press queued for a step the route no longer has goes off the queue first.
-    local keep = { ["s:" .. step.recipe] = true }
-    for _, side in ipairs(step.sideCrafts or {}) do keep["s:" .. tostring(side.recipe)] = true end
-    ask(self.LevelingTakeQueued, self, lineId, keep)
-    local queued = queueQty(step.recipe)
-    local sides, owed = { added = {}, unknown = {} }, {}
-    local knownIn = { [c.ctx.lineName] = known }
-    for _, side in ipairs(step.sideCrafts or {}) do
-        local where = side.lineName or c.ctx.lineName
-        local entry = { recipe = side.recipe, name = side.name, item = side.item, line = where }
-        knownIn[where] = knownIn[where] or (knownSpells(where))
-        if not side.convert and knownIn[where][side.recipe] then
-            local have = queueQty(side.recipe)
-            if have < side.queueCrafts then
-                entry.crafts = side.queueCrafts - have
-                owed[#owed + 1] = entry
+--- The Craft press's batch on the craft queue: the row of `plan`'s recipe (BBB:LevelingCraftStep's
+--- answer) topped up to `crafts`, and what that added kept as the press's own
+--- (BBB:LevelingMarkQueued), so a batch cut short leaves none of it there. The rest of the step is
+--- never queued: its materials stand on the route's own list alone. Answers how many it added.
+function BBB:LevelingQueueCraft(plan, crafts)
+    local n = type(plan) == "table" and whole(tonumber(crafts), 1, queueCap()) or nil
+    local add = n ~= nil and callable(self.CraftQueueAdd) and n - queueQty(plan.recipe) or 0
+    if add < 1 then return 0 end
+    local key = "s:" .. plan.recipe
+    local ok, total = pcall(self.CraftQueueAdd, self, key, add, plan.line)
+    if not ok or total == nil then return 0 end
+    ask(self.LevelingMarkQueued, self, plan.lineId, key, plan.stopAt, add, total)
+    return add
+end
+
+-- The most crafts, up to `most`, whose crafts past the last of `points` points come to
+-- M.BATCH_WASTE on average. `chanceAt(j)`: a craft's chance of a point once `j` of them are in.
+M.BATCH_WASTE = 0.5
+function M.batchOf(points, most, chanceAt)
+    -- `at[j]`: the share of runs with j points in after n crafts; `done`: with all of them.
+    local at, done, waste, n = { [0] = 1 }, 0, 0, 0
+    while n < most and waste + done <= M.BATCH_WASTE + EPS do
+        n, waste = n + 1, waste + done
+        for j = points - 1, 0, -1 do
+            local share = at[j] or 0
+            if share > 0 then
+                local up = share * chanceAt(j)
+                at[j] = share - up
+                if j + 1 == points then done = done + up else at[j + 1] = (at[j + 1] or 0) + up end
             end
-        elseif not side.convert then
-            sides.unknown[#sides.unknown + 1] = entry
         end
     end
-    if queued >= step.queueCrafts and #owed == 0 then
-        return queueRefusal("already", { queued = queued })
-    end
-    if not callable(self.CraftQueueAdd) then return queueRefusal("no_route") end
-    -- The Craft press's own crafts are kept, so what a finished step leaves goes off the queue.
-    local stopAt = fromCraft == true and M.stopOf(vm, step) or nil
-    for _, entry in ipairs(owed) do
-        local ok, total, code, sentence = pcall(self.CraftQueueAdd, self, "s:" .. entry.recipe,
-            entry.crafts, entry.line)
-        if not ok then return queueRefusal("no_route") end
-        if total == nil then return nil, code, sentence end
-        sides.added[#sides.added + 1] = entry
-        if stopAt ~= nil then
-            ask(self.LevelingMarkQueued, self, lineId, "s:" .. entry.recipe, stopAt, entry.crafts, total)
-        end
-    end
-    local add, total = 0, queued
-    if queued < step.queueCrafts then
-        add = step.queueCrafts - queued
-        local ok, sum, code, sentence = pcall(self.CraftQueueAdd, self, "s:" .. step.recipe, add,
-            c.ctx.lineName)
-        if not ok then return queueRefusal("no_route") end
-        if sum == nil then return nil, code, sentence end
-        total = sum
-        if stopAt ~= nil then
-            ask(self.LevelingMarkQueued, self, lineId, "s:" .. step.recipe, stopAt, add, total)
-        end
-    end
-    vm.queued, vm.sidesOwed = total, 0
-    return add, total, sides
+    return n > 0 and n or 1
 end
 
---- What the page's Craft press makes for the held route's current step: the first side
---- craft the step still needs made, in the step's order, else the step's own recipe, with
---- the crafts the route wants of it, and the skill a batch of it stops at: the step's last
---- point, the rank ceiling or the route's end, whichever comes first (`stop` "step",
---- "rank" or "end"). Where no batch can be stopped (BBB.LEVELING_CRAFT_STOP_ENABLED off,
---- or a client with no stop) the step's own crafts are limited to the points left, since a
---- craft gives at most one. Answers `{ recipe, name, crafts, side, limit, stopAt, stop,
---- lineId, line, craftLine }` (`line` and `craftLine` name the profession that crafts it, a
---- side craft another profession makes in that one's), or Queue next step's `nil, code,
---- sentence` ("learn" also for a side craft the step needs that this character does not
---- know). A conversion is the game's own Use and is never the press's. Writes nothing.
-function BBB:LevelingCraftStep(lineId)
+--- How many crafts of `recipe` (profession `lineId`'s) one press asks for at `skill`, for the
+--- points up to `stopAt`, `most` at the most: an unlucky step takes few presses more and a lucky
+--- one wastes half a craft on average. Where the points end at the rank trained (`maxRank`) a
+--- craft more gives nothing, so no more than the points left. nil for no such recipe. The Working
+--- Overtime perk is not counted, so a character with it can waste a little more.
+function BBB:LevelingBatch(lineId, recipe, skill, stopAt, maxRank, most)
+    local line = bookLine(lineId)
+    local r = line ~= nil and type(line.bySpell) == "table" and line.bySpell[recipe] or nil
+    if r == nil then return nil end
+    local points = stopAt - skill
+    if points < 1 then return 1 end
+    if stopAt >= maxRank then return points < most and points or most end
+    return M.batchOf(points, most, function(j) return chanceOf(skill + j, r) end)
+end
+
+-- That, worked out once a model and kept on its cache `c`: a paint asks again and again.
+function M.batchFor(c, vm, recipe, stopAt, most)
+    local held = c.batches
+    if held == nil or held.vm ~= vm then
+        held = { vm = vm }
+        c.batches = held
+    end
+    local key = recipe .. ":" .. stopAt .. ":" .. most
+    if held[key] == nil then
+        held[key] = BBB:LevelingBatch(c.ctx.lineId, recipe, vm.skill, stopAt, vm.maxRank, most) or 1
+    end
+    return held[key]
+end
+
+--- What the Craft press makes for the held route's current step, by the bags (`carried`: a paint's
+--- own BBB:CraftCarried(), read here without one): the first side craft the step still needs made,
+--- in the step's order, that this character knows and the bags cover, else the step's own recipe
+--- where they cover that; where they cover neither, the first side craft still needed, so the press
+--- can say what it is short of. With it the crafts the route wants of it, the most of them one press
+--- asks for (`limit`, M.batchFor's; none for a side craft that can give no point) and the skill the
+--- step's points end at: its last point, the rank ceiling or the route's end, whichever comes first
+--- (`stop` "step", "rank" or "end"). `stops` where a batch that got there early can be stopped
+--- (BBB.LEVELING_CRAFT_STOP_ENABLED and a client that has the call and did not refuse it). Answers
+--- `{ recipe, name, crafts, side, limit, stopAt, stop, stops, lineId, line, craftLine }` (`line` and
+--- `craftLine` name the profession that crafts it, a side craft another profession makes in that
+--- one's), or `nil, code, sentence` ("learn" also for a side craft the step needs that this character
+--- does not know). A conversion is the game's own Use and is never the press's. Writes nothing.
+function BBB:LevelingCraftStep(lineId, carried)
     local c = M.pressCache(lineId)
     local vm = c and c.vm or nil
     if vm == nil or vm.steps == nil or #vm.steps == 0 then return queueRefusal("no_route") end
@@ -5059,46 +5140,135 @@ function BBB:LevelingCraftStep(lineId)
     -- A preview's profession is not learned: nothing of it can be crafted yet.
     if c.preview then return queueRefusal("learn", step) end
     if vm.maxRank < vm.target and vm.skill >= vm.maxRank then
-        return queueRefusal("rank", step, vm.skill)
+        return queueRefusal("rank", step, vm.skill, lineId)
     end
     local known = knownSpells(c.ctx.lineName)
     if not known[step.recipe] then return queueRefusal("learn", step) end
     local missing = M.missingTool(step, bookLine(c.ctx.lineId))
     if missing ~= nil then return queueRefusal("tool", { item = missing }) end
-    local head = step
+    local head, owed = nil, nil
     local knownIn = { [c.ctx.lineName] = known }
+    local function knows(side)
+        local where = side.lineName or c.ctx.lineName
+        knownIn[where] = knownIn[where] or (knownSpells(where))
+        return knownIn[where][side.recipe] == true
+    end
+    local function covers(recipe, craftLine)
+        carried = carried or ask(self.CraftCarried, self) or { byId = {} }
+        return self:LevelingPlanCovered({ recipe = recipe, craftLine = craftLine }, carried) ~= false
+    end
     for _, side in ipairs(step.sideCrafts or {}) do
         if not side.convert and (side.queueCrafts or 0) > 0 then
-            local where = side.lineName or c.ctx.lineName
-            knownIn[where] = knownIn[where] or (knownSpells(where))
-            if not knownIn[where][side.recipe] then
-                return nil, "learn", BBB.FormatLabel("CRAFT_LEVEL_QUEUE_LEARN_FIRST",
-                    "learn %s first.", side.name or tostring(side.recipe))
+            owed = owed or side
+            if knows(side) and covers(side.recipe, side.line or lineId) then
+                head = side
+                break
             end
-            head = side
-            break
         end
+    end
+    if head == nil then head = (owed == nil or covers(step.recipe, lineId)) and step or owed end
+    if head ~= step and not knows(head) then
+        return nil, "learn", BBB.FormatLabel("CRAFT_LEVEL_QUEUE_LEARN_FIRST",
+            "learn %s first.", head.name or tostring(head.recipe))
     end
     local stopAt, stop = M.stopOf(vm, step)
     local plan = { recipe = head.recipe, name = head.name, item = head.item or head.output,
         crafts = head.queueCrafts, side = head ~= step, stopAt = stopAt, stop = stop,
         lineId = lineId, line = head.lineName or c.ctx.lineName, craftLine = head.line or lineId }
-    local stops = BBB.LEVELING_CRAFT_STOP_ENABLED ~= false
+    plan.stops = (BBB.LEVELING_CRAFT_STOP_ENABLED ~= false
         and ask(self.CraftCanStopBatch, self) == true
-        and ask(self.LevelingStopRefused, self) ~= true
-    -- With no stop, no batch may pass the point it is for: a craft gives at most one, and a side
-    -- craft of this profession may still give one where it is not grey.
-    local held = not stops and not plan.side
-    if not stops and plan.side and plan.line == c.ctx.lineName then
+        and ask(self.LevelingStopRefused, self) ~= true) or nil
+    -- A side craft of this profession gives points too until it is grey; another's never does.
+    if plan.line == c.ctx.lineName then
         local book = bookLine(c.ctx.lineId)
         local r = book ~= nil and type(book.bySpell) == "table" and book.bySpell[head.recipe] or nil
-        held = r == nil or chanceOf(vm.skill, r) > 0
-    end
-    if held then
-        local left = stopAt - vm.skill
-        plan.limit = left < 1 and 1 or left
+        if r == nil then
+            plan.limit = math.max(1, stopAt - vm.skill)
+        elseif not plan.side or chanceOf(vm.skill, r) > 0 then
+            plan.limit = M.batchFor(c, vm, head.recipe, stopAt, math.max(1, tonumber(plan.crafts) or 1))
+        end
     end
     return plan
+end
+
+-- Whether what this character carries covers one craft of book recipe `r`, by the count the craft
+-- press checks itself with; an item it is short of counts as held where `makers[item]` names a
+-- recipe that is covered itself, `depth` deep. Answers true, or false and the first item short.
+function M.covered(r, carried, makers, depth)
+    for _, g in ipairs(r.reagents or {}) do
+        local item = g.item or g[1]
+        if haveOf(item, carried) < (g.qty or g[2]) then
+            local maker = makers ~= nil and depth > 0 and makers[item] or nil
+            if maker == nil or not M.covered(maker, carried, makers, depth - 1) then return false, item end
+        end
+    end
+    return true
+end
+
+--- Whether what this character carries covers one craft of what the Craft press makes now (`plan`,
+--- BBB:LevelingCraftStep's answer): true, or false and the item it is short of; nil where the book
+--- does not say what it takes. `carried`: a paint's own BBB:CraftCarried(), read here without one.
+function BBB:LevelingPlanCovered(plan, carried)
+    local line = type(plan) == "table" and bookLine(plan.craftLine) or nil
+    local r = line ~= nil and type(line.bySpell) == "table" and line.bySpell[plan.recipe] or nil
+    if r == nil then return nil end
+    return M.covered(r, carried or ask(self.CraftCarried, self) or { byId = {} })
+end
+
+--- The same for one craft of `recipe`, a step of profession `lineId`, its parts made first where
+--- this character knows how: what the step banner asks while that profession's window is shut and
+--- no model is built.
+function BBB:LevelingStepCovered(lineId, recipe, carried)
+    local line, name = bookLine(lineId), lineNameOf(lineId)
+    local r = line ~= nil and type(line.bySpell) == "table" and line.bySpell[recipe] or nil
+    if r == nil or name == nil then return nil end
+    carried = carried or ask(self.CraftCarried, self) or { byId = {} }
+    return M.covered(r, carried, M.keepMakers(line, lineId, (knownSpells(name))), M.KEEP_SIDE_DEPTH)
+end
+
+--- What the current step of profession `lineId` lacks most, by the last model built and the bags
+--- (`carried`: a paint's own BBB:CraftCarried()), the banks a craft draws on and the mail as they
+--- are now: `item, have, need`, `have` with what is in the mail, as the step's own line counts it.
+--- `nil, true` where nothing is missing and the mail holds some of it; nil where the bags hold it
+--- all, or no step stands to craft. A part put in the bags since that model takes what its making
+--- would have taken off the need; one still in the mail does not, as on the page. Reads only.
+function BBB:LevelingStepShort(lineId, carried)
+    local c = M.pressCache(lineId)
+    local plan = c ~= nil and c.vm ~= nil and type(c.plans) == "table" and c.plans[1] or nil
+    if plan == nil then return nil end
+    carried = carried or ask(self.CraftCarried, self) or { byId = {} }
+    local bags, mail, given = {}, {}, {}
+    local function atHand(item)
+        if bags[item] == nil then bags[item], mail[item] = haveOf(item, carried), M.coming(item) end
+        return bags[item] + mail[item]
+    end
+    local step = { needs = {}, sides = {} }
+    for i, n in ipairs(plan.needs) do step.needs[i] = { item = n.item, qty = n.qty } end
+    for _, side in ipairs(plan.sides) do
+        if side.crafts > 0 and (side.yield or 0) > 0 then
+            step.sides[#step.sides + 1] = { item = side.item, crafts = side.crafts, yield = side.yield,
+                reagents = side.reagents }
+        end
+    end
+    M.keepMade(step, function(item, most)
+        atHand(item)
+        local n = math.max(0, math.min(most, bags[item] - (plan.use[item] or 0) - (given[item] or 0)))
+        given[item] = (given[item] or 0) + n
+        return n
+    end)
+    local need, order = {}, {}
+    for _, n in ipairs(step.needs) do
+        if need[n.item] == nil then order[#order + 1] = n.item end
+        need[n.item] = (need[n.item] or 0) + n.qty
+    end
+    local short, worst, waits = nil, 0, false
+    for _, item in ipairs(order) do
+        local lacks = need[item] - atHand(item)
+        if lacks > worst then short, worst = item, lacks end
+        waits = waits or need[item] > bags[item]
+    end
+    if short ~= nil then return short, atHand(short), need[short] end
+    return nil, waits or nil
 end
 
 -- Where a batch of the route's current step stops: the step's last point, the route's end or
@@ -5151,8 +5321,9 @@ do
     if create then ok, frame = pcall(create, "Frame") end
     if ok and type(frame) == "table" and callable(frame.SetScript)
         and callable(frame.RegisterEvent) then
-        frame:SetScript("OnEvent", function(_, event)
+        frame:SetScript("OnEvent", function(_, event, id)
             local reason = reasons[event]
+            if event == "NEW_RECIPE_LEARNED" then M.keepLearned(id) end
             if reason ~= nil then
                 markDirty(reason, nil)
             elseif event == "UPDATE_FACTION" then
@@ -5206,26 +5377,22 @@ do
     end
 end
 
--- ── What the held routes still need, for the selling surfaces ──────────────
+-- ── What the held routes still need, for Needs.lua ─────────────────────────
 --
--- The bag ring, the sell word, the Auctioning bags list, the list to sell, Bag space and
--- the Destroy page leave out what a held route still needs. Read only from what is held
--- already: the last paint's plans while they are for the end in force, trimmed to the skill,
--- else the stored spans' expected crafts times their recipes' own reagents and those of their
--- known makers. Never a solve, a walk or a price.
+-- No list that sells offers what a held route still needs (Needs.lua, with the craft queue and
+-- the open quests). Read only from what is held already: the last paint's plans while they are
+-- for the end in force, trimmed to the skill, else the stored spans' expected crafts times
+-- their recipes' own reagents and those of their known makers. Never a solve, a walk or a
+-- price. The crafts those needs are for are counted beside them, so a queued craft that is a
+-- step of a route too counts once.
 
-M.KEEP_PREF = "leveling.keep"
 M.keep = { serial = 0 }
 -- How deep the count before a paint follows a reagent to the reagents of its maker.
 M.KEEP_SIDE_DEPTH = 3
 
-function M.keepOn()
-    if not callable(BBB.Preference) then return true end
-    local ok, on = pcall(BBB.Preference, BBB, M.KEEP_PREF)
-    return not (ok and on == false)
-end
-
-function M.keepAdd(need, item, n, lineId, name)
+-- `maybe`: how many of the `n` units only a recipe that makes one of the route's materials would
+-- take, where nothing says yet whether the route makes it.
+function M.keepAdd(need, item, n, lineId, name, maybe)
     if whole(item, 1) == nil or type(n) ~= "number" or n <= 0 then return end
     local entry = need[item]
     if entry == nil then
@@ -5234,12 +5401,32 @@ function M.keepAdd(need, item, n, lineId, name)
     elseif entry.line ~= lineId then
         entry.line, entry.name = nil, nil
     end
-    entry.count = entry.count + n
+    entry.count, entry.maybe = entry.count + n, (entry.maybe or 0) + (maybe or 0)
+end
+
+function M.keepCrafts(crafts, spell, n)
+    if spell ~= nil and n > 0 then crafts[spell] = (crafts[spell] or 0) + n end
+end
+
+-- The recipes the client called learned this session: with no profession window open a learn
+-- joins no stored list, and the last paint knows none of it.
+M.learnedNow = {}
+
+function M.keepLearned(id)
+    id = whole(tonumber(BBB.PlainValue(id)), 1)
+    if id ~= nil then M.learnedNow[id] = true end
+end
+
+-- What the character knows of profession `name` now.
+function M.keepKnown(name)
+    local known = name ~= nil and linesRead(name) and knownSpells(name) or {}
+    for id in pairs(M.learnedNow) do known[id] = true end
+    return known
 end
 
 -- A recipe's own one-offs: its teaching item while it is not known and its camp station's
--- item, one each a route.
-function M.keepOneOffs(line, spell, known, need, lineId, name, once)
+-- item, one each a route. `lacking`: with a tool the character has none of, too.
+function M.keepOneOffs(line, spell, known, need, lineId, name, once, lacking)
     local r = type(line.bySpell) == "table" and line.bySpell[spell] or nil
     if r == nil then return end
     local items = {}
@@ -5254,12 +5441,12 @@ function M.keepOneOffs(line, spell, known, need, lineId, name, once)
             M.keepAdd(need, item, 1, lineId, name)
         end
     end
-    M.keepTools(r, need, lineId, name, once)
+    M.keepTools(r, need, lineId, name, once, lacking)
 end
 
--- The tools a recipe needs, one each a route, by the item the character carries for each; a
--- worn one holds its place and keeps nothing in the bags.
-function M.keepTools(r, need, lineId, name, once)
+-- The tools a recipe needs, one each a route, by the item the character carries for each (or with
+-- `lacking` the one bought for it); a worn one holds its place and keeps nothing in the bags.
+function M.keepTools(r, need, lineId, name, once, lacking)
     local ctx = M.keep.ctx
     for _, category in ipairs(ctx ~= nil and type(r.tools) == "table" and r.tools or {}) do
         local entry = M.toolEntry(category)
@@ -5267,6 +5454,7 @@ function M.keepTools(r, need, lineId, name, once)
             ctx.carried = ctx.carried or ask(BBB.CraftCarried, BBB) or { byId = {} }
             local worn = M.wornOf(ctx)
             local item = M.toolHeldBy(entry, ctx.carried, worn)
+            if item == nil and lacking and not entry.bop then item = entry.item end
             if item ~= nil and not worn[item] and not once[item] then
                 once[item] = true
                 M.keepAdd(need, item, 1, lineId, name)
@@ -5294,18 +5482,57 @@ function M.keepShare(line, span, skill)
     return stepCrafts(r, skill, span.to) / all
 end
 
+-- A painted step's parts made since the paint, `step` its `sides` and `needs` still ahead: units of
+-- a part held past what the route draws of it (`spare(item, most)` hands them out once) are needed
+-- themselves, and what their making would have taken no more, from the part nearest the step down.
+function M.keepMade(step, spare)
+    local idle = {}
+    for i = #step.sides, 1, -1 do
+        local side = step.sides[i]
+        local makes = side.crafts * side.yield
+        local held = spare(side.item, makes)
+        local over = math.min(idle[side.item] or 0, makes - held)
+        idle[side.item] = (idle[side.item] or 0) - over
+        local cut = floor((held + over) / side.yield)
+        side.crafts = side.crafts - cut
+        for _, g in ipairs(cut > 0 and side.reagents or {}) do
+            local item = g.item or g[1]
+            idle[item] = (idle[item] or 0) + (g.qty or g[2]) * cut
+        end
+        if held > 0 then step.needs[#step.needs + 1] = { item = side.item, qty = held } end
+    end
+    for _, n in ipairs(step.needs) do
+        local less = math.min(idle[n.item] or 0, n.qty)
+        n.qty, idle[n.item] = n.qty - less, (idle[n.item] or 0) - less
+    end
+end
+
 -- The last paint's own plans, as its material rows count them, with its steps' one-offs. A
 -- point gained since only trims them, never drops them: a span passed is left out and the
--- one the skill stands in counts its share still ahead, needs rounded up, output down.
-function M.keepPainted(c, line, lineId, name, need, skill)
-    local made, once = {}, {}
+-- one the skill stands in counts its share still ahead, needs rounded up, output down. What was
+-- made since for its steps stands in those needs (M.keepMade), and a recipe learned since is known.
+function M.keepPainted(c, line, lineId, name, skill, own)
+    local made, once, steps, drawn = {}, {}, {}, {}
     for k, span in ipairs(c.display) do
         local plan = c.plans[k]
         local share = plan and M.keepShare(line, span, skill) or 0
         if share > 0 then
-            for _, n in ipairs(plan.needs) do
-                M.keepAdd(need, n.item, M.keepTake(made, n.item, ceilOf(n.qty * share)), lineId, name)
+            M.keepCrafts(own.crafts, span.recipe, ceilOf(plan.shown * share))
+            local step = { needs = {}, sides = {} }
+            for _, side in ipairs(plan.sides) do
+                local crafts, yield = ceilOf(side.crafts * share), tonumber(side.yield) or 0
+                if crafts > 0 and yield > 0 then
+                    step.sides[#step.sides + 1] = { recipe = side.recipe, item = side.item,
+                        crafts = crafts, yield = yield, reagents = side.reagents }
+                else
+                    M.keepCrafts(own.crafts, side.recipe, crafts)
+                end
             end
+            for i, n in ipairs(plan.needs) do
+                local qty = M.keepTake(made, n.item, ceilOf(n.qty * share))
+                step.needs[i], drawn[n.item] = { item = n.item, qty = qty }, (drawn[n.item] or 0) + qty
+            end
+            steps[#steps + 1] = step
             if plan.output then
                 made[plan.output.item] = (made[plan.output.item] or 0)
                     + floor(plan.output.qty * share + EPS)
@@ -5315,11 +5542,30 @@ function M.keepPainted(c, line, lineId, name, need, skill)
             end
         end
     end
+    local ctx, past = M.keep.ctx, {}
+    local function spare(item, most)
+        if past[item] == nil then
+            ctx.carried = ctx.carried or ask(BBB.CraftCarried, BBB) or { byId = {} }
+            past[item] = math.max(0, haveOf(item, ctx.carried) - (drawn[item] or 0))
+        end
+        local n = floor(math.min(past[item], most))
+        past[item] = past[item] - n
+        return n
+    end
+    for _, step in ipairs(steps) do
+        M.keepMade(step, spare)
+        for _, side in ipairs(step.sides) do
+            M.keepCrafts(own.crafts, side.recipe, side.crafts)
+            own.makes[side.item] = (own.makes[side.item] or 0) + side.crafts * side.yield
+        end
+        for _, n in ipairs(step.needs) do M.keepAdd(own.need, n.item, n.qty, lineId, name) end
+    end
+    local known = M.keepKnown(name)
     for _, step in ipairs(c.vm.steps) do
         if not step.gap and step.to > skill then
-            M.keepOneOffs(line, step.recipe, step.known, need, lineId, name, once)
+            M.keepOneOffs(line, step.recipe, step.known or known[step.recipe], own.need, lineId, name, once)
             for _, side in ipairs(step.sideCrafts or {}) do
-                M.keepOneOffs(line, side.recipe, side.known, need, lineId, name, once)
+                M.keepOneOffs(line, side.recipe, side.known or known[side.recipe], own.need, lineId, name, once)
             end
         end
     end
@@ -5352,17 +5598,18 @@ function M.keepMakers(line, lineId, known)
     return makers
 end
 
--- `crafts` of a recipe's reagents; a reagent a maker can make keeps that maker's own reagents
+-- `count` crafts of a recipe's reagents; a reagent a maker can make keeps that maker's own reagents
 -- too, a level at a time to `depth`, since only a solve says which of the two a route takes.
-function M.keepReagents(r, crafts, makers, need, made, lineId, name, depth)
+function M.keepReagents(r, count, makers, need, made, lineId, name, depth, crafts)
+    M.keepCrafts(crafts, r.spell, count)
     for _, g in ipairs(r.reagents or {}) do
         local item = g.item or g[1]
-        local n = M.keepTake(made, item, (g.qty or g[2]) * crafts)
-        M.keepAdd(need, item, n, lineId, name)
+        local n = M.keepTake(made, item, (g.qty or g[2]) * count)
+        M.keepAdd(need, item, n, lineId, name, depth < M.KEEP_SIDE_DEPTH and n or nil)
         local maker = depth > 0 and n > 0 and makers[item] or nil
         local per = maker and (maker.output.qty or maker.output[2]) or nil
         if per ~= nil and per > 0 then
-            M.keepReagents(maker, ceilOf(n / per), makers, need, made, lineId, name, depth - 1)
+            M.keepReagents(maker, ceilOf(n / per), makers, need, made, lineId, name, depth - 1, crafts)
         end
     end
 end
@@ -5370,8 +5617,8 @@ end
 -- Before any paint: each stored span's expected crafts times its recipe's own reagents, and
 -- the reagents of each of those a known recipe makes (M.keepReagents). A recipe whose known
 -- state was never read keeps its teaching item.
-function M.keepStored(line, lineId, name, spans, need)
-    local known = name ~= nil and linesRead(name) and knownSpells(name) or {}
+function M.keepStored(line, lineId, name, spans, own)
+    local need, known = own.need, M.keepKnown(name)
     local makers = M.keepMakers(line, lineId, known)
     local made, once = {}, {}
     for _, span in ipairs(spans) do
@@ -5379,13 +5626,24 @@ function M.keepStored(line, lineId, name, spans, need)
         if r ~= nil then
             local shown = roundHalf(stepCrafts(r, span.from, span.to))
             if shown < span.to - span.from then shown = span.to - span.from end
-            M.keepReagents(r, shown, makers, need, made, lineId, name, M.KEEP_SIDE_DEPTH)
+            M.keepReagents(r, shown, makers, need, made, lineId, name, M.KEEP_SIDE_DEPTH, own.crafts)
             if r.output then
                 local item = r.output.item or r.output[1]
                 made[item] = (made[item] or 0) + (r.output.qty or r.output[2]) * shown
             end
             M.keepOneOffs(line, span.recipe, known[span.recipe], need, lineId, name, once)
         end
+    end
+end
+
+-- The books the ranks on the way to `target` are learned from, where no trainer teaches them and a
+-- route is held (`c` the line's cache, or nil).
+function M.keepRankBooks(p, c, target, need)
+    local held = c ~= nil and c.held or parseHeld(ask(BBB.LevelingHeld, BBB, p.line))
+    if held == nil or #held == 0 then return end
+    for _, at in ipairs(ceilingsOf(p.skill, target, p.maxRank) or {}) do
+        local _, item = ask(BBB.LevelingRankSource, BBB, p.line, at)
+        if item ~= nil then M.keepAdd(need, item, 1, p.line, p.name) end
     end
 end
 
@@ -5398,7 +5656,7 @@ function M.paintStands(c, lineId, skill, target)
         and c.paintHeld == c.heldText and c.options == M.optionsOf(lineId).mark
 end
 
-function M.keepLine(p, need)
+function M.keepLine(p, own)
     local lineId, skill, maxRank = p.line, p.skill, p.maxRank
     local line = bookLine(lineId)
     if line == nil or skill >= line.cap then return end
@@ -5406,22 +5664,24 @@ function M.keepLine(p, need)
     if target == nil or target <= skill then target = defaultEnd(skill, maxRank, line.cap) end
     local c = M.pressCache(lineId)
     if c ~= nil and c.preview then c = nil end
+    M.keepRankBooks(p, c, target, own.need)
     if M.paintStands(c, lineId, skill, target) then
-        M.keepPainted(c, line, lineId, p.name, need, skill)
+        M.keepPainted(c, line, lineId, p.name, skill, own)
         return
     end
     local spans = c ~= nil and c.held or nil
     if spans == nil then spans = parseHeld(ask(BBB.LevelingHeld, BBB, lineId)) end
     if spans ~= nil and #spans > 0 then
-        M.keepStored(line, lineId, p.name, trimmed(spans, skill, target), need)
+        M.keepStored(line, lineId, p.name, trimmed(spans, skill, target), own)
     end
 end
 
--- The keep by item, `{ count, line, name }` (line and name only where one route alone needs
--- it), kept until a listener, a paint or the switch moves it.
+-- The keep by item, `{ count, maybe, line, name }` (line and name only where one route alone needs
+-- it), the crafts it is for by spell (`M.keep.crafts`) and what those make for its steps by item
+-- (`M.keep.makes`), kept until a listener or a paint moves them.
 function M.keepMap()
-    local state, on = M.keep, M.keepOn()
-    local fresh = state.map ~= nil and state.gen == generation and state.on == on
+    local state = M.keep
+    local fresh = state.map ~= nil and state.gen == generation
     if fresh then
         for _, list in ipairs(M.keepLists) do
             for lineId in pairs(list) do
@@ -5430,144 +5690,83 @@ function M.keepMap()
         end
     end
     if fresh then return state.map end
-    local need, vms = {}, {}
+    local need, vms, crafts, makes = {}, {}, {}, {}
     for _, list in ipairs(M.keepLists) do
         for lineId in pairs(list) do vms[lineId] = M.keepVm(lineId) end
     end
     -- Each profession's keep is counted apart: one that raises adds none of its half-summed
     -- count and keeps its last whole one until a change is heard.
-    if on then
-        state.ctx = {}
-        state.lines = state.lines or {}
-        for _, p in ipairs(ask(BBB.LevelingProfessions, BBB) or {}) do
-            local own = {}
-            if pcall(M.keepLine, p, own) then
-                state.lines[p.line or 0] = own
-            else
-                own = state.lines[p.line or 0] or {}
-            end
-            for item, entry in pairs(own) do
-                M.keepAdd(need, item, entry.count, entry.line, entry.name)
-            end
+    state.ctx = {}
+    state.lines = state.lines or {}
+    for _, p in ipairs(ask(BBB.LevelingProfessions, BBB) or {}) do
+        local own = { need = {}, crafts = {}, makes = {} }
+        if pcall(M.keepLine, p, own) then
+            state.lines[p.line or 0] = own
+        else
+            own = state.lines[p.line or 0] or { need = {}, crafts = {}, makes = {} }
         end
-        state.ctx = nil
+        for item, entry in pairs(own.need) do
+            M.keepAdd(need, item, entry.count, entry.line, entry.name, entry.maybe)
+        end
+        for spell, n in pairs(own.crafts) do M.keepCrafts(crafts, spell, n) end
+        for item, n in pairs(own.makes) do makes[item] = (makes[item] or 0) + n end
     end
+    state.ctx = nil
     local parts = {}
     for item, entry in pairs(need) do
-        parts[#parts + 1] = item .. ":" .. entry.count .. ":" .. tostring(entry.line)
+        parts[#parts + 1] = item .. ":" .. entry.count .. ":" .. entry.maybe .. ":" .. tostring(entry.line)
     end
+    for spell, n in pairs(crafts) do parts[#parts + 1] = "s" .. spell .. ":" .. n end
     sort(parts)
     local sig = concat(parts, ",")
-    local moved = (state.sig ~= nil and state.sig ~= sig) or (state.sig == nil and sig ~= "")
-    state.map, state.gen, state.on, state.vms, state.sig = need, generation, on, vms, sig
-    if moved then
-        state.serial = state.serial + 1
-        if callable(BBB.RequestBagMarks) then pcall(BBB.RequestBagMarks, BBB) end
-    end
+    if sig ~= (state.sig or "") then state.serial = state.serial + 1 end
+    state.map, state.crafts, state.gen, state.vms, state.sig = need, crafts, generation, vms, sig
+    state.makes = makes
     return need
 end
 
-function M.keepFirst(a, b)
-    if a.count ~= b.count then return a.count > b.count end
-    return a.order < b.order
-end
-
---- How many units of `itemId` this character's held leveling routes still need, summed over
---- its professions, and the profession's name where one route alone needs it: `count, name`.
---- 0 where none does or the player's switch is off. Never starts a solve or a walk.
-function BBB:LevelingKeepCount(itemId)
-    local id = whole(tonumber(itemId), 1)
-    local entry = id and M.keepMap()[id] or nil
-    if entry == nil then return 0 end
-    return entry.count, entry.name
-end
-
---- The keep's own clause for `itemId` as the tooltip says it ("First Aid route needs 69"), for
---- a surface that says why it holds the item back; nil where no held route needs it.
-function BBB:LevelingKeepText(itemId)
-    local count, name = self:LevelingKeepCount(itemId)
-    if type(count) ~= "number" or count < 1 then return nil end
-    local n = ("%.0f"):format(count)
-    if callable(BBB.GroupDigits) then
-        local ok, grouped = pcall(BBB.GroupDigits, n)
-        if ok and type(grouped) == "string" then n = grouped end
-    end
-    if type(name) == "string" and name ~= "" then
-        return BBB.FormatLabel("TOOLTIP_KEEP_ROUTE", "%s route needs %s", name, n)
-    end
-    return BBB.FormatLabel("TOOLTIP_KEEP_ROUTES", "Leveling routes need %s", n)
-end
-
---- Every item the held routes still need, `{ [itemId] = count }`, a table of the caller's own.
-function BBB:LevelingKeeps()
-    local out = {}
-    for id, entry in pairs(M.keepMap()) do out[id] = entry.count end
-    return out
-end
-
---- A number that moves whenever what the held routes keep does.
-function BBB:LevelingKeepSerial()
-    M.keepMap()
-    return M.keep.serial
-end
-
---- The carried stacks the held routes keep, read now: `{ kept = { [bag] = { [slot] = itemId } },
---- surplus = { [itemId] = units carried past the need }, need = { [itemId] = count } }`, or nil
---- where nothing is kept. Stacks the player locked meet the need first, then bound stacks,
---- kept while they meet it, then the largest stacks (bag order between equals) until it is
---- met, so every stack past it is whole. One walk of the carried bags a call.
-function BBB:LevelingKeptStacks()
+--- What this character's held leveling routes still need, for Needs.lua: `{ [itemId] = { count,
+--- maybe, name } }` (`maybe`, how many of them only a recipe that makes one of the materials would
+--- take, where no paint says yet that the route makes it; `name` the profession's where its route
+--- alone needs the item), the crafts that is for, `{ [spellId] = crafts }`, a number that moves
+--- when either does, and what the routes still make for their own steps, `{ [itemId] = units }`.
+--- Read them only. Never starts a solve or a walk.
+function BBB:LevelingRouteNeeds()
     local need = M.keepMap()
-    if next(need) == nil then return nil end
-    local C = BBB.Containers
-    if type(C) ~= "table" or not callable(C.carriedBags) or not callable(C.numSlots)
-        or not callable(C.slotItem) then
-        return nil
-    end
-    local found, order = {}, 0
-    for _, bag in ipairs(C.carriedBags()) do
-        local okSlots, slots = pcall(C.numSlots, bag)
-        slots = okSlots and tonumber(BBB.PlainValue(slots)) or 0
-        if slots ~= slots or slots < 0 then slots = 0 end
-        if slots > 400 then slots = 400 end
-        for slot = 1, floor(slots) do
-            local ok, id, count, bound = pcall(C.slotItem, bag, slot)
-            id = ok and whole(tonumber(BBB.PlainValue(id)), 1) or nil
-            count = id ~= nil and need[id] ~= nil and whole(tonumber(BBB.PlainValue(count)), 1) or nil
-            if count then
-                order = order + 1
-                local list = found[id] or {}
-                found[id] = list
-                list[#list + 1] = { bag = bag, slot = slot, count = count, order = order,
-                    bound = BBB.PlainValue(bound) == true,
-                    held = callable(C.playerHeld) and C.playerHeld(bag, slot) == true }
-            end
+    return need, M.keep.crafts, M.keep.serial, M.keep.makes
+end
+
+--- The held routes one by one, for the craft queue's own Shop missing: `{ { line, list, crafts, makes } }`,
+--- the profession, the name of the shopping list its press writes, and its crafts and what they make for
+--- its steps, both as BBB:LevelingRouteNeeds has them. Read them only.
+function BBB:LevelingRouteLists()
+    M.keepMap()
+    local out = {}
+    for _, p in ipairs(ask(BBB.LevelingProfessions, BBB) or {}) do
+        local own = M.keep.lines[p.line]
+        if own ~= nil and p.name ~= nil and next(own.crafts) ~= nil then
+            out[#out + 1] = { line = p.line, list = self:LevelingShopListName(p.name), crafts = own.crafts,
+                makes = own.makes }
         end
-    end
-    local out = { kept = {}, surplus = {}, need = {} }
-    for id, entry in pairs(need) do out.need[id] = entry.count end
-    for id, list in pairs(found) do
-        local left, total = need[id].count, 0
-        for _, st in ipairs(list) do
-            total = total + st.count
-            if st.held then left = left - st.count end
-        end
-        sort(list, M.keepFirst)
-        -- A bound stack is offered elsewhere (the Destroy page, outgrown gear at a merchant),
-        -- so it is kept as any other, before them.
-        for pass = 1, 2 do
-            for _, st in ipairs(list) do
-                if not st.held and st.bound == (pass == 1) and left > 0 then
-                    left = left - st.count
-                    local row = out.kept[st.bag] or {}
-                    out.kept[st.bag] = row
-                    row[st.slot] = id
-                end
-            end
-        end
-        out.surplus[id] = total > need[id].count and total - need[id].count or 0
     end
     return out
+end
+
+--- What the crafts `keys` ({ ["s:<spell>"] = true }) take beside their materials, one each:
+--- `{ [itemId] = true }`, the camp station a recipe is made at and its tools, a tool by the item the
+--- character carries for it, else the one bought for it, and none it wears. `carried`, a
+--- BBB:CraftCarried reading, is taken where none is given.
+function BBB:LevelingToolsOf(keys, carried)
+    local need, once, was = {}, {}, M.keep.ctx
+    M.keep.ctx = { carried = carried }
+    for key in pairs(keys) do
+        local spell = tonumber(key:match("^s:(%d+)$"))
+        local lineId = spell and ask(BBB.LevelingBookLineOfSpell, BBB, spell)
+        local line = lineId and bookLine(lineId)
+        if line then pcall(M.keepOneOffs, line, spell, true, need, lineId, nil, once, true) end
+    end
+    M.keep.ctx = was
+    return once
 end
 
 -- ── The step banner's own model ─────────────────────────────────────────────
@@ -5685,6 +5884,7 @@ function BBB:LevelingBannerRefresh(lineId, anyWindow)
     if skill == nil or maxRank == nil or skill >= line.cap or lineName == nil then return nil end
     if anyWindow ~= true then
         local open, child = ask(BBB.CraftOpenLineNames, BBB)
+        if open == nil and child == nil then return nil end
         if open ~= lineName and child ~= lineName then
             -- The window the current step crafts in is as good as the line's own: a side craft
             -- in another profession's window.
@@ -5708,6 +5908,42 @@ function BBB:LevelingBannerRefresh(lineId, anyWindow)
     return nil
 end
 
+-- ── The route held, at an open trainer ──────────────────────────────────────
+
+--- The page's model of the route held for profession `lineId`, as it stands once a solve has met
+--- every fee it was a guess of (LevelingObserve.lua's LevelingGuesses, whichever session held it):
+--- the page's own build and its solve in the same turns, with the page shut. A route nothing says
+--- what it was worked out on waits for one solve too. `nil, "solving"` while that solve runs, one the
+--- route waits for does, or the page's own job goes first; nil where the character holds no route
+--- there, none can be followed, or no solve can run to check its guesses (no prices). Asked again at
+--- each change the watchers hear; a nil `lineId`, once the window closes, ends it.
+function BBB:LevelingAtTrainer(lineId)
+    S.trainer, S.waits = nil, false
+    -- A profession not learned keeps its preview's cache.
+    if bookLine(lineId) == nil or ask(self.LevelingSkill, self, lineId) == nil
+        or #heldSpans(M.cacheFor(lineId, nil), lineId) == 0 then
+        return nil
+    end
+    local job = S.job
+    if job ~= nil and job.line ~= lineId and onScreen(job.line) then
+        S.waits = true
+        return nil, "solving"
+    end
+    S.trainer = lineId
+    local shown = S.line
+    local vm, c = M.viewModel(self, lineId)
+    S.line = shown
+    job = S.job
+    local route = vm ~= nil and vm.state == "route"
+    local unmet = route and (M.guessesOf(c, lineId) == nil
+        or M.guessShown(c, lineId, trimmed(c.held, vm.skill), c.shown or c.eval))
+    if job ~= nil and job.kind == "solve" and job.line == lineId and (not route or unmet) then
+        return nil, "solving"
+    end
+    S.trainer = nil
+    return route and not unmet and vm or nil
+end
+
 -- ── The route held, for the step banner ─────────────────────────────────────
 -- What the banner beside the game draws, read only from what is held: the steps of the last
 -- model built (the page's paint or the banner's quiet build) while it stands for the route
@@ -5728,6 +5964,30 @@ function M.bannerFrom(step, skill, line, first)
         local shown = r and roundHalf(stepCrafts(r, skill, step.to)) or 0
         if shown < step.to - skill then shown = step.to - skill end
         out.from, out.craftsShown, out.made, out.covers = skill, shown, nil, nil
+    end
+    return out
+end
+
+-- A painted step without what the character got since the paint: its recipe (by `known`, nil where
+-- none was learned), its rank, and of the current step (`first`) the tool, the next one missing in its
+-- place.
+function M.sincePaint(step, known, maxRank, line, first)
+    local recipe = known ~= nil and not step.gap and not step.known and known[step.recipe] == true
+    local rank = type(step.rank) == "table" and step.rank.at < maxRank
+    local owed = first and type(step.tools) == "table" and step.tools[1] or nil
+    local missing = owed ~= nil and M.missingTool(step, line) or nil
+    local tool = owed ~= nil and missing ~= owed.item
+    if not (recipe or rank or tool) then return step end
+    local out = {}
+    for k, v in pairs(step) do out[k] = v end
+    out.marks = {}
+    if recipe then out.known, out.learn = true, nil end
+    if rank then out.rank = nil end
+    if tool then out.tools = missing ~= nil and { { item = missing } } or nil end
+    for _, mark in ipairs(step.marks or {}) do
+        local done = recipe and (mark == "learn" or mark == "scroll") or rank and mark == "rank"
+            or tool and missing == nil and mark == "tool"
+        if not done then out.marks[#out.marks + 1] = mark end
     end
     return out
 end
@@ -5780,13 +6040,39 @@ function M.bannerStored(lineId, line, lineName, skill, maxRank, target, spans)
     return steps
 end
 
+-- Whether the next rank is what comes next: the skill at the rank trained, no end of the player's
+-- own, and that rank seen at a trainer, who asks no higher level than this character's.
+function M.rankNext(lineId, line, skill, maxRank)
+    if skill < maxRank or maxRank >= line.cap or ask(BBB.LevelingTarget, BBB, lineId) ~= nil then return false end
+    local fee, level = ask(BBB.LevelingRankFact, BBB, lineId, floor(maxRank / RANK_STEP) + 1)
+    return fee ~= nil and (level == nil or level <= characterLevel())
+end
+
+-- Whether the route offered on the page still crafts something else than the one held somewhere from
+-- `skill` to `target`: once its points are behind, the offer says nothing.
+function M.offerAhead(page, skill, target)
+    local function at(spans, point)
+        for _, span in ipairs(spans) do
+            if span.from <= point and point < span.to then return span.recipe end
+        end
+        return nil
+    end
+    for point = skill, target - 1 do
+        if at(page.offer.steps, point) ~= at(page.held or {}, point) then return true end
+    end
+    return false
+end
+
 --- The route held for profession `lineId`, for the step banner: `{ line, name, skill, maxRank,
 --- target, cap, state, steps, painted, craft, vm, unbuilt }`. `state` is "route", "no_route",
 --- "at_cap" or "unread"; `steps` run from the skill to the route's end, the first the current
 --- one, each the page's own step fields; `painted` where they are a built model's (the page's
 --- last paint, or the banner's last quiet build where that is the newer), `vm`; `craft` where
 --- that model is still the one the Craft press reads (BBB:LevelingCraftStep, M.modelCurrent);
---- `unbuilt` where a quiet build since the last change the route reads gave none. nil where the
+--- `unbuilt` where a quiet build since the last change the route reads gave none; `done` where the
+--- route last held ends at or under the skill, or the skill is the cap; `rankNext` where such a
+--- route waits on nothing but the next rank (M.rankNext); `offer` while the page
+--- offers a better route than the one held and it still differs from the skill on. nil where the
 --- book has no such profession or the character has none of it. Reads only; never starts a
 --- solve, a walk or a price read.
 function BBB:LevelingBannerRoute(lineId)
@@ -5801,16 +6087,21 @@ function BBB:LevelingBannerRoute(lineId)
     local out = { line = lineId, name = lineName, skill = skill, maxRank = maxRank,
         target = target, cap = line.cap, state = "route", steps = {} }
     if skill >= line.cap then
-        out.state = "at_cap"
+        out.state, out.done = "at_cap", true
         return out
     end
-    local c = M.pressCache(lineId)
+    local page = caches[lineId]
+    out.offer = (page ~= nil and not page.preview and page.offer ~= nil and not page.offerHidden
+        and page.heldEnd == target and M.offerAhead(page, skill, target)) or nil
+    local c, ended = M.pressCache(lineId), nil
     if c ~= nil and c.preview then c = nil end
     if M.paintStands(c, lineId, skill, target) then
         local first = true
+        local learned = lineName ~= nil and c.knownCount ~= knownCount(lineName) and knownSpells(lineName) or nil
         for _, step in ipairs(c.vm.steps) do
             if step.to > skill then
-                out.steps[#out.steps + 1] = M.bannerFrom(step, skill, line, first)
+                out.steps[#out.steps + 1] = M.bannerFrom(M.sincePaint(step, learned, maxRank, line, first), skill,
+                    line, first)
                 first = false
             end
         end
@@ -5824,6 +6115,7 @@ function BBB:LevelingBannerRoute(lineId)
         else
             spans, endSkill, pricing, options = parseHeld(ask(self.LevelingHeld, self, lineId))
         end
+        ended = endSkill
         -- Only a route the page would follow: for the end, the pricing and the options in force.
         if spans ~= nil and #spans > 0 and endSkill == target and pricing == M.pricingNow(line)
             and (options or "") == M.optionsOf(lineId).mark then
@@ -5832,6 +6124,8 @@ function BBB:LevelingBannerRoute(lineId)
     end
     if #out.steps == 0 then
         out.state = (lineName == nil or not linesRead(lineName)) and "unread" or "no_route"
+        out.done = (type(ended) == "number" and ended <= skill) or nil
+        out.rankNext = out.done and M.rankNext(lineId, line, skill, maxRank) or nil
     end
     out.unbuilt = not out.craft
         and M.quietFailed[lineId] == M.quietStamp(lineId, skill, maxRank, target)

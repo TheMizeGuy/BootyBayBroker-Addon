@@ -263,6 +263,23 @@ function BBB:LevelingBookItem(itemId)
     return memo.items[itemId]
 end
 
+-- Whether a recipe takes the item: an index read straight off the text (a recipe line's
+-- reagents follow its spell, yellow and grey), so no profession is decoded for it.
+function BBB:LevelingBookReagent(itemId)
+    local d = book()
+    if not d or type(itemId) ~= "number" then return false end
+    if not memo.reagents then
+        local index = {}
+        for _, id in ipairs(lineIds(d)) do
+            for cells in d[id]:gmatch("\n%d+ %d+ %d+ ([%dx,]+)") do
+                for item in ("," .. cells):gmatch(",(%d+)") do index[tonumber(item)] = true end
+            end
+        end
+        memo.reagents = index
+    end
+    return memo.reagents[itemId] == true
+end
+
 function BBB:LevelingBookStation(key)
     local d = book()
     if not d or type(key) ~= "number" then return nil end
@@ -385,6 +402,24 @@ function BBB:LevelingBookRankOf(spellId)
     return entry.line, entry.rank
 end
 
+-- The ranks no trainer teaches, by line and rank: First Aid's, Cooking's and Fishing's Expert is
+-- learned from a book, the item here, and their Artisan given by a quest. Players and guides agree on
+-- all three, and each book's use was read by hand in the client's item tables; no item there teaches
+-- rank 4.
+local RANK_SOURCES = {
+    [129] = { [3] = 16084, [4] = "quest" },
+    [185] = { [3] = 16072, [4] = "quest" },
+    [356] = { [3] = 16083, [4] = "quest" },
+}
+
+--- How a line's rank (1 Apprentice to 4 Artisan) is had where trainers do not teach it: "book" and
+--- the item that teaches it, or "quest"; nil for a rank trainers teach.
+function BBB:LevelingBookRankSource(lineId, rank)
+    local source = RANK_SOURCES[lineId] and RANK_SOURCES[lineId][rank] or nil
+    if type(source) == "number" then return "book", source end
+    return source
+end
+
 -- The index is read straight off the text (each recipe line opens with its spell), and a
 -- hit is answered only once that profession's decoded line holds the spell.
 function BBB:LevelingBookLineOfSpell(spellId)
@@ -404,6 +439,24 @@ function BBB:LevelingBookLineOfSpell(spellId)
     local line = id and lineOf(d, id)
     if line and line.bySpell[spellId] then return id end
     return nil
+end
+
+--- One book recipe as a walk of its own window reads it (CraftSchematics.lua's
+--- `CaptureCraftSchematics` rows, less the client's name): `{ key, recipeID, reagents =
+--- { { itemId, qty }, ... }, resultItemId, resultQty, produces }`, a table of the caller's own,
+--- and its profession's line id. `produces` is "item", or "target" where the recipe makes none:
+--- every one of those in the shipped data is an enchant. nil for a spell the book does not hold.
+function BBB:LevelingBookRow(spellId)
+    local lineId = self:LevelingBookLineOfSpell(spellId)
+    local line = lineId and self:LevelingBookLine(lineId) or nil
+    local r = line and line.bySpell[spellId] or nil
+    if r == nil then return nil end
+    local out = r.output
+    local row = { key = "s:" .. ("%.0f"):format(spellId), recipeID = spellId, reagents = {},
+        resultItemId = out and out.item or nil, resultQty = out and out.qty or nil,
+        produces = out and "item" or "target" }
+    for i, g in ipairs(r.reagents) do row.reagents[i] = { itemId = g.item, qty = g.qty } end
+    return row, lineId
 end
 
 -- The recipe a teaching item teaches: an index read straight off the text (each item
@@ -437,4 +490,37 @@ function BBB:LevelingBookRecipeOfItem(itemId)
     local r = taught[itemId]
     if r == nil then return nil end
     return id, r
+end
+
+-- The recipes that make an item: an index read straight off the text (each product follows an
+-- " o" tag), then the decoded lines' recipes that name it, `{ { line, recipe } }`, or nil.
+function BBB:LevelingBookRecipesMaking(itemId)
+    local d = book()
+    if not d or type(itemId) ~= "number" then return nil end
+    if not memo.makes then
+        local index = {}
+        for _, id in ipairs(lineIds(d)) do
+            for item in d[id]:gmatch(" o(%d+)") do
+                local n = positive(item)
+                if n then
+                    local lines = index[n] or {}
+                    if lines[#lines] ~= id then lines[#lines + 1] = id end
+                    index[n] = lines
+                end
+            end
+        end
+        memo.makes, memo.made = index, {}
+    end
+    local made = memo.made[itemId]
+    if made == nil then
+        made = {}
+        for _, id in ipairs(memo.makes[itemId] or {}) do
+            local line = lineOf(d, id)
+            for _, r in ipairs(line and line.recipes or {}) do
+                if r.output ~= nil and r.output.item == itemId then made[#made + 1] = { line = id, recipe = r } end
+            end
+        end
+        memo.made[itemId] = made
+    end
+    return made[1] ~= nil and made or nil
 end

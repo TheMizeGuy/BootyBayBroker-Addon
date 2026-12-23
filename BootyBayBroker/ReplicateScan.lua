@@ -51,12 +51,14 @@ local RESOLVE_TICK_SECONDS = 1
 -- far more often than chance, stamped complete (decision 15's amendment). So the
 -- read asks the count again at its end (listEnd): a list that grew is read on, and an end
 -- the read cannot tell from a pause between batches is waited on a second at a time, once
--- after a growth and up to LIST_SETTLE_CHECKS times on an exact multiple. The game names no
--- other total for the house, and a batch slower than that wait cannot be told from the end,
--- so a list still on a multiple after it is not taken as whole (`listUnproven`): it prices
--- and exports nothing, as a read the close cut.
+-- after a growth and up to LIST_SETTLE_CHECKS times on an exact multiple, counted from the
+-- last growth: players timed pauses of about a minute, and nothing bounds the whole list. The
+-- game names no other total for the house, and a batch slower than that wait cannot be told
+-- from the end, so a list still on a multiple after it is not taken as whole
+-- (`listUnproven`): it prices and exports nothing, as a read the close cut. A Retail read
+-- waits the same way on such an end (priceTurn).
 local LIST_BATCH = 1024
-local LIST_SETTLE_CHECKS = 5
+local LIST_SETTLE_CHECKS = 60
 
 -- How long the lane waits for the server's answer (the park on the throttle, or the sent
 -- request) before giving the visit up: neither has an exit if the server says nothing.
@@ -142,6 +144,9 @@ local replicateHooked = false
 
 -- Whether a visit whose lane moved is being begun again (beginAgain), so it happens once.
 local restart = { running = false }
+
+-- Whether this session has said why an automatic scan priced nothing (sayUnpriced).
+local saidUnpriced = false
 
 -- ── Reading the client without trusting it ──────────────────────────────────
 
@@ -513,13 +518,20 @@ local function noteWork(startedAt, pack)
     if pack then visit.packMs = (visit.packMs or 0) + spent end
 end
 
--- Tell surfaces this lane's state moved (Scanner.lua's hook), on every progress turn too,
--- so the dock does not sit on "waiting" through a long read. A raising listener costs only
--- its pcall.
+-- Tell surfaces this lane's state moved (Scanner.lua's hook), a visit's start and every
+-- progress turn included, so the dock does not sit on "waiting" through a long read. A
+-- raising listener costs only its pcall.
 local function notifyScanState()
     if type(BBB.OnScanStateChanged) == "function" then
         pcall(BBB.OnScanStateChanged, BBB)
     end
+end
+
+-- Note a stored sweep as one a reload would save (unsavedKeys). On Retail and WoW Forever only
+-- a sweep the upload took: a logout saves the rest, and nothing outside the game waits for it.
+local function noteUnsaved(record, localOnly)
+    if type(record.key) ~= "string" or (localOnly and BBB.FIRST_OPEN == true) then return end
+    unsavedKeys[record.key] = true
 end
 
 -- ── A listing's variant (WoW Forever) ───────────────────────────────────────
@@ -530,7 +542,12 @@ end
 -- that table names the same bonus list for that item. Any other row exports its five
 -- cells, as before. Per row that is one table read; a listed item's row adds one link
 -- call and its parse, inside the read's own turn bound.
+-- A sweep kept on this computer that keeps its versions' prices (keepsVersions) reads the
+-- same links into `visit.versions`: each version's cheapest buyout and its auctions, by item
+-- id times VERSION_KEY plus the bonus list, and the items one listing of which could not be
+-- told (`gone`), whose versions keep no price from this scan.
 local variantRead = {}
+local VERSION_KEY = 100000
 
 -- The shipped table's item ids as a set, built at its first use, or nil where the client
 -- carries no table (every client but WoW Forever). The table is static for a session.
@@ -550,10 +567,23 @@ function variantRead.items()
     return items or nil
 end
 
--- The link reader a pass hands extractRow: only on a visit that reads variants, and only
--- where the client has one (absent, every row exports its five cells).
+-- The client's link reader, or nil (absent, every row exports its five cells and a sweep kept
+-- here keeps no version), and the one a pass hands extractRow: only on a visit that reads
+-- variants.
+function variantRead.reads()
+    return houseCall("GetReplicateItemLink")
+end
+
 function variantRead.reader()
-    return visit.variants and houseCall("GetReplicateItemLink") or nil
+    return visit.variants and variantRead.reads() or nil
+end
+
+-- Whether a sweep kept on this computer keeps each version's price: where ScanVersions.lua
+-- loads (WoW Forever) and no fresh delivery of the desktop app's prices the versions.
+local function keepsVersions()
+    if type(shared.keepVersions) ~= "function" then return false end
+    local ok, held = pcall(BBB.FreshDeliveryHeld, BBB)
+    return ok and held == false
 end
 
 -- The one bonus list `link` names for `itemID`, where the shipped table names the same
@@ -586,7 +616,48 @@ function variantRead.of(index, itemID, linkAt)
     return nil
 end
 
+-- File one kept listing under the version its link names, `unit` its buyout each (0 for a bid
+-- alone, which prices nothing). A link that cannot be told could be any version's; one naming
+-- no version is a plain piece's, and one naming a version the table does not hold is no other
+-- version's.
+function variantRead.file(itemID, unit, link)
+    local versions = visit.versions
+    local ok, id, bonus = pcall(BBB.Containers.LinkVersionOf, link)
+    if not ok or id ~= itemID then
+        visit.variantUnread = visit.variantUnread + 1
+        versions.gone[itemID] = true
+        return
+    end
+    if bonus == 0 then return end
+    local suffix = BBB:ItemSuffixOfBonus(bonus)
+    if not suffix or BBB:ItemSuffixBonus(itemID, suffix) ~= bonus then
+        visit.variantUnread = visit.variantUnread + 1
+        return
+    end
+    visit.variantRows = visit.variantRows + 1
+    if unit < 1 then return end
+    local key = itemID * VERSION_KEY + bonus
+    local held = versions.units[key]
+    if held == nil or unit < held then versions.units[key] = unit end
+    versions.counts[key] = (versions.counts[key] or 0) + 1
+end
+
 -- ── The extract ─────────────────────────────────────────────────────────────
+
+-- The readers a pass takes its rows through: GetReplicateItemInfo, and the time left where the
+-- visit writes an export, which alone carries it.
+local function rowReaders()
+    return houseCall("GetReplicateItemInfo"),
+        not visit.keptHere and houseCall("GetReplicateItemTimeLeft") or nil
+end
+
+-- Whether a listing whose item is not loaded carries its figures: the client gives the count,
+-- the buyout and the bid before the item's data, and a real listing has one of the two.
+local function figured(count, buyoutPrice, minBid)
+    return type(count) == "number" and count >= 1
+        and ((type(buyoutPrice) == "number" and buyoutPrice > 0)
+            or (type(minBid) == "number" and minBid > 0))
+end
 
 -- One replicate row as the export tuple, or nil. GetReplicateItemInfo answers eighteen
 -- values positionally:
@@ -604,17 +675,22 @@ end
 -- `loading`, is true when the row waits on the client (no reader, a raise, or the item
 -- not loaded yet) rather than answering cells out of contract. The caller resolves
 -- `info`, `timeLeftAt` and, on a variant visit, `linkAt` once per pass; a banked row
--- reads its link only once it resolves, so a queued row reads none.
+-- reads its link only once it resolves, so a queued row reads none. A visit that writes no
+-- export takes a listing by its figures whether its item is loaded or not (`figured`), and
+-- only a listed item's link still waits for the load (variantRead.wait).
 local function extractRow(index, info, timeLeftAt, linkAt)
     if not info then return nil, false, nil, true, true end
     local ok, _, _, count, _, _, _, _, minBid, _, buyoutPrice, _, _, _, _, _, _,
         itemID, hasAllInfo = pcall(info, index)
     if not ok then return nil, false, nil, true, true end
     local unnamed = type(itemID) ~= "number" or itemID ~= itemID or itemID <= 0
-    -- hasAllInfo false: the item is not cached, and the row is not trustworthy until it
-    -- is. Queued, not guessed.
+    -- hasAllInfo false: the item is not cached, and an exported row is not trustworthy until
+    -- it is. Queued, not guessed.
     itemID = boundedInteger(itemID, 1, INT4_MAX)
-    if hasAllInfo == false then return nil, false, itemID, unnamed, true end
+    local unloaded = hasAllInfo == false
+    if unloaded and not (visit.keptHere and itemID and figured(count, buyoutPrice, minBid)) then
+        return nil, false, itemID, unnamed, true
+    end
     count = boundedInteger(count, 1, INT4_MAX)
     if not itemID then return nil, false, nil, unnamed end
     if not count then return nil, false, itemID end
@@ -641,6 +717,21 @@ local function extractRow(index, info, timeLeftAt, linkAt)
         floor(minBid / count),
         band and band(timeLeft) or 1,
     }
+    if visit.versions then
+        if linkAt and visit.variants[itemID] then
+            local read, link = false, nil
+            if not unloaded then read, link = pcall(linkAt, index) end
+            if read and link ~= nil then
+                variantRead.file(itemID, unitBuyout, link)
+            else
+                variantRead.wait(index, itemID, unitBuyout)
+            end
+        elseif unloaded and not visit.metUnloaded[itemID] then
+            visit.metUnloaded[itemID] = true
+            visit.loadLater[#visit.loadLater + 1] = itemID
+        end
+        return row, true, itemID
+    end
     -- Written only when there is one: on the client's interpreter even a nil stored at a
     -- sixth key grows the row's table, and every banked row is held until the store.
     local variant = linkAt and variantRead.of(index, itemID, linkAt)
@@ -773,6 +864,50 @@ function collect.start(rows)
     collect.next(collect.gen)
 end
 
+-- ── The items a scan met unloaded ───────────────────────────────────────────
+-- A scan kept on this computer waits for no item's data, and what a merchant pays is part of
+-- that data: Watch's Deals and the Market's judge loaded items alone. So the game is asked for
+-- the items a scan met unloaded once it is over, and for the last scan's while the next is held
+-- back for the player's rest: a few a tick, never in a fight.
+BBB.SCAN_LOADS_PER_TICK = BBB.SCAN_LOADS_PER_TICK or 40
+local late = { TICK_SECONDS = 0.2, FIGHT_SECONDS = 5, READS_PER_TICK = 400, gen = 0 }
+
+function late.call(name)
+    local ok, fn = pcall(function() return _G.C_Item[name] end)
+    return ok and type(fn) == "function" and fn or nil
+end
+
+function late.next(gen, ids, at, pause)
+    BBB.ClientAfter(pause or late.TICK_SECONDS, function()
+        if gen ~= late.gen then return end
+        if collect.fighting() then return late.next(gen, ids, at, late.FIGHT_SECONDS) end
+        local load, held = late.call("RequestLoadItemDataByID"), late.call("IsItemDataCachedByID")
+        if load == nil then return end
+        local left = math.max(1, floor(BBB.StoredBound(BBB.SCAN_LOADS_PER_TICK, 40)))
+        local stop = math.min(#ids, at + late.READS_PER_TICK - 1)
+        while at <= stop and left > 0 do
+            local ok, loaded = false, nil
+            if held then ok, loaded = pcall(held, ids[at]) end
+            if not ok or BBB.PlainValue(loaded) ~= true then
+                pcall(load, ids[at])
+                left = left - 1
+            end
+            at = at + 1
+        end
+        if at <= #ids then late.next(gen, ids, at) end
+    end)
+end
+
+function late.start(ids)
+    if #ids == 0 then return end
+    late.gen = late.gen + 1
+    late.next(late.gen, ids, 1)
+end
+
+function late.startHeld()
+    late.start(shared.openScanItems())
+end
+
 -- ── Settling ────────────────────────────────────────────────────────────────
 
 -- How many unresolved items a visit record names. A diagnostic on the SavedVariables
@@ -793,7 +928,7 @@ local function unresolvedItemIds(current)
     for i = 1, #current.refusedItems do add(current.refusedItems[i]) end
     for i = 1, #current.pending do
         local entry = current.pending[i]
-        if not entry.done then add(entry.itemID) end
+        if not (entry.done or entry.link) then add(entry.itemID) end
     end
     return ids
 end
@@ -840,7 +975,7 @@ local function keepWholeItems(current, factsOnly)
     for i = 1, #current.refusedItems do partial[current.refusedItems[i]] = true end
     for i = 1, #current.pending do
         local entry = current.pending[i]
-        if not entry.done then
+        if not (entry.done or entry.link) then
             if entry.itemID then
                 partial[entry.itemID] = true
             elseif entry.unnamed then
@@ -900,7 +1035,7 @@ local function publishablePrices(current)
     for i = 1, #current.refusedItems do drop(current.refusedItems[i]) end
     for i = 1, #current.pending do
         local entry = current.pending[i]
-        if not entry.done then
+        if not (entry.done or entry.link) then
             if entry.itemID then
                 drop(entry.itemID)
             elseif entry.unnamed then
@@ -1016,6 +1151,20 @@ local function sayNotSaved(current)
     end
 end
 
+-- An automatic scan's ending is silent, with one exception on Retail and WoW Forever: where no
+-- source prices the realm yet, the first that priced nothing says `text`, the sentence a
+-- pressed scan's ending says, once a session and under the scan line's own chat switch.
+local function sayUnpriced(current, text)
+    if saidUnpriced or current.manual or current.foreign or not retailOrForever()
+        or (shared.scanChatSwitchedOff and shared.scanChatSwitchedOff()) then
+        return
+    end
+    local ok, priced = pcall(BBB.HasPrices, BBB)
+    if not ok or priced ~= false then return end
+    saidUnpriced = true
+    BBB:Print(text)
+end
+
 -- End a visit the lane spoiled (laneHolds) as "no-consent": nothing it read is chosen,
 -- packed or written. Under a revocation, a delete order, no record goes back into the
 -- scanner section it clears.
@@ -1055,6 +1204,27 @@ local function listCountNow()
     n = type(n) == "number" and n or nil
     if not n or n ~= n or n < 0 or n >= 2 ^ 53 then return nil end
     return floor(n)
+end
+
+-- Whether the list a list event finds may still be the one the game held as `request` (a visit
+-- of ours or another addon's noted request) went out, `before` its count then: the game keeps
+-- the old list loaded until the new one comes, and an event names no list. Only while the gate
+-- that request shut says it is unanswered: such an event is held back and asked about again a
+-- second at a time, and once the gate is open the house has answered, whatever the list counts.
+local function oldListStands(request)
+    if (request.before or 0) < 1 or (not sendingOwn and throttleReady() ~= false)
+        or listCountNow() ~= request.before then
+        return false
+    end
+    if not request.heldBack then
+        request.heldBack = BBB.ClientAfter and BBB.ClientAfter(GATE_RECHECK_SECONDS, function()
+            request.heldBack = nil
+            if (request == visit or request == foreignAsked) and not request.read then
+                BBB:OnReplicateListUpdate()
+            end
+        end) or nil
+    end
+    return true
 end
 
 -- Whether the list read so far is the house's whole list, on WoW Forever (LIST_BATCH), asked at
@@ -1159,7 +1329,10 @@ settle = function(stopReason, complete)
     -- leave a visit to settle twice.
     visit = nil
     generation = generation + 1
-    if onForever() then pcall(collect.start, #current.rows) end
+    if onForever() then
+        pcall(collect.start, #current.rows)
+        pcall(late.start, current.loadLater)
+    end
     -- Another addon's answer nobody here asked about leaves no verdict of its own.
     local reported = not current.foreign or current.manual
     local chosen, vouched = current.choice[1], current.choice[2]
@@ -1234,6 +1407,9 @@ settle = function(stopReason, complete)
             -- The legacy lane's sentence for the same ending (Scanner.lua).
             BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
                 "Scan finished: no listings (the auction house is empty or not ready)."))
+        elseif current.read and not whole then
+            sayUnpriced(current, BBB.LocaleLabel("UI_DOCK_SCAN_NOTHING_PRICED",
+                "The scan could not read every listing, so nothing was priced."))
         end
         if reported then
             records.settleEmpty(current.manual, chosen and "no-whole-item" or nil,
@@ -1294,6 +1470,7 @@ settle = function(stopReason, complete)
         manual = current.manual,
         priceMap = prices,
         levelRows = current.rows,
+        versions = current.versions,
         localOnly = writesLocal,
         origin = current.foreign and "foreign" or current.dest == "kept" and "kept" or nil,
         -- The rows already packed, as they banked or in the turns above, so the store
@@ -1333,7 +1510,7 @@ settle = function(stopReason, complete)
     end
     -- Another addon's answer is kept on this computer alone: a reload owes it nowhere.
     if stored and record and not current.foreign then
-        if type(record.key) == "string" then unsavedKeys[record.key] = true end
+        noteUnsaved(record, writesLocal)
         -- Surfaces repainted on the store's own report, before the visit's facts and its
         -- key were noted.
         notifyScanState()
@@ -1499,9 +1676,10 @@ settlePrices = function(stopReason, complete)
     elseif current.manual and stopReason == "replicate-empty" then
         BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
             "Scan finished: no listings (the auction house is empty or not ready)."))
-    elseif current.manual and current.read then
-        BBB:Print(BBB.LocaleLabel("UI_DOCK_SCAN_NOTHING_PRICED",
-            "The scan could not read every listing, so nothing was priced."))
+    elseif current.read then
+        local unread = BBB.LocaleLabel("UI_DOCK_SCAN_NOTHING_PRICED",
+            "The scan could not read every listing, so nothing was priced.")
+        if current.manual then BBB:Print(unread) else sayUnpriced(current, unread) end
     end
     -- A read that kept nothing it read failed as a sweep does: nothing was saved.
     if not current.foreign or current.manual then
@@ -1559,7 +1737,8 @@ storePrices = function()
         },
     })
     if stored and record and type(record.key) == "string" and not current.foreign then
-        unsavedKeys[record.key] = true
+        -- A Retail sweep is never uploaded, whatever its lane.
+        noteUnsaved(record, true)
         notifyScanState()
     end
     settleRecord(current, stored)
@@ -1705,13 +1884,21 @@ end
 -- over a stale visit gets a fresh scan instead of a post-mortem. Only a manual visit
 -- prints, and it names the ending the settle decided: a retry cannot save a market the
 -- ruleset re-keyed away, and a request no auctioneer heard needs the house opened.
--- Nothing reaches disk: without a list update there are no rows.
+-- Nothing reaches disk: without a list update there are no rows. A house that answered over no
+-- listing alone (the gate the request shut is open again) spent the allowance with that answer.
 local function settleAnswerTimeout(announce)
     if not visit then return end
     local manual, seen = visit.manual, visit.houseSeen
+    if visit.emptyHeard and ownAsked and throttleReady() ~= false then
+        stampAllowance(nil, ownAsked.at)
+    end
     -- A drop reported while our request was outstanding is the likeliest cause, so the
     -- verdict names it; the deadline still decided.
     local ended = settle(visit.dropSeen and "throttle-dropped" or "replicate-timeout", false)
+    if announce and not manual and houseOpen and ended ~= "ruleset" then
+        sayUnpriced({}, BBB.LocaleLabel("SCANMSG_ANSWER_TIMEOUT_LONG",
+            "No listings arrived in five minutes, so the scan was cancelled."))
+    end
     if not (announce and manual) then return end
     if ended == "ruleset" then
         -- The store's refusal sentence (ScanStore.lua reportStoreOutcome), so a ruleset
@@ -1793,14 +1980,10 @@ end
 -- whichever path banks one marks it `done`. A row with no item id is re-read by the
 -- backstop pass alone; `unnamed` is extractRow's. An item is asked for when its first
 -- row is queued, so its load overlaps the rest of the read.
-local function queuePending(index, itemID, tail, unnamed)
-    local entry = { index = index, itemID = itemID, tail = tail or nil,
-        unnamed = unnamed or nil }
+local function queueEntry(entry)
+    local itemID = entry.itemID
     visit.pending[#visit.pending + 1] = entry
     visit.pendingCount = visit.pendingCount + 1
-    -- A row read past the cap is owed its price and its item's wholeness, never a place
-    -- the file lost, so it is counted apart.
-    if tail then visit.tailPendingCount = visit.tailPendingCount + 1 end
     if itemID then
         local bucket = visit.pendingByItem[itemID]
         if not bucket then
@@ -1816,11 +1999,53 @@ local function queuePending(index, itemID, tail, unnamed)
     end
 end
 
+local function queuePending(index, itemID, tail, unnamed)
+    queueEntry({ index = index, itemID = itemID, tail = tail or nil, unnamed = unnamed or nil })
+    -- A row read past the cap is owed its price and its item's wholeness, never a place
+    -- the file lost, so it is counted apart.
+    if tail then visit.tailPendingCount = visit.tailPendingCount + 1 end
+end
+
+-- A banked listing of a listed item whose link waits on the item's load: the row is whole and
+-- priced, and only its version is still to be told.
+function variantRead.wait(index, itemID, unit)
+    queueEntry({ index = index, itemID = itemID, link = true, unit = unit })
+    visit.linkCount = visit.linkCount + 1
+end
+
+-- A link entry leaves the queue; with `untold`, its link never came, so its item keeps no
+-- version's price from this scan.
+local function settleLink(entry, untold)
+    entry.done = true
+    visit.pendingCount, visit.linkCount = visit.pendingCount - 1, visit.linkCount - 1
+    if untold then
+        visit.variantGaps = visit.variantGaps + 1
+        visit.versions.gone[entry.itemID] = true
+    end
+end
+
+-- The links still waiting when the retry ends (its bounds, or a client with no timer).
+local function dropLinks()
+    if visit.linkCount == 0 then return end
+    for i = 1, #visit.pending do
+        local entry = visit.pending[i]
+        if entry.link and not entry.done then settleLink(entry, true) end
+    end
+end
+
 -- Re-read one queued entry and bank it if the client now answers; answers whether it left
 -- the queue and, if not, whether it still waits on the client (extractRow's `loading`).
 -- An unreadable row stays queued, and completeness is refused if it never resolves.
 local function retryEntry(entry, info, timeLeftAt, linkAt)
     if entry.done then return true end
+    if entry.link then
+        local ok, link = false, nil
+        if linkAt then ok, link = pcall(linkAt, entry.index) end
+        if not ok or link == nil then return false, true end
+        settleLink(entry)
+        variantRead.file(entry.itemID, entry.unit, link)
+        return true
+    end
     local row, _, itemID, _, loading = extractRow(entry.index, info, timeLeftAt, linkAt)
     -- The entry holds a position, and the list under it can be replaced by a second
     -- answer. A position that now names another item is not the queued listing: the row
@@ -1846,8 +2071,7 @@ end
 
 -- Re-read `list`, answering the entries still queued.
 local function retryList(list)
-    local info = houseCall("GetReplicateItemInfo")
-    local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
+    local info, timeLeftAt = rowReaders()
     local linkAt = variantRead.reader()
     local remaining = {}
     for i = 1, #list do
@@ -1863,21 +2087,25 @@ end
 -- rows wait on one load, so the first still waiting on the client stands for the rest of
 -- its item this pass: a pass costs a read per waiting item, not per waiting row, and the
 -- retry may run many passes. A row whose cells are out of contract waits on nothing, so
--- it stands for nothing.
+-- it stands for nothing, and a missing link says nothing of a row whose figures have not come.
 local function sweepPending()
-    local info = houseCall("GetReplicateItemInfo")
-    local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
+    local info, timeLeftAt = rowReaders()
     local linkAt = variantRead.reader()
-    local list, remaining, waiting = visit.pending, {}, {}
-    for i = 1, #list do
+    local list, remaining, waiting, linkless = visit.pending, {}, {}, {}
+    local last = #list
+    for i = 1, last do
         local entry = list[i]
         local itemID = entry.itemID
-        if not (itemID and waiting[itemID]) then
+        if not (itemID and (waiting[itemID] or entry.link and linkless[itemID])) then
             local left, loading = retryEntry(entry, info, timeLeftAt, linkAt)
-            if not left and loading and itemID then waiting[itemID] = true end
+            if not left and loading and itemID then
+                (entry.link and linkless or waiting)[itemID] = true
+            end
         end
         if not entry.done then remaining[#remaining + 1] = entry end
     end
+    -- A row banked in this pass can queue its link (variantRead.wait), past the pass's end.
+    for i = last + 1, #list do remaining[#remaining + 1] = list[i] end
     visit.pending = remaining
     return visit.pendingCount
 end
@@ -1900,7 +2128,9 @@ local function refuseItem(itemID)
     local refused = 0
     for i = 1, #bucket do
         local entry = bucket[i]
-        if not entry.done then
+        if entry.link and not entry.done then
+            settleLink(entry, true)
+        elseif not entry.done then
             entry.done = true
             refused = refused + 1
             if entry.tail then visit.tailPendingCount = visit.tailPendingCount - 1 end
@@ -1949,7 +2179,12 @@ local function armResolveTick(forGeneration)
     -- The client would not take the timer: settle on what is banked rather than wait for
     -- an event that may never come, with no turn left to read a later batch.
     visit.noTurns = true
-    settle("replicate-unresolved", false)
+    dropLinks()
+    if visit.pendingCount == 0 then
+        settleRead()
+    else
+        settle("replicate-unresolved", false)
+    end
     return false
 end
 
@@ -1965,6 +2200,8 @@ finishOrWait = function(final)
         return
     end
     if final or visit.idlePasses >= RESOLVE_IDLE_PASSES or resolveDeadlineReached() then
+        dropLinks()
+        outstanding = visit.pendingCount
         -- The bound is spent: record the rows never resolved. A row past the cap the
         -- client never answered withholds its item's price and, on WoW Forever, its item
         -- (keepWholeItems), but is not a row the file lost, so only rows under the cap are
@@ -1996,8 +2233,7 @@ end
 -- same clock bounds it: a turn passes its budget by at most the two rows read between
 -- samples.
 local function readRows()
-    local info = houseCall("GetReplicateItemInfo")
-    local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
+    local info, timeLeftAt = rowReaders()
     local linkAt = variantRead.reader()
     local rowBudget = math.max(1, BBB.StoredBound(BBB.SCAN_ROWS_PER_TICK, 500))
     local budgetMs = BBB.StoredBound(BBB.SCAN_WORK_BUDGET_MS, 2)
@@ -2154,11 +2390,28 @@ readTurn = function(forGeneration)
     end
 end
 
+-- How a price-only read whose last row is read goes on: "hold" once after each growth, "wait"
+-- while its end stands on a batch's edge and may still be a pause (LIST_SETTLE_CHECKS, counted
+-- from the last growth), "unproven" where a list that came in batches still stands on one after
+-- that or the house, which then sends no further batch, closed before it, nil where the read is
+-- whole. A list never seen to grow is taken as whole after the wait.
+local function priceEnd()
+    local seen = visit.listingsSeen
+    if visit.grew and visit.heldCount ~= seen then return "hold" end
+    if seen < 1 or seen % LIST_BATCH ~= 0 then return nil end
+    if visit.edgeCount ~= seen then visit.edgeCount, visit.endChecks = seen, 0 end
+    if not houseOpen then return "unproven" end
+    if visit.endChecks >= LIST_SETTLE_CHECKS then return visit.grew and "unproven" or nil end
+    visit.endChecks = visit.endChecks + 1
+    return "wait"
+end
+
 -- One turn of the price-only read for the visit of `forGeneration`, and the arm of the
 -- next. Contained as readTurn is (settleRaisedRead). A client that refuses the timer ends
 -- the read there: a partial read is no price. The end of a list seen to grow is a hold,
 -- not a settle: one more turn PRICE_SETTLE_SECONDS later, which settles if the count
--- held, reads on if it grew (the next end holds again) and ends the read if it fell.
+-- held, reads on if it grew (the next end holds again) and ends the read if it fell; an end
+-- on a batch's edge is asked about a second at a time (priceEnd).
 -- The read is unfinished while it holds, for every edge.
 local priceTurn
 priceTurn = function(forGeneration)
@@ -2173,13 +2426,14 @@ priceTurn = function(forGeneration)
         local read = readPriceRows()
         noteWork(startedAt)
         if read == false then return false end
-        if read == true and visit.grew and visit.heldCount ~= visit.listingsSeen then
-            return "hold"
-        end
+        local ending = read == true and priceEnd() or nil
+        if ending == "hold" or ending == "wait" then return ending end
         visit.readFinished = true
         notifyScanState()
         if read == "gone" then
             settlePrices("replicate-list-gone", false)
+        elseif ending == "unproven" then
+            settlePrices("replicate-unresolved", false)
         else
             settlePrices("replicate-complete", true)
         end
@@ -2192,9 +2446,10 @@ priceTurn = function(forGeneration)
     if ended == true or not visit or visit ~= turnVisit then return end
     notifyScanState()
     local armed
-    if ended == "hold" then
+    if ended == "hold" or ended == "wait" then
         visit.holding, visit.heldCount = true, visit.listingsSeen
-        armed = BBB.ClientAfter and BBB.ClientAfter(PRICE_SETTLE_SECONDS, function()
+        local pause = ended == "hold" and PRICE_SETTLE_SECONDS or RESOLVE_TICK_SECONDS
+        armed = BBB.ClientAfter and BBB.ClientAfter(pause, function()
             if not visit or visit.generation ~= forGeneration or not visit.holding then return end
             visit.holding = nil
             priceTurn(forGeneration)
@@ -2541,6 +2796,7 @@ local function noteForeignRequest()
             asked = noteAsked(asked.region, nil, "mixed")
         end
     end
+    asked.before = retailOrForever() and listCountNow() or nil
     setForeignAsked(asked)
     wireEvents()
 end
@@ -2696,6 +2952,7 @@ requestMarket = function(announce)
             BBB:Print(BBB.LocaleLabel("SCANMSG_THROTTLE_BUSY",
                 "Can't query the auction house right now. Wait a few seconds."))
         end
+        notifyScanState()
         return true
     end
     visit.waitingForThrottle = false
@@ -2703,6 +2960,8 @@ requestMarket = function(announce)
     -- Through a gate read open the request leaves the client in the call. Retail and WoW
     -- Forever alone: MoP Classic keeps its one re-send after a drop.
     visit.sentOpen = gate == true and retailOrForever()
+    -- The list loaded now, which an event may still find before the answer comes.
+    visit.before = retailOrForever() and listCountNow() or nil
     sendingOwn = true
     local ok = pcall(replicate)
     sendingOwn = false
@@ -2720,6 +2979,8 @@ requestMarket = function(announce)
     if announce then
         BBB:Print(BBB.LocaleLabel("SCANMSG_START_FULL", "Reading the whole auction house…"))
     end
+    -- Told as it leaves, whoever sent it: the wait for the answer is the scan's longest part.
+    notifyScanState()
     return true
 end
 
@@ -2826,14 +3087,16 @@ beginVisit = function(manual, foreign)
     local keptHere = wholeItems and (foreign or dest == "kept" or dest == "local") or nil
     -- A Retail market's visit keeps prices alone (the price-only read).
     local priceOnly = answersTrue("RetailOwnScanMarket", region)
-    -- Each listing's variant, read where the sweep is the feed (WoW Forever), is uploaded
-    -- rather than kept on this computer, and the helper reads the variant cell: the shipped
-    -- table's items, else nil.
-    -- Not for a sweep kept on this computer, which carries no row.
-    local variants = not foreign and not priceOnly and dest ~= "kept" and wholeItems
-        and not answersTrue("LocalSweepOnlyMarket", region)
-        and type(records.variantsOpen) == "function"
-        and records.variantsOpen() and variantRead.items() or nil
+    -- Each listing's variant, read where the sweep is the feed (WoW Forever): for an upload
+    -- whose helper reads the variant cell, and for a sweep kept on this computer where its
+    -- versions' prices are kept too. The shipped table's items, else nil.
+    local variants = nil
+    if keptHere then
+        variants = keepsVersions() and variantRead.reads() and variantRead.items() or nil
+    elseif wholeItems and not priceOnly and type(records.variantsOpen) == "function"
+        and records.variantsOpen() then
+        variants = variantRead.items()
+    end
     visit = {
         generation = generation,
         region = region,
@@ -2878,6 +3141,9 @@ beginVisit = function(manual, foreign)
         refusedItems = {},
         replaced = {},
         wanted = {},
+        -- The items read by their figures with no data loaded, asked for once the scan is over.
+        metUnloaded = {},
+        loadLater = {},
         priceMap = {},
         -- The seam's packer when the helper reads the packed export, else nil; constant
         -- within a session. A price-only visit packs no row, nor one the local store
@@ -2885,6 +3151,10 @@ beginVisit = function(manual, foreign)
         packer = not priceOnly and not foreign and dest ~= "kept" and not keptHere
             and records.newPacker() or nil,
         variants = variants,
+        -- What a sweep kept here files its versions in (variantRead.file), and the queued
+        -- entries that wait for a link alone.
+        versions = variants and keptHere and { units = {}, counts = {}, gone = {} } or nil,
+        linkCount = 0,
         variantRows = 0,
         variantGaps = 0,
         variantUnread = 0,
@@ -2956,9 +3226,16 @@ function BBB:OnReplicateAuctionHouseShow()
     -- Scanner.lua's reader sits behind the legacy-client stand-down; unreadable is not
     -- consent. The manual StartReplicateScan stays ungated.
     if not self:AutoscanEnabled() then return end
+    -- A scan nothing uploads waits for the player to rest where a price is held (ScanRest.lua,
+    -- Retail and WoW Forever), with no visit open: it comes back through StartReplicateScan.
+    if not visit and type(shared.restBeforeScan) == "function" and shared.restBeforeScan() then
+        if onForever() then pcall(late.startHeld) end
+        return
+    end
     -- Automatic capture, silent like the legacy lane.
     if not beginVisit(false) then return end
     requestMarket()
+    notifyScanState()
 end
 
 -- `/bbb scan` and the panel's Scan now, routed here by Scanner.lua's StartScan on a
@@ -2999,6 +3276,7 @@ function BBB:StartReplicateScan(manual, shown)
     if not beginVisit(manual and true or false) then return end
     visit.shown = manual and shown == true
     requestMarket(manual and not visit.shown)
+    notifyScanState()
 end
 
 -- Whether the auction house was seen to close since it last opened (Scanner.lua's
@@ -3039,6 +3317,12 @@ function BBB:OnReplicateThrottleReady()
     end
     -- A re-send asks the house now open, so it waits for the visit's own.
     if visit.requested and not atVisitsHouse() then return end
+    -- An event held back while the gate was shut is the first request's answer once it is open
+    -- (oldListStands), so nothing is asked again.
+    if visit.requested and visit.heldBack then
+        BBB:OnReplicateListUpdate()
+        if not visit or visit.read then return end
+    end
     sendParkedRequest()
 end
 
@@ -3126,6 +3410,14 @@ local function foreignReadable(asked)
     return otherMarketWait(region, nil) == nil
 end
 
+-- For ScanRest.lua: where this lane's sweep would go, and whether another addon's whole-market
+-- request is still owed the answer it may be read by.
+shared.sweepDestination = sweepDestination
+function shared.foreignScanOwed()
+    local age = foreignAsked and stampAge(foreignAsked.at, BBB:ServerNow())
+    return age ~= nil and age <= answerDeadline()
+end
+
 -- Read another addon's answer to `asked` as the player's own scan: a visit opened
 -- answered, through the reader, caps and whole-read rule of the lane's own, that sends
 -- nothing. It carries the request's noted kind to the bank (settle).
@@ -3142,7 +3434,10 @@ local function readForeign(asked)
 end
 
 -- The market arrived. Read it once: the client may fire this again for the same result
--- set. Only into a visit whose own request went out: a parked visit's tag names the house
+-- set. On Retail and WoW Forever an event over no listing is no answer, ours or another
+-- addon's: a slow house fires dozens before its list comes, and the request stays owed. Nor is
+-- one that finds the list from before the request (oldListStands).
+-- Only into a visit whose own request went out: a parked visit's tag names the house
 -- it will ask, and a late answer is another house's listing. Another addon's answer
 -- (noteForeignRequest) spends the account's allowance all the same, so the window is
 -- stamped: only for an answer such a request preceded inside the answer bound, since the
@@ -3152,14 +3447,21 @@ end
 -- inside the allowance window of that request, stamped at the request: the server's
 -- window began there, so an old list fired again cannot hold the next scan past it. The
 -- list is not read, since its visit has ended. A request this update cannot be laid to
--- stays owed (otherMarketWait).
+-- stays owed (otherMarketWait). While a list is read its events are let go before anything is
+-- asked of the client, which can fire thousands of them a frame.
 function BBB:OnReplicateListUpdate()
     restoreAsked()
+    if visit and visit.requested and visit.read then return end
+    if retailOrForever() and (listCountNow() or 0) < 1 then
+        if visit and visit.requested then visit.emptyHeard = true end
+        return
+    end
     if not visit or not visit.requested then
         local now, own, asked = BBB:ServerNow(), ownAsked, foreignAsked
         local age = asked and stampAge(asked.at, now)
         local ownAge = own and stampAge(own.at, now)
         if age and age <= answerDeadline() then
+            if oldListStands(asked) then return end
             local readable = not visit and foreignReadable(asked)
             setForeignAsked(nil)
             setOwnAsked(nil)
@@ -3173,7 +3475,7 @@ function BBB:OnReplicateListUpdate()
         end
         return
     end
-    if visit.read then return end
+    if oldListStands(visit) then return end
     setForeignAsked(nil)
     setOwnAsked(nil)
     visit.read = true
@@ -3320,10 +3622,33 @@ function BBB:ReplicateWindowForeign()
     return scanner ~= nil and scanner.lastReplicateForeign == true
 end
 
+-- How many listings this house's last scan read, or false with none on record. A goblin house's
+-- own market has none on this client.
+local function lastListings()
+    if visit.lastListings == nil then
+        local n = visit.house == nil and BBB.ClientCall(BBB.GetLastScanListings, BBB) or nil
+        visit.lastListings = type(n) == "number" and n >= 1 and n or false
+    end
+    return visit.lastListings
+end
+
 -- The visit in flight as a copy of its scalars, or nil.
 function BBB:ReplicateScanState()
     if not visit then return nil end
     local keepOpen = nil
+    local seen = tonumber(visit.listingsSeen) or 0
+    local waiting = visit.pendingCount - visit.linkCount
+    -- What the read is measured against, on every surface: the list itself, save while its count
+    -- stands on a batch's edge and more may come (listEnd, priceEnd). The game names no total, so
+    -- there it is this house's last scan where that read more, and a first scan has no measure.
+    local arriving = visit.read and not visit.readFinished and seen > 0
+        and seen % LIST_BATCH == 0 and retailOrForever()
+    local last = arriving and lastListings()
+    local expected = math.max(seen, last or 0)
+    local percent = nil
+    if visit.read and seen > 0 and (last or not arriving) then
+        percent = floor(math.max(0, (visit.readCursor or 0) - waiting) * 100 / expected)
+    end
     if visit.read and not visit.readFinished then
         local remaining = (tonumber(visit.listingsSeen) or 0) - (visit.readCursor or 0)
         if visit.priceOnly then
@@ -3335,11 +3660,8 @@ function BBB:ReplicateScanState()
             keepOpen = remaining > math.min(UNBOUNDED_READ_ROWS_MAX,
                 math.max(0, cap - #visit.rows) + floor(cap / 4))
         end
-        -- On WoW Forever a count on a batch's edge may be a pause, which a close would cut.
-        local seen = tonumber(visit.listingsSeen) or 0
-        if not visit.priceOnly and onForever() and seen > 0 and seen % LIST_BATCH == 0 then
-            keepOpen = true
-        end
+        -- A pause between batches, which a close would cut.
+        if arriving and not visit.priceOnly then keepOpen = true end
     end
     return {
         region = visit.region,
@@ -3357,7 +3679,15 @@ function BBB:ReplicateScanState()
         -- Whether a close now would leave listings unread: more remain than the close's own
         -- read takes (readRows' unbounded bounds); a price-only read ends at any close.
         keepOpen = keepOpen,
-        pending = visit.pendingCount,
+        -- Rows still waiting on their item; one waiting for its link alone is read and priced.
+        pending = waiting,
+        -- How many listings the read is measured against and how far it is in percent, the one
+        -- share every surface shows; nil before the answer and while there is no measure.
+        listingsExpected = expected,
+        percent = percent,
+        -- Every listing handed over is read, and the house may send more (listEnd, priceEnd).
+        more = visit.read and not visit.readFinished and seen > 0
+            and (visit.readCursor or 0) >= seen or nil,
         passes = visit.passes,
         listingsSeen = visit.listingsSeen,
     }

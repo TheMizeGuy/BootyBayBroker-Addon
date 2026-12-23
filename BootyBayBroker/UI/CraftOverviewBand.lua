@@ -1,7 +1,7 @@
 -- UI/CraftOverviewBand.lua — the band over the Recipes tab's Known list on Retail and WoW Forever
 -- (CraftOverview.lua's model): how many of the listed recipes pay and their median margin, the
 -- oldest price behind them, and the five that make the most each, each with its profit per craft
--- and margin. `_Mainline.toc` alone lists this file.
+-- and how it sells. `_Mainline.toc` alone lists this file.
 --
 -- It draws only what the model answers and reads no price. A recipe's own press selects its row
 -- on the list; nothing here sorts, filters, moves money or saves. The band stands only where the
@@ -101,8 +101,8 @@ function B.lay(width, place)
             local entry = band.best[index]
             local cell = B.call(entry.cell, "NameInset") or 0
             cell = cell + B.need(entry.cell.text)
-            local profit, margin = B.need(entry.profit), B.need(entry.margin)
-            local wide = cell + B.NEAR + profit + (margin > 0 and (B.NEAR + margin) or 0)
+            local profit, sells = B.need(entry.profit), B.need(entry.sells)
+            local wide = cell + B.NEAR + profit + (sells > 0 and (B.NEAR + sells) or 0)
             if wide > room then whole = false end
             if x > start and x + wide > pad + inner then
                 y = y + B.LINE
@@ -110,7 +110,7 @@ function B.lay(width, place)
             end
             B.put(entry.cell, x, y, cell)
             B.put(entry.profit, x + cell + B.NEAR, y, profit)
-            if margin > 0 then B.put(entry.margin, x + cell + B.NEAR + profit + B.NEAR, y, margin) end
+            if sells > 0 then B.put(entry.sells, x + cell + B.NEAR + profit + B.NEAR, y, sells) end
             x = x + wide + B.APART
         end
         y = y + B.LINE
@@ -148,11 +148,11 @@ function BBB:CraftOverviewBuild(pane, host, floor)
         entry.cell = UI.ItemCell(band, { size = B.ICON, height = B.LINE,
             onClick = function() B.pick(index) end })
         entry.profit = UI.MoneyText(band, { justify = "LEFT", mode = "table" })
-        entry.margin = UI.Label(band, { font = "small", color = "text.mid" })
+        entry.sells = UI.Label(band, { font = "small", color = "text.mid" })
         band.best[index] = entry
         -- Handles the price fences' frame walk follows.
         band["bestCell" .. index], band["bestProfit" .. index] = entry.cell, entry.profit
-        band["bestMargin" .. index] = entry.margin
+        band["bestSells" .. index] = entry.sells
     end
     if B.callable(UI.AttachTooltip) then
         UI.AttachTooltip(band, { captionFn = function() return B.headText end, bodyFn = B.hint })
@@ -237,9 +237,9 @@ function B.clear(band)
         if entry.cell ~= nil and B.callable(entry.cell.SetItem) then entry.cell:SetItem(nil) end
         B.shown(entry.cell, false)
         entry.profit:SetUntrusted(nil)
-        entry.margin:SetUntrusted(nil)
+        entry.sells:SetUntrusted(nil)
         B.shown(entry.profit, false)
-        B.shown(entry.margin, false)
+        B.shown(entry.sells, false)
     end
 end
 
@@ -275,9 +275,9 @@ function BBB:CraftOverviewPaint(rows)
         B.shown(entry.cell, true)
         B.shown(entry.profit, true)
         entry.profit:SetCopper(best.profit)
-        local margin = self:CraftMarginText(best.margin)
-        B.shown(entry.margin, margin ~= nil)
-        entry.margin:SetUntrusted(margin)
+        local sells = B.callable(self.CraftSellsText) and self:CraftSellsText(row.math) or nil
+        B.shown(entry.sells, sells ~= nil)
+        entry.sells:SetUntrusted(sells)
     end
     return model
 end

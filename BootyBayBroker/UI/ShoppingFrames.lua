@@ -105,7 +105,7 @@ local CAPTION = {
     COPY = function() return label("SHOP_LIST_COPY", "Copy to my lists") end,
     USE_MARKET = function() return label("SHOP_USE_MARKET", "Use market value") end,
     USE_BUYOUT = function() return label("SHOP_USE_BUYOUT", "Use min buyout") end,
-    FILL_BUYOUT = function() return label("SHOP_FILL_BUYOUT", "Fill with min buyout") end,
+    SET_CAPS = function() return label("SHOP_SET_CAPS", "Set max prices") end,
     RESET_BOUGHT = function() return label("SHOP_RESET_BOUGHT", "Reset bought") end,
     REMOVE_LINE = function() return label("SHOP_REMOVE_LINE", "Remove from list") end,
     RUN_AT_HOUSE = function()
@@ -908,16 +908,16 @@ function own.buildHeader(view, root)
     return header
 end
 
--- The list's press that fills its empty max prices from the min buyout, built the first
--- time a paint offers it (Retail and WoW Forever), so no other client carries it. Its hover
--- says how many lines the last press left (own.fillHint), at once under the pointer.
+-- The list's press that sets its empty max prices, built the first time a paint offers it
+-- (Retail and WoW Forever), so no other client carries it. Its hover says what it sets them
+-- to, and after a press how many lines that left (own.fillHint), at once under the pointer.
 function own.fillPress(view)
     local header = view.header
     if type(header) ~= "table" then return nil end
     if header.fillCaps == nil then
         header.fillCaps = UI.Button(header, {
             kind = "secondary", width = 140, height = view.press,
-            key = "SHOP_FILL_BUYOUT", fallback = "Fill with min buyout",
+            key = "SHOP_SET_CAPS", fallback = "Set max prices",
             onClick = function(self)
                 local under = rawget(self, "_hovered") == true
                 BBB:ShoppingFillListCaps()
@@ -925,7 +925,7 @@ function own.fillPress(view)
             end,
         })
         fitPress(header.fillCaps, 110, 240)
-        header.fillCaps._hintFn = function() return own.fillHint() end
+        header.fillCaps._hintFn = function() return own.fillHint() or own.setCapsText() end
     end
     return header.fillCaps
 end
@@ -1317,8 +1317,7 @@ function own.buildWatchSpendHover(view, detail)
 end
 
 -- A deal's own rows on the Watch tab (Deals, WoW Forever), in the editor's place: Vendor
--- pays and Profit, each a figure with its source on hover, and the one clause an unproven
--- deal says, its detail on hover.
+-- pays, its source on hover, and Profit.
 function own.buildDealBlock(view, detail, block)
     if view.kind ~= "watch" or type(BBB.WatchDealsOffered) ~= "function" then return end
     local row = lineRow(block, 0)
@@ -1331,21 +1330,9 @@ function own.buildDealBlock(view, detail, block)
     row.profitLabel = UI.Label(row, { key = "SHOP_DEALS_PROFIT_ROW", fallback = "Profit",
         font = "small", color = "text.mid" })
     row.profit = UI.MoneyText(row, { mode = "table", justify = "LEFT", pad = false })
-    row.unproven = UI.Label(row, { key = "SHOP_DEALS_UNPROVEN",
-        fallback = "Not yet confirmed by a sale of yours.", font = "small", color = "text.mid",
-        wrap = true, maxLines = 2 })
     row.vendorHover = UI.Frame(row, {})
-    row.unprovenHover = UI.Frame(row, {})
-    if type(UI.AttachTooltip) == "function" then
-        if row.vendorHover ~= nil then
-            UI.AttachTooltip(row.vendorHover, { bodyFn = function() return own.dealVendorHint() end })
-        end
-        if row.unprovenHover ~= nil then
-            UI.AttachTooltip(row.unprovenHover, { bodyFn = function()
-                return label("SHOP_DEALS_UNPROVEN_HINT", "You can buy one unconfirmed deal per visit."
-                    .. " Sell it to a merchant to confirm its vendor price.")
-            end })
-        end
+    if type(UI.AttachTooltip) == "function" and row.vendorHover ~= nil then
+        UI.AttachTooltip(row.vendorHover, { bodyFn = function() return own.dealVendorHint() end })
     end
     call(row, "Hide")
 end
@@ -1590,7 +1577,7 @@ local function buildDetail(view, root)
     detail.search = UI.Button(secondarySlot, {
         kind = "secondary", width = 150,
         key = "SHOP_SEARCH", fallback = "Search this item",
-        onClick = function() BBB:ShoppingSearch() end,
+        onClick = function() own.searchHere() end,
     })
     fitPress(detail.search, 110, secondaryMax)
 
@@ -1639,7 +1626,7 @@ local function buildDetail(view, root)
     detail.searchAgain = UI.Button(tertiarySlot, {
         kind = "secondary", width = 150,
         key = "SHOP_SEARCH", fallback = "Search this item",
-        onClick = function() BBB:ShoppingSearch() end,
+        onClick = function() own.searchHere() end,
     })
     fitPress(detail.searchAgain, 110, UI.ACTION_BAR_TERTIARY_MAX or 200)
 
@@ -2107,6 +2094,11 @@ local function buildView(container, host, kind)
             local held = not watching and uid == nil and own.updatedClient()
                 and own.viewTask(view) or nil
             if held ~= nil and view.provider.indexOf[held.taskUid] ~= nil then
+                -- One a merchant sells for less, brought up by itself, is now the player's pick.
+                if own.atMerchant(held) then
+                    own.asked = held.taskUid
+                    own.scheduleRefresh()
+                end
                 pcall(mirrorSelection, view)
                 return
             end
@@ -2727,6 +2719,13 @@ function own.layoutHeader(view, width, squeeze, toggle, fresh)
     local toggleWidth = kept ~= nil and (frameWidth(kept, 100) + gap) or 0
     local band = steady and own.pressBand(header, width - toggleWidth, row, squeeze >= 1,
         held and #own.lists() <= 1) or 0
+    -- At the auction house that room is kept for the visit, as New list's place is: a list measured
+    -- wider on a later showing can flow the presses into fewer rows.
+    if steady and view.dock == true then
+        local key = tostring(own.visitNow()) .. ":" .. squeeze
+        if view._bandIn == key then band = math.max(band, view._bandHeld) end
+        view._bandIn, view._bandHeld = key, band
+    end
     -- Beside a name box or a question the run press takes the band's second row.
     local keptRow = (held and kept ~= nil and not given) and (row + small) or 0
     if keptRow > 0 then band = math.max(band, row + keptRow) end
@@ -3023,12 +3022,12 @@ function own.layoutWatchHeader(view, width, toggle)
     return height
 end
 
--- A deal's own rows at `width`: two figures under their words, one column for both, and
--- the unproven clause folded under them; the row is as tall as they are.
+-- A deal's own rows at `width`: two figures under their words, one column for both; the row
+-- is as tall as they are.
 function own.layoutDealBlock(detail, width)
     local row = detail.dealBlock
     if row == nil or not shownFlag(row) then return end
-    local gap, small = themeSpace("md", 8), themeSpace("sm", 4)
+    local gap = themeSpace("md", 8)
     local line = LAYOUT.LINE_HEIGHT
     local column = math.ceil(math.max(textWidth(row.vendorLabel), textWidth(row.profitLabel))) + gap
     local y = 0
@@ -3040,16 +3039,6 @@ function own.layoutDealBlock(detail, width)
     figure(row.vendorLabel, row.vendor)
     place(row.vendorHover, row, 0, 0, math.max(1, math.min(width, column + textWidth(row.vendor))), line)
     if row._profitLive then figure(row.profitLabel, row.profit) end
-    if row._unprovenLive then
-        y = y + small
-        local clause = row.unproven
-        call(clause, "SetWidth", width)
-        pin(clause, "TOPLEFT", row, "TOPLEFT", 0, -y)
-        local height = math.ceil(UI.TextHeight(clause, line))
-        place(row.unprovenHover, row, 0, -y,
-            math.max(1, math.min(width, math.ceil(textWidth(clause)))), height)
-        y = y + height
-    end
     row._shopHeight = y
     call(row, "SetHeight", y)
 end
@@ -3146,6 +3135,7 @@ local function layoutRunStrip(view, width, compact, barWidth)
             pin(progress, "TOPLEFT", strip, "TOPLEFT", 0, -y)
             call(progress, "SetWidth", width - paceWidth)
             progress:SetTextWidth(width - paceWidth)
+            if own.fitSum ~= nil then own.fitSum(strip, width - paceWidth) end
             if track then
                 pin(pace, "TOPRIGHT", strip, "TOPRIGHT", 0, -y)
             else
@@ -3184,6 +3174,7 @@ local function layoutRunStrip(view, width, compact, barWidth)
         end
         call(progress, "SetWidth", width - paceWidth)
         progress:SetTextWidth(width - paceWidth)
+        if own.fitSum ~= nil then own.fitSum(strip, width - paceWidth) end
         local over = themeSpace("xs", 2)
         if pane then over = themeSpace("sm", 4) end
         -- In the pane a sentence over the press may fold to a second line: the strip keeps
@@ -5343,6 +5334,7 @@ end
 -- The retraction's own repaint: the figures a closed window no longer licenses go,
 -- and anything still open is drawn again and re-armed on its own deadline.
 function own.retract()
+    if own.dropYards ~= nil then own.dropYards() end
     pcall(BBB.ShoppingRefresh, BBB)
 end
 
@@ -5457,6 +5449,10 @@ local function stopSentence(current, watching)
         and reason ~= "listing_moved" and not current.fundsNeverCovered
         and not ceilingStop then
         return nil
+    end
+    -- The item is being read again by itself (own.readLost): nothing for the player to do.
+    if current.rereading then
+        return function() return label("AH_POST_DEFER_PRICE_STALE", "re-checking the price") end
     end
     -- A quote that moved under the held purchase: the difference row beside the bar
     -- carries both figures, so the sentence says what the press does with it.
@@ -5716,8 +5712,18 @@ local function paintRunStrip(view)
     -- next run starts or the visit moves.
     local refused = not state.running and own.runRefusal or nil
     strip._paced = nil
+    if own.hideSum ~= nil then own.hideSum(strip) end
     if refused ~= nil then
         strip.progress:SetResolver(function() return own.runRefusalText(refused) end)
+        clearLabel(strip.pace)
+        call(strip.pace, "Hide")
+        return true
+    end
+    -- What the list costs, in every state that is not the run's own to say (Retail and WoW
+    -- Forever; UI/ShoppingCosts.lua): away from the house too, where the greyed press's hover
+    -- names the house.
+    if own.paintSum ~= nil and not state.running and state.stopped ~= "throttled"
+        and own.paintSum(strip, compact) then
         clearLabel(strip.pace)
         call(strip.pace, "Hide")
         return true
@@ -5740,6 +5746,9 @@ local function paintRunStrip(view)
         local seconds = tonumber(state.retryAfter)
         if seconds ~= nil then seconds = math.floor(seconds) end
         strip.progress:SetResolver(function() return TEXT.runThrottled(seconds) end)
+        sentenceOnly = true
+    elseif state.stopped == "done" and own.summed then
+        clearBlock(strip.progress)
         sentenceOnly = true
     elseif state.stopped == "done" then
         strip.progress:SetResolver(TEXT.runDone)
@@ -5979,7 +5988,9 @@ end
 -- what its repaint there lets go of is let go of at once, Complete purchase standing on it
 -- included.
 function own.shopMountHidden(view)
-    if own.updatedClient() and not viewIsVisible(view) then releaseHidden(view) end
+    if not own.updatedClient() or viewIsVisible(view) then return end
+    releaseHidden(view)
+    own.sighted = own.shopInSight()
 end
 
 -- The Watch view's hide hooks (watchShows): whichever fires, once the tab is off screen.
@@ -6019,7 +6030,8 @@ local function repaint(view)
     -- it closes: one callback while shown, stood down when no figure is drawn. Each
     -- figure's age is its own UI.SourceAgeChip's to move (`ownAges`), so a source with
     -- no window to close (WoW Forever's) arms no whole-pane repaint to move them.
-    if view.marketShown and type(UI.ArmPriceRetraction) == "function" then
+    if (view.marketShown or (not watching and own.heldShown))
+        and type(UI.ArmPriceRetraction) == "function" then
         pcall(UI.ArmPriceRetraction, view.root, own.retract, true)
     elseif type(UI.StandDownPriceRetraction) == "function" then
         pcall(UI.StandDownPriceRetraction, view.root)

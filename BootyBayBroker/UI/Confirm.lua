@@ -82,6 +82,10 @@ local lineHeightOf, moneyWidthListener = kit.lineHeightOf, kit.moneyWidthListene
 -- 1. `perform` is dereferenced at exactly ONE place, inside onConfirmClick, installed
 --    by UI.ConfirmButton's single OnClick registration, and kept in a file-local side
 --    table, never on the frame: no timer, event or accessor can reach the call.
+--    A staged press may also FINISH what its own click began (`stage.finish`, a stackable's
+--    purchase): only on the game's answer to that click, inside UI.CONFIRM_FINISH_SECONDS of
+--    it, after the click's own checks run again, and never from a timer, which may only
+--    offer the completing press instead (confirmKit.finish).
 -- 2. `revalidate` is a CACHE-ONLY re-read and never issues a query (no auction house
 --    answers synchronously); the asynchronous refresh belongs to the SURFACE, before
 --    the click.
@@ -116,6 +120,10 @@ UI.CONFIRM_PENDING_TIMEOUT = 10
 -- ours only when it is blamed on us AND names a call our family makes. The window
 -- is what stops a refusal from ten minutes ago being read as this click's.
 UI.CONFIRM_REFUSAL_WINDOW = 1.0
+
+-- How long after a click the game's answer may still finish the purchase that click began.
+-- Past it the completing press stands, and only the player's click on it pays.
+UI.CONFIRM_FINISH_SECONDS = 3
 
 -- ── The confirmation vocabularies ───────────────────────────────────────────
 --
@@ -609,10 +617,14 @@ local MECHANISM_DEFAULTS = {
 }
 
 -- A client's own reading, consulted apart from the table above: WoW Forever has one house,
--- and the owner's own client ran both plain presses there (his saved record holds them, with
--- a booked purchase). Retail has no such reading.
+-- and the owner's own client ran all three plain presses there (his saved record holds them,
+-- with a booked purchase and booked cancels); a mail goes the same way, and one the game refuses
+-- falls back to the player's own Send (MailAdapter.lua). Retail's cancel is that same call; where
+-- the game ever refuses one, the refusal brings the guided row (DegradeMechanism).
 local CLIENT_MECHANISM_DEFAULTS = {
-    forever = { buy = MECHANISM_INSECURE, post = MECHANISM_INSECURE },
+    forever = { buy = MECHANISM_INSECURE, post = MECHANISM_INSECURE,
+        cancel = MECHANISM_INSECURE, mail = MECHANISM_INSECURE },
+    retail = { cancel = MECHANISM_INSECURE },
 }
 
 -- ONE STORE, AND IT IS THE REGISTRY'S: this half reads and writes the record through
@@ -2535,7 +2547,7 @@ function UI.ActionBar(parent, opts)
     end
 
     -- Whether the line carries any of the task's own numbers. A note alone reserves
-    -- nothing: it takes what the presses leave, or steps aside.
+    -- nothing: it takes what the presses leave, or steps aside, or up where its surface asks (`noteRow`).
     local function contextLive(self)
         for _, handle in ipairs(CONTEXT_ORDER) do
             local element = self[handle]
@@ -2722,6 +2734,11 @@ function UI.ActionBar(parent, opts)
     -- total), and only then the figure, before the item's floor; the count alone still
     -- says how many the press takes where it fits.
     function frame:LayoutContext(width)
+        -- The note's whole words again, which the last pass may have shortened.
+        if self._noteCut then
+            self._noteCut = nil
+            self.contextNote:SetResolver(self._noteWords)
+        end
         -- Every layout measures the total whole; a short form is this pass's to decide.
         local shortened = self.contextTotal
         if shortened ~= nil and shortened._contextShort then
@@ -2897,7 +2914,16 @@ function UI.ActionBar(parent, opts)
             and figuresWhole
         if note ~= nil then
             local rest = width ~= nil and (width - x) or nil
-            if note._contextShown and (rest == nil or rest >= ACTION_BAR_NOTE_MIN) then
+            local stands = note._contextShown and (rest == nil or rest >= ACTION_BAR_NOTE_MIN)
+            -- `ctx.noteShort`: words the line cannot hold whole give way to these, and to nothing where
+            -- it cannot hold these either, never to a cut one.
+            if stands and rest ~= nil and self._noteShort ~= nil and UI.TextWidth(note.text, 0) > rest then
+                self._noteCut, entire = true, false
+                note:SetResolver(self._noteShort)
+                local short = UI.TextWidth(note.text, 0)
+                stands = short > 0 and short <= rest
+            end
+            if stands then
                 call(note, "ClearAllPoints")
                 call(note, "SetPoint", "LEFT", context, "LEFT", x, 0)
                 call(note, "SetPoint", "RIGHT", context, "RIGHT", 0, 0)
@@ -3415,11 +3441,12 @@ function UI.ActionBar(parent, opts)
                 break
             end
             if pass == 2 or up or not self._hug or self._fixed or self._snug or width == nil
-                or presses == 0 or self._contextWhole or not contextLive(self) then
+                or presses == 0 or self._contextWhole or not (contextLive(self) or self._noteRow) then
                 break
             end
             self:LayoutContext(width)
-            if not (self._contextWhole or (self._figureRow and self._contextFigures)) then
+            -- A sentence alone takes the row even where that holds only more of it.
+            if contextLive(self) and not (self._contextWhole or (self._figureRow and self._contextFigures)) then
                 split = splitLine(self, width, width - presses - gutter)
                 if split == nil then
                     layLine(self, contextWidth, slotWidth)
@@ -3888,8 +3915,10 @@ function UI.ActionBar(parent, opts)
     frame._tertiaryWidths = {}
     frame._tertiaryWhole = {}
 
-    -- The context: `{ item, qtyResolver, unit, total, noteResolver }`, every field
-    -- optional. Numbers only the current task carries; this bar reads no price.
+    -- The context: `{ item, qtyResolver, unit, total, noteResolver, noteShort, noteRow }`, every field
+    -- optional. Numbers only the current task carries; this bar reads no price. `noteShort` answers
+    -- shorter words for the note, or none (LayoutContext). `noteRow`: a note alone that the presses
+    -- would cut takes the row over them, as a line with a figure does; without it, it stays (Layout).
     function frame:SetContext(ctx)
         ctx = type(ctx) == "table" and ctx or {}
         -- Another item, or another version of it, is a line of its own (nameRowFor); a context
@@ -3953,13 +3982,36 @@ function UI.ActionBar(parent, opts)
         if self.contextNote then
             local shown = type(ctx.noteResolver) == "function"
             self.contextNote._contextShown = shown
+            self._noteCut, self._noteWords = nil, ctx.noteResolver
+            self._noteShort = shown and type(ctx.noteShort) == "function" and ctx.noteShort or nil
+            self._noteRow = shown and ctx.noteRow == true
             if shown then self.contextNote:SetResolver(ctx.noteResolver) end
+            -- `ctx.noteTone` ("warn"): the clause in that state's hue while it stands. Without one
+            -- the ink stays as it is, since a surface may give the note its own.
+            local hue = shown and ctx.noteTone ~= nil and confirmKit.hue(ctx.noteTone) or nil
+            if hue ~= nil then
+                call(self.contextNote.text, "SetTextColor", hue.r, hue.g, hue.b, 1)
+            elseif self._noteToned then
+                paintText(self.contextNote.text, "text.mid")
+            end
+            self._noteToned = hue ~= nil
         end
         self:Layout()
         return true
     end
 
     function frame:ClearContext() return self:SetContext(nil) end
+
+    -- The bar's height after what moves it outside a layout (`moved`: it did, whether or not the
+    -- bar folds). Owed with the rest while a paint holds the bar (HoldLayout), so that its host is
+    -- never told a height it only passes through.
+    local function refit(self, moved)
+        if (self._layoutHold or 0) > 0 then
+            self._layoutOwed = true
+        elseif refold(self) or moved then
+            reheight(self)
+        end
+    end
 
     -- A run's progress: `done` of `total` as a thin strip along the state zone's rule,
     -- moved only by the surface observing each step, never by a clock. nil (or a
@@ -3971,14 +4023,14 @@ function UI.ActionBar(parent, opts)
         if a == nil or b == nil or b <= 0 then
             self._progressShown = false
             call(bar, "Hide")
-            if refold(self) then reheight(self) end
+            refit(self)
             return false
         end
         bar:SetProgress(a, b)
         self._progressShown = true
         call(bar, "Show")
         -- A strip on a bar folded away for holding nothing brings its rows back.
-        if refold(self) then reheight(self) end
+        refit(self)
         return true
     end
 
@@ -4097,7 +4149,10 @@ function UI.ActionBar(parent, opts)
             -- wears the title's colour; every other sentence explains its title.
             paintText(self.sentence.text, kind == "guided" and "text.hi" or "text.mid")
             local said = self.sentence:GetText()
+            -- A title that is a sentence of its own ends on its own stop.
+            local titled = self.title ~= nil and self.title:GetText() or nil
             self._sepShown = type(said) == "string" and said ~= ""
+                and not (type(titled) == "string" and titled:find("[%.!?]$"))
         end
         if self.titleSep then applyText(self.titleSep, self._sepShown and ":" or nil) end
         self:Layout()
@@ -4110,8 +4165,7 @@ function UI.ActionBar(parent, opts)
         panel:ShowDiff(diff)
         self._diffHeight = panel:BarHeight()
         call(panel, "SetHeight", self._diffHeight)
-        refold(self)
-        reheight(self)
+        refit(self, true)
         return true
     end
 
@@ -4119,8 +4173,7 @@ function UI.ActionBar(parent, opts)
         local panel = self.diffPanel
         if panel ~= nil then panel:Clear() end
         self._diffHeight = 0
-        refold(self)
-        reheight(self)
+        refit(self, true)
         return true
     end
 
@@ -4296,6 +4349,12 @@ local function frameNow()
     return value
 end
 
+-- Whether a settle begun at `at` still runs at `now`: the one arithmetic the click and the
+-- drawing share, so a press drawn ready is never refused by a rounding of the same instant.
+function confirmKit.settling(at, now)
+    return at + UI.CONFIRM_SETTLE_SECONDS - now > 0
+end
+
 -- THE PRESS'S OWN DWELL (`st.heldAt`): a click that changed what the press shows without
 -- acting (a stop drawn, a surface's review taking new numbers, a stale press's refresh)
 -- holds the acting clicks after it for UI.CONFIRM_SETTLE_SECONDS, so the second click of
@@ -4310,7 +4369,7 @@ function confirmKit.dwelling(st)
     local heldAt = st.heldAt
     if heldAt == nil then return false end
     local at = frameNow()
-    return at ~= nil and (at - heldAt) < UI.CONFIRM_SETTLE_SECONDS
+    return at ~= nil and confirmKit.settling(heldAt, at)
 end
 
 -- Whether a press's revalidate re-reads its whole input live, so no age of its context
@@ -4351,7 +4410,7 @@ function confirmKit.handedOn(st)
     local shown = st.shown
     if shown == nil then return false end
     local now = frameNow()
-    return now ~= nil and (now - shown.at) < UI.CONFIRM_SETTLE_SECONDS
+    return now ~= nil and confirmKit.settling(shown.at, now)
 end
 
 -- WHAT A PRESS ACTS ON STANDS BEFORE A CLICK ACTS (a press built with `opts.figuresOf`): every
@@ -4383,7 +4442,7 @@ function confirmKit.standing(st)
     local stood = st.stood
     if stood == nil or st.phase ~= "armed" or stood.at == nil then return false end
     local now = frameNow()
-    return now ~= nil and (now - stood.at) < UI.CONFIRM_SETTLE_SECONDS
+    return now ~= nil and confirmKit.settling(stood.at, now)
 end
 
 -- Whether `family`'s try press moved it up inside the settle time. A surface's own presses
@@ -4759,8 +4818,22 @@ end
 -- it ready when the settle ends; nothing acts.
 confirmKit.NOT_READY_KEY = "UI_CONFIRM_NOT_READY"
 
-function UI.NotReadyText()
-    return label("UI_CONFIRM_NOT_READY", "ready in a moment.")
+-- What a press of `family` waits for while the game holds every request for our own market scan,
+-- half a minute at times: nil for one that sends the auction house nothing. Post says it in the
+-- bar's own words (UI/Auctioning.lua).
+function confirmKit.scanWait(family)
+    if family == "buy" or family == "cancel" then return BBB:AHReadyText("throttled") end
+    if family ~= "post" then return nil end
+    return label("AUC_STATE_SWEEP_RUNNING",
+        "A market scan is running; posting waits until it finishes.")
+end
+
+-- What the hover of a press drawn not ready says, for the press's family; read as the pointer
+-- comes, since the house may answer meanwhile.
+function UI.NotReadyText(family)
+    local holds = type(BBB.AHScanHoldsHouse) == "function" and BBB:AHScanHoldsHouse()
+    return holds and confirmKit.scanWait(family)
+        or label("UI_CONFIRM_NOT_READY", "ready in a moment.")
 end
 
 function confirmKit.drawsSettle(st)
@@ -4801,7 +4874,7 @@ function confirmKit.applyReady(button, st)
     if st.wantEnabled ~= false then
         button:SetUIEnabled(true)
     elseif confirmKit.notReady(st) and button:Reason() == nil then
-        button._reasonKey, button._reasonFallback = confirmKit.NOT_READY_KEY, UI.NotReadyText()
+        button._reasonKey, button._reasonFallback = confirmKit.NOT_READY_KEY, st.notReadyText
     end
 end
 
@@ -5007,6 +5080,7 @@ local FAILURE_KINDS = {
 local function settle(button, st, result, code, model)
     if st.phase == "done" or st.phase == "idle" then return false end
     local ctx = st.ctx
+    st.finishing, st.finished = nil, nil
     -- The client's own refusal event the probe attributed, handed to the surface beside it.
     local refusedBy = st.refusedBy
     st.refusedBy = nil
@@ -5133,9 +5207,15 @@ local function probeRefusal(button, st, generation)
         if st.phase == "pending" and blizzardConfirmVisible() then enterAsk(st) end
         return false
     end
+    st.refusedBy = row.event
+    -- A refusal of the press's own finish is about finishing outside a click, never about the
+    -- press: its surface hears it, and the family keeps its button.
+    if st.finished then
+        settle(button, st, "failed", "finish_refused")
+        return true
+    end
     -- The press the game blocked, by the words the player read on it.
     local caption = confirmKit.ownCaptionText(st)
-    st.refusedBy = row.event
     settle(button, st, "failed", "refused_by_client", {
         becauseResolver = function() return UI.RefusedBecauseText(caption) end,
         nextResolver = UI.RefusedNext,
@@ -5387,16 +5467,34 @@ local function onStageEvent(button, st, generation, event, ...)
     -- last stage: a client re-publishing stage one's event mid-stage-two must not void
     -- the observation window (deadline and refusal probe) of the money call in flight.
     -- The last stage is settled by the surface that OBSERVES the action.
-    if not stageAwaits(stage, event) then return false end
     if st.stageIndex >= #st.stages then return false end
-    -- The answer re-arms the press where the click that asked for it landed (2b), unless
-    -- the stage says it shows exactly the figures that click acted on (`stage.stands`).
+    local answers = stageAwaits(stage, event)
+    if not answers and st.finishing == nil then return false end
+    if answers then st.finishing = nil end
+    local verdict, diff = confirmKit.finish(button, st, stage, event, ...)
+    if verdict == "done" then return true end
+    if verdict == "wait" then
+        if answers then confirmKit.offerLater(button, st, stage, event, ...) end
+        return true
+    end
+    local held = st.finishing
+    if held ~= nil then
+        return confirmKit.stand(button, st, stage, diff, unpack(held, 1, held.n))
+    end
+    return confirmKit.stand(button, st, stage, diff, event, ...)
+end
+
+-- The completing press offered over the game's answer to the first: the same button re-armed
+-- where the click that asked for it landed (2b), unless the stage says it shows exactly the
+-- figures that click acted on (`stage.stands`). `diff` stops it on that difference.
+function confirmKit.stand(button, st, stage, diff, event, ...)
     local stood = false
-    if type(stage.stands) == "function" then
+    if diff == nil and type(stage.stands) == "function" then
         local okStood, same = pcall(stage.stands, st.ctx, event, ...)
         stood = okStood and same == true
     end
     bumpGeneration(st)
+    st.finishing = nil
     st.stageIndex = st.stageIndex + 1
     st.phase = "armed"
     st.arming = true
@@ -5407,17 +5505,80 @@ local function onStageEvent(button, st, generation, event, ...)
     st.captionId = "COMPLETE_PURCHASE"
     renderState(st, "ready")
     if type(st.quote) == "function" then
-        local safe, verdict, diff = pcall(st.quote, st.ctx, event, ...)
-        if not safe then verdict, diff = false, { reason = "revalidation_raised" } end
-        if verdict == false then
-            if type(diff) ~= "table" then diff = { reason = "quote_changed" } end
+        local safe, verdict, changed = pcall(st.quote, st.ctx, event, ...)
+        if not safe then verdict, changed = false, { reason = "revalidation_raised" } end
+        if verdict == false and st.phase == "armed" then
             -- The caption stays the completing one (enterReview, past stage one).
-            enterReview(button, st, diff)
+            diff = type(changed) == "table" and changed or { reason = "quote_changed" }
         end
     end
+    if diff ~= nil and st.phase == "armed" then enterReview(button, st, diff) end
     st.arming = nil
     confirmKit.noteDrawn(button, st)
     return true
+end
+
+-- The answer waits on the game's gate (or on rows it reads again): the finish is asked again at
+-- each of the stage's `finishEvents`, and past UI.CONFIRM_FINISH_SECONDS the completing press
+-- is offered instead. The timer offers; it finishes nothing.
+function confirmKit.offerLater(button, st, stage, ...)
+    st.finishing = { n = select("#", ...), ... }
+    local generation, now = st.generation, frameNow()
+    local left = now ~= nil and st.attemptedAt ~= nil
+        and math.max(0, st.attemptedAt + UI.CONFIRM_FINISH_SECONDS - now) or 0
+    armTimer(left, function()
+        local held = st.finishing
+        if st.generation ~= generation or st.phase ~= "pending" or held == nil then return end
+        confirmKit.stand(button, st, stage, nil, unpack(held, 1, held.n))
+    end)
+end
+
+-- A PRESS FINISHES WHAT ITS OWN CLICK BEGAN, reached from that press's stage events alone.
+-- `stage.finishes(ctx, event, ...)` answers true, "wait", "end" and a code where the surface
+-- ended it, or nil and a difference for the completing press to stand on. The click's own checks
+-- (steps 1, 3 and 5) run again, then `stage.finish(ctx)` acts: true, or false and why. Answers
+-- "done" where the press moved on or settled, "wait", or nil for the completing press.
+function confirmKit.finish(button, st, stage, event, ...)
+    local ctx = st.ctx
+    if type(stage.finish) ~= "function" or type(stage.finishes) ~= "function"
+        or st.mechanism ~= MECHANISM_INSECURE or st.phase ~= "pending" or st.byWheel
+        or type(ctx) ~= "table" or adapterOff(st.family) or inCombat() then
+        return nil
+    end
+    local at, now = st.attemptedAt, frameNow()
+    if at == nil or now == nil or now - at > UI.CONFIRM_FINISH_SECONDS then return nil end
+    local safe, verdict, detail = pcall(stage.finishes, ctx, event, ...)
+    if not safe then return nil end
+    if verdict == "wait" then return "wait" end
+    if verdict == "end" then
+        settle(button, st, "failed", detail)
+        return "done"
+    end
+    if verdict ~= true then return nil, type(detail) == "table" and detail or nil end
+    local proven, holds, moved = pcall(st.revalidate, ctx)
+    if not proven then holds, moved = false, { reason = "revalidation_raised" } end
+    if holds == false or holds == nil then
+        return nil, type(moved) == "table" and moved or { reason = "quote_changed" }
+    end
+    emitOutcome(st, ctx, "attempted", nil)
+    st.finishing, st.finished = nil, true
+    local ran, done, code, changed = pcall(stage.finish, ctx)
+    if not ran then
+        st.faultMessage = tostring(done)
+        settle(button, st, "failed", "perform_raised")
+        return "done"
+    end
+    if done == true then
+        st.stageIndex = #st.stages
+        enterPending(button, st, st.stages[st.stageIndex])
+        return "done"
+    end
+    st.finished = nil
+    if code == "quote_changed" then
+        return nil, type(changed) == "table" and changed or { reason = "quote_changed" }
+    end
+    settle(button, st, "failed", code or "perform_refused")
+    return "done"
 end
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -5487,7 +5648,7 @@ local function onConfirmClick(button)
     local shownAt = tonumber(ctx.shownAt)
     if shownAt ~= nil then
         local at = frameNow()
-        if at ~= nil and (at - shownAt) < UI.CONFIRM_SETTLE_SECONDS then return false end
+        if at ~= nil and confirmKit.settling(shownAt, at) then return false end
     end
     --    The kit's own reading of the same rule, for a press the try press brought back
     --    whatever the surface noted (confirmKit.noteShown).
@@ -5567,6 +5728,8 @@ local function onConfirmClick(button)
         pcall(BBB.ArmProtectionListener, BBB)
     end
     st.attemptedAt = frameNow()
+    st.finishing, st.finished = nil, nil
+    st.byWheel = st.keyIsWheels
     emitOutcome(st, ctx, "attempted", nil)
     local performed, code, quoteDiff, waits = perform(ctx)
     confirmKit.notePress(st, ctx, performed, code, waits)
@@ -5912,6 +6075,7 @@ function UI.ConfirmButton(parent, opts)
 
     local st = {
         button = frame, family = opts.family, calls = opts.calls,
+        notReadyText = function() return UI.NotReadyText(opts.family) end,
         mechanism = mechanism, revalidate = opts.revalidate, perform = opts.perform,
         stages = opts.stages, quote = opts.quote,
         describe = opts.describe, outcome = opts.outcome, onRefresh = opts.onRefresh,
@@ -5983,7 +6147,7 @@ function UI.ConfirmButton(parent, opts)
             if self:IsUIEnabled() then plainSetUIEnabled(self, false) end
             if self:Reason() == nil then
                 self._reasonKey, self._reasonFallback = confirmKit.NOT_READY_KEY,
-                    UI.NotReadyText()
+                    st.notReadyText
             end
             confirmKit.syncStopCaption(self, st, false)
             return false
@@ -6038,6 +6202,10 @@ function UI.ConfirmButton(parent, opts)
                 local fail = st.stages[i].failEvents
                 for j = 1, (fail and #fail or 0) do
                     pcall(frame.RegisterEvent, frame, fail[j])
+                end
+                local finish = st.stages[i].finishEvents
+                for j = 1, (finish and #finish or 0) do
+                    pcall(frame.RegisterEvent, frame, finish[j])
                 end
             end
         end
@@ -6124,6 +6292,7 @@ function UI.ConfirmButton(parent, opts)
         end
         releaseTask(st)
         bumpGeneration(st)
+        st.finishing, st.finished, st.byWheel = nil, nil, nil
         st.ctx, st.taskUid = ctx, uid
         st.stageIndex = 1
         st.faultMessage = nil
@@ -6202,6 +6371,7 @@ function UI.ConfirmButton(parent, opts)
     function frame:Disarm(reasonKey)
         bumpGeneration(st)
         releaseTask(st)
+        st.finishing, st.finished, st.byWheel = nil, nil, nil
         st.ctx, st.phase = nil, "idle"
         st.reviewDiff = nil
         clearDiff(st)
@@ -6394,15 +6564,27 @@ function UI.PressAuctionBar(watchOnly)
     end
     if found == nil then
         confirmKit.keyOverHeldWatch()
+        -- Over a Cancel next that waits, the check behind it gives way (UI/CancelScan.lua).
+        if type(BBB.CancelScanDeadPress) == "function" then pcall(BBB.CancelScanDeadPress, BBB) end
         return false
     end
     local foundState = confirmState[found]
-    local dwell = type(foundState.ctx) == "table" and foundState.ctx.watchDwell or nil
+    local ctx = type(foundState.ctx) == "table" and foundState.ctx or {}
+    local dwell = ctx.watchDwell
     if watchOnly and dwell == nil then return false end
     if dwell ~= nil and confirmKit.wheelRule(dwell) then return false end
+    -- Nor does a scroll answer an item the surface picked by itself (`ctx.unasked`, its test).
+    if type(ctx.unasked) == "function" and confirmKit.wheelBound() then
+        local asked, unasked = pcall(ctx.unasked, ctx)
+        if not asked or unasked == true then return false end
+    end
     local ok, handler = call(found, "GetScript", "OnClick")
     if not ok or type(handler) ~= "function" then return false end
+    -- A key the wheel shares begins a purchase and never finishes one, so a scroll buys no
+    -- stack: Complete purchase waits for a click (confirmKit.finish).
+    foundState.keyIsWheels = confirmKit.wheelBound() or nil
     handler(found, "LeftButton", false)
+    foundState.keyIsWheels = nil
     return true
 end
 

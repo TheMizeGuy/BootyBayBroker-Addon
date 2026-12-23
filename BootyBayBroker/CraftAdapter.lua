@@ -212,6 +212,14 @@ local STOP_TEXT = {
             "you carry %d %s; this craft needs %d.", tonumber(diff.now), name,
             tonumber(diff.was))
     end,
+    -- On Retail and WoW Forever, for how long, in the Recipes list's words.
+    [10] = function(diff)
+        local left = tonumber(diff.now)
+        local span = BBB.FIRST_OPEN == true and left ~= nil and BBB.AgeSpanText(left, { units = 2 }) or nil
+        return span ~= nil and BBB.FormatLabel("CRAFT_COOLDOWN_IN", "Ready in %s", span) or nil
+    end,
+    -- A station, an anvil or a tool that is not there, in the game's own words.
+    ["10a"] = function(diff) return diff.now end,
     -- A recipe the client did not list whole at the click: what it would consume is unknown.
     ["9b"] = function(diff)
         if diff.field ~= "unread" then return nil end
@@ -729,61 +737,12 @@ batchAllowance = function(spellId, casts)
     return (n - 1) * (castSeconds(spellId) or perCastSeconds())
 end
 
--- What is left of a spell cooldown reported as start and length: `start + duration -
--- GetTime()`, floored at zero (the spell reads answer when it began, the recipe reads what
--- remains). Without a frame clock, the whole length. nil where either is unreadable.
-local function spellRemaining(start, duration)
-    start, duration = readableNumber(start), readableNumber(duration)
-    if start == nil or duration == nil then return nil end
-    -- A cooldown that is not running answers a zero length (start and length both 0).
-    if duration <= 0 then return 0 end
-    local now = frameClock()
-    if now == nil then return duration end
-    local left = start + duration - now
-    if left < 0 then left = 0 end
-    return left
-end
-
+-- Seconds left of a recipe's cooldown by the client's word now, 0 for none, nil where it gives none:
+-- Professions.lua's reader, the one that puts right what a client clock read since a restart of the
+-- computer makes 49 days too long. `index` is the older window's row, whose own read it asks.
 local function cooldownSeconds(spellId, index)
-    local ns = rawget(_G, "C_TradeSkillUI")
-    if type(ns) == "table" and callable(ns.GetRecipeCooldown) and spellId ~= nil then
-        -- Answers `cooldown, isDayCooldown, charges, maxCharges`; like Blizzard's
-        -- Professions.IsRecipeOnCooldown, a recipe with a charge left is not on cooldown.
-        -- A client answering fewer values is judged on the first alone.
-        local ok, cooldown, _, charges = pcall(ns.GetRecipeCooldown, spellId)
-        local n = ok and readableNumber(cooldown) or nil
-        if n ~= nil then
-            local left = readableNumber(charges)
-            if left ~= nil and left > 0 then return 0 end
-            return n
-        end
-    end
-    if callable(_G.GetTradeSkillCooldown) and index ~= nil then
-        local n = readableNumber(clientRead(_G.GetTradeSkillCooldown, index))
-        if n ~= nil then return n end
-    end
-    -- The namespaced spelling first: Retail moved `GetSpellCooldown` into `C_Spell`, whose
-    -- answer is a SpellCooldownInfo table rather than four positional returns, so the two
-    -- arms read differently. `isOnGCD` is no recipe's cooldown; `isActive == false` is not
-    -- running.
-    local spellNs = rawget(_G, "C_Spell")
-    if type(spellNs) == "table" and callable(spellNs.GetSpellCooldown) and spellId ~= nil then
-        local ok, info = pcall(spellNs.GetSpellCooldown, spellId)
-        if ok and type(info) == "table" then
-            if not secret(info.isOnGCD) and info.isOnGCD == true then return 0 end
-            if not secret(info.isActive) and info.isActive == false then return 0 end
-            local n = spellRemaining(info.startTime, info.duration)
-            if n ~= nil then return n end
-        end
-    end
-    if callable(_G.GetSpellCooldown) and spellId ~= nil then
-        local ok, start, duration = pcall(_G.GetSpellCooldown, spellId)
-        if ok then
-            local n = spellRemaining(start, duration)
-            if n ~= nil then return n end
-        end
-    end
-    return nil
+    if not callable(BBB.ProfessionCooldownSeconds) then return nil end
+    return clientRead(BBB.ProfessionCooldownSeconds, BBB, spellId, index)
 end
 
 -- Whether this recipe has a slot the compiler did not pin (a quality tier, an optional or
@@ -1228,6 +1187,95 @@ local function localInputs(self, request)
     }
 end
 
+-- ── The conditions no window decides ────────────────────────────────────────
+
+-- 14. How many crafts one click makes and how many are still wanted, or nil, the word and its
+--     diff. A local batch subtracts no progress; a plan task's takes the larger of the plan's
+--     count and this character's record. The caller's own limit is applied here because
+--     `commit` re-derives every condition: one written onto a prepared row would be recomputed
+--     away. A limit only lowers.
+local function batchOf(self, inputs)
+    local requested, done = inputs.requested, 0
+    if inputs.taskUid ~= nil then
+        done = craftsDone(self, inputs.taskUid, inputs.taskRevision)
+    end
+    local remaining = requested - done
+    if remaining < 1 then
+        return nil, "revalidation_diff",
+            { condition = 14, field = "remaining", was = requested, now = done }
+    end
+    local casts = math.min(castCeiling(), remaining)
+    local limit = positiveInt(inputs.castLimit)
+    if limit ~= nil and limit < casts then casts = limit end
+    if casts < 1 then
+        return nil, "revalidation_diff", { condition = 14, field = "casts", now = casts }
+    end
+    return casts, remaining
+end
+
+-- 9a. No material of `reagents` the item lock holds (`lockStopId`): the word and its diff, or
+--     nil. An optional material, which the call is never handed, is not asked.
+local function lockedStop(reagents, writeFamily)
+    for i = 1, #reagents do
+        local entry = reagents[i]
+        if type(entry) == "table" and type(entry.k) == "string" and entry.o ~= true then
+            local id = tonumber(entry.k:match("^i:(%d+)"))
+            if id ~= nil and lockStopId(id, writeFamily, true) then
+                return "player_locked", { condition = "9a", field = entry.k }
+            end
+        end
+    end
+    return nil
+end
+
+-- 9. Reagents >= q x casts, from the ONE snapshot this click shares, matched on the FULL item
+--    key including the variant suffix; where the craft call draws on the banks too, a plain key
+--    the bags fall short on takes the client's own count (`BBB:CraftMaterialCount`, which the
+--    crafting rows count with). The word and its diff, or nil.
+local function shortStop(self, reagents, casts, shot)
+    for i = 1, #reagents do
+        local entry = reagents[i]
+        if type(entry) == "table" and type(entry.k) == "string" then
+            local need = (positiveInt(entry.q) or 0) * casts
+            local have, banks = carriedFor(shot, entry.k), false
+            if entry.o ~= true and have < need then
+                have, banks = self:CraftMaterialCount(entry.k, have)
+            end
+            if entry.o ~= true and have < need then
+                return "insufficient_materials", { condition = 9, field = entry.k,
+                    was = need, now = have, banks = banks == true or nil }
+            end
+        end
+    end
+    return nil
+end
+
+-- What stops a local craft whichever window is open, asked before the window is: the press that
+-- opens it (`BBB:CraftOfferOpen`) is worth its place only where a craft follows. Only on a build
+-- that has that press; without it the window comes first, as it always did.
+local function windowlessStop(self, inputs)
+    if inputs.lane ~= "local" or not callable(self.ProfessionOpenPress) then return nil end
+    local casts, reason, diff = batchOf(self, inputs)
+    if casts == nil then return reason, diff end
+    reason, diff = lockedStop(inputs.reagents, (self:CraftWriteFamily()))
+    if reason ~= nil then return reason, diff end
+    local shot = self:CraftContainerSnapshot()
+    reason, diff = shortStop(self, inputs.reagents, casts, shot)
+    if reason ~= nil then return reason, diff end
+    -- The game's own read may answer nothing while the window is shut.
+    local cooldown = cooldownSeconds(inputs.spellId, nil)
+    if cooldown == nil or cooldown <= 0 then
+        cooldown = clientRead(self.ProfessionOpenCooldown, self, inputs.spellId)
+    end
+    if cooldown ~= nil and cooldown > 0 then
+        return "on_cooldown", { condition = 10, field = "cooldown", now = cooldown }
+    end
+    if shot.readable and shot.free < 1 then
+        return "insufficient_bag_space", { condition = 11, field = "free", now = shot.free }
+    end
+    return nil
+end
+
 -- ── The conditions, in one function ─────────────────────────────────────────
 -- Run by `prepare` and again by `commit` inside the click; the lane is decided at the top
 -- and condition 5 down is identical. `request` is `{ taskUid, taskRevision }` or a local
@@ -1247,16 +1295,20 @@ local function revalidate(self, request)
 
     -- 5. The correct trade-skill line is open, with its own word ("no profession window"
     --    is a one-click fix). A Retail window names its profession and its expansion
-    --    child; matching either is the right window.
+    --    child; matching either is the right window. What no window would change is said
+    --    first (`windowlessStop`).
     local open, openChild = openProfession()
+    local wanted, shut = inputs.wantedProfession, nil
     if open == nil then
-        return stop("house_closed", { condition = 5, field = "profession" })
-    end
-    local wanted = inputs.wantedProfession
-    if type(wanted) == "string" and wanted ~= "" and wanted ~= open
+        shut = { condition = 5, field = "profession" }
+    elseif type(wanted) == "string" and wanted ~= "" and wanted ~= open
         and wanted ~= openChild then
-        return stop("house_closed",
-            { condition = 5, field = "profession", was = wanted, now = openChild or open })
+        shut = { condition = 5, field = "profession", was = wanted, now = openChild or open }
+    end
+    if shut ~= nil then
+        reason, diff = windowlessStop(self, inputs)
+        if reason ~= nil then return stop(reason, diff) end
+        return stop("house_closed", shut)
     end
     -- A linked, guild or crafting-order book opens in the same window under the same
     -- profession name, and its list resolves the recipe: only the player's own is pressed.
@@ -1364,42 +1416,15 @@ local function revalidate(self, request)
             { condition = "8b", field = "itemTargetRule", was = rule })
     end
 
-    -- 14a. The batch size, before the carried walk (condition 9 counts `q x casts`). A
-    --      local batch subtracts no progress; a plan task's takes the larger of the plan's
-    --      count and this character's record.
+    -- 14. The batch size, before the carried walk (condition 9 counts `q x casts`).
     local requested = inputs.requested
-    local done = 0
-    if inputs.taskUid ~= nil then
-        done = craftsDone(self, inputs.taskUid, inputs.taskRevision)
-    end
-    local remaining = requested - done
-    if remaining < 1 then
-        return stop("revalidation_diff",
-            { condition = 14, field = "remaining", was = requested, now = done })
-    end
-    local casts = math.min(castCeiling(), remaining)
-    -- 14b. The caller's own limit on this batch, applied here because `commit` re-derives
-    --      every condition: a limit written onto a prepared row would be recomputed away.
-    --      A limit only lowers.
-    local limit = positiveInt(inputs.castLimit)
-    if limit ~= nil and limit < casts then casts = limit end
-    if casts < 1 then
-        return stop("revalidation_diff",
-            { condition = 14, field = "casts", now = casts })
-    end
+    local casts, remaining, batchDiff = batchOf(self, inputs)
+    if casts == nil then return stop(remaining, batchDiff) end
 
-    -- 9a. No material the item lock holds (`lockStopId`), of the request's list or of the
-    --     client's own. An optional material, which the call is never handed, is not asked.
+    -- 9a. No material the item lock holds, of the request's list or of the client's own.
     local reagents = inputs.reagents
-    for i = 1, #reagents do
-        local entry = reagents[i]
-        if type(entry) == "table" and type(entry.k) == "string" and entry.o ~= true then
-            local id = tonumber(entry.k:match("^i:(%d+)"))
-            if id ~= nil and lockStopId(id, writeFamily, true) then
-                return stop("player_locked", { condition = "9a", field = entry.k })
-            end
-        end
-    end
+    reason, diff = lockedStop(reagents, writeFamily)
+    if reason ~= nil then return stop(reason, diff) end
     local client, whole = clientReagents(self, writeFamily,
         writeFamily == "modern" and spellId or index)
     for _, entry in ipairs(client or {}) do
@@ -1414,25 +1439,10 @@ local function revalidate(self, request)
         end
     end
 
-    -- 9. Reagents >= q x casts, from the ONE snapshot this click shares, matched on the
-    --    FULL item key including the variant suffix; where the craft call draws on the
-    --    banks too, a plain key the bags fall short on takes the client's own count
-    --    (`BBB:CraftMaterialCount`, which the crafting rows count with).
+    -- 9. The materials (`shortStop`).
     local shot = self:CraftContainerSnapshot()
-    for i = 1, #reagents do
-        local entry = reagents[i]
-        if type(entry) == "table" and type(entry.k) == "string" then
-            local need = (positiveInt(entry.q) or 0) * casts
-            local have, banks = carriedFor(shot, entry.k), false
-            if entry.o ~= true and have < need then
-                have, banks = self:CraftMaterialCount(entry.k, have)
-            end
-            if entry.o ~= true and have < need then
-                return stop("insufficient_materials", { condition = 9, field = entry.k,
-                    was = need, now = have, banks = banks == true or nil })
-            end
-        end
-    end
+    reason, diff = shortStop(self, reagents, casts, shot)
+    if reason ~= nil then return stop(reason, diff) end
 
     -- 10. No cooldown. An unreadable cooldown is not a cooldown of zero, and it is
     --     not a refusal either: absence means no client read answered, which is the
@@ -1441,6 +1451,14 @@ local function revalidate(self, request)
     if cooldown ~= nil and cooldown > 0 then
         return stop("on_cooldown",
             { condition = 10, field = "cooldown", now = cooldown })
+    end
+
+    -- 10a. What the game says the recipe needs here is here: the rule its own Create is greyed by.
+    --      No answer is no stop.
+    local key = spellId ~= nil and "s:" .. spellId or nil
+    local needs = key ~= nil and callable(self.CraftNeedText) and self:CraftNeedText(key) or nil
+    if needs ~= nil then
+        return stop("revalidation_diff", { condition = "10a", field = "needs", now = needs, key = key })
     end
 
     -- 11. At least one free bag slot, from the same snapshot.
@@ -1608,6 +1626,10 @@ function BBB:CraftSettle()
         batchOutcomes[row.serial] = { result = result, reasonCode = reasonCode,
             crafts = crafts }
         batchOutcomes[row.serial - BATCH_OUTCOMES_KEPT] = nil
+    end
+    local now = frameClock()
+    if result ~= "cancelled" and now ~= nil and row.startedAt ~= nil and callable(self.CraftBatchEnded) then
+        self:CraftBatchEnded(now - row.startedAt)
     end
 
     -- Booked before the receipt: `progress.qty` is the task's running total, not this
@@ -2419,10 +2441,10 @@ local function pressSeam(record)
     return answer
 end
 
--- A press given hooks (`BBB:CraftLocalPressHooks`) follows the batch its own click opened
--- (`record.serial`): its wait lasts while the adapter's window for that batch is open, and
--- it settles on the adapter's own answer once the window closes, so a long batch never
--- reads as an outcome nobody saw. Answers whether it settled.
+-- A press given hooks (`BBB:CraftLocalPressHooks`), and on Retail and WoW Forever every craft
+-- press, follows the batch its own click opened (`record.serial`): its wait lasts while the
+-- adapter's window for that batch is open, and it settles on the adapter's own answer once the
+-- window closes, so a long batch never reads as an outcome nobody saw. Answers whether it settled.
 local function settleFollowed(record)
     local press, serial = record.button, record.serial
     if press == nil or serial == nil or not callable(press.Settle)
@@ -2494,9 +2516,11 @@ local function performFor(record)
     local result = pressSeam(record)
     if type(result) ~= "table" then return false, "no_perform" end
     if result.ok then
-        if hooks ~= nil and batchSerial > opened then
+        if batchSerial > opened and (hooks ~= nil or BBB.FIRST_OPEN == true) then
             record.serial = batchSerial
-            if callable(hooks.after) then pcall(hooks.after, batchSerial, record.prepared) end
+        end
+        if hooks ~= nil and batchSerial > opened and callable(hooks.after) then
+            pcall(hooks.after, batchSerial, record.prepared)
         end
         setReasonText(record, nil)
         return true
@@ -2726,9 +2750,10 @@ end
 
 --- Arm the local affordance for the Materials row the pane paints, and render the
 --- refusal's sentence where it cannot run. The context carries no `taskUid`, keeping the
---- catalog's one-armed-button-per-task register out of a lane with no tasks. A refused
---- arm answers `false, reason, diff`, the check's own word and diff, so the surface can
---- tell when the check may pass again.
+--- catalog's one-armed-button-per-task register out of a lane with no tasks. Answers
+--- whether it was armed, then the check's own word and diff where the check stops the
+--- craft: a refused arm's, so the surface can tell when it may pass again, and the guided
+--- row's, which is armed over any stop, so the surface can offer the window it waits on.
 function BBB:CraftArmLocalConfirm(request, lane)
     local record = localRecord(lane)
     if record.button == nil then return false end
@@ -2753,8 +2778,13 @@ function BBB:CraftArmLocalConfirm(request, lane)
         if callable(record.button.Disarm) then pcall(record.button.Disarm, record.button) end
         return false, reason, diff
     end
-    -- The press stands in its own place again where the window-opening press stood.
-    withdrawOpen(record)
+    -- The press stands in its own place again where the window-opening press stood. A guided row
+    -- that waits on that very window leaves it there, for the surface to offer again: put away and
+    -- shown at every paint, it would lose a click held across one. Over another player's book of the
+    -- profession no surface offers it.
+    local waits = reason == "house_closed" and record.openName == request.profession
+        and not (type(diff) == "table" and diff.field == "foreign")
+    if not waits then withdrawOpen(record) end
     if not callable(record.button.SetContext) then return false end
     -- A press with hooks re-reads its whole input inside the click (the craft's own check, then
     -- `hooks.check`), so no age of its arm proves anything more.
@@ -2764,7 +2794,7 @@ function BBB:CraftArmLocalConfirm(request, lane)
         shownAt = swapSettling(record) and record.swapAt or nil,
         freshnessFromRevalidate = record.hooks ~= nil,
     })
-    return armed and true or false
+    return armed and true or false, reason, diff
 end
 
 --- Drop a LOCAL affordance's context, so a button standing over a cleared detail
@@ -2787,8 +2817,9 @@ end
 function BBB:CraftLocalConfirmButton(lane) return localRecord(lane).button end
 
 --- A local lane's press moved on screen: from any state a click could craft from (armed, a stop it
---- drew, stale) it takes no click until it has stood where it now stands the settle time, drawn not
---- ready meanwhile, its context and a stop's words kept. Answers whether it was held.
+--- drew, stale) it takes no click until it has stood where it now stands the settle time, its
+--- context and a stop's words kept; a lane with hooks draws it not ready meanwhile. Answers whether
+--- it was held.
 function BBB:CraftLocalPressMoved(lane)
     local press = localRecord(lane).button
     if press == nil or not callable(press.Dwell) then return false end
@@ -2800,7 +2831,9 @@ end
 --- after the craft's own check, whose false stops the click there; `hooks.before()`, run inside
 --- the click ahead of the commit; `hooks.after(serial, prepared)`, once the commit opened
 --- batch `serial`; and `hooks.settled(result, code)`, once that batch's press settled
---- on the adapter's answer. A lane with hooks follows its own batch (`followWatching`).
+--- on the adapter's answer. A lane with hooks follows its own batch (`followWatching`). Two more
+--- where it has them: `hooks.place(press)` stands a press in the lane's place, and
+--- `hooks.changed()` paints again when the press that opens a window moved by itself.
 function BBB:CraftLocalPressHooks(lane, hooks)
     localRecord(lane).hooks = type(hooks) == "table" and hooks or nil
     return true
@@ -2813,96 +2846,9 @@ function BBB:CraftSettleLocalPress(lane)
 end
 
 -- ── The press that opens a profession's window ──────────────────────────────
--- On Retail and WoW Forever a local press whose profession window is not open gives its
--- place to this one: a click opens that window through the client's own call, and the
--- craft press comes back with the next arm (`withdrawOpen`). One a lane, built in the bar
--- the craft press stands in.
-
--- Whether that press is offered, read at each offer. Ships off until its in-client steps are
--- read: off, a surface says what the refusal's line says, as on a client that opens no window.
-if BBB.CRAFT_OPEN_PRESS_ENABLED == nil then BBB.CRAFT_OPEN_PRESS_ENABLED = false end
-
--- The client's call that opens a profession's window, or nil where this client has none
--- or is neither Retail nor WoW Forever.
-local function openCall()
-    if not callable(BBB.GetGameVersion) then return nil end
-    local ok, version = pcall(BBB.GetGameVersion, BBB)
-    if not ok or (version ~= "retail" and version ~= "forever") then return nil end
-    local ns = rawget(_G, "C_TradeSkillUI")
-    if type(ns) ~= "table" or not callable(ns.OpenTradeSkill) then return nil end
-    return ns.OpenTradeSkill
-end
-
--- The skill line the game names this character's profession by: its own answer for the
--- slot named `name` or holding `lineId`; nil where no slot of this character's is it.
-local function professionLine(name, lineId)
-    local list, info = rawget(_G, "GetProfessions"), rawget(_G, "GetProfessionInfo")
-    if callable(list) and callable(info) then
-        local slots = { pcall(list) }
-        -- Slots past an empty one: the read leaves holes, so the walk is bounded, not `#`.
-        for i = 2, 13 do
-            local index = BBB.PlainValue(slots[i])
-            if type(index) == "number" then
-                local ok, pname, _, _, _, _, _, skillLine = pcall(info, index)
-                pname, skillLine = BBB.PlainValue(pname), BBB.PlainValue(skillLine)
-                if ok and positiveInt(skillLine) ~= nil
-                    and ((name ~= nil and pname == name) or skillLine == lineId) then
-                    return skillLine
-                end
-            end
-        end
-    end
-    return nil
-end
-
---- Whether a press can open a profession's window on this client.
-function BBB:CraftCanOpenProfession()
-    return openCall() ~= nil
-end
-
---- Open this character's profession `name` (its skill line `lineId` where the caller has
---- one) from the player's own click. Answers true, or false and `in_combat`,
---- `adapter_unsupported` or `client_refused`.
-function BBB:CraftOpenProfession(name, lineId)
-    local open = openCall()
-    if open == nil then return false, "adapter_unsupported" end
-    if inCombat("closed") then return false, "in_combat" end
-    local line = professionLine(name, lineId)
-    if line == nil then return false, "adapter_unsupported" end
-    local ok, answered = pcall(open, line)
-    if not ok or BBB.PlainValue(answered) == false then return false, "client_refused" end
-    return true
-end
-
-local function openWords(record)
-    return BBB.FormatLabel("CRAFT_OPEN_PROFESSION", "Open %s", record.openName or "")
-end
-
-local function onOpenClick(record)
-    local press = record.open
-    local ok, opened, why = pcall(BBB.CraftOpenProfession, BBB, record.openName,
-        record.openLine)
-    if ok and opened then return end
-    if press == nil then return end
-    if why == "in_combat" then
-        press:SetReason("IN_COMBAT")
-    else
-        press:SetReason("CRAFT_BLOCKED_HOUSE_CLOSED", function()
-            return BBB:CraftRefusalText("house_closed")
-        end)
-    end
-end
-
--- A fight greys the press and its end gives it back while it is still offered.
-local function onOpenEvent(record, event)
-    local press = record.open
-    if press == nil then return end
-    if event == "PLAYER_REGEN_DISABLED" then
-        press:SetReason("IN_COMBAT")
-    elseif event == "PLAYER_REGEN_ENABLED" and record.openName ~= nil then
-        press:SetReason(nil)
-    end
-end
+-- On Retail and WoW Forever a local press that waits on nothing but its profession's window
+-- gives its place to the press that opens it (ProfessionOpen.lua), and comes back with the next
+-- arm (`withdrawOpen`). One a lane, built in the bar the craft press stands in.
 
 -- Where a lane's press stands: a surface that places its own (`hooks.place`, a press beside
 -- others) is handed the press to show; every other press is its bar's primary.
@@ -2920,9 +2866,16 @@ local function showInPlace(record, press)
     pcall(bar.SetPrimary, bar, press)
 end
 
+-- The surface that paints again when what the press may say moved by itself: the crafting
+-- section, or a lane's own (`hooks.changed`).
+local function openMoved()
+    if callable(BBB.RefreshCraftingSection) then pcall(BBB.RefreshCraftingSection, BBB) end
+end
+
 local function openPress(record)
     if record.open ~= nil then return record.open end
-    local craft = record.button
+    if not callable(BBB.ProfessionOpenPress) then return nil end
+    local craft, hooks = record.button, record.hooks
     local bar = record.bar
     if bar == nil and craft ~= nil and callable(craft.ActionBar) then
         local ok, held = pcall(craft.ActionBar, craft)
@@ -2931,26 +2884,16 @@ local function openPress(record)
     local parent = craft ~= nil and callable(craft.GetParent) and craft:GetParent() or nil
     -- A press its surface places (`hooks.place`) stands where the surface puts it, so a second
     -- place of a lane, the Leveling step banner's, needs no bar of its own.
-    local placed = record.hooks ~= nil and callable(record.hooks.place) and parent ~= nil
+    local placed = hooks ~= nil and callable(hooks.place) and parent ~= nil
     if type(bar) ~= "table" or type(bar.slots) ~= "table" then
         if not placed then return nil end
         bar = nil
     end
-    if not callable(UI.Button) then return nil end
-    local ok, press = pcall(UI.Button, parent or bar.slots.primary, { kind = "primary",
-        width = (record.spec and record.spec.width) or 120,
-        onClick = function() onOpenClick(record) end })
+    local changed = openMoved
+    if hooks ~= nil then changed = hooks.changed end
+    local ok, press = pcall(BBB.ProfessionOpenPress, BBB, parent or bar.slots.primary,
+        { width = (record.spec and record.spec.width) or 120, changed = changed })
     if not ok or type(press) ~= "table" then return nil end
-    if callable(press.Hide) then pcall(press.Hide, press) end
-    press._hintFn = function()
-        return BBB.FormatLabel("CRAFT_OPEN_PROFESSION_HINT", "Opens your %s window.",
-            record.openName or "")
-    end
-    if callable(press.SetScript) and callable(press.RegisterEvent) then
-        pcall(press.SetScript, press, "OnEvent", function(_, event) onOpenEvent(record, event) end)
-        pcall(press.RegisterEvent, press, "PLAYER_REGEN_DISABLED")
-        pcall(press.RegisterEvent, press, "PLAYER_REGEN_ENABLED")
-    end
     record.open, record.bar = press, bar
     -- A primary's slot holds one width for both presses.
     if bar ~= nil and callable(bar.Primary) and bar:Primary() == craft
@@ -2961,9 +2904,9 @@ local function openPress(record)
 end
 
 withdrawOpen = function(record)
-    record.openName, record.openLine = nil, nil
     if record.open == nil or not record.openShown then return false end
-    record.openShown = false
+    record.openShown, record.openName = false, nil
+    pcall(record.open.Withdraw, record.open)
     -- The craft press now stands where the player just clicked: it takes no click until it
     -- has stood there the settle time (`ctx.shownAt`), drawn not ready meanwhile.
     record.swapAt = frameClock() or false
@@ -2972,41 +2915,37 @@ withdrawOpen = function(record)
 end
 
 --- Build a lane's window-opening press, hidden, in the bar its craft press stands in, so
---- the bar holds one place for both. Answers the press, or nil.
+--- the bar holds one place for both. Answers the press, or nil on a build without it.
 function BBB:CraftOpenPress(lane)
-    if BBB.CRAFT_OPEN_PRESS_ENABLED ~= true then return nil end
     return openPress(localRecord(lane))
 end
 
---- Put the press that opens profession `name` (skill line `lineId`, where known) in a
---- lane's craft press's place, greyed in a fight. Answers whether it stands; false where
---- this client opens no window.
+--- Put the press that opens profession `name` (skill line `lineId`, where known) in a lane's
+--- craft press's place. A surface asks where the craft waits on that window alone
+--- (`CraftArmLocalConfirm` answered `house_closed`). Answers whether the press stands, and
+--- whether its last click opened no window, which the surface then says; false on a build
+--- without it, for a profession this character does not have or whose window is open, and once
+--- the game refused it this session.
 function BBB:CraftOfferOpen(lane, name, lineId)
-    if BBB.CRAFT_OPEN_PRESS_ENABLED ~= true then return false end
-    if openCall() == nil or type(name) ~= "string" or name == "" then return false end
-    -- Only a profession this character has: a window the game names no line of is not one.
-    if professionLine(name, lineId) == nil then return false end
     local record = localRecord(lane)
-    local press = openPress(record)
-    if press == nil then return false end
+    local press = type(name) == "string" and name ~= "" and openPress(record) or nil
+    if press == nil then return false, false end
+    local ok, stands, missed = pcall(press.Offer, press, name, positiveInt(lineId))
+    if not ok or stands ~= true then
+        withdrawOpen(record)
+        return false, false
+    end
     local bar = record.bar
-    local moved = record.openName ~= name or not record.openShown
-    record.openName, record.openLine = name, positiveInt(lineId)
-    if moved then
-        press:SetUntrusted(openWords(record))
-        if bar ~= nil and callable(bar.Primary) and bar:Primary() == record.button
-            and callable(bar.SetPrimaryFamily) then
+    if record.openName ~= name or (bar ~= nil and bar:Primary() ~= press) then
+        record.openName, record.openShown = name, true
+        if bar ~= nil and callable(bar.SetPrimaryFamily) then
             pcall(bar.SetPrimaryFamily, bar, { record.button, press })
         end
-    end
-    if moved then
-        record.openShown = true
         showInPlace(record, press)
     end
-    if inCombat("closed") then press:SetReason("IN_COMBAT") else press:SetReason(nil) end
     -- The press says what the refusal's line would have.
     setReasonText(record, nil)
-    return true
+    return true, missed == true
 end
 
 --- A lane's window-opening press, for the frame walk and the suite.

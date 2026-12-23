@@ -47,8 +47,8 @@ if BBB.VENDOR_DOCK_SELL_ENABLED == nil then BBB.VENDOR_DOCK_SELL_ENABLED = true 
 -- the one-stack Sell standing.
 if BBB.VENDOR_DOCK_BATCH_ENABLED == nil then BBB.VENDOR_DOCK_BATCH_ENABLED = true end
 
--- How many stacks a press of several may sell: Blizzard's buyback list holds twelve, so
--- every sale of one press can be bought back. A stored value may lower it, never raise it.
+-- How many stacks a press of several may sell: Blizzard's buyback list holds twelve, so no press
+-- pushes a sale of its own off it (the next press may). A stored value may lower it, never raise it.
 BBB.VENDOR_BATCH_MAX = BBB.VENDOR_BATCH_MAX or 12
 local BATCH_CEILING = 12
 
@@ -384,15 +384,20 @@ end
 
 -- What a vendor pays for one of `itemKey` on this client, and the item's name.
 -- nil where the client has not cached the item yet — the honest answer, and the
--- one that makes the row wait rather than sell at a guess. Answers the unit price
--- in copper and the item's name together, or neither.
-local function itemValue(self, itemKey)
+-- one that makes the row wait rather than sell at a guess — or no merchant buys the stack
+-- `source` a sale would take, or the item where there is none (BBB:MerchantRefuses). Answers
+-- the unit price in copper and the item's name together, or neither.
+local function itemValue(self, itemKey, source)
     local getter = itemGetter()
     local id = itemIdOf(itemKey)
     if getter == nil or id == nil then return nil, nil end
     local ok, name, _, _, _, _, _, _, _, _, _, sellPrice = pcall(getter, id)
     if not ok then return nil, nil end
     local copper = positive(sellPrice)
+    if callable(self.MerchantRefuses)
+        and self:MerchantRefuses(id, source and source.bag, source and source.slot) then
+        copper = nil
+    end
     if copper == nil then
         -- Ask the client to load it. A load request is a READ that answers later
         -- through `GET_ITEM_INFO_RECEIVED`; it moves nothing and confirms nothing,
@@ -1301,7 +1306,7 @@ local function sellResolve(self, uid)
         return refuse("validation_failed", diffFor("validation_failed"))
     end
 
-    local live, itemName = itemValue(self, action.itemKey)
+    local live, itemName = itemValue(self, action.itemKey, source)
     if live == nil and threshold ~= nil then
         -- Nothing to judge the sale by. `quote_unavailable` rather than a zero: an
         -- uncached item has no value on this client YET, and the row becomes
@@ -2493,25 +2498,29 @@ function BBB:VendorStackRefundable(bag, slot)
 end
 
 -- Whether the stack is below full durability, where a merchant pays less than the item's
--- price: true, false, or nil where the read is absent or raised.
+-- price: true, false (a stack that never wears has none), or nil where the read is absent, raised or
+-- kept to itself by the client.
 local function saleDamaged(bag, slot)
     local ns = _G.C_Container
     local fn = type(ns) == "table" and ns.GetContainerItemDurability or nil
     if not callable(fn) then fn = _G.GetContainerItemDurability end
     if not callable(fn) then return nil end
-    local ok, current, maximum = pcall(fn, bag, slot)
+    local ok, rawNow, rawMost = pcall(fn, bag, slot)
     if not ok then return nil end
-    current, maximum = tonumber(current), tonumber(maximum)
-    if current == nil or maximum == nil then return false end
+    local current, maximum = tonumber((BBB.PlainValue(rawNow))), tonumber((BBB.PlainValue(rawMost)))
+    if current == nil or maximum == nil then
+        if type(rawNow) == "nil" and type(rawMost) == "nil" then return false end
+        return nil
+    end
     return current < maximum
 end
 
 --- One live read of the carried slot (`bag`, `slot`) for a sale, or nil and a refusal
 --- word. Answers `{ bag, slot, itemId, link, count, locked, noValue, hasLoot, quality,
---- bound, vendorUnit, refundable, damaged }`: `noValue`, `hasLoot` and `bound` as the
---- client gave them, `vendorUnit` what a merchant pays for one of this stack
---- (`BBB:VendorSellValue`), `refundable` and `damaged` true, false or nil where the client
---- will not say.
+--- bound, vendorUnit, refundable, damaged }`: `noValue` and `hasLoot` as the client gave them,
+--- nil for a secret, `bound` as given, `vendorUnit` what a merchant who buys this stack pays for
+--- one (`BBB:VendorSellValue`; `noValue` says whether he does), `refundable` and `damaged` true,
+--- false or nil where the client will not say.
 function BBB:VendorSaleRead(bag, slot)
     bag, slot = tonumber(bag), tonumber(slot)
     if bag == nil or slot == nil then return nil, "validation_failed" end
@@ -2529,15 +2538,17 @@ function BBB:VendorSaleRead(bag, slot)
     end }
     local record = BBB.Containers.readSlot(reader, bag, slot)
     if record == nil then return nil, "item_absent" end
-    local unit = nil
+    local unit, noValue = nil, BBB.PlainValue(record.noValue)
     if callable(self.VendorSellValue) then
-        local ok, value = pcall(self.VendorSellValue, self, record.itemId, record.link)
+        local flag = noValue
+        if flag == true then flag = false end
+        local ok, value = pcall(self.VendorSellValue, self, record.itemId, record.link, flag)
         if ok then unit = positive(value) end
     end
     return {
         bag = bag, slot = slot, itemId = record.itemId, link = record.link,
-        count = record.count, locked = record.locked, noValue = record.noValue,
-        hasLoot = loot, quality = record.quality, bound = record.bound,
+        count = record.count, locked = record.locked, noValue = noValue,
+        hasLoot = BBB.PlainValue(loot), quality = record.quality, bound = record.bound,
         vendorUnit = unit, refundable = (self:VendorStackRefundable(bag, slot)),
         damaged = saleDamaged(bag, slot),
     }
@@ -2771,10 +2782,15 @@ function BBB:VendorBatchCeiling()
     return most
 end
 
+-- Why a stack only stays while a press of several sells the others: no merchant takes it now, or
+-- the game is still moving it.
+local SALE_STAYS = { destination_rejects_item = true, slot_locked = true }
+
 -- A press of several: `commit` once a stack, in the order the press listed them, inside the
--- one click. The first stack whose check refuses, or that the game asks its own question
--- about, ends it there and nothing after it is sold. The list is never trimmed: the count
--- the press showed is the count, so a list past the ceiling is refused whole.
+-- one click. A stack that has changed stops the press before any sale; one that only cannot
+-- sell stays in the bags and the others go. Once they are going, the first whose check refuses,
+-- or that the game asks its own question about, ends it there. The list is never trimmed: the
+-- count the press showed is the count, so a list past the ceiling is refused whole.
 local function sellBatch(self, list)
     if type(list) ~= "table" or #list == 0 or #list > self:VendorBatchCeiling() then
         return saleRefusal(nil, "validation_failed")
@@ -2791,13 +2807,14 @@ local function sellBatch(self, list)
         return saleRefusal(list[1], "throttled")
     end
     -- The switches and the merchant first, then every stack read against what the press
-    -- showed before the first sale: one that moved, cannot sell or is held stops the whole
-    -- press in the one-stack sale's own words.
+    -- showed before the first sale: one that moved or is held stops the whole press in the
+    -- one-stack sale's own words; one no merchant takes now, or the game still moves, stays.
     local gate = saleGate(self, list[1])
     if gate ~= nil then return saleRefusal(list[1], gate) end
     local where
     gate, where = saleSession()
     if gate ~= nil then return sessionRefusal(list[1], gate, where) end
+    local going, stays = {}, nil
     for index, entry in ipairs(list) do
         local okRead, live, why = pcall(self.VendorSaleRead, self, entry.bag, entry.slot)
         local reason, fields, diff
@@ -2813,15 +2830,20 @@ local function sellBatch(self, list)
                 reason, diff = "locally_ignored", keptDiff()
             end
         end
-        if reason ~= nil then
+        if reason == nil then
+            going[#going + 1] = index
+        else
             local out = saleRefusal(entry, reason,
                 diff or (fields and diffFor(reason, fields)) or nil)
             out.of, out.stopped = #list, { index = index, refusal = out.refusal }
-            return out
+            if not SALE_STAYS[reason] then return out end
+            stays = stays or out
         end
     end
+    if #going == 0 then return stays end
     local token, sold, call, stopped = {}, 0, nil, nil
-    for index, entry in ipairs(list) do
+    for _, index in ipairs(going) do
+        local entry = list[index]
         -- No read past a stack's container use can raise, so a raise is before this stack's
         -- use: the press ends here with what it handed over.
         local okCommit, answer = pcall(commit, self, entry, token)
@@ -2847,8 +2869,9 @@ local function sellBatch(self, list)
             end
         end
     end
+    -- The stacks were handed over in `going`'s order, as far as `sold` says.
     local out = { ok = sold > 0, taskUid = list[1].taskUid, sold = sold, of = #list,
-        call = call, stopped = stopped }
+        call = call, handed = going, stopped = stopped or (stays and stays.stopped) or nil }
     if sold == 0 and stopped ~= nil then
         out.refusal = stopped.refusal or saleRefusal(list[stopped.index], "revalidation_diff").refusal
         out.guided = stopped.guided
@@ -2858,9 +2881,10 @@ end
 
 --- Bind a press of several: `context.batch` is the list of records the press showed, each
 --- the shape `VendorSellBindCommit`'s `prepared` takes, in the order they sell. The click's
---- answer is `{ ok, sold, of, call, stopped }`: `sold` stacks handed to the game of the
---- `of` named, and `stopped` `{ index, refusal, guided, asking }` where a stack ended the
---- press; with nothing sold it also carries the first refusal as a one-stack press's does.
+--- answer is `{ ok, sold, of, call, handed, stopped }`: `sold` stacks handed to the game of
+--- the `of` named, `handed` their indexes in that order, and `stopped` `{ index, refusal,
+--- guided, asking }` where a stack ended the press or, with none, the first that could not sell
+--- and stayed; with nothing sold it also carries the first refusal as a one-stack press's does.
 function BBB:VendorSellBindBatch(button, context)
     self:VendorEnsureAdapter()
     if type(button) ~= "table" or not callable(button.SetScript) then return false end

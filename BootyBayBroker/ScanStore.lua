@@ -796,6 +796,9 @@ local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, 
             read = facts and facts.read,
             priced = facts and facts.priced,
             withheld = facts and facts.withheld,
+            -- Whether an export carries it, and whether nothing priced the realm before it.
+            uploads = facts and facts.uploads,
+            first = facts and facts.first,
         })
         -- Only a capture is announced; an unmeasurable count answers nil.
         if captured then BBB:Print(captured) end
@@ -890,6 +893,14 @@ end
 -- The key each reading the move below carried now stands under, for a pass still running over
 -- it (setAsideLowListings). Weak-keyed: it keeps no reading alive.
 local movedTo = setmetatable({}, { __mode = "k" })
+
+-- The key the local store holds `envelope` under now: `key`, where it was written, or the one
+-- the move below carried it to; nil where it holds it no more.
+function shared.localKeyOf(envelope, key)
+    if rawequal(currentEnvelope(key, LOCAL_SCAN_STORE), envelope) then return key end
+    local at = movedTo[envelope]
+    return rawequal(currentEnvelope(at, LOCAL_SCAN_STORE), envelope) and at or nil
+end
 
 -- Move what the local store holds under `from` (an id key) to `to`, the realm's own key,
 -- its `realm` set: of two readings the one scanned later stays, the one at `to` on a tie,
@@ -1105,6 +1116,13 @@ local function lastScanEnvelope(self, key)
     return h, h ~= nil
 end
 
+-- Whose request the newest stored scan of this realm answered: "foreign" for another addon's,
+-- "kept" or nil for the player's own (records.store's `origin`).
+function shared.lastScanOrigin()
+    local envelope = lastScanEnvelope(BBB)
+    return type(envelope) == "table" and envelope.origin or nil
+end
+
 -- Server epoch of the last stored scan for this realm key (or for `key`), or nil.
 function BBB:GetLastScanAt(key)
     local e = lastScanEnvelope(self, key)
@@ -1227,7 +1245,8 @@ end
 -- Write a protocol-shaped export keyed by data key; a re-scan replaces the prior export
 -- unless a fragment would replace a larger, still-fresh one. Returns false and the
 -- refusal ("identity", "ruleset", "no-clock", "kept-better", "no-consent"), or true, nil,
--- the key written and the envelope. `stats.house` "Neutral" names a neutral goblin house's own market.
+-- the key written and the envelope, and for a local write the reading it replaced.
+-- `stats.house` "Neutral" names a neutral goblin house's own market.
 -- `stats.complete` is the wire label, `stats.walked` retention-only (never written); a
 -- proven hole clears both. `stats.takenFrameOnly` selects the shorter keep-better window.
 -- `stats.scanType` and `stats.startedAt` are the producer's own: the mechanism and the
@@ -1397,7 +1416,7 @@ local function StoreExport(rows, region, stats)
             end)
             for i = 1, #held - (LOCAL_SCAN_KEEP - 1) do exports[held[i].key] = nil end
         end
-        return true, nil, key, envelope
+        return true, nil, key, envelope, type(prior) == "table" and prior or nil
     end
     -- Packed when this install's helper advertised the parser, flat otherwise. The flat
     -- envelope keeps the exact field set every helper since svSchema 2 reads.
@@ -1855,7 +1874,8 @@ end
 -- neutral goblin house's own market, else nil), scanType ("getAll" | "partial"),
 -- startedAt, manual (whether a refusal reaches chat), priceMap, uniqueCount, packer (used
 -- only where its count matches `rows`), levelRows (every row the sweep held, where it
--- holds more than `rows`: what the level pass reads), stats, and the read's facts: read
+-- holds more than `rows`: what the level pass reads), versions (what a sweep kept here read of
+-- each version, ScanVersions.lua's `keepVersions`), stats, and the read's facts: read
 -- (listings read), priced ("whole" for a read of every listing, "none" for one that priced
 -- nothing) and withheld (items a whole read left unpriced). A sweep that keeps no rows hands
 -- an empty `rows` with rowCount (the listings it read), summaryPacked (its own summary chunks)
@@ -1887,7 +1907,9 @@ function records.store(rows, opts)
     local origin = (opts.origin == "foreign" or opts.origin == "kept") and opts.origin or nil
     stats.localOnly = opts.localOnly == true or nil
     stats.origin = origin
-    local stored, reason, key, envelope = StoreExport(rows, opts.region, stats)
+    -- Read before this sweep's own prices are adopted.
+    local okPriced, pricedBefore = pcall(BBB.HasPrices, BBB)
+    local stored, reason, key, envelope, replaced = StoreExport(rows, opts.region, stats)
     local sharedRows = nil
     if stored and type(envelope) == "table"
         and (envelope.auctionsPacked ~= nil or envelope.auctionsFlat ~= nil) then
@@ -1896,7 +1918,14 @@ function records.store(rows, opts)
     local priced = opts.priced == "none" and "none"
         or (stored and opts.priced == "whole" and "whole") or nil
     local facts = { read = tonumber(opts.read), priced = priced,
-        withheld = priced == "whole" and tonumber(opts.withheld) or nil }
+        withheld = priced == "whole" and tonumber(opts.withheld) or nil,
+        uploads = sharedRows ~= nil, first = okPriced and pricedBefore ~= true }
+    -- A sweep kept on this computer files its versions' prices, and what the reading it replaced
+    -- held that nothing prices now (ScanVersions.lua), into the envelope in turns of its own:
+    -- before the snapshot is adopted, whose listeners read the versions too.
+    if stored and type(opts.versions) == "table" and type(shared.keepVersions) == "function" then
+        shared.keepVersions(key, envelope, replaced, opts.versions, opts.priceMap)
+    end
     -- Adopt prices only where the write landed, and only under the key it landed at: a
     -- refusal leaves the snapshot describing the incumbent.
     adoptScanPrices({ priceMap = opts.priceMap, owned = opts.ownedPrices and true or nil },

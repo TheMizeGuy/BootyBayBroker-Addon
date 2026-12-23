@@ -928,8 +928,10 @@ end
 
 -- What the module offers the rest of the addon (Settings' Locked items tab): start the mode on
 -- the first bag window on screen that offers its button, end it, and whether it is on. With no
--- bag window open a start does nothing and answers false.
+-- bag window open a start does nothing and answers false. And the input style now, for the
+-- auction dock (UI/AHDock.lua).
 BBB.ItemLockBags = {
+    style = function() return B.styleRead() end,
     startMode = function()
         if B.choosing then return true end
         local ok = pcall(function()
@@ -1301,15 +1303,35 @@ function B.junkExcluded(bag)
     return plain and value == true
 end
 
--- The carried held stacks Sell All Junk would take: poor quality with a sale value
--- (ContainerFrameItemButtonMixin:UpdateJunkItem), outside a bag the player left out. Each
--- { bag, slot, name }. While any lock may stand it fails closed: a bag, slot or quality it
--- cannot read is listed as a held grey with no name (and no slot where the bag was not read).
+-- Whether a held grey may stand: the lock on, and a lock stored or none that can be counted.
+function B.locking() return B.on() and B.lockCount() ~= 0 end
+
+-- Whether a grey the player keeps (Bag space's Keep) holds the junk sale back: a kept list that
+-- reads and is not empty, and the merchant panel's own Sell all there for the other greys
+-- (VendorHistory.lua). With the lock on or off, and whether or not that panel is open.
+function B.keeping()
+    if not callable(BBB.VendorSellsJunk) or not callable(BBB.VendorSellKeptKnown)
+        or not callable(BBB.BagSpaceKept) then
+        return false
+    end
+    local read, list, unreadable = pcall(BBB.BagSpaceKept, BBB)
+    if not read or type(list) ~= "table" or unreadable == true or #list == 0 then return false end
+    local ok, sells = pcall(BBB.VendorSellsJunk, BBB)
+    return ok and sells == true
+end
+
+-- The carried stacks Sell All Junk may not take, being locked or, marked `kept`, the player's to
+-- keep: poor quality with a sale value (ContainerFrameItemButtonMixin:UpdateJunkItem), outside a
+-- bag the player left out. Each { bag, slot, name, kept }. While any lock may stand it fails
+-- closed: a bag, slot or quality it cannot read is listed as a held grey with no name (and no
+-- slot where the bag was not read). A kept grey is only ever one that reads.
 function B.heldJunk()
-    local list = {}
-    if B.lockCount() == 0 then return list end
+    local list, locks, keeps = {}, B.locking(), B.keeping()
+    if not locks and not keeps then return list end
     local api, containers = rawget(_G, "C_Container"), BBB.Containers
-    local unread = function(bag, slot) list[#list + 1] = { bag = bag, slot = slot } end
+    local unread = function(bag, slot)
+        if locks then list[#list + 1] = { bag = bag, slot = slot } end
+    end
     if type(api) ~= "table" or not callable(api.GetContainerItemInfo)
         or not callable(api.GetContainerNumSlots) or type(containers) ~= "table"
         or not callable(containers.carriedBags) then
@@ -1334,18 +1356,29 @@ function B.heldJunk()
                 if got then clear, value = B.plain(info) end
                 if not clear then
                     unread(bag, slot)
-                elseif type(value) == "table" and B.held(bag, slot) then
+                elseif type(value) == "table" then
+                    local held = locks and B.held(bag, slot)
                     local quality = BBB.PlainValue(value.quality)
-                    if type(quality) == "nil" then
+                    if held and type(quality) == "nil" then
                         unread(bag, slot)
-                    elseif quality == B.POOR and BBB.PlainValue(value.hasNoValue) ~= true then
-                        list[#list + 1] = { bag = bag, slot = slot, name = B.nameOf(value) }
+                    elseif quality == B.POOR and BBB.PlainValue(value.hasNoValue) ~= true
+                        and (held or keeps and B.kept(value)) then
+                        list[#list + 1] = { bag = bag, slot = slot, name = B.nameOf(value),
+                            kept = not held or nil }
                     end
                 end
             end
         end
     end
     return list
+end
+
+-- Whether the player keeps the item a container answer names.
+function B.kept(info)
+    local id = BBB.PlainValue(info.itemID)
+    if id == nil then return false end
+    local ok, known = pcall(BBB.VendorSellKeptKnown, BBB, id)
+    return ok and known == true
 end
 
 -- A stack's name for the junk cover's hover, from its container answer.
@@ -1361,8 +1394,8 @@ function B.nameOf(info)
 end
 
 -- A cover of ours over a button that would sell every carried grey, made hidden: it takes the
--- press and the hover, flashes the held stacks it would sell and names them. `where` names the
--- button for the trace.
+-- press and the hover, flashes the padlocks of the locked stacks it would sell and names every
+-- stack that holds it back. `where` names the button for the trace.
 function B.junkFrame(button, where)
     local create = rawget(_G, "CreateFrame")
     if not callable(create) then return nil end
@@ -1392,9 +1425,11 @@ function B.junkAnswer(where)
     local list = B.heldJunk()
     B.trace("junk", #list, where or "button")
     for _, stack in ipairs(list) do
-        if stack.slot then B.flashAt(stack.bag, stack.slot) end
+        if stack.slot and not stack.kept then B.flashAt(stack.bag, stack.slot) end
     end
-    if #list == 0 then B.run() end
+    if #list == 0 then
+        if B.on() then B.run() else pcall(B.paintJunk) end
+    end
 end
 
 -- The game's Sell All Junk question (MerchantFrame_OnSellAllJunkButtonClicked's
@@ -1499,25 +1534,39 @@ function B.junkTip(cover)
     if not pcall(tip.SetOwner, tip, cover, "ANCHOR_RIGHT") then return end
     if callable(tip.ClearLines) then pcall(tip.ClearLines, tip) end
     local reason = { BBB.PaletteRGB("token", "accent", 0.91, 0.69, 0.29) }
-    pcall(tip.AddLine, tip, B.label("ITEM_LOCK_REASON", "Locked"), reason[1], reason[2], reason[3])
     local mid = { BBB.PaletteRGB("token", "text.mid", 0.73, 0.71, 0.66) }
+    -- The locked stacks under their word, then the kept ones under theirs.
+    local locked, kept = {}, {}
     for _, stack in ipairs(B.heldJunk()) do
-        if type(stack.name) == "string" and stack.name ~= "" then
-            pcall(tip.AddLine, tip, stack.name, mid[1], mid[2], mid[3])
+        local names = stack.kept and kept or locked
+        names[#names + 1] = type(stack.name) == "string" and stack.name or ""
+    end
+    local function group(words, names)
+        pcall(tip.AddLine, tip, words, reason[1], reason[2], reason[3])
+        for _, name in ipairs(names) do
+            if name ~= "" then pcall(tip.AddLine, tip, name, mid[1], mid[2], mid[3]) end
         end
+    end
+    if #locked > 0 or #kept == 0 then group(B.label("ITEM_LOCK_REASON", "Locked"), locked) end
+    if #kept > 0 then
+        group(B.label("VENDOR_DOCK_KEPT", "Kept"), kept)
+        -- The game's button does nothing here: which press sells the rest.
+        pcall(tip.AddLine, tip, B.label("ITEM_LOCK_JUNK_KEPT", "Sell all in BootyBayBroker skips it."),
+            mid[1], mid[2], mid[3])
     end
     pcall(tip.Show, tip)
     B.tipOwner = cover
 end
 
--- While Sell All Junk would sell a held stack, a cover stands over the accept of each of its
--- questions on screen (`extra`, a frame in its own show, among them), whatever the merchant
--- session reads, and over its button while a merchant may be open. The button's cover is its
--- child, so it leaves and comes back with the button (the Buyback tab hides it).
+-- While Sell All Junk would sell a locked stack or one the player keeps, a cover stands over the
+-- accept of each of its questions on screen (`extra`, a frame in its own show, among them),
+-- whatever the merchant session reads, and over its button while a merchant may be open. The
+-- button's cover is its child, so it leaves and comes back with the button (the Buyback tab
+-- hides it).
 function B.paintJunk(extra)
-    -- With no lock, or the lock switched off, nothing can be a held grey: whatever stands comes
+    -- With no lock that stands and nothing kept, no grey is held back: whatever stands comes
     -- down and nothing is read.
-    if B.lockCount() == 0 or not B.on() then
+    if not B.locking() and not B.keeping() then
         if B.junk then
             pcall(B.junk.Hide, B.junk)
             B.untip(B.junk)
@@ -1530,9 +1579,8 @@ function B.paintJunk(extra)
         end
         return
     end
-    local on = B.on()
-    local questions = on and B.junkQuestions(extra) or {}
-    local session = on and B.junkSession()
+    local questions = B.junkQuestions(extra)
+    local session = B.junkSession()
     local held = (session or #questions > 0) and #B.heldJunk() > 0
     local want = held and session
     local button = rawget(_G, "MerchantSellAllJunkButton")
@@ -1579,9 +1627,9 @@ function B.junkSession()
 end
 
 -- Where the junk lane's paint fails while any lock may stand, its covers stand: over the
--- button and over each question's accept it can find.
+-- button and over each question's accept it can find. A kept grey alone covers nothing then.
 function B.junkFallback(extra)
-    if pcall(B.paintJunk, extra) or B.lockCount() == 0 then return end
+    if pcall(B.paintJunk, extra) or not B.locking() then return end
     local button = rawget(_G, "MerchantSellAllJunkButton")
     local cover = type(button) == "table" and B.junkCover(button) or nil
     if cover then pcall(cover.Show, cover) end
@@ -2237,11 +2285,17 @@ function B.hookMerchant()
     end
 end
 
--- The covers stand in the frame the merchant opens, before any click can reach a stack.
+-- The covers stand in the frame the merchant opens, before any click can reach a stack. With the
+-- lock off only the junk sale's do, for a grey the player keeps.
 function B.merchantOpened()
     B.chance = B.chance + 1
     B.wasOn = B.on()
-    if not B.wasOn then return end
+    if not B.wasOn then
+        B.hookJunk()
+        B.hookDialogs()
+        pcall(B.paintJunk)
+        return
+    end
     B.hookMerchant()
     B.hookJunk()
     B.hookDialogs()
@@ -2272,8 +2326,11 @@ end
 -- event, before any click of the next frame can reach a held stack whose button last showed
 -- another.
 function B.bagsMoved()
-    if not B.on() then return end
-    if B.coverNow or B.targeted or B.choosing then B.run() else pcall(B.paintJunk) end
+    if B.on() and (B.coverNow or B.targeted or B.choosing) then
+        B.run()
+    else
+        pcall(B.paintJunk)
+    end
 end
 
 B.EVENTS = {
@@ -2365,6 +2422,16 @@ do
     B.hookPickups()
     B.hookJunk()
     B.hookDialogs()
+    -- A Keep or Stop keeping, and the merchant panel's own switch, move no bag.
+    local space = BBB.BagSpace
+    if type(space) == "table" and callable(space.onKeptChange) then
+        space.onKeptChange(function() pcall(B.paintJunk) end)
+    end
+    if callable(BBB.OnPreferenceChanged) then
+        BBB:OnPreferenceChanged(function(id)
+            if id == "panel.merchant" then pcall(B.paintJunk) end
+        end)
+    end
     local lock = BBB.ItemLock
     if type(lock) == "table" and callable(lock.onChange) then
         lock.onChange(function()

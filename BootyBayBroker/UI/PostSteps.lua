@@ -79,6 +79,14 @@ function TEXT.read(seconds)
     return BBB.FormatLabel("UI_DASH_AUC_READ", "read %s", age)
 end
 
+-- The game's own word that a match sells first (its Sell tab's tip), or nil where the client
+-- has none.
+function TEXT.noUndercut()
+    local text = BBB.PlainValue(rawget(_G, "AUCTION_HOUSE_UNDERCUT_TUTORIAL"))
+    if type(text) ~= "string" or text == "" or text:find("%", 1, true) then return nil end
+    return text
+end
+
 --- The steps a row may be posted at, cheapest first, at most PostSteps.MOST: each a step of
 --- the row's reading that BBB.PriceStepPostPrice allows, with its price as `post`, and none
 --- under `floor` where given. Nil where the row has no reading of the market or the client has
@@ -171,7 +179,7 @@ end
 
 --- The strip painted over `row` (UI/Auctioning.lua's editor paint): `lines` the editor's lines,
 --- `width` its width, `take(editor, terms)` the editor's own take of a price, `priceLine` the
---- price line's widest width, `floor` a min price no step under is offered at. Draws only on a
+--- price line's widest width, `floor` a price no step under is offered at. Draws only on a
 --- line of the price's own (two or more lines), between its controls and the estimate at its
 --- right end, as many chips as fit whole. Answers how many it drew.
 function PostSteps.paint(editor, row, lines, width, take, priceLine, floor)
@@ -264,12 +272,13 @@ function PostSteps.hint(editor, chip)
     local read = age and TEXT.read(age) or nil
     if read ~= nil then lines[#lines + 1] = read end
     if (tonumber(step.own) or 0) > 0 then lines[#lines + 1] = TEXT.yours(step.own) end
+    lines[#lines + 1] = TEXT.noUndercut()
     return table.concat(lines, "\n")
 end
 
---- A chip pressed: the row the editor speaks for is read again, under the min price the strip
---- was painted with, and its price taken only where the step still stands in its reading and
---- the rule still allows it. Answers whether it was.
+--- A chip pressed: the row the editor speaks for is read again, and its price taken only where
+--- the step still stands in its reading and over the floor the row now has (AHPost.lua
+--- steps.matchFloor), and the rule still allows it. Answers whether it was.
 function PostSteps.pick(editor, chip)
     local strip = type(editor) == "table" and editor._postSteps or nil
     local step = type(chip) == "table" and chip._step or nil
@@ -277,8 +286,8 @@ function PostSteps.pick(editor, chip)
         or chip._uid ~= editor._uid or type(BBB.AHPostRow) ~= "function" then
         return false
     end
-    local fresh = PostSteps.steps(BBB:AHPostRow(chip._uid), strip.floor)
-    for _, now in ipairs(fresh or {}) do
+    local row = BBB:AHPostRow(chip._uid)
+    for _, now in ipairs(PostSteps.steps(row, type(row) == "table" and row.matchFloor) or {}) do
         if now.post == step.post then
             return strip.take(editor, { unitCopper = now.post }) == true
         end

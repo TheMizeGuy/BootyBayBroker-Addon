@@ -111,7 +111,7 @@ local TEXT = {
         return label("UI_TASKS_STEP_INSTALL", "Install the desktop app from bootybaybroker.com.")
     end,
     stepMake = function()
-        return label("UI_TASKS_STEP_MAKE", "Make a list under Tasks on bootybaybroker.com.")
+        return label("UI_TASKS_STEP_MAKE", "Write notes under In-game tasks on bootybaybroker.com.")
     end,
     stepPublish = function() return label("UI_TASKS_STEP_PUBLISH", "Press Publish there.") end,
     stepReload = function()
@@ -2377,6 +2377,16 @@ entry.badge = function()
     if blocked > 0 then return "warn", blocked end
     if ready > 0 then return "ok", ready end
     return nil
+end
+
+-- On Retail and WoW Forever the row stands only while a task list with something on it is
+-- here, asked at each opening of the window: without one the page can only say how to get one.
+entry.navLive = true
+entry.navShown = function()
+    if BBB.FIRST_OPEN ~= true then return true end
+    local state = ask("WorkflowPlanState")
+    return type(state) == "table" and state.status ~= "none"
+        and (tonumber(state.taskCount) or 0) + (tonumber(state.undisplayableTasks) or 0) > 0
 end
 
 if type(UI.RegisterSection) == "function" then

@@ -1,8 +1,15 @@
 ## Interface: 120100, 120105, 120107, 16001, 16002, 16100
 ## Title: BootyBayBroker
-## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
+## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting and mail. Type /bbb.
+## Notes-deDE: Hilft im Auktionshaus: Gegenstandspreise in deinen Tooltips, Einkaufslisten, Auktionen und Post. Gib /bbb ein.
+## Notes-esES: Tu ayuda en la casa de subastas: precios en las descripciones de objetos, listas de la compra, subastas y correo. Escribe /bbb.
+## Notes-esMX: Tu ayuda en la casa de subastas: precios en las descripciones de objetos, listas de compras, subastas y correo. Escribe /bbb.
+## Notes-frFR: Votre aide à l'hôtel des ventes : prix dans les bulles d'aide d'objets, listes d'achats, mise en vente et courrier. Tapez /bbb.
+## Notes-itIT: Il tuo aiuto alla casa d'aste: prezzi nelle descrizioni degli oggetti, liste della spesa, vendita e posta. Digita /bbb.
+## Notes-ptBR: Sua ajuda na Casa de Leilões: preços nas dicas de itens, listas de compras, leilões e correio. Digite /bbb.
+## Notes-ruRU: Помощник на аукционе: цены в подсказках предметов, списки покупок, выставление лотов и почта. Введите /bbb.
 ## Author: Meipath LLC
-## Version: 0.97.0
+## Version: 0.98.0
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen
@@ -81,9 +88,21 @@ Professions.lua
 # After OwnedAuctions.lua, whose ledger it re-reads; it adopts the shipped bank handlers.
 Locations.lua
 Dashboard.lua
+# Retail and WoW Forever only: which stored characters are the player's on this side, over the
+# Dashboard's stores.
+OwnCharacters.lua
+# Retail and WoW Forever only: what the player mailed to one of those characters, counted as its.
+MailOnWay.lua
+# WoW Forever only: what each of those characters wore and could use when it was last played.
+GearRecord.lua [AllowLoadGameType camelot]
 # Before every file that registers an action adapter.
 Actions.lua
 Tooltip.lua
+# Retail and WoW Forever only: the tooltip's line for the player's other characters, over
+# OwnCharacters.lua and in Tooltip.lua's block.
+WhoHasIt.lua
+# Retail and WoW Forever only: what a held Shift adds to the same block.
+TooltipDetail.lua
 # Ahead of Bags.lua (test_craft_schematics.lua pins the order).
 CraftSchematics.lua
 DisenchantData_Camelot.lua [AllowLoadGameType camelot]
@@ -92,6 +111,9 @@ Bags.lua
 # Retail and WoW Forever only: other addons' bag windows, the one file that names them, before
 # the files that draw in them.
 BagAddons.lua
+# Retail and WoW Forever only: the bag windows none of its adapters serves, after that file, whose
+# private table it takes at load.
+BagFinder.lua
 # Retail and WoW Forever only: no other manifest lists it.
 BagHighlight.lua
 # Retail and WoW Forever only: no other manifest lists it.
@@ -112,6 +134,10 @@ ItemLockReach.lua
 ItemLockTrace.lua
 # Retail and WoW Forever only: no other manifest lists it.
 BoundGear.lua
+# WoW Forever only: which gear makes this character better in its role (camelot alone loads these). Our own
+# Gear Check's weights as data, then the rule, which takes them at load.
+UpgradeWeights_Camelot.lua [AllowLoadGameType camelot]
+Upgrades.lua [AllowLoadGameType camelot]
 # Retail and WoW Forever only: no other manifest lists it.
 LootSession.lua
 # The UI block loads before Locales\enUS.lua: every label resolves at call time.
@@ -120,14 +146,19 @@ UI\Material.lua
 UI\Widgets.lua
 UI\Confirm.lua
 UI\List.lua
+UI\SettingsFind.lua
 UI\Window.lua
 UI\AHDock.lua
+# Retail and WoW Forever only: the Scan tab's own word, after the dock whose tab it is.
+UI\ScanTab.lua
 UI\AHPane.lua
 UI\ViewDashboard.lua
 UI\ViewLedger.lua
 UI\ViewTasks.lua
 UI\Surface.lua
 UI\Shopping.lua
+# Retail and WoW Forever only, between the two: it takes the names Shopping.lua shares.
+UI\ShoppingCosts.lua
 UI\ShoppingFrames.lua
 UI\Auctioning.lua
 # Retail and WoW Forever only: the price steps a bag row's post price is picked from (decision 110).
@@ -159,17 +190,23 @@ UI\LootSessionFrame.lua
 UI\AlertToast.lua
 # Retail and WoW Forever only: no other manifest lists it.
 UI\DestroyLocalFrame.lua
+# Retail and WoW Forever only: no other manifest lists it.
+UI\MailLocalFrame.lua
 # Retail and WoW Forever only: the Recipes tab's overview band (CraftOverview.lua's model).
 UI\CraftOverviewBand.lua
+# WoW Forever only: Crafting's Favor tab, which CraftFavor.lua takes at load.
+UI\FavorFrame.lua [AllowLoadGameType camelot]
 Locales\enUS.lua
-# Immediately after Locales\enUS.lua, which assigns unconditionally.
-Locales\deDE.lua
-Locales\esES.lua
-Locales\esMX.lua
-Locales\frFR.lua
-Locales\itIT.lua
-Locales\ptBR.lua
-Locales\ruRU.lua
+# Immediately after Locales\enUS.lua, which assigns unconditionally, and each on the client of
+# its own text language alone (Blizzard's Blizzard_DeclensionFrame.toc spells the condition so);
+# a client that ignored it would load the file, whose first line stands down.
+Locales\deDE.lua [AllowLoadTextLocale deDE]
+Locales\esES.lua [AllowLoadTextLocale esES]
+Locales\esMX.lua [AllowLoadTextLocale esMX]
+Locales\frFR.lua [AllowLoadTextLocale frFR]
+Locales\itIT.lua [AllowLoadTextLocale itIT]
+Locales\ptBR.lua [AllowLoadTextLocale ptBR]
+Locales\ruRU.lua [AllowLoadTextLocale ruRU]
 # Retail and WoW Forever only, after every locale file, whose words it rewords.
 FirstOpen.lua
 # Retail and WoW Forever only: an identity that cannot key an upload, said once, and what
@@ -200,6 +237,11 @@ AHSellBait.lua
 # sweep stays on this computer (ScanStore.lua's local store), never an export.
 ScanStore.lua [AllowLoadGameType standard, camelot]
 ScanPrices.lua [AllowLoadGameType standard, camelot]
+# Retail and WoW Forever only: how many of the player's auctions are undercut, counted one way. After
+# ScanPrices.lua, whose listeners it joins at load.
+Undercuts.lua
+# WoW Forever only: each version's price and the last prices seen, kept with the sweep.
+ScanVersions.lua [AllowLoadGameType camelot]
 # The legacy crawl stands down on both; ScanStore.lua owns the record writer both lanes use.
 Scanner.lua [AllowLoadGameType standard, camelot]
 # After ScanStore.lua, whose record-writer seam it writes through.
@@ -207,6 +249,8 @@ ReplicateScan.lua [AllowLoadGameType standard, camelot]
 # The Scan tab's page-by-page read: after Scanner.lua and ScanStore.lua, whose hand-off it
 # takes at load, and before ScanSeal.lua ends it.
 BrowseWalk.lua [AllowLoadGameType standard, camelot]
+# When the automatic scan goes out: it asks ReplicateScan.lua's hand-off at call time.
+ScanRest.lua [AllowLoadGameType standard, camelot]
 # Last of the scan files on every game type that loads them: ends their hand-off.
 ScanSeal.lua [AllowLoadGameType standard, camelot]
 # Retail only: `standard`, because `mainline` would load it on Forever too.
@@ -221,9 +265,19 @@ CraftQueue.lua
 CraftOverlay.lua
 CraftOverlayClassic.lua
 CraftOverlayModern.lua
+# Retail and WoW Forever only: what the profession window leads on to (the next craft, the
+# recipes left to learn, the shopping list), for the overlay above.
+CraftOverlayNext.lua
 # Retail and WoW Forever only: the Recipes tab's overview band's model and its Margin column
 # (UI\CraftOverviewBand.lua draws the band).
 CraftOverview.lua
+# Retail and WoW Forever only: the station, the tools and the time a recipe takes; then the two
+# files that take Crafting.lua's private table at load, so after it and in this order: what a
+# recipe's row says beside its figures, and the parts the craft queue makes first with what it is
+# still short of.
+CraftStation.lua
+CraftRows.lua
+CraftPlan.lua
 # WoW Forever only: the profession leveling route (camelot alone loads these). The data,
 # then the reader over it, the arithmetic, what the game's own windows have shown, the
 # model that joins them, the Crafting tab that draws it and the step banner beside the game.
@@ -232,14 +286,23 @@ LevelingBook.lua [AllowLoadGameType camelot]
 LevelingSolver.lua [AllowLoadGameType camelot]
 LevelingObserve.lua [AllowLoadGameType camelot]
 Leveling.lua [AllowLoadGameType camelot]
+# What the held route needs of the trainer open now, the press that learns the next of it, and
+# the signs on that trainer's own rows.
+TrainerPress.lua [AllowLoadGameType camelot]
+CraftOverlayTrainer.lua [AllowLoadGameType camelot]
 LevelingView.lua [AllowLoadGameType camelot]
 LevelingBanner.lua [AllowLoadGameType camelot]
+# Retail and WoW Forever only: what the leveling routes, the craft queue and the open quests
+# still need, after the files it counts from and before VendorHistory.lua, which listens to it.
+Needs.lua
 # WoW Forever only: where a profession's trainer stands, from the Ferryman addon where it is
 # installed, and the trip there handed to it.
 FerrymanLink.lua [AllowLoadGameType camelot]
 # WoW Forever only: Waylaid Crates and Craftsman's Writs, the client's own tables as data, then
-# the tooltip block over them.
+# what each costs for its Merchant's Favor or reputation, which hands Crafting.lua its Favor tab,
+# then the tooltip rows over that.
 WaylaidData_Camelot.lua [AllowLoadGameType camelot]
+CraftFavor.lua [AllowLoadGameType camelot]
 WaylaidTooltip.lua [AllowLoadGameType camelot]
 CraftLearn.lua
 # WoW Forever only: the farm list. The yields document, its decoder, the reader of the farm
@@ -266,13 +329,31 @@ ChestMapButton.lua [AllowLoadGameType camelot]
 MoveAdapter.lua
 Warehouse.lua
 MailAdapter.lua
+# Retail and WoW Forever only: the Mail page's own list of what goes to the player's other
+# characters, which the send lane above sends.
+MailLocal.lua
 VendorAdapter.lua
+# WoW Forever only: the goods with a sell price that no merchant buys, the client's own item
+# table as data, for VendorHistory.lua's one read of it.
+NoVendorData_Camelot.lua [AllowLoadGameType camelot]
+MerchantRepairs.lua
 VendorHistory.lua
+# Retail and WoW Forever only: what merchants sell without limit, WoW Forever's shipped prices as
+# data, then the one reader of them and of what the player's characters were asked.
+MerchantGoodsData_Camelot.lua [AllowLoadGameType camelot]
+MerchantGoods.lua
 # Retail and WoW Forever only: a sale of the player's own auction said in one line, the gold on
 # its way to the mailbox, then the My auctions section that shows both away from the house.
 SaleNotices.lua
 MyAuctionsView.lua
+# Retail and WoW Forever only: mail about to be deleted, said at login, and what a mailbox visit
+# brought in, after SaleNotices.lua, whose switch that line shares.
+MailNotices.lua
 CraftAdapter.lua
+# Retail and WoW Forever only: the game's own action button laid over a press of ours, then the
+# press that opens a profession's window with it.
+SecurePress.lua
+ProfessionOpen.lua
 DestroyAdapter.lua
 # Retail and WoW Forever only: the Destroy page's own list and its press.
 DestroyLocal.lua
@@ -285,6 +366,13 @@ PasteImport.lua
 # Retail and WoW Forever only: starred items and their price alerts, after the sources they
 # listen to (Bridge.lua, AHSeen.lua, ScanPrices.lua) and the toast they bind.
 PriceAlerts.lua
+# Retail and WoW Forever only: crafts that cool down for 20 hours or more, on every character,
+# after the price alerts, whose card it shares.
+Cooldowns.lua
+# Retail and WoW Forever only: the coin on the quest reward that brings the most gold, after the
+# price sources it listens to and the settings its switch joins (Bridge.lua, ScanPrices.lua,
+# Preferences.lua).
+QuestRewards.lua
 # WoW Forever only: loot sightings, after the files it reads (Ledger.lua, Containers.lua, Bags.lua).
 Sightings.lua [AllowLoadGameType camelot]
 # WoW Forever only: where services stand and what vendors offer, after Ledger.lua (CharacterDb).

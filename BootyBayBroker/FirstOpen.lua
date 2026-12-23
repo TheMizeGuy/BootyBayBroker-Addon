@@ -57,12 +57,63 @@ local REWORDED = {
         return label("UI_DOCK_SCAN_CUT_SHORT_NEXT_TIME", "The auction house closed after %s of"
             .. " %s were read, so this scan priced nothing. Next time, keep it open.")
     end,
+    -- The house takes our requests again at a scan's first listing, with most of it still to
+    -- read, so neither sentence over that wait names the scan's end.
+    AUC_STATE_SWEEP_RUNNING = function()
+        return label("AUC_STATE_SWEEP_RUNNING_FOR_IT", "A market scan is running; posting waits for it.")
+    end,
+    AH_SWEEP_WAITS = function()
+        return label("AH_SWEEP_WAITS_FOR_IT", "Your searches wait for it.")
+    end,
+    -- The automatic scan waits for a pause where prices are in, so none of its words says it
+    -- starts as the house opens; and without prices the player is told to wait for its end.
+    PREF_AUTOSCAN = function()
+        return label("PREF_AUTOSCAN_ITSELF", "Scan the auction house by itself")
+    end,
+    UI_SETTINGS_AUTOSCAN = function()
+        return label("UI_SETTINGS_AUTOSCAN_ITSELF", "Set on to scan the auction house by itself,"
+            .. " or off to scan only when you ask")
+    end,
+    LOGIN_NOTE_SCAN_OPENS = function()
+        return label("LOGIN_NOTE_SCAN_WAIT", "Open the auction house and wait for the scan to price"
+            .. " your tooltips; /bbb opens the window.")
+    end,
+    UI_DASH_START_SCAN_OPENS = function()
+        return label("UI_DASH_START_SCAN_WAIT", "Visit an auctioneer and wait for the scan:"
+            .. " tooltips then show prices.")
+    end,
+    -- Prices are in, from whichever source brought them.
+    UI_DASH_START_HOVER = function()
+        return label("UI_DASH_START_HOVER_PRICE", "Hover over any item to see its price.")
+    end,
     -- The last line under a readout of several (/bbb characters, /bbb bmah) where nothing
     -- syncs: "to keep it" pointed at nothing there.
     SCANMSG_SAVE_HINT_STANDALONE = function()
         return label("SCANMSG_SAVE_HINT_JUST_READ", "/reload or log out to save.")
     end,
 }
+
+-- The Destroy page has a press of its own now, and WoW Forever's, which breaks items down by
+-- Disenchant alone, is called that.
+REWORDED.UI_NAV_HINT_DESTROY = function()
+    return label("UI_NAV_HINT_DESTROY_NEXT", "Items to break down into materials, one at a time.")
+end
+if type(BBB.CanDisenchant) == "function" then
+    local function disenchant() return label("DESTROY_METHOD_DISENCHANT", "Disenchant") end
+    local function nothing() return label("DISENCHANT_NONE_TITLE", "Nothing to disenchant") end
+    REWORDED.UI_NAV_DESTROY, REWORDED.LOGISTICS_TAB_DESTROY = disenchant, disenchant
+    REWORDED.LOGISTICS_DESTROY_NONE_TITLE, REWORDED.UI_SECTION_EMPTY_TITLE_DESTROY = nothing, nothing
+    -- Its Task list tab: the press, a task's progress and the website's pause.
+    REWORDED.UI_CONFIRM_DESTROY_NEXT = function() return label("DESTROY_PRESS_DISENCHANT", "Disenchant next") end
+    REWORDED.DESTROY_PROGRESS = function() return label("DISENCHANT_PROGRESS", "%d of %d disenchanted") end
+    REWORDED.LOGISTICS_PAUSED_DESTROY = function()
+        return label("LOGISTICS_PAUSED_DISENCHANT", "Disenchanting from this list is paused for now. Cast"
+            .. " the spell from your spellbook meanwhile.")
+    end
+    REWORDED.UI_NAV_HINT_DESTROY = function()
+        return label("UI_NAV_HINT_DISENCHANT", "What your greens bring, sold or disenchanted.")
+    end
+end
 
 local L = BBB.L
 if type(L) == "table" then

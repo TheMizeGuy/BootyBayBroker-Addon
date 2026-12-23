@@ -1,8 +1,9 @@
 -- BagSpaceAdapter.lua — the bag space press's write half. Retail and WoW Forever only:
--- `_Mainline.toc` alone lists it. One player click deletes the one stack the player
--- picked, or combines two partial stacks of one item, after the click re-reads the
--- stack; the bags then say what happened. Outside the action registry, and paused with
--- the website's pause of the destroy family.
+-- `_Mainline.toc` alone lists it. One player click deletes the one stack picked on the list,
+-- or combines two partial stacks of one item, after the click re-reads the stack; the bags
+-- then say what happened, and once they show the slot free the one drop the click was for is
+-- taken from the loot window. Outside the action registry, and paused with the website's
+-- pause of the destroy family.
 --
 -- A delete cannot be undone where the client keeps no restoration, so every check here
 -- fails closed, the cursor is never left holding a stack this file picked up, and
@@ -14,9 +15,11 @@ local _, BBB = ...
 local ActionKit = BBB.ActionKit
 
 -- ── Switches and tunables ───────────────────────────────────────────────────
--- In the stored idiom, so AppData.lua, which loads last, can turn either off.
+-- In the stored idiom, so AppData.lua, which loads last, can turn any of them off: the delete,
+-- the combine, and the taking of the drop a press made room for.
 if BBB.BAG_SPACE_DELETE_ENABLED == nil then BBB.BAG_SPACE_DELETE_ENABLED = true end
 if BBB.BAG_SPACE_COMBINE_ENABLED == nil then BBB.BAG_SPACE_COMBINE_ENABLED = true end
+if BBB.BAG_SPACE_TAKE_ENABLED == nil then BBB.BAG_SPACE_TAKE_ENABLED = true end
 
 -- How long a flight waits for the client before its outcome is unknown.
 BBB.BAG_SPACE_SETTLE_SECONDS = BBB.BAG_SPACE_SETTLE_SECONDS or 10
@@ -55,7 +58,7 @@ A.diffFor = ActionKit.diffFor({
 -- Heard only while a flight stands. A counter window can move the stack by other means,
 -- so a flight it opened during proves nothing.
 A.FLIGHT_EVENTS = { "BAG_UPDATE_DELAYED", "ITEM_LOCK_CHANGED", "BANKFRAME_OPENED",
-    "MAIL_SHOW", "TRADE_SHOW", "GUILDBANKFRAME_OPENED", "PLAYER_ENTERING_WORLD" }
+    "MAIL_SHOW", "TRADE_SHOW", "GUILDBANKFRAME_OPENED", "PLAYER_ENTERING_WORLD", "LOOT_CLOSED" }
 A.SETTLE_EVENTS = { BAG_UPDATE_DELAYED = true, ITEM_LOCK_CHANGED = true }
 A.COUNTER_EVENTS = { MERCHANT_SHOW = true, BANKFRAME_OPENED = true, MAIL_SHOW = true,
     TRADE_SHOW = true, GUILDBANKFRAME_OPENED = true }
@@ -64,6 +67,7 @@ A.COUNTER_EVENTS = { MERCHANT_SHOW = true, BANKFRAME_OPENED = true, MAIL_SHOW = 
 A.flight = nil
 A.hold = nil
 A.latched = false
+A.takeRefused = false
 A.merchantHeard = false
 A.listening = false
 
@@ -257,6 +261,7 @@ function A.checkCombine(p)
         or (facts.toLink ~= nil and facts.toGuid == nil) then
         return "identity_unreadable"
     end
+    if facts.apart then return "combine_changed" end
     local sum = (tonumber(facts.fromCount) or 0) + (tonumber(facts.toCount) or 0)
     local was = (tonumber(from.count) or 0) + (tonumber(to.count) or 0)
     local fields = { ActionKit.field("qty", was, sum, "count") }
@@ -287,7 +292,8 @@ end
 
 function A.openFlight(self, prepared, detail)
     A.flight = { kind = prepared.kind, prepared = prepared, at = ActionKit.serverNow(self),
-        reported = false, counterOpened = false, aborted = false, detail = detail }
+        reported = false, counterOpened = false, aborted = false, detail = detail,
+        take = prepared.take, pressedAt = A.frameNow() }
     A.listen(true)
 end
 
@@ -316,6 +322,8 @@ function A.onEvent(_, event)
         flight.counterOpened = true
     elseif event == "PLAYER_ENTERING_WORLD" then
         flight.aborted = true
+    elseif event == "LOOT_CLOSED" then
+        flight.take = nil
     elseif A.SETTLE_EVENTS[event] and A.unlocked(flight) then
         flight.reported = true
     end
@@ -359,6 +367,31 @@ function A.observe(self, flight)
     if not flight.reported then return "unknown", detail end
     if flight.kind == "delete" then return A.deleteOutcome(flight.prepared.source), detail end
     return A.combineOutcome(flight.prepared), detail
+end
+
+-- The drop the click was for, asked of the game once, after the bags showed the slot free: the
+-- loot slot frozen at the click, in the loot window still open since, and only while it holds
+-- that very item. Answers whether it was asked for; the game's own bind question still stands
+-- between the player and an item that binds. After a refusal of our own call no drop is asked for
+-- until /reload; the presses go on, and the player takes what they made room for.
+function A.takeDrop(self, flight)
+    local take, now = flight.take, A.frameNow()
+    flight.take = nil
+    if take == nil or BBB.BAG_SPACE_TAKE_ENABLED ~= true or A.takeRefused
+        or now == nil or flight.pressedAt == nil
+        or now - flight.pressedAt > (tonumber(BBB.BAG_SPACE_SETTLE_SECONDS) or 10) then
+        return false
+    end
+    local call = "LootSlot"
+    local linkOf, loot = rawget(_G, "GetLootSlotLink"), rawget(_G, call)
+    if not A.callable(linkOf) or not A.callable(loot) then return false end
+    local ok, link = pcall(linkOf, take.slot)
+    if not ok or BBB.PlainValue(link) ~= take.link then return false end
+    local token = ActionKit.armCall(self, nil, call)
+    local asked = A.guarded(loot, take.slot)
+    A.takeRefused = ActionKit.refusalVerdict(self, token) ~= nil
+    A.disarm(self, token)
+    return asked and not A.takeRefused
 end
 
 function A.liftHold()
@@ -491,13 +524,18 @@ end
 --- prepared record, or nil, the refusal and the confirm kit's difference. Reads only.
 --- A delete's record is `{ kind = "delete", source = { bag, slot, link, guid, itemId,
 --- count } }`; a combine's `{ kind = "combine", itemId, from, to }`, each position
---- `{ bag, slot, link, guid, count, itemId }`.
-function BBB:BagSpacePrepare(frozen)
+--- `{ bag, slot, link, guid, count, itemId }`. `take`, optional: `{ slot, link }`, the drop in
+--- the open loot window the click makes room for, carried on the record and taken once the
+--- press is confirmed (BBB:BagSpaceSettleOutcome).
+function BBB:BagSpacePrepare(frozen, take)
     if type(frozen) ~= "table" or (frozen.kind ~= "delete" and frozen.kind ~= "combine") then
         return nil, "slot_changed", A.diffFor("slot_changed")
     end
     local word = A.gate(self, frozen.kind) or A.cursorGate()
     if word ~= nil then return nil, word, A.diffFor(word) end
+    if type(take) ~= "table" or not A.whole(take.slot) or type(take.link) ~= "string" then
+        take = nil
+    end
     local fields
     if frozen.kind == "delete" and A.held(frozen) then
         return nil, "player_locked", A.diffFor("player_locked")
@@ -507,10 +545,11 @@ function BBB:BagSpacePrepare(frozen)
         word, fields, now = A.checkDelete({ bag = frozen.bag, slot = frozen.slot,
             link = frozen.link, guid = frozen.guid, count = frozen.count })
         if word ~= nil then return nil, word, A.diffFor(word, fields) end
-        return { kind = "delete", source = { bag = frozen.bag, slot = frozen.slot,
-            link = now.link, guid = now.guid, itemId = now.itemId, count = now.count } }
+        return { kind = "delete", take = take, source = { bag = frozen.bag,
+            slot = frozen.slot, link = now.link, guid = now.guid, itemId = now.itemId,
+            count = now.count } }
     end
-    local prepared = { kind = "combine", itemId = frozen.itemId,
+    local prepared = { kind = "combine", itemId = frozen.itemId, take = take,
         from = A.position(frozen.from), to = A.position(frozen.to) }
     word, fields = A.checkCombine(prepared)
     if word ~= nil then return nil, word, A.diffFor(word, fields) end
@@ -547,13 +586,16 @@ function BBB:BagSpaceObserve()
 end
 
 --- Record the flight's outcome once and close it: the outcome word, or nil while it
---- settles. An unknown delete holds every later press until its stack's fate is read.
+--- settles. An unknown delete holds every later press until its stack's fate is read. A
+--- confirmed one takes the drop its click was for, once; `took` in the detail says whether the
+--- game was asked for it.
 function BBB:BagSpaceSettleOutcome()
     local flight = A.flight
     if flight == nil then return nil end
     local outcome, detail = A.observe(self, flight)
     if outcome == nil then return nil, detail end
     A.flight = nil
+    detail.took = outcome == "confirmed" and A.takeDrop(self, flight)
     if flight.kind == "delete" and outcome == "unknown" then
         local source = flight.prepared.source
         A.hold = { guid = source.guid, bag = source.bag, slot = source.slot,

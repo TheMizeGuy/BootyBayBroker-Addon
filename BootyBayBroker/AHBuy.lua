@@ -72,6 +72,16 @@ BBB.AH_BUY_CAP_STALE_HARD_MULTIPLIER = BBB.AH_BUY_CAP_STALE_HARD_MULTIPLIER or 2
 -- ceiling over its reference (AUCTIONING_DEFAULTS.ceilingPercent).
 BBB.AH_BUY_CAP_HELD_MULTIPLIER = BBB.AH_BUY_CAP_HELD_MULTIPLIER or 3
 
+-- A unit past this percent of the item's own held figure is dear, and a figure held longer
+-- than this many seconds measures nothing (BBB:AHBuyDearLimit, Retail and WoW Forever).
+BBB.AH_BUY_DEAR_PERCENT = BBB.AH_BUY_DEAR_PERCENT or 125
+BBB.AH_BUY_HELD_FRESH_SECONDS = BBB.AH_BUY_HELD_FRESH_SECONDS or 24 * 60 * 60
+
+-- One press buys a stackable of the player's own list where no unit of it is dear (Retail and
+-- WoW Forever; UI/Shopping.lua's finish): the game's quote, at or under the total the press
+-- showed, completes the purchase that press began. Off, every stackable takes two presses.
+if BBB.AH_BUY_ONE_PRESS == nil then BBB.AH_BUY_ONE_PRESS = true end
+
 -- The exact-integer bound every product formed here is guarded against, shared
 -- with `AHSearch.lua` for the reason a second copy would be a second answer:
 -- `cap * count` is compared against a total, and a product past 2^53 compares
@@ -171,10 +181,9 @@ local REFUSALS = {
     -- The local lane's own two (a line on the player's own shopping list): the line
     -- edited or removed under the armed press, and a line with no max price on it.
     "list_changed", "cap_missing",
-    -- A deal line's own three (check D1): what a vendor pays for one cannot be read, it no
-    -- longer clears the minimum profit over the listing, or the visit's one purchase of an
-    -- item no sale of the player's has proven is spent.
-    "deal_unpriced", "deal_short", "deal_unproven_spent",
+    -- A deal line's own two (check D1): what a vendor pays for one cannot be read, or it no
+    -- longer clears the minimum profit over the listing.
+    "deal_unpriced", "deal_short",
 }
 BBB.AH_BUY_REFUSALS = REFUSALS
 
@@ -1230,9 +1239,6 @@ function BBB:AHBuyRefusalText(reason, detail)
     elseif reason == "deal_short" then
         return BBB.LocaleLabel("AH_BUY_DEAL_SHORT",
             "this listing no longer makes your minimum profit at a vendor")
-    elseif reason == "deal_unproven_spent" then
-        return BBB.LocaleLabel("AH_BUY_DEAL_UNPROVEN_SPENT",
-            "you have bought one item with an unconfirmed vendor price this visit")
     elseif reason == "quote_unavailable" or reason == "self_found" then
         -- Self-found in the client's own sentence, as Blizzard's buy dialog says it; a client
         -- without that sentence sends no self-found answer.
@@ -1525,6 +1531,11 @@ function BBB:AHBuyRevalidate(request)
     if prepared == nil and inputs.offerCopper ~= nil and OFFER_MOVED[reason] then
         return nil, offerMoved(inputs.ceiling ~= nil and detail or nil)
     end
+    -- Fewer units left at the max price than the fill the press showed.
+    if prepared == nil and inputs.shownTotal ~= nil and reason == "cap_exceeded"
+        and type(detail) == "table" and detail.field == "quantity" then
+        return nil, offerMoved(detail)
+    end
     return prepared, reason, detail
 end
 
@@ -1742,10 +1753,28 @@ function fillStep.beganFor(itemId)
     return itemId ~= nil and fillStep.began[itemId] or nil
 end
 
+-- The units of `solved` at or under `limit`, the dearest unit that is not dear, with the rest
+-- they leave; nil where every unit is, or none. Unlike a step it cuts nothing for the visit:
+-- the rest is dear, and the next press's own fill starts there.
+function fillStep.upTo(solved, limit)
+    local wanted, took, total, top = solved.quantity, 0, 0, 0
+    for _, entry in ipairs(solved.ladder) do
+        if took >= wanted then return nil end
+        if entry.unit > limit then
+            if took < 1 then return nil end
+            return { quantity = took, totalCopper = total, marginalUnitCopper = top,
+                restQuantity = wanted - took, restUnitCopper = entry.unit }
+        end
+        local take = math.min(entry.quantity, wanted - took)
+        took, total, top = took + take, total + entry.unit * take, entry.unit
+    end
+    return nil
+end
+
 function fillStep.note(self, request)
     if request.taskUid ~= nil then fillStep.parts[request.taskUid] = nil end
     local shown = request.shownFill
-    if request.lane ~= "local" or type(shown) ~= "table"
+    if request.lane ~= "local" or type(shown) ~= "table" or shown.limitCopper ~= nil
         or (tonumber(shown.restQuantity) or 0) < 1 then
         return
     end
@@ -1787,24 +1816,28 @@ function fillStep.hearsClose()
     return fillStep.listening == true
 end
 
---- The fill a first press asks for on a line of the player's own list with no max price
---- (Retail and WoW Forever), over the commodity rows the client holds: the cheapest units
---- other sellers list, as many as the line still wants and the remaining shown allows, and
---- of those only the units under the fill's step where it has one (`fillStep`).
+--- The fill a first press asks for on a line of the player's own list (Retail and WoW
+--- Forever), over the commodity rows the client holds: the cheapest units other sellers list,
+--- at or under the line's max price where it has one, as many as the line still wants and the
+--- remaining shown allows. With `limitCopper`, the dearest unit that is not dear beside the
+--- price held for the item, only the units up to it, where any is; with none held, on a line
+--- with no max price, only the units under the fill's step where it has one (`fillStep`).
 --- Arithmetic over the client's response, never a query. `request` is `{ taskUid, row,
---- shownRemaining? }`; answers `{ quantity, totalCopper, marginalUnitCopper,
---- cheapestUnitCopper }`, with `restQuantity` and `restUnitCopper` (the units the fill
---- takes past its step and the price they start from) where the press stops at one, or nil
---- and the solve's refusal.
+--- shownRemaining?, limitCopper? }`; answers `{ quantity, totalCopper, marginalUnitCopper,
+--- cheapestUnitCopper, limitCopper? }`, with `restQuantity` and `restUnitCopper` (the units
+--- the fill takes past there and the price they start from) where the press stops short of
+--- it, or nil and the solve's refusal.
 function BBB:AHBuyFill(request)
     if type(request) ~= "table" or not updatedClient(self) then return nil, "client_error" end
     local row = request.row
     if type(row) ~= "table" or row.commodity ~= true then return nil, "client_error" end
     local okLine, line = guarded(self.ShoppingLocalLine, self, request.taskUid)
+    local onePress = BBB.AH_BUY_ONE_PRESS ~= false
     if not okLine or type(line) ~= "table" or line.watch == true
-        or tonumber(line.capCopper) ~= nil then
+        or (tonumber(line.capCopper) ~= nil and not onePress) then
         return nil, "cap_missing", { field = "cap", lane = "local" }
     end
+    local cap = tonumber(line.capCopper)
     local itemId = tonumber(line.itemId)
     if itemId == nil or tonumber(row.itemId) ~= itemId then
         return nil, "listing_moved", { field = "itemId", was = itemId, now = tonumber(row.itemId) }
@@ -1815,19 +1848,85 @@ function BBB:AHBuyFill(request)
     if bound == nil or bound < 1 then
         return nil, "nothing_remaining", { remaining = 0, lane = "local" }
     end
-    local solved, why, detail = solveCommodityFill(self, itemId, math.huge, math.floor(bound),
-        nil)
+    local solved, why, detail = solveCommodityFill(self, itemId, cap or math.huge,
+        math.floor(bound), nil)
     if not solved then return nil, why, detail end
+    local limit = onePress and tonumber(request.limitCopper) or nil
     local fill = { quantity = solved.quantity, totalCopper = solved.totalCopper,
         marginalUnitCopper = solved.marginalUnitCopper,
-        cheapestUnitCopper = solved.cheapestUnitCopper }
-    local part = fillStep.part(self, solved, request.taskUid)
+        cheapestUnitCopper = solved.cheapestUnitCopper, limitCopper = limit }
+    local part = nil
+    if limit ~= nil then
+        part = fillStep.upTo(solved, limit)
+    elseif cap == nil then
+        part = fillStep.part(self, solved, request.taskUid)
+    end
     if part ~= nil then
         fill.quantity, fill.totalCopper = part.quantity, part.totalCopper
         fill.marginalUnitCopper = part.marginalUnitCopper
         fill.restQuantity, fill.restUnitCopper = part.restQuantity, part.restUnitCopper
     end
     return fill
+end
+
+--- The dearest unit price, in copper, that is not dear beside `held`, the supported figure
+--- held for the item: AH_BUY_DEAR_PERCENT of it, or under a max price the player typed the
+--- multiple check 8c asks at. One reading of it for the press, the Cost column and Set max
+--- prices. nil for no figure.
+function BBB:AHBuyDearLimit(held, typed)
+    local copper = tonumber(held)
+    if copper == nil or copper < 1 or copper ~= math.floor(copper) then return nil end
+    local percent = typed and 100 * (tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3)
+        or tonumber(BBB.AH_BUY_DEAR_PERCENT) or 125
+    if not productSafe(copper, percent) then return nil end
+    return math.floor(copper * percent / 100)
+end
+
+--- What `wanted` units cost up the listings a reading just made: `{ quantity, totalCopper,
+--- cheapestUnitCopper, marginalUnitCopper }`, with `quantity` under `wanted` where fewer are
+--- listed, or nil and the solve's word. A stackable is solved over the rows the client holds,
+--- a fill's dear rest included; an item's auctions are taken off `rows`, cheapest first, a
+--- stack that sells whole at its whole price.
+--- `capCopper`, where the line has a max price, is the most one unit may cost. Arithmetic
+--- over answers already read, never a query, and nothing is armed over it.
+function BBB:AHBuyCost(request)
+    if type(request) ~= "table" or not updatedClient(self) then return nil, "client_error" end
+    local wanted = tonumber(request.wanted)
+    local cap = tonumber(request.capCopper) or math.huge
+    if wanted == nil or wanted < 1 then return nil, "nothing_remaining" end
+    if request.commodity == true then
+        local solved, why, detail = solveCommodityFill(self, tonumber(request.itemId), cap,
+            math.floor(wanted), nil)
+        if not solved then return nil, why, detail end
+        return { quantity = solved.quantity, totalCopper = solved.totalCopper,
+            cheapestUnitCopper = solved.cheapestUnitCopper,
+            marginalUnitCopper = solved.marginalUnitCopper }
+    end
+    local units = {}
+    for at, row in ipairs(type(request.rows) == "table" and request.rows or {}) do
+        local unit, count, stack = rowUnitCopper(row), tonumber(row.count), nil
+        if unit == nil and count ~= nil and count >= 1 then
+            stack = tonumber(row.buyoutCopper)
+            unit = stack and math.ceil(stack / count)
+        end
+        if unit ~= nil and count ~= nil and count >= 1 and unit <= cap then
+            units[#units + 1] = { unit = unit, count = count, stack = stack, at = at }
+        end
+    end
+    table.sort(units, function(a, b)
+        if a.unit ~= b.unit then return a.unit < b.unit end
+        return a.at < b.at
+    end)
+    local left, total, top = math.floor(wanted), 0, nil
+    for _, entry in ipairs(units) do
+        if left < 1 then break end
+        local take = math.min(entry.count, left)
+        if not productSafe(entry.unit, take) then return nil, "client_error" end
+        total, top, left = total + (entry.stack or entry.unit * take), entry.unit, left - take
+    end
+    if top == nil then return nil, "over_cap_only" end
+    return { quantity = math.floor(wanted) - left, totalCopper = total,
+        cheapestUnitCopper = units[1].unit, marginalUnitCopper = top }
 end
 
 -- What such a line buys under, read at L3: a standing purchase's own offer and ceiling,
@@ -1928,11 +2027,23 @@ localInputs = function(self, request, uid)
     if (tonumber(line.remaining) or 0) <= 0 then
         return nil, "nothing_remaining", { remaining = 0, lane = "local" }
     end
+    -- A line with a max price is held to the fill its press showed, its quantity and its total,
+    -- until the client holds the purchase, whose own quote ladder judges it from there.
+    local shownTotal = nil
+    local shownFill = request.shownFill
+    if offerCopper == nil and line.watch ~= true and type(shownFill) == "table"
+        and type(request.row) == "table" and request.row.commodity == true
+        and BBB.AH_BUY_ONE_PRESS ~= false and updatedClient(self)
+        and standingFrozenQuantity(uid) == nil then
+        fillQuantity, shownTotal = tonumber(shownFill.quantity), tonumber(shownFill.totalCopper)
+        if fillQuantity == nil or shownTotal == nil then
+            return nil, "client_error", { field = "fill", lane = "local" }
+        end
+    end
 
-    -- D1. A deal line, read again inside the click: never a commodity; what a vendor pays
+    -- D1. A deal line, read again inside the click: never a commodity; and what a vendor pays
     -- for one now, less the price the press is bounded by, still clears the minimum profit
-    -- read now; and an item no sale of the player's has proven finds the visit's one
-    -- purchase of such an item unspent. Every read fails closed.
+    -- read now. Every read fails closed.
     if deal ~= nil then
         if BBB.AHW_ENABLED == false or BBB.AHW_DEALS_ENABLED == false then
             return nil, "adapter_disabled", { field = "deals", lane = "local" }
@@ -1942,9 +2053,9 @@ localInputs = function(self, request, uid)
             return nil, "item_key_ambiguous", { field = "commodity", lane = "local" }
         end
         local bound = offerCopper or tonumber(line.capCopper)
-        local okFigure, figure, proven = false, nil, nil
+        local okFigure, figure = false, nil
         if callable(self.WatchDealVendorUnit) then
-            okFigure, figure, proven = pcall(self.WatchDealVendorUnit, self, line.itemId,
+            okFigure, figure = pcall(self.WatchDealVendorUnit, self, line.itemId,
                 row.itemLink, deal.bonus)
         end
         figure = okFigure and BBB.PlainValue(figure) or nil
@@ -1962,26 +2073,11 @@ localInputs = function(self, request, uid)
                 now = figure - bound, least = least, lane = "local" }
         end
         -- Inside the click a deal's bid is never sent into the game's shut message gate, where
-        -- it would be lost with the visit's one unproven purchase spent on it.
+        -- it would be lost.
         if request.committing == true then
             local okGate, open = guarded(self.AHBuyGateOpen, self)
             if okGate and open == false then
                 return nil, "throttle_not_ready", { field = "gate", lane = "local" }
-            end
-        end
-        if BBB.PlainValue(proven) ~= true then
-            local okSpent, spent = guarded(self.WatchDealsUnprovenSpent, self)
-            if not okSpent or spent ~= false then
-                return nil, "deal_unproven_spent", { field = "unproven", lane = "local" }
-            end
-            -- Inside the press's own click and before its bid: the visit's one is spent now,
-            -- whatever becomes of the deal's line before the purchase settles.
-            if request.committing == true then
-                local okPressed, pressed = guarded(self.WatchDealUnprovenPressed, self, uid)
-                if not okPressed or pressed ~= true then
-                    return nil, "deal_unproven_spent", { field = "unproven", lane = "local" }
-                end
-                request.unprovenPressed = true
             end
         end
     end
@@ -2012,6 +2108,7 @@ localInputs = function(self, request, uid)
         -- A fill the press showed, on a line with no max price: its total and quantity.
         ceiling = ceiling,
         fillQuantity = fillQuantity,
+        shownTotal = shownTotal,
         fillBegan = ceiling ~= nil and fillStep.beganFor(tonumber(line.itemId)) or nil,
     }
 end
@@ -2280,6 +2377,10 @@ sharedChecks = function(self, request, uid, row, inputs)
                 solved = narrowed
             end
         end
+        if frozen == nil and inputs.shownTotal ~= nil and solved.totalCopper > inputs.shownTotal then
+            return nil, "listing_moved", { field = "total", was = inputs.shownTotal,
+                now = solved.totalCopper }
+        end
         fill = solved
         count = solved.quantity
         total = solved.totalCopper
@@ -2492,6 +2593,13 @@ sharedChecks = function(self, request, uid, row, inputs)
         eligibleUnits = fill and fill.eligible or nil,
         marginalUnitCopper = fill and fill.marginalUnitCopper or nil,
         cheapestUnitCopper = fill and fill.cheapestUnitCopper or nil,
+        -- Whether the press itself may be finished by the game's quote, and the dearest unit
+        -- it was allowed: a dear one waits for a press of its own, whatever the surface asked.
+        onePress = (request.onePress == true and commodity and inputs.lane == "local"
+            and BBB.AH_BUY_ONE_PRESS ~= false and updatedClient(self)
+            and tonumber(request.limitCopper) ~= nil and fill ~= nil
+            and fill.marginalUnitCopper <= tonumber(request.limitCopper)) or nil,
+        limitCopper = tonumber(request.limitCopper),
         -- The generation this attempt was validated under, so a commit armed at
         -- render time can be asked whether it still describes this client.
         armGeneration = request.armGeneration or generation,
@@ -2877,8 +2985,7 @@ local function bookConfirmed(self, row)
         if callable(self.ShoppingLocalRecordBought) then
             pcall(self.ShoppingLocalRecordBought, self, row.taskUid, row.count)
         end
-        -- A deal line is booked on Watch's Deals mode, where the purchase spends the
-        -- visit's one of an unproven item whatever the surface reports after it.
+        -- A deal line is booked on Watch's Deals mode, whatever the surface reports after it.
         if callable(self.WatchDealBought) and type(row.taskUid) == "string" then
             pcall(self.WatchDealBought, self, row.taskUid, row.count)
         end
@@ -3043,7 +3150,6 @@ local function hearLate(event, first)
         if event == MONEY_EVENT then
             local paid = entry.money ~= nil and entry.money - money == row.totalCopper
             entry.money = money
-            if paid then entry.heard = true end
             if busy then entry.tainted = true elseif paid then entry.paid = true end
         elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" and named ~= nil then
             if named == tonumber(row.auctionId) then
@@ -3052,7 +3158,6 @@ local function hearLate(event, first)
                 entry.tainted = true
             end
         elseif event == "ITEM_PURCHASED" and named ~= nil and named == tonumber(row.itemId) then
-            entry.heard = true
             if busy then entry.tainted = true else entry.itemNamed = true end
         end
         local item = row.itemId or false
@@ -3097,17 +3202,7 @@ local function watchLate(row)
             pcall(late.frame.RegisterEvent, late.frame, event)
         end
     end
-    pcall(timer.After, seconds, function()
-        local waiting = false
-        for _, held in ipairs(late.rows) do waiting = waiting or held == entry end
-        releaseLate(entry)
-        -- Nothing in the watch named the purchase: the failure the house reported stood. A
-        -- payment of its total or its item named, too tangled to book, may still be it.
-        if waiting and not entry.heard and row.lane == "local"
-            and callable(BBB.WatchDealUnprovenReleased) then
-            pcall(BBB.WatchDealUnprovenReleased, BBB, row.taskUid)
-        end
-    end)
+    pcall(timer.After, seconds, function() releaseLate(entry) end)
 end
 
 -- WHAT LEFT THE PURSE FOR A COMMODITY PURCHASE, where it can be pinned on this purchase
@@ -3213,11 +3308,6 @@ settleAttempt = function(self)
         fillStep.bought(row)
         bookConfirmed(self, row)
     elseif outcome == "failed" then
-        -- A call the game refused sent nothing: a deal's press bought nothing.
-        if isLocal and failure == "protection_refused"
-            and callable(self.WatchDealUnprovenReleased) then
-            pcall(self.WatchDealUnprovenReleased, self, row.taskUid)
-        end
         -- Two failures, two shapes on the wire. A refused call is `client_error` on the
         -- result row, with `action_blocked` or `action_forbidden` on the `task_blocked`
         -- row beside it; a purchase the client accepted and then reported failed settles
@@ -3597,6 +3687,27 @@ local function capBreach(standing)
     return nil
 end
 
+-- A quote over the total a line with no max price showed: the rows are read again before the
+-- purchase goes back, and where its units, none dear, add up to that quote, it stands at the new
+-- figure for the press that sees both. An item nothing prices has no such second look.
+function fillStep.mayRise(standing)
+    return standing ~= nil and standing.offerCopper ~= nil and standing.maxTotalCopper ~= nil
+        and tonumber(standing.limitCopper) ~= nil and BBB.AH_BUY_ONE_PRESS ~= false
+end
+
+function fillStep.raise(self, standing)
+    local quote = standing and standing.quote
+    if quote == nil or not fillStep.mayRise(standing) or quote.totalCopper <= standing.maxTotalCopper then
+        return
+    end
+    local solved = solveCommodityFill(self, standing.itemId, standing.limitCopper, nil,
+        standing.quantity)
+    if solved == nil or solved.totalCopper < quote.totalCopper then return end
+    standing.offerCopper, standing.capCopper = solved.marginalUnitCopper, solved.marginalUnitCopper
+    -- The press solves these rows again, and pays the quote it stands over (riseUnshown).
+    standing.maxTotalCopper = solved.totalCopper
+end
+
 -- The recheck standing for the quote the purchase holds NOW, or nil: one made for an
 -- earlier figure says nothing about this one.
 local function recheckFor(standing)
@@ -3709,7 +3820,7 @@ end
 local function maybeRecheck(self)
     local standing = purchase
     if not standing or not standing.quote or recheckFor(standing) ~= nil then return end
-    if capBreach(standing) ~= nil then return end
+    if capBreach(standing) ~= nil and not fillStep.mayRise(standing) then return end
     if unprovenFill(self, standing) == nil then
         -- A figure that needs no recheck retires one asked about an earlier figure:
         -- the purchase may be armed over this one, and that recheck's deadline would
@@ -3754,6 +3865,7 @@ local function noteRowsRead(self, itemId)
     local id = tonumber(itemId)
     if id ~= nil and id ~= standing.itemId then return end
     held.state = "answered"
+    fillStep.raise(self, standing)
     announcePurchase(self)
 end
 
@@ -3891,6 +4003,8 @@ local function startCommodityPurchase(self, prepared)
         capCopper = prepared.capCopper,
         offerCopper = prepared.offerCopper,
         maxTotalCopper = prepared.maxTotalCopper,
+        onePress = prepared.onePress,
+        limitCopper = prepared.limitCopper,
         estimateCopper = prepared.totalCopper,
         -- What the player agreed to: the total the button showed when they pressed
         -- click 1. A server total above it stops once and shows both; the press
@@ -3976,6 +4090,9 @@ function BBB:AHBuyQuote()
         if breach == nil then unproven, unprovenReason = unprovenFill(self, purchase) end
         if breach == false then
             armed, reason = false, "client_error"
+        elseif breach and fillStep.mayRise(purchase) and recheckPending(purchase) then
+            armed, reason, reasonDetail = false, "listing_rechecking",
+                { field = "quoteTotal", was = purchase.agreedCopper, now = purchase.quote.totalCopper }
         elseif breach then
             armed, reason, reasonDetail = false, "cap_exceeded", breach
             if purchase.offerCopper ~= nil then
@@ -4007,6 +4124,7 @@ function BBB:AHBuyQuote()
         capCopper = purchase.capCopper,
         estimateCopper = purchase.estimateCopper,
         agreedCopper = purchase.agreedCopper,
+        onePress = purchase.onePress,
         armed = armed,
         reason = reason,
         reasonDetail = reasonDetail,
@@ -4030,6 +4148,26 @@ function BBB:AHBuyHearQuote(unit, total)
     recordQuote(self, unit, total)
     maybeRecheck(self)
     return purchase ~= nil and purchase.quote ~= nil
+end
+
+--- The client read `itemId`'s rows again, as a surface's press hears it, before this file's own
+--- listener may have: noted now as that listener notes it, whose second hearing changes nothing.
+function BBB:AHBuyHearRows(itemId)
+    if not purchase then return false end
+    noteRowsRead(self, itemId)
+    return true
+end
+
+--- The surface drew both figures of the standing quote's rise, the total its press showed and
+--- `total`: the next press at exactly that figure is the player's yes to it. Answers whether
+--- that rise stands.
+function BBB:AHBuyRiseShown(taskUid, total)
+    if purchase == nil or purchase.taskUid ~= taskUid or purchase.quote == nil
+        or purchase.quote.totalCopper ~= tonumber(total) or not riseUnshown(purchase) then
+        return false
+    end
+    purchase.shownChange = purchase.quote.totalCopper
+    return true
 end
 
 -- Give the client its standing purchase back — teardown, a dismissal, or a cap
@@ -4096,12 +4234,14 @@ function BBB:AHBuyGateOpen()
 end
 
 -- Click 2: pay the quote the player is looking at. **Call this from inside the OnClick
--- handler of a button the player pressed**: the client does not restrict
+-- handler of a button the player pressed**, or with `onePress` from that press's own finish
+-- over the game's answer to it (UI/Confirm.lua): the client does not restrict
 -- `ConfirmCommoditiesPurchase`, so nothing else keeps it from a timer. Every refusal
 -- happens before the call. `request` is `{ taskUid?, taskRevision?,
--- quantity?, totalCopper?, row? }`, where `quantity` and `totalCopper` are what the
--- surface showed, and a mismatch stops. Answers whether the call was issued, the
--- prepared record or the refusal word, and the detail.
+-- quantity?, totalCopper?, row?, onePress? }`, where `quantity` and `totalCopper` are what
+-- the surface showed, and a mismatch stops. `onePress` pays only what the first press itself
+-- agreed to: a purchase begun as one, at or under the total it showed. Answers whether the
+-- call was issued, the prepared record or the refusal word, and the detail.
 function BBB:AHBuyConfirm(request)
     ensureRegistered(self)
     if type(request) ~= "table" then return false, "client_error" end
@@ -4182,6 +4322,14 @@ function BBB:AHBuyConfirm(request)
         cancelPurchase(self, "quantity_changed")
         return false, "quantity_changed",
             { was = purchase.quantity, now = prepared.quantity }
+    end
+    -- The first press's own finish pays what that press was shown and no more, and no unit
+    -- that has turned dear since: the purchase stands, and a press of its own decides.
+    if request.onePress == true and (purchase.onePress ~= true or purchase.agreedCopper == nil
+        or purchase.quote.totalCopper > purchase.agreedCopper
+        or (tonumber(prepared.marginalUnitCopper) or math.huge) > (purchase.limitCopper or 0)) then
+        return false, "quote_changed",
+            { was = purchase.agreedCopper, now = purchase.quote.totalCopper }
     end
 
     -- Check 8b, against the SERVER's quote: the total the player is about to pay,
@@ -4344,27 +4492,20 @@ local function commitPress(self, request)
         _G.PlaceAuctionBid, "list", prepared.indexOnPage, prepared.totalCopper)
 end
 
--- The press itself: its revalidation runs as the click's own (`committing`), so check D1 may
--- spend the visit's one unproven deal purchase; a press that made no money call bought
--- nothing, and what D1 spent for it goes back.
+-- The press itself: its revalidation runs as the click's own (`committing`), so check D1 asks
+-- the game's message gate before a deal's bid.
 function BBB:AHBuyCommit(request)
     if type(request) ~= "table" then return commitPress(self, request) end
     -- A read-only request is a reading, never a purchase.
     if request.readOnly == true then return false, "client_error" end
-    local calls = buyCalls
     request.committing = true
-    -- Every exit, a raise included, leaves the request as it came and gives back what D1
-    -- spent for a press that made no money call.
+    -- Every exit, a raise included, leaves the request as it came.
     local done, ok, why, detail = pcall(function()
         local a, b, c = commitPress(self, request)
         if a then fillStep.note(self, request) end
         return a, b, c
     end)
-    local pressed = request.unprovenPressed
-    request.committing, request.unprovenPressed = nil, nil
-    if pressed and buyCalls == calls and callable(self.WatchDealUnprovenReleased) then
-        pcall(self.WatchDealUnprovenReleased, self, request.taskUid)
-    end
+    request.committing = nil
     if not done then error(ok, 0) end
     return ok, why, detail
 end
@@ -4911,6 +5052,8 @@ end
 local function confirmFromInvoice(self, held, index, count, paid)
     local rows = pendingRowsIfAny(self)
     if type(rows) == "table" and rows[index] == held then table.remove(rows, index) end
+    -- Its goods are in this mailbox: nothing lists them to be bought again.
+    if callable(self.BoughtProved) then pcall(self.BoughtProved, self, held.itemId, count) end
 
     -- A LOCAL attempt credits the player's own line and writes no task-lane receipt;
     -- the ledger row below is written for both lanes.
@@ -4918,8 +5061,8 @@ local function confirmFromInvoice(self, held, index, count, paid)
         if callable(self.ShoppingLocalRecordBought) then
             pcall(self.ShoppingLocalRecordBought, self, held.taskUid, count)
         end
-        -- A deal's purchase spends the visit's one of an unproven item, as a late
-        -- completion does (`bookConfirmed`).
+        -- A deal's purchase is booked on its line too, as a late completion's is
+        -- (`bookConfirmed`).
         if callable(self.WatchDealBought) and type(held.taskUid) == "string" then
             pcall(self.WatchDealBought, self, held.taskUid, count)
         end

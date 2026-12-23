@@ -21,12 +21,17 @@ local function label(key, fallback)
     return resolve(key, fallback)
 end
 
--- THE BLOCK'S SHAPE: label and figure pairs under one branded row, ages as notes. Indents
--- are layout and live here, not in a locale value: block rows one step, the stack row a
--- step further. Colours come from the window's palette at call time: the branded label
--- gold, figures white, secondary labels grey, ages the dimmest grey. The words carry
--- every fact; the colours only rank them.
-local layout = { block = "  ", nested = "    " }
+-- THE BLOCK'S SHAPE, on every client: rows set as the game sets its own, flush left and each
+-- opening on a capital. The first is in gold and holds the answer: what to do with a carried
+-- stack, where something is to be done, and the price that leads. Label and figure pairs
+-- follow, grey and white; one that is not the item's own live price is in the dimmest grey.
+-- The last row of everything the addon draws, the crate, recipe and max price rows and the list
+-- of variants included, is the closing row: our name, the source and age of the figure that
+-- leads, and the auction count at its right. With two sources the name stands on the leading
+-- figure's own age row and the delivered rows' age closes; with no age to state it opens the
+-- first row instead. Colours come from the window's palette at call time; the words carry every
+-- fact, the colours only rank them.
+local layout = { NAME = "BootyBayBroker" }
 
 local function ink(token, r, g, b)
     if type(BBB.PaletteRGB) == "function" then return BBB.PaletteRGB("token", token, r, g, b) end
@@ -34,47 +39,100 @@ local function ink(token, r, g, b)
 end
 
 function layout.labelColor() return ink("text.mid", 0.73, 0.71, 0.66) end
-function layout.ageColor() return ink("text.low", 0.58, 0.56, 0.52) end
--- The sell word ranks with the figures it sums up: their white, whichever word it is.
+function layout.dimColor() return ink("text.low", 0.58, 0.56, 0.52) end
+-- What is still to buy for a need, over a merchant's goods: the figures' white.
 function layout.wordColor() return 1, 1, 1 end
 -- The item lock's line, in the hue a refusal's reason takes.
 function layout.heldColor() return ink("tip.reason", 0.88, 0.64, 0.24) end
 
--- Whether the draw in progress put the auction count on an age row.
-local countDrawn = false
-
--- An age row: the block's indent, the dimmest grey; `right`, where given, the auction count
--- that row dates, on its right in the same ink.
-local function addAgeRow(tooltip, text, right)
-    local r, g, b = layout.ageColor()
-    if right then
-        tooltip:AddDoubleLine(layout.block .. text, right, r, g, b, r, g, b)
-        countDrawn = true
-        return
-    end
-    tooltip:AddLine(layout.block .. text, r, g, b)
+-- A row's words opened on a capital (UI/Widgets.lua raises every shipped alphabet): elsewhere
+-- they are fragments, spliced after others.
+function layout.opened(text)
+    local ui = BBB.UI
+    local raise = type(ui) == "table" and ui.OpenOnCapital or nil
+    return type(raise) == "function" and raise(text) or text
 end
 
--- A secondary label and figure pair: grey label, white figure.
-local function addFigureRow(tooltip, indent, text, money)
+-- `text` behind our name, for the closing row and for a row that stands with none under it.
+function layout.named(text) return layout.NAME .. BBB.JoinSeparator() .. text end
+
+-- `text` behind `side`, where one is given.
+function layout.sided(text, side)
+    return side and side .. BBB.JoinSeparator() .. text or text
+end
+
+-- The draw in progress, one table refilled at every fill (a hover is filled five times a
+-- second). `first`: no row of the block has drawn. `closes`: a row with our name or the closing
+-- one will, so the first leaves the name to it. `word`: "Auction it", waiting for the price row it
+-- opens. `words` and `right`: the closing row's age and what stands at its right, the auction count
+-- (`counted`: it drew) or `ends`, how long the prices still stand. `seen`: a sighting leads; `own`:
+-- the min buyout on screen is the hovered item's, and `led` its unit where it is not the one the
+-- player holds. `made`: what the piece gives disenchanted. `weak`: the sales estimate is a weak one.
+-- The rest is what was read of the fill: the item, its link and variant, the slot it was filled from
+-- with its count and whether it is bound or worth nothing to a merchant, whether the long form is
+-- asked for, and the figure that leads with its instant.
+local draw = {}
+
+local function beginDraw(tooltip, itemId)
+    for key in pairs(draw) do draw[key] = nil end
+    draw.tooltip, draw.itemId, draw.first = tooltip, itemId, true
+end
+
+-- One row: `text`, and a white `figure` at its right, both in the dimmest grey for `dim`. The
+-- first of the block is gold, a dim figure staying dim.
+local function addRow(tooltip, text, figure, dim)
     local r, g, b = layout.labelColor()
-    tooltip:AddDoubleLine(indent .. text, money, r, g, b, 1, 1, 1)
+    if dim then r, g, b = layout.dimColor() end
+    if draw.first then
+        draw.first = false
+        r, g, b = 1, 0.82, 0
+        if not draw.closes then text = layout.named(text) end
+    end
+    text = layout.opened(text)
+    if figure == nil then
+        tooltip:AddLine(text, r, g, b)
+        return
+    end
+    local fr, fg, fb = 1, 1, 1
+    if dim then fr, fg, fb = layout.dimColor() end
+    tooltip:AddDoubleLine(text, figure, r, g, b, fr, fg, fb)
+end
+
+-- A price row, opened by the word that waits for it.
+local function addPriceRow(tooltip, text, money, dim)
+    if draw.word then
+        text = draw.word .. BBB.JoinSeparator() .. text
+        draw.word = nil
+    end
+    addRow(tooltip, text, money, dim)
+end
+
+-- An age row: the dimmest grey; `right`, where given, in the same ink: the auction count that row
+-- dates, or how long the prices still stand (`draw.ends`).
+local function addAgeRow(tooltip, text, right)
+    local r, g, b = layout.dimColor()
+    if right then
+        tooltip:AddDoubleLine(layout.opened(text), right, r, g, b, r, g, b)
+        draw.counted = right ~= draw.ends
+        return
+    end
+    tooltip:AddLine(layout.opened(text), r, g, b)
 end
 
 -- Money renders through Bridge.lua's BBB:FormatMoneyIcons, never GetCoinTextureString,
 -- which drops zero denominations.
 
--- How close the delivered window must be to closing before the row counts down instead
--- of stating the age. No lower floor: the countdown runs to the close, and "prices end
--- in 1m" is the one fact that matters in the last minute.
+-- How close the delivered window must be to closing before the closing row counts down at its right,
+-- in the count's place. No lower floor: the countdown runs to the close, and "prices end in 1 m" is
+-- the one fact that matters in the last minute.
 local WINDOW_SOON_SECONDS = 30 * 60
 
 -- How old a STAMP is, in /bbb status's shared phrasing, or nil when it cannot be stated:
--- absent, non-numeric, NaN (it passes every comparison) or dated ahead of the clock.
--- "updated unknown" would read as a fault, so an unstateable age draws no row. The two
--- stamps (observation and download) are validated separately, since a chunk can carry
--- a good one beside a corrupt one. It also notes when the age it states will read
--- differently (`noteWordsChange`, from Core's ScanAgeChangesAt) for the pinned window.
+-- absent, non-numeric, NaN (it passes every comparison) or dated ahead of the clock. An
+-- unstateable age says nothing. The two stamps (observation and download) are validated
+-- separately, since a chunk can carry a good one beside a corrupt one. It also notes when the
+-- age it states will read differently (`noteWordsChange`, from Core's ScanAgeChangesAt) for
+-- the pinned window.
 local wordsChangeAt = nil  -- the earliest such instant the draw in progress noted
 
 local function noteWordsChange(at)
@@ -82,10 +140,10 @@ local function noteWordsChange(at)
     if wordsChangeAt == nil or at < wordsChangeAt then wordsChangeAt = at end
 end
 
-local function priceAge(stamp, now)
-    if type(BBB.ScanAgeText) ~= "function" then return nil end
-    if type(stamp) ~= "number" or stamp ~= stamp then return nil end
-    if stamp <= 0 then return nil end
+local function priceAge(stamp)
+    local now = BBB:ServerNow()
+    if type(BBB.ScanAgeText) ~= "function" or type(now) ~= "number" then return nil end
+    if type(stamp) ~= "number" or stamp ~= stamp or stamp <= 0 then return nil end
     -- Noted before the future-stamp refusal: such a stamp becomes stateable at its own
     -- instant, and the row reads differently from then on.
     if type(BBB.ScanAgeChangesAt) == "function" then noteWordsChange(BBB:ScanAgeChangesAt(stamp)) end
@@ -93,22 +151,20 @@ local function priceAge(stamp, now)
     return BBB:ScanAgeText(stamp)
 end
 
--- A continuous Forever row is attributed to one item's observation instant. At most one
--- bounded updater per tooltip edits its row in place; a clear, hide or new item ends it.
-local activeItemAge = {}
--- The updater a clear or hide last stood down, per tooltip: the client refills a hovered
--- slot five times a second (clear, then fill), and a refill of the same item at the same
--- stamp takes it back with its pending callback instead of building and arming another.
-local retiredItemAge = {}
+-- A continuous Forever row is attributed to one item's observation instant. At most one bounded
+-- updater per tooltip rewrites the row that states it, on the minute its words change; a clear, a
+-- hide or a new item ends it. One state table a tooltip, refilled: the client refills a hovered
+-- slot five times a second, and a refill of the same reading leaves the pending wake alone.
+local itemAges = {}
 
 local function stopItemAge(tooltip)
-    local state = activeItemAge[tooltip]
-    if state then
-        state.active = false
-        retiredItemAge[tooltip] = state
-    end
-    activeItemAge[tooltip] = nil
+    local state = itemAges[tooltip]
+    if state then state.active = false end
 end
+
+-- The item each tooltip's last draw put the auction count of on its closing row, and the hovers
+-- whose last draw has a long form (drawn again as its key goes down and up).
+local countShown, unfolds = {}, {}
 
 -- THE PINNED ITEM WINDOW'S RETRACTION. ItemRefTooltip is filled once and stays up, so a
 -- price row there must not outlive its window: a priced fill arms ONE callback at the
@@ -192,25 +248,31 @@ local function tooltipItemId(tooltip)
     return itemIdFromLink(link)
 end
 
--- A continuous row's ticking age in BBB:PriceAgeText's shared wording, through one query
--- table refilled per call (this runs once a second while a tooltip is up). `still` is a
--- row painted once: minutes at most, no seconds to freeze beside a ticking row.
+-- A continuous row's age in BBB:PriceAgeText's one short form ("2 m ago", "just now", "your
+-- scan · 2 m ago", "age unknown"), through one query table refilled per call. It counts minutes
+-- at most, so nothing moves while a row is read.
 local ageQuery = { source = "continuous" }
 
-local function itemAgeText(stamp, fromScan, still)
+local function itemAgeText(stamp, fromScan)
     ageQuery.asOf = stamp
     ageQuery.fromScan = fromScan and true or false
-    return BBB:PriceAgeText(ageQuery, nil, still)
+    return BBB:PriceAgeText(ageQuery, nil, true, true)
 end
 
--- A still continuous age (minutes, then days and hours past a day) next reads
--- differently at its next whole step, noted for the pinned window's refill.
-local function noteStillAgeChange(stamp)
-    local now = BBB:ServerNow()
-    if type(stamp) ~= "number" or type(now) ~= "number" or stamp > now then return end
+-- When a continuous age next reads differently, or nil where it states none: minutes, then
+-- days and hours past a day.
+local function itemAgeChangesAt(stamp, now)
+    if type(stamp) ~= "number" or stamp ~= stamp or stamp <= 0 or type(now) ~= "number"
+        or stamp > now then
+        return nil
+    end
     local age = now - stamp
     local step = age >= 86400 and 3600 or 60
-    noteWordsChange(stamp + step * (math.floor(age / step) + 1))
+    return stamp + step * (math.floor(age / step) + 1)
+end
+
+local function noteStillAgeChange(stamp)
+    noteWordsChange(itemAgeChangesAt(stamp, BBB:ServerNow()))
 end
 
 local function displayedItemId(tooltip)
@@ -400,7 +462,7 @@ local function metadataFontString(tooltip)
     return line
 end
 
-local refreshItemAge
+-- ── The closing row ─────────────────────────────────────────────────────────
 
 -- How wide the age row's words draw, and whether the font string measured them: its own
 -- measure of its whole text where it offers a readable one, else their length.
@@ -414,41 +476,40 @@ local function ageWidth(line, text)
     return #text, false
 end
 
+local refreshItemAge
+
+-- Wake `state` when its words next change, by one timer a tooltip: a wake already due sooner
+-- looks again then, and one armed over a later one leaves that one nothing to do.
 local function armItemAge(state)
-    if not state.active or state.armed or activeItemAge[state.tooltip] ~= state then return end
-    local after = BBB.ClientAfter
-    if type(after) ~= "function" then return end
-    state.armed = true
-    local wake = state.wake
-    if not wake then
-        wake = function()
-            state.armed = false
-            refreshItemAge(state)
-        end
-        state.wake = wake
+    if not state.active then return end
+    local now = BBB:ServerNow()
+    local due = itemAgeChangesAt(state.stamp, now)
+    if due == nil or (state.due ~= nil and state.due <= due) then return end
+    local turn = (state.turn or 0) + 1
+    state.turn, state.due = turn, due
+    if not BBB.ClientAfter(math.max(1, due - now), function()
+        if state.turn ~= turn then return end
+        state.due = nil
+        refreshItemAge(state)
+    end) then
+        state.due = nil
     end
-    local ok, armed = pcall(after, 1, wake)
-    if not ok or not armed then state.armed = false end
 end
 
 refreshItemAge = function(state)
-    if not state.active or activeItemAge[state.tooltip] ~= state then return end
-    local shown = state.tooltip and state.tooltip.IsShown
+    if not state.active then return end
+    local tooltip = state.tooltip
+    local shown = tooltip.IsShown
     local okShown, isShown = false, false
-    if type(shown) == "function" then okShown, isShown = pcall(shown, state.tooltip) end
-    if not okShown or not plainValue(isShown) or displayedItemId(state.tooltip) ~= state.itemId
-        or priceVariantOf(shownLink(state.tooltip), state.itemId) ~= state.variant then
-        stopItemAge(state.tooltip)
+    if type(shown) == "function" then okShown, isShown = pcall(shown, tooltip) end
+    if not okShown or not plainValue(isShown) or displayedItemId(tooltip) ~= state.itemId
+        or priceVariantOf(shownLink(tooltip), state.itemId) ~= state.variant then
+        stopItemAge(tooltip)
         return
     end
-    local text, tickable = itemAgeText(state.stamp, state.fromScan)
-    if not tickable then
-        stopItemAge(state.tooltip)
-        return
-    end
-    local okSet = pcall(state.line.SetText, state.line, layout.block .. text)
-    if not okSet then
-        stopItemAge(state.tooltip)
+    local text = layout.named(layout.sided(itemAgeText(state.stamp, state.fromScan), state.side))
+    if not pcall(state.line.SetText, state.line, text) then
+        stopItemAge(tooltip)
         return
     end
     -- The count on the row's right was placed against the words drawn with it: words wider
@@ -458,109 +519,107 @@ refreshItemAge = function(state)
         -- A width in the other unit says nothing against the widest: it starts again.
         if measured ~= state.measured or width > state.widest then
             state.widest, state.measured = width, measured
-            local show = methodOf(state.tooltip, "Show")
-            if show then pcall(show, state.tooltip) end
+            local show = methodOf(tooltip, "Show")
+            if show then pcall(show, tooltip) end
         end
     end
     armItemAge(state)
 end
 
-local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan, variant, right)
-    local text, tickable = itemAgeText(stamp, fromScan)
-    addAgeRow(tooltip, text, right)
-    if not tickable then return nil end
+-- The row that states the leading figure's age with our name before it, just drawn as the
+-- tooltip's last line, moves on with the minute where that age is an item's own reading.
+local function followItemAge(tooltip, text, side)
+    if not draw.stamp or itemAgeChangesAt(draw.stamp, BBB:ServerNow()) == nil then return end
     local line = metadataFontString(tooltip)
-    if not line then return nil end
-    fromScan = fromScan and true or false
-    local state = retiredItemAge[tooltip]
-    retiredItemAge[tooltip] = nil
-    if state and state.itemId == itemId and state.variant == variant and state.stamp == stamp
-        and state.fromScan == fromScan then
-        state.active, state.line = true, line
-    else
-        state = {
-            active = true,
-            tooltip = tooltip,
-            itemId = itemId,
-            variant = variant,
-            stamp = stamp,
-            fromScan = fromScan,
-            line = line,
-        }
+    if not line then return end
+    local state = itemAges[tooltip]
+    if state == nil then
+        state = { tooltip = tooltip }
+        itemAges[tooltip] = state
     end
-    state.counted = right ~= nil
+    state.active, state.line = true, line
+    state.itemId, state.variant = draw.itemId, draw.variant
+    state.stamp, state.fromScan, state.side = draw.stamp, draw.fromScan == true, side
+    state.counted = draw.counted == true
     state.widest, state.measured = ageWidth(line, text)
-    activeItemAge[tooltip] = state
-    return state
+    armItemAge(state)
 end
 
--- The player's OWN scan has its own form, "your scan · updated 2h ago": where the
--- figure came from and when. No countdown beside it: the scan window is measured forward
--- from the reading, so its age and its remainder are one fact. The age goes through
--- priceAge like every stamp.
-local function addScanMetadataLine(tooltip, scanAt, now)
-    local age = priceAge(scanAt, now)
-    if not age then return end
-    addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_SCAN_AGED", "your scan · updated %s", age))
+-- The leading figure's age on a row of our name.
+local function addNamedRow(tooltip, right, side)
+    local text = layout.named(layout.sided(draw.words, side))
+    addAgeRow(tooltip, text, right)
+    followItemAge(tooltip, text, side)
 end
 
--- A guildmate's or groupmate's scan (PeerPrices.lua) names whose scan and its age, in
--- BBB:PriceAgeText's words.
+-- The last row of everything the addon drew on the tooltip, and the layout over all of it: on
+-- Classic the vendor price is a MoneyFrame anchored to the LAST line when it was attached, so
+-- appended rows could overlap it. Show() is idempotent and does not re-fire OnTooltipSetItem;
+-- a no-op on Retail.
+local function closeBlock(tooltip)
+    if draw.closes == "named" then
+        addNamedRow(tooltip, draw.right, layout.homeSide())
+    elseif draw.closes then
+        addAgeRow(tooltip, draw.words, draw.right)
+    end
+    if draw.counted and draw.variant == nil then countShown[tooltip] = draw.itemId end
+    if (draw.closes or not draw.first) and type(tooltip.Show) == "function" then tooltip:Show() end
+    if draw.priced then
+        armRefRetraction(tooltip, draw.itemId, draw.variant)
+        armRefWords(tooltip, draw.itemId, draw.variant)
+    end
+end
+
+-- The player's OWN scan in its own form, "your scan · 2 h ago": where the figure came from and
+-- when. No countdown beside it: the scan window is measured forward from the reading, so its
+-- age and its remainder are one fact.
+local scanQuery = { source = "scan", fromScan = true }
+
+local function scanAgeWords(scanAt)
+    if not priceAge(scanAt) then return nil end
+    scanQuery.asOf = scanAt
+    return BBB:PriceAgeText(scanQuery, nil, true, true)
+end
+
+-- A guildmate's or groupmate's scan (PeerPrices.lua) names whose scan and its age.
 local peerQuery = { source = "peer" }
 
-local function addPeerMetadataLine(tooltip, peerAt, peerFrom, now)
-    if not priceAge(peerAt, now) then return end
+local function peerAgeWords(peerAt, peerFrom)
+    if not priceAge(peerAt) then return nil end
     peerQuery.asOf, peerQuery.peerFrom = peerAt, peerFrom
-    local text = BBB:PriceAgeText(peerQuery)
-    if type(text) == "string" then addAgeRow(tooltip, text) end
+    return BBB:PriceAgeText(peerQuery, nil, true, true)
 end
 
--- A finite delivery's age and whether it is only the FETCH's: `observedAt` (when the
--- market was read) where it validates, else `downloadTime` (when the chunk arrived,
--- which says nothing about how old its rows are); nil when neither is stateable. In that
--- order, so a valid observation instant notes only its own rungs.
-local function deliveredAge(observedAt, downloadTime, now)
-    local observed = priceAge(observedAt, now)
-    if observed then return observed, false end
-    local fetched = priceAge(downloadTime, now)
-    if fetched then return fetched, true end
+-- A finite delivery's age, worded as the FETCH's ("delivered 2 h ago") where only that is
+-- known: `observedAt` (when the market was read) where it validates, else `downloadTime` (when
+-- the chunk arrived, which says nothing about how old its rows are); nil when neither is
+-- stateable. In that order, so a valid observation instant notes only its own rungs.
+local function deliveredAgeWords(observedAt, downloadTime)
+    local observed = priceAge(observedAt)
+    if observed then return observed end
+    local fetched = priceAge(downloadTime)
+    if fetched then return BBB.FormatLabel("TOOLTIP_DELIVERY_FETCHED_AGED", "delivered %s", fetched) end
     return nil
 end
 
-local function deliveredAgeText(age, fetched)
-    if fetched then return BBB.FormatLabel("TOOLTIP_DELIVERY_FETCHED_AGED", "delivered %s", age) end
-    return BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", age)
-end
-
--- The delivered market value's own age, when the leading figure came from the player's
--- sweep: the two figures have different sources and ages. In the delivered forms' words,
--- static (the tooltip's one ticker belongs to the leading row); unstateable draws nothing.
--- `dates` names the rows it dates: "market", "trend" (the sales and trend rows) or "both";
--- `right` is the delivered row's auction count, or nil.
-local function addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt,
-    deliveredContinuous, dates, right)
+-- The delivered rows' own age where another source leads: it closes the block and names what it
+-- dates: "market", "trend" (the sales and trend rows) or "both". Unstateable draws nothing.
+local function deliveredRowsAge(observedAt, downloadTime, itemObservedAt, deliveredContinuous, dates)
     local age
     if deliveredContinuous then
-        age = itemAgeText(itemObservedAt, false, true)
+        age = itemAgeText(itemObservedAt, false)
         noteStillAgeChange(itemObservedAt)
     else
-        local now = BBB:ServerNow()
-        if type(now) ~= "number" then return end
-        local stamp, fetched = deliveredAge(observedAt, downloadTime, now)
-        if not stamp then return end
-        age = deliveredAgeText(stamp, fetched)
+        age = deliveredAgeWords(observedAt, downloadTime)
     end
-    if type(age) ~= "string" then return end
+    if type(age) ~= "string" then return nil end
+    age = layout.sided(age, layout.homeSide())
     if dates == "both" then
-        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_MARKET_TREND_AGED",
-            "market value, sales and trend · %s", age), right)
+        return BBB.FormatLabel("TOOLTIP_MARKET_TREND_AGED", "market value, sales and trend · %s", age)
     elseif dates == "trend" then
-        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_TREND_AGED", "sales and trend · %s", age),
-            right)
-    else
-        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_MARKET_AGED", "market value · %s", age),
-            right)
+        return BBB.FormatLabel("TOOLTIP_TREND_AGED", "sales and trend · %s", age)
     end
+    return BBB.FormatLabel("TOOLTIP_MARKET_AGED", "market value · %s", age)
 end
 
 -- Whether a guildmate's scan outlives the delivered close for this item, as the player's
@@ -572,75 +631,44 @@ local function peerOutlivesTheClose(itemId, peerEndsAt, expiresAt)
     return ok and type(map) == "table" and map[itemId] ~= nil
 end
 
--- The age row for the LEADING figure, said on every draw: a figure with no stamp is read
--- as fresh. ONE row at most: the age alone at or past WINDOW_SOON_SECONDS, the countdown
--- inside it, and nothing where no age is stateable. The stamp is `deliveredAge`'s, and a
--- fetch-only stamp is worded as the delivery's arrival. `observedAt` is a payload-level
--- max, so for one item it can understate the age; the lanes sweep a realm uniformly, and
--- the verb stays "updated", never "priced". `right`, the delivered row's auction count,
--- stands only on a delivered row's age.
-local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
-    fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous,
-    fromPeer, peerAt, peerFrom, peerEndsAt, variant, right)
+-- A finite delivery's age words where its figure leads, whether they state an age, which the count
+-- beside them needs, and inside WINDOW_SOON_SECONDS of the close the countdown: "2 h ago", true,
+-- "prices end in 12 m"; the countdown alone, for the words, where no age can be stated.
+-- `observedAt` is a payload-level max, so for one item it can understate the age; the lanes sweep
+-- a realm uniformly.
+local function deliveredLeadWords(itemId, expiresAt, downloadTime, observedAt, scanEndsAt,
+    scanContinuous, peerEndsAt)
     local now = BBB:ServerNow()
-    if type(now) ~= "number" then return end
-    if fromPeer then return addPeerMetadataLine(tooltip, peerAt, peerFrom, now) end
-    -- The row is about the LEADING figure: a buyout from the player's sweep gets the scan
-    -- form even over a delivered market value.
-    if fromScan then
-        if scanContinuous then
-            return addContinuousItemMetadataLine(tooltip, itemId, scanAt, true, variant)
-        end
-        return addScanMetadataLine(tooltip, scanAt, now)
-    end
-    if deliveredContinuous then
-        return addContinuousItemMetadataLine(tooltip, itemId, itemObservedAt, false, variant,
-            right)
-    end
-    -- Unreachable from a draw (a non-scan leading figure implies an open window), but
-    -- everything below does arithmetic on this stamp.
-    if type(expiresAt) ~= "number" then return end
-    local age, fetched = deliveredAge(observedAt, downloadTime, now)
+    -- The expiry is unreachable as anything but a number from a draw (a delivered leading
+    -- figure implies an open window), but everything below does arithmetic on it.
+    if type(now) ~= "number" or type(expiresAt) ~= "number" then return nil, false end
+    local age = deliveredAgeWords(observedAt, downloadTime)
     local remaining = expiresAt - now
+    if remaining >= WINDOW_SOON_SECONDS then
+        -- The words next change where the countdown band begins: the first whole second with
+        -- LESS than half an hour left.
+        noteWordsChange(math.floor(expiresAt - WINDOW_SOON_SECONDS) + 1)
+        return age, age ~= nil
+    end
     -- THE COUNTDOWN IS ABOUT THE SURFACE, NOT ONE SOURCE: where the player's sweep (open
     -- past the close, continuous on WoW Forever) or a guildmate's scan outlives the
-    -- delivered close AND lists this item, the figures do not go at the close, so the row
-    -- states the age instead. Asked only inside the countdown band.
-    local outlivesTheClose = remaining < WINDOW_SOON_SECONDS
-        and ((scanContinuous or (type(scanEndsAt) == "number" and scanEndsAt > expiresAt))
-                and type(BBB.ScanPriceFor) == "function" and BBB:ScanPriceFor(itemId) ~= nil
-            or peerOutlivesTheClose(itemId, peerEndsAt, expiresAt))
-    if remaining >= WINDOW_SOON_SECONDS or outlivesTheClose then
-        -- No countdown is due, so the row is the age alone. Its words next change where
-        -- the countdown band begins: the first whole second with LESS than half an hour
-        -- left.
-        if remaining >= WINDOW_SOON_SECONDS then
-            noteWordsChange(math.floor(expiresAt - WINDOW_SOON_SECONDS) + 1)
-        end
-        if not age then return end
-        addAgeRow(tooltip, deliveredAgeText(age, fetched), right)
-        return
+    -- delivered close AND lists this item, the figures do not go at the close, so the age
+    -- stands alone. Asked only inside the countdown band.
+    if (scanContinuous or (type(scanEndsAt) == "number" and scanEndsAt > expiresAt))
+        and type(BBB.ScanPriceFor) == "function" and BBB:ScanPriceFor(itemId) ~= nil
+        or peerOutlivesTheClose(itemId, peerEndsAt, expiresAt) then
+        return age, age ~= nil
     end
-    -- The phrasing comes from the subsystem that owns it, and this is also the guard for a
-    -- window that closed since the clock read above: PriceWindowText re-resolves through
-    -- currentBucket and answers nil, so the draw ends here.
+    -- The phrasing comes from the subsystem that owns it; nil where the window closed since
+    -- the clock read above, and then the age stands alone.
     local left = BBB:PriceWindowText()
-    if not left then return end
-    local text
-    if age and fetched then
-        text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON_FETCHED_AGED",
-            "prices end in %s · delivered %s", left, age)
-    elseif age then
-        text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON_AGED", "prices end in %s · updated %s",
-            left, age)
-    else
-        text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON", "prices end in %s", left)
-    end
-    -- "prices end in" alone states no age, so the count it would leave undated goes too.
-    addAgeRow(tooltip, text, age and right or nil)
+    if not left then return age, age ~= nil end
     -- Whole minutes rounded UP, so the words next change at the minute below.
     local minutesLeft = math.ceil(remaining / 60)
     if minutesLeft > 1 then noteWordsChange(expiresAt - 60 * (minutesLeft - 1)) end
+    local ends = BBB.FormatLabel("TOOLTIP_WINDOW_SOON", "prices end in %s", left)
+    if not age then return ends, false end
+    return age, true, ends
 end
 
 -- Set the first time a price row is DRAWN this session and cleared by the cue below: no
@@ -706,6 +734,18 @@ local function retailOrForever(addon)
     return version == "retail" or version == "forever"
 end
 
+-- While a goblin's auction house stands open, the side whose house every held price is from, in the
+-- game's own word, for the row that closes the block; else nil. WoW Forever, whose goblin houses
+-- are markets of their own.
+function layout.homeSide()
+    if type(BBB.IsNeutralAuctionHouse) ~= "function" or gameVersion(BBB) ~= "forever" then return nil end
+    local ok, goblin = pcall(BBB.IsNeutralAuctionHouse, BBB)
+    if not ok or goblin ~= true then return nil end
+    local okSide, side = pcall(BBB.GetUploadFaction, BBB)
+    if not okSide or (side ~= "Alliance" and side ~= "Horde") then return nil end
+    return readableString(rawget(_G, "FACTION_" .. side:upper())) or side
+end
+
 --- Whether this client's deliveries say how sure each sales estimate is, so the sold per day
 --- row's confidence switches are offered: WoW Forever. Elsewhere every estimate draws.
 function BBB:TooltipSoldTiersOffered()
@@ -719,36 +759,93 @@ function BBB:TooltipBuyoutOffered()
     return retailOrForever(self)
 end
 
--- The player's tooltip switches: the price line, then the stack row, the market row and
--- the price change row, which only hide within it, the change's span, whether both
--- figure rows are plain switches (TooltipBuyoutOffered), the list of variants, the min
--- buyout row and the sold per day row, which only hide within it too, that row's three
--- confidence switches (low, medium, high; all on where TooltipSoldTiersOffered is false),
--- whether it draws the estimate's range, which is off until asked for, the auction count
--- with the sell advice (TooltipSellOffered), and the row for what the auction house showed
--- the player (TooltipSeenOffered).
--- All false for every way the preference
--- cannot be read: Bridge:ProfileTable contains AceDB's raising section read and the
--- index, and the containment at the call covers the cell dereferences. An unset stack,
--- market, trend, buyout, confidence, sell or seen cell is on, an unset sold cell follows the
--- trend cell, which once switched both rows, and an unset variants cell is off, as the
--- Settings page reads them. A file-local function, so the containment allocates nothing on
--- Retail's re-dispatch path.
-local function tooltipSwitches(addon)
+-- The player's tooltip switches, read into one table: `enabled` (the price line; the others only
+-- hide within it), the stack, market, price change (`trend`) and sold per day rows, the
+-- change's `span`, `plain` (both figure rows are plain switches: TooltipBuyoutOffered), the
+-- list of `variants`, the min `buyout` row, the sold row's three confidence switches (all on
+-- where TooltipSoldTiersOffered is false) and its `range`, off until asked for, the auction
+-- count with the sell advice (`sell`, TooltipSellOffered), what the auction house showed the
+-- player (`seen`, TooltipSeenOffered) and what a merchant asks (`merchant`, TooltipMerchantOffered).
+-- `kept` is the player's key up with the min buyout kept: that row and the closing one alone draw,
+-- with no word, which on some goods and not on others would read as no advice.
+-- `enabled` is false for every way the preference cannot be read: Bridge:ProfileTable contains
+-- AceDB's raising section read and the index, and the containment at the call covers the cell
+-- dereferences. An unset stack, market, trend, buyout, confidence, sell or seen cell is on, an
+-- unset sold cell follows the trend cell, which once switched both rows, and an unset variants
+-- cell is off, as the Settings page reads them.
+local switch = { enabled = false }
+
+local function readSwitches(addon)
+    switch.enabled = false
     local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
-    if not preference or not preference.enabled then return false, false, false, false end
+    if not preference or not preference.enabled then return end
     local version = gameVersion(addon)
     local plain = version == "retail" or version == "forever"
     local untiered = version ~= "forever"
-    local trend = preference.trend ~= false
-    local sold = preference.sold
-    if sold == nil then sold = trend end
-    return true, preference.stack ~= false, preference.market ~= false,
-        trend, preference.change, plain,
-        preference.variants == true, not plain or preference.buyout ~= false,
-        sold == true, untiered or preference.soldLow ~= false,
-        untiered or preference.soldMedium ~= false, untiered or preference.soldHigh ~= false,
-        preference.soldRange == true, preference.sell ~= false, preference.seen ~= false
+    switch.plain, switch.span = plain, preference.change
+    switch.stack, switch.market = preference.stack ~= false, preference.market ~= false
+    switch.trend = preference.trend ~= false
+    if preference.sold == nil then
+        switch.sold = switch.trend
+    else
+        switch.sold = preference.sold == true
+    end
+    switch.variants = preference.variants == true
+    switch.buyout = not plain or preference.buyout ~= false
+    switch.soldLow = untiered or preference.soldLow ~= false
+    switch.soldMedium = untiered or preference.soldMedium ~= false
+    switch.soldHigh = untiered or preference.soldHigh ~= false
+    switch.range, switch.sell = preference.soldRange == true, preference.sell ~= false
+    switch.seen = preference.seen ~= false
+    switch.merchant = plain and addon:TooltipNewLineOn("merchant")
+    switch.kept = plain and switch.buyout and preference.keep == true and not addon:TooltipKeyHeld()
+    if switch.kept then
+        switch.stack, switch.market, switch.trend, switch.sold = false, false, false, false
+        switch.variants, switch.merchant = false, false
+    end
+    switch.enabled = true
+end
+
+-- LINES THAT CAME AFTER THE OTHERS: each starts on, but off for a player who had switched one of the
+-- `earlier` cells off by the login it came with, and where its own `startsOff` says so. That
+-- login, once every addon has loaded, writes the answer, so what the player hides later never
+-- moves it.
+local newLines = { cells = { merchant = false }, earlier = { "buyout", "stack", "market", "sold", "trend",
+    "soldLow", "soldMedium", "soldHigh", "sell", "seen", "recipe", "crates" } }
+
+--- Name `cell` of the tooltip's settings as such a line; `startsOff`, optional, a function that
+--- answers true where it starts off for another reason. Called as a file loads.
+function BBB:AddTooltipLine(cell, startsOff) newLines.cells[cell] = startsOff or false end
+
+function newLines.startsOn(preference, cell)
+    for _, line in ipairs(newLines.earlier) do
+        if preference[line] == false then return false end
+    end
+    local startsOff = newLines.cells[cell]
+    if type(startsOff) ~= "function" then return true end
+    local ok, off = pcall(startsOff)
+    return ok and off ~= true
+end
+
+--- Whether that line is on: the player's own choice, or as it starts.
+function BBB:TooltipNewLineOn(cell)
+    local preference = self.ProfileTable and self:ProfileTable("tooltip")
+    if type(preference) ~= "table" then return false end
+    if preference[cell] ~= nil then return preference[cell] == true end
+    return newLines.startsOn(preference, cell)
+end
+
+function newLines.settle()
+    local preference = retailOrForever(BBB) and BBB.ProfileTable and BBB:ProfileTable("tooltip")
+    if type(preference) ~= "table" then return end
+    for cell in pairs(newLines.cells) do
+        if preference[cell] == nil then preference[cell] = newLines.startsOn(preference, cell) end
+    end
+end
+
+-- Whether the price line is on, `switch` then holding the rest as they stand.
+local function switchedOn()
+    return pcall(readSwitches, BBB) and switch.enabled
 end
 
 -- ── Only while a key is held (Retail and WoW Forever) ───────────────────────
@@ -773,17 +870,44 @@ local function chosenKey(addon)
     return key
 end
 
---- Whether the block may draw as far as the player's key goes: always where none is chosen,
---- else while that key is held. A reader the client lacks, one that raises, a secret answer
---- and a preference that cannot be read all keep it shut.
-function BBB:TooltipKeyHeld()
-    local ok, key = pcall(chosenKey, self)
-    if not ok then return false end
-    if key == nil then return true end
+-- Whether that key is down. A reader the client lacks, one that raises and a secret answer read as up.
+local function keyDown(key)
     local read = rawget(_G, KEY_READERS[key])
     if type(read) ~= "function" then return false end
-    local okDown, down = pcall(read)
-    return okDown and plainValue(down) and true or false
+    local ok, down = pcall(read)
+    return ok and plainValue(down) and true or false
+end
+
+--- Whether the block may draw as far as the player's key goes: always where none is chosen,
+--- else while that key is held. A preference that cannot be read keeps it shut.
+function BBB:TooltipKeyHeld()
+    local ok, key = pcall(chosenKey, self)
+    return ok and (key == nil or keyDown(key))
+end
+
+-- THE LONG FORM, what a held Shift adds to the block: what a stack brings each way, a piece's
+-- materials, where each holder keeps his, every variant of a long list. A player who shows the prices
+-- themselves with Shift asked for those alone, so there it takes Alt with it. One answer for every row
+-- that has such a form, read once a draw.
+local function longForm()
+    if draw.long == nil then
+        local ok, key = pcall(chosenKey, BBB)
+        draw.long = keyDown("shift") and (not ok or key ~= "shift" or keyDown("alt"))
+    end
+    return draw.long
+end
+
+--- Its keys as the player's language writes them, for a text that names them.
+function BBB:TooltipLongFormKeys()
+    local ok, key = pcall(chosenKey, self)
+    if ok and key == "shift" then return label("TOOLTIP_DETAIL_KEYS", "Shift+Alt") end
+    return label("TOOLTIP_DETAIL_KEY", "Shift")
+end
+
+--- Whether an item tooltip holds the min buyout and its age alone, the player's key being up and
+--- that figure kept: what its other rows would say, nothing under the pointer says now.
+function BBB:TooltipKeepsBuyout()
+    return BBB.IN_GAME_PRICE_DELIVERY_ENABLED and switchedOn() and switch.kept == true
 end
 
 -- ── The stack the tooltip is showing ────────────────────────────────────────
@@ -831,13 +955,19 @@ local function readableInteger(value, low, high)
     return value
 end
 
--- The (bag, slot) the modern tooltip was filled from, or nil.
-local function modernSlot(tooltip)
+-- The client call the modern tooltip was filled by ("GetBagItem") and its info, or nil.
+local function modernFill(tooltip)
     local info = answerOf(methodOf(tooltip, "GetProcessingTooltipInfo"), tooltip)
     if info == nil then info = answerOf(methodOf(tooltip, "GetPrimaryTooltipInfo"), tooltip) end
     if type(info) ~= "table" then return nil end
     local okName, getter = pcall(fieldOf, info, "getterName")
-    if not okName or readableString(getter) ~= "GetBagItem" then return nil end
+    return okName and readableString(getter) or nil, info
+end
+
+-- The (bag, slot) the modern tooltip was filled from, or nil.
+local function modernSlot(tooltip)
+    local getter, info = modernFill(tooltip)
+    if getter ~= "GetBagItem" then return nil end
     local okArgs, args = pcall(fieldOf, info, "getterArgs")
     if not okArgs or type(args) ~= "table" then return nil end
     return rawget(args, 1), rawget(args, 2)
@@ -953,38 +1083,48 @@ local function legacySlot(tooltip)
     return nil
 end
 
--- How many of `itemId` the tooltip shows, when a stack of two or more read off its own
--- slot; nil otherwise.
-local function shownStack(tooltip, itemId, slotOf)
-    if not slotOf or tooltip == rawget(_G, "ItemRefTooltip") then return nil end
+-- The slot the tooltip was filled from as `bag, slot`, each a whole number the client could
+-- hold, or nil: never for the pinned window, which shows a link.
+local function filledSlot(tooltip, slotOf)
+    local containers = BBB.Containers
+    if not slotOf or tooltip == rawget(_G, "ItemRefTooltip") or type(containers) ~= "table" then
+        return nil
+    end
     local okSlot, rawBag, rawSlot = pcall(slotOf, tooltip)
     if not okSlot then return nil end
-    -- Containers.lua's slotItem, the read Bags.lua's total uses.
-    local containers = BBB.Containers
-    if type(containers) ~= "table" then return nil end
-    local read = containers.slotItem
-    if type(read) ~= "function" then return nil end
     local bag = readableInteger(rawBag, tonumber(containers.MIN_CONTAINER_INDEX) or -1,
         tonumber(containers.MAX_CONTAINER_INDEX) or 32)
     local slot = readableInteger(rawSlot, 1, MAX_SLOT_INDEX)
     if not (bag and slot) then return nil end
-    local ok, slotItemId, count = pcall(read, bag, slot)
-    if not ok or readableInteger(slotItemId, 1, 2 ^ 31) ~= itemId then return nil end
-    count = readableInteger(count, 2, MAX_TOOLTIP_STACK)
-    return count
+    return bag, slot
 end
 
--- The row under the leading figure: that per-unit figure times the stack, refused unless
--- the product is an exact integer.
-local function addStackLine(tooltip, unit, count)
-    if not count or type(unit) ~= "number" or unit ~= unit or unit < 0 then return end
+-- What that slot holds, read once a draw and only for a row that asks: `count, bound, noValue`
+-- (whether no merchant buys it), through Containers.lua's slotItem as Bags.lua's total reads it, or
+-- nil where it is not the hovered item.
+local function shownStack()
+    if draw.read or not draw.bag then return draw.count, draw.bound, draw.noValue end
+    draw.read = true
+    local read = BBB.Containers.slotItem
+    if type(read) ~= "function" then return nil end
+    local ok, held, count, bound, noValue = pcall(read, draw.bag, draw.slot)
+    if not ok or readableInteger(held, 1, 2 ^ 31) ~= draw.itemId then return nil end
+    draw.count, draw.bound = readableInteger(count, 1, MAX_TOOLTIP_STACK), plainValue(bound) == true
+    draw.noValue = plainValue(noValue)
+    return draw.count, draw.bound, draw.noValue
+end
+
+-- The row under the leading figure: that per-unit figure times the stack on show, where it is
+-- two or more and can be sold; refused unless the product is an exact integer.
+local function addStackRow(tooltip, unit)
+    if not switch.stack or type(unit) ~= "number" or unit ~= unit or unit < 0 then return end
+    local count, bound = shownStack()
+    if not count or count < 2 or bound then return end
     local total = unit * count
     if total >= 2 ^ 53 then return end
     local text = BBB:FormatMoneyIcons(total)
     if not text then return end
-    -- Nested one step under the figure it multiplies.
-    addFigureRow(tooltip, layout.nested,
-        BBB.FormatLabel("TOOLTIP_STACK_TOTAL", "stack of %d", count), text)
+    addRow(tooltip, BBB.FormatLabel("TOOLTIP_STACK_TOTAL", "stack of %d", count), text)
 end
 
 -- A delivered column by NAME, the last occurrence winning, as the bucket's map does.
@@ -998,13 +1138,11 @@ end
 
 -- WoW Forever's last-seen line. An item the house's newest complete sweep did not list
 -- (valueFlags bit 32) may carry the buyout the last scan that listed it saw
--- (`lastSeenBuyout`); it is drawn muted under the promoted market value with the row's own
--- age, and the quote's `lastSeen` field is its one other reader, under the same rule. Fail
--- closed: a row carrying the column without the
--- verdict, without a confidence above zero, or with a figure under one copper draws
--- nothing extra, and an age that cannot be stated drops the line.
-local LAST_SEEN_AGE = { units = 2 }
-
+-- (`lastSeenBuyout`); it is drawn muted under the promoted market value, which the closing row
+-- dates with it, and the quote's `lastSeen` field is its one other reader, under the same rule.
+-- Fail closed: a row carrying the column without the verdict, without a confidence above zero, or
+-- with a figure under one copper draws nothing extra, and an age that cannot be stated drops the
+-- line.
 local function notListedNow(fields, row)
     local column = columnOf(fields, "valueFlags")
     local flags = column and row[column]
@@ -1024,13 +1162,10 @@ local function addLastSeenLine(tooltip, fields, row, itemObservedAt)
     if type(itemObservedAt) ~= "number" or type(now) ~= "number" or itemObservedAt > now then
         return
     end
-    local age = BBB.AgeAgoText(now - itemObservedAt, LAST_SEEN_AGE)
     local money = BBB:FormatMoneyIcons(seen)
-    if type(age) ~= "string" or not money then return end
-    noteStillAgeChange(itemObservedAt)
-    local join = BBB.JoinSeparator()
-    addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_LAST_SEEN", "last seen %s", money) .. join
-        .. age .. join .. label("TOOLTIP_NOT_IN_NEWEST_SCAN", "not in the newest scan"))
+    if not money then return end
+    addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_LAST_SEEN", "last seen %s", money) .. BBB.JoinSeparator()
+        .. label("TOOLTIP_NOT_IN_NEWEST_SCAN", "not in the newest scan"))
 end
 
 -- THE SALES AND TREND ROWS (Retail and WoW Forever). Seven optional delivered columns, read
@@ -1194,41 +1329,24 @@ function BBB:SoldPerDayCell(quote, named)
     return text
 end
 
--- Both rows off the delivered row, each independent and each under its own switch
--- (`showSold`, with the three confidence switches and `range`, the estimate's range beside
--- it, and `showChange`); nothing on a client without the feature.
-local function trendRows(fields, row, span, showSold, showChange, low, medium, high, range)
+-- Both rows off the delivered row, each independent and each under its own switch (the sales row
+-- with its three confidence switches and the estimate's range beside it); nothing on a client
+-- without the feature. An estimate the data itself calls weak is dim (`draw.weak`).
+local function trendRows(fields, row)
     if type(fields) ~= "table" or type(row) ~= "table" then return nil end
     local point, lowEnd, highEnd, trend1d, trend3d, trend7d
-    if showSold and soldTierShown(cellOf(fields, row, "soldPerDayTier"), low, medium, high) then
+    local tier = cellOf(fields, row, "soldPerDayTier")
+    draw.weak = tier == 1
+    if switch.sold and soldTierShown(tier, switch.soldLow, switch.soldMedium, switch.soldHigh) then
         point, lowEnd, highEnd = cellOf(fields, row, "soldPerDay"),
             cellOf(fields, row, "soldPerDayLow"), cellOf(fields, row, "soldPerDayHigh")
     end
-    if showChange then
+    if switch.trend then
         trend1d, trend3d, trend7d = cellOf(fields, row, "trend1d"),
             cellOf(fields, row, "trend3d"), cellOf(fields, row, "trend7d")
     end
-    return BBB:SalesTrendRows(point, lowEnd, highEnd, trend1d, trend3d, trend7d, span or "3d",
-        not range)
-end
-
--- `lead`: no figure row drew above them, so the first carries the brand and the leading
--- row's palette, as a leading figure does.
-local function addTrendRow(tooltip, lead, text, figure)
-    if lead then
-        tooltip:AddDoubleLine("BootyBayBroker" .. BBB.JoinSeparator() .. text, figure, 1, 0.82,
-            0, 1, 1, 1)
-    else
-        addFigureRow(tooltip, layout.block, text, figure)
-    end
-end
-
-local function addTrendRows(tooltip, soldLabel, sold, changeLabel, change, lead)
-    if sold then
-        addTrendRow(tooltip, lead, soldLabel, sold)
-        lead = false
-    end
-    if change then addTrendRow(tooltip, lead, changeLabel, change) end
+    return BBB:SalesTrendRows(point, lowEnd, highEnd, trend1d, trend3d, trend7d,
+        switch.span or "3d", not switch.range)
 end
 
 -- ── Every held variant (WoW Forever) ────────────────────────────────────────
@@ -1238,13 +1356,9 @@ end
 -- else its market value), the hovered one first and marked, the rest cheapest first.
 -- Every figure is read through the quote, so the list shows nothing the quote would not;
 -- it is drawn text, and nothing reads it back. A hover folds a long list; the pinned
--- window and a held Shift show it whole.
+-- window and the long form show it whole.
 BBB.TOOLTIP_VARIANT_ROWS = BBB.TOOLTIP_VARIANT_ROWS or 10
 BBB.TOOLTIP_VARIANT_MIN_HIDDEN = BBB.TOOLTIP_VARIANT_MIN_HIDDEN or 3
-
--- The hovers whose last draw listed variants a held Shift shows whole and a released one
--- folds: drawn again as Shift goes down and up.
-local shiftShaped = {}
 
 --- Whether this client draws the list of variants and offers its switch: WoW Forever,
 --- where the shipped suffix names load.
@@ -1298,12 +1412,13 @@ local function variantName(itemId, variant)
     return label("TOOLTIP_VARIANT_UNNAMED", "unnamed variant")
 end
 
--- `leadStamp` is the instant the leading row's delivered age states, where it states one.
+-- `leadStamp` is the instant the row with our name states of the figure that leads, where it does,
+-- and `leadScan` whether that is the player's own scan.
 -- A figure the player's row switches hide is no figure here either: a variant left with
 -- none is not listed, nor the hovered one with none where the leading row (`saidNoPrice`)
--- already said so.
-local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyout, showMarket,
-    saidNoPrice)
+-- already said so, nor where a listing the player has seen since leads: its older price has left.
+local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, leadScan, showBuyout,
+    showMarket, saidNoPrice)
     if not BBB:TooltipVariantsOffered() or foreverPlainItem(itemId) then return end
     local scratch = variantScratch
     local ids, quotes, order = scratch.ids, scratch.quotes, scratch.order
@@ -1323,7 +1438,7 @@ local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyo
         end
         if read and read.variantExact and (read.buyout or read.market) then
             if ids[i] == priceVariant then
-                hoveredAt = i
+                if not draw.seen then hoveredAt = i end
             else
                 held = held + 1
                 order[held] = i
@@ -1337,18 +1452,11 @@ local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyo
     local lead = (priceVariant ~= nil and not (saidNoPrice and hoveredAt == nil)) and 1 or 0
     local rows = held + lead
     local shown = rows
-    local shift = rawget(_G, "IsShiftKeyDown")
-    local whole = tooltip == rawget(_G, "ItemRefTooltip")
-    local foldable = rows - BBB.TOOLTIP_VARIANT_ROWS >= BBB.TOOLTIP_VARIANT_MIN_HIDDEN
-    if not whole and foldable then shiftShaped[tooltip] = true end
-    if not whole and type(shift) == "function" then
-        local okShift, down = pcall(shift)
-        whole = okShift and plainValue(down) and true or false
-    end
-    if not whole and foldable then
-        shown = BBB.TOOLTIP_VARIANT_ROWS
-    end
-    -- The shown rows' ages, whether one row can date them all, and whether the leading
+    local foldable = tooltip ~= rawget(_G, "ItemRefTooltip")
+        and rows - BBB.TOOLTIP_VARIANT_ROWS >= BBB.TOOLTIP_VARIANT_MIN_HIDDEN
+    if foldable then unfolds[tooltip] = true end
+    if foldable and not longForm() then shown = BBB.TOOLTIP_VARIANT_ROWS end
+    -- The shown rows' ages, whether one row can date them all, and whether the closing
     -- row already dates that instant.
     local shared, same, stated = nil, true, leadStamp ~= nil
     for k = 1, shown do
@@ -1356,10 +1464,11 @@ local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyo
         local quote = at and quotes[at]
         if quote then
             local stamp = quote.buyout and quote.asOf or quote.marketAsOf
-            local age = itemAgeText(stamp, false, true)
+            local ownScan = quote.fromScan and quote.buyout ~= nil
+            local age = itemAgeText(stamp, ownScan)
             noteStillAgeChange(stamp)
             if shared == nil then shared = age elseif age ~= shared then same = false end
-            if stamp ~= leadStamp or quote.fromScan or quote.fromPeer then stated = false end
+            if stamp ~= leadStamp or (ownScan or false) ~= leadScan or quote.fromPeer then stated = false end
         end
     end
     local labelR, labelG, labelB = layout.labelColor()
@@ -1375,39 +1484,43 @@ local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyo
             text = BBB.FormatLabel("TOOLTIP_VARIANT_THIS", "%s · this one", text)
         end
         if quote and not same then
-            ageQuery.asOf, ageQuery.fromScan = quote.buyout and quote.asOf or quote.marketAsOf, false
+            ageQuery.asOf = quote.buyout and quote.asOf or quote.marketAsOf
+            ageQuery.fromScan = quote.fromScan and quote.buyout ~= nil
             local age = BBB:PriceAgeText(ageQuery, nil, true, true)
             if type(age) == "string" then text = text .. BBB.JoinSeparator() .. age end
         end
-        local r, g, b = labelR, labelG, labelB
-        if k <= lead then r, g, b = 1, 0.82, 0 end
+        -- White is the hovered piece's own price; its siblings' stand in the labels' grey.
+        local r, g, b, fr, fg, fb = labelR, labelG, labelB, labelR, labelG, labelB
+        if k <= lead then r, g, b, fr, fg, fb = 1, 0.82, 0, 1, 1, 1 end
         if quote then
-            tooltip:AddDoubleLine(layout.block .. text,
-                BBB:FormatMoneyIcons(quote.buyout or quote.market), r, g, b, 1, 1, 1)
+            tooltip:AddDoubleLine(layout.opened(text),
+                BBB:FormatMoneyIcons(quote.buyout or quote.market), r, g, b, fr, fg, fb)
         else
-            local mr, mg, mb = layout.ageColor()
-            tooltip:AddDoubleLine(layout.block .. text, "—", r, g, b, mr, mg, mb)
+            local mr, mg, mb = layout.dimColor()
+            tooltip:AddDoubleLine(layout.opened(text), "—", r, g, b, mr, mg, mb)
         end
     end
-    if same and not stated and type(shared) == "string" then addAgeRow(tooltip, shared) end
+    if same and not stated and type(shared) == "string" then
+        addAgeRow(tooltip, label("PREF_TOOLTIP_VARIANTS_LABEL", "Variants") .. BBB.JoinSeparator() .. shared)
+    end
     if shown < rows then
         addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_VARIANTS_FOLDED",
-            "%d of %d variants · hold Shift for all", shown, rows))
+            "%d of %d variants · hold %s for all", shown, rows, BBB:TooltipLongFormKeys()))
     end
 end
 
--- A WoW Forever link naming a variant the read holds no figure of its own for: the leading
--- row says only that, since a delivered row can count a variant it gives no figure, and a
--- newer scan or a guildmate's price can lead the item's figure. The item's figures follow
--- as secondary rows labelled any variant's. Where the delivery names the min buyout the
--- variant was last seen at (BBB:PriceVariantLastSeen, display only), the row's right side
--- says that, and the row beneath says when, under it: muted as "no price" is, since it is
--- not a live figure, and never a word on whether the variant is listed now. The age on a
--- row of its own and in one unit keeps the row inside the width the translations allow.
+-- A WoW Forever link naming a variant the read holds no figure of its own for: the first row
+-- says only that, since a delivered row can count a variant it gives no figure, and a newer
+-- scan or a guildmate's price can lead the item's figure. The item's figures follow in the
+-- dimmest grey, labelled any variant's. Where the delivery names the min buyout the variant was
+-- last seen at (BBB:PriceVariantLastSeen, display only), the row's right side says that, and the
+-- row beneath says when: dim as "no price" is, since it is not a live figure, and never a word
+-- on whether the variant is listed now. The age on a row of its own and in one unit keeps the
+-- first inside the width the translations allow; `own` where an earlier scan of the player's saw it,
+-- which that row then says.
 local LEAD_SEEN_AGE = { units = 1 }
 
-local function addUnpricedLead(tooltip, seenCopper, seenAt)
-    local r, g, b = layout.ageColor()
+local function addUnpricedLead(tooltip, seenCopper, seenAt, own)
     local now = BBB:ServerNow()
     local money, age
     if type(seenCopper) == "number" and type(seenAt) == "number" and type(now) == "number"
@@ -1415,28 +1528,36 @@ local function addUnpricedLead(tooltip, seenCopper, seenAt)
         money = BBB:FormatMoneyIcons(seenCopper)
         age = BBB.AgeAgoText(now - seenAt, LEAD_SEEN_AGE)
     end
-    local brand = label("TOOLTIP_VARIANT_UNPRICED_LABEL", "BootyBayBroker · this variant")
+    local this = label("TOOLTIP_VARIANT_UNPRICED_LABEL", "this variant")
     if not money or type(age) ~= "string" then
-        tooltip:AddDoubleLine(brand, label("TOOLTIP_VARIANT_UNPRICED", "no price"),
-            1, 0.82, 0, r, g, b)
+        addPriceRow(tooltip, this, label("TOOLTIP_VARIANT_UNPRICED", "no price"), true)
         return true
     end
     noteStillAgeChange(seenAt)
-    tooltip:AddDoubleLine(brand, BBB.FormatLabel("TOOLTIP_LAST_SEEN", "last seen %s", money),
-        1, 0.82, 0, r, g, b)
-    -- The age, right under the figure it dates.
-    tooltip:AddDoubleLine(" ", age, r, g, b, r, g, b)
+    addPriceRow(tooltip, this, BBB.FormatLabel("TOOLTIP_LAST_SEEN", "last seen %s", money), true)
+    addAgeRow(tooltip, own and itemAgeText(seenAt, true) or BBB.FormatLabel("TOOLTIP_SEEN_AGED", "seen %s", age))
+end
+
+-- The last price seen of the item, or of the hovered variant (WoW Forever): its money and the words
+-- that say when, and that it was the player's own scan where it was; nil where none can be drawn.
+local function lastSighting()
+    local copper, at, own = BBB:PriceVariantLastSeen(draw.itemId, draw.variant)
+    local now = BBB:ServerNow()
+    if type(copper) ~= "number" or type(at) ~= "number" or type(now) ~= "number" or at > now then return nil end
+    local money, age = BBB:FormatMoneyIcons(copper), BBB.AgeAgoText(now - at, LEAD_SEEN_AGE)
+    if type(money) ~= "string" or type(age) ~= "string" then return nil end
+    noteStillAgeChange(at)
+    return money, own and itemAgeText(at, true) or BBB.FormatLabel("TOOLTIP_SEEN_AGED", "seen %s", age)
 end
 
 -- ── What the auction house showed the player (Retail and WoW Forever) ───────
 --
 -- The listing the player last looked at for the hovered item this session (AHSeen.lua,
--- memory only), past any bait: a muted row of its own where it is newer than the figure
--- the block leads with and says something else, and the leading row where nothing else
--- prices the item. A page-by-page scan's figure (BrowseWalk.lua) takes that row instead
--- where it is the newer, never alone and never more than the bait step under the figure it
--- sits beside. Display only: no figure, total, word or count of the block reads either, and
--- both hide with the min buyout, being one.
+-- memory only), past any bait: where it is newer than the figure the block would lead with and
+-- at another price, it leads in that figure's place, which leaves. A page-by-page scan's figure
+-- (BrowseWalk.lua) has a row of its own where it is newer than what leads, never alone and never
+-- more than the bait step under the figure it sits beside. Display only: nothing outside this
+-- block reads either, and both hide with the min buyout, being one.
 function BBB:TooltipSeenOffered()
     if not retailOrForever(self) then return false end
     return (self.AH_SEEN_ENABLED == true and type(self.AHSeenPrice) == "function")
@@ -1453,19 +1574,29 @@ end
 -- answered, or nil. `leadAt` is the instant of the figure the block leads with, nil where
 -- none leads or its age cannot be stated (older than any reading); `leadCopper` that
 -- figure where a min buyout leads, which a reading must differ from.
-local function houseReading(read, itemId, variant, leadAt, leadCopper)
+local function houseReading(read, leadAt, leadCopper)
     if type(read) ~= "function" then return nil end
-    local ok, unit, at = pcall(read, BBB, itemId, variant)
+    local ok, unit, at = pcall(read, BBB, draw.itemId, draw.variant)
     if not ok or type(unit) ~= "number" or type(at) ~= "number" then return nil end
     if (leadAt ~= nil and at <= leadAt) or unit == leadCopper then return nil end
     return unit, at
 end
 
--- How long ago the house answered, in one unit, or nil where it cannot be stated.
-local function houseAge(at)
+-- How long ago `at` was, in one unit, or nil where it cannot be stated.
+local function shortAge(at)
+    if type(at) ~= "number" then return nil end
     local now = BBB:ServerNow()
     if type(now) ~= "number" or at > now then return nil end
     return BBB.AgeAgoText(now - at, LEAD_SEEN_AGE)
+end
+
+-- The listing the player last looked at, where it leads: `unit, at`, or nil. Both its price and
+-- its age must be drawable.
+local function seenLead(leadAt, leadCopper)
+    if not (switch.seen and switch.buyout) then return nil end
+    local unit, at = houseReading(BBB.AHSeenPrice, leadAt, leadCopper)
+    if not unit or type(shortAge(at)) ~= "string" or not BBB:FormatMoneyIcons(unit) then return nil end
+    return unit, at
 end
 
 -- A page figure more than the bait step under the figure it would sit beside is what a bait
@@ -1477,39 +1608,23 @@ local function pageFarUnder(unit, figure)
     return unit * 100 < figure * (100 - percent)
 end
 
-local function addHouseRow(tooltip, unit, at, page)
-    local age = houseAge(at)
-    local money = type(age) == "string" and BBB:FormatMoneyIcons(unit) or nil
-    if type(money) ~= "string" then return end
+-- The page scan's row, beside `figure`, a judged one of the hovered item's own that leads.
+local function addPageRow(tooltip, leadAt, leadCopper, figure)
+    if type(figure) ~= "number" or switch.kept or not (switch.seen and switch.buyout) then return end
+    local unit, at = houseReading(BBB.PageScanPrice, leadAt, leadCopper)
+    if not unit or pageFarUnder(unit, figure) then return end
+    local age, money = shortAge(at), BBB:FormatMoneyIcons(unit)
+    if type(age) ~= "string" or type(money) ~= "string" then return end
     noteStillAgeChange(at)
-    local text = page and BBB.FormatLabel("TOOLTIP_PAGE_SCAN", "your page scan · %s", age)
-        or BBB.FormatLabel("TOOLTIP_SEEN", "seen at the auction house · %s", age)
-    addFigureRow(tooltip, layout.block, text, money)
+    addRow(tooltip, BBB.FormatLabel("TOOLTIP_PAGE_SCAN", "your page scan · %s", age), money)
 end
 
--- Where the block draws no figure: the reading leads, branded, its age under it. Answers
--- true where it drew, so a hooked row does not take the brand as well.
-local function addHouseLead(tooltip, itemId, variant)
-    local unit, at = houseReading(BBB.AHSeenPrice, itemId, variant, nil, nil)
-    local age = unit and houseAge(at)
-    local money = type(age) == "string" and BBB:FormatMoneyIcons(unit) or nil
-    if type(money) ~= "string" then return nil end
-    noteStillAgeChange(at)
-    tooltip:AddDoubleLine(label("TOOLTIP_SEEN_ONLY_LABEL",
-        "BootyBayBroker · seen at the auction house"), money, 1, 0.82, 0, 1, 1, 1)
-    addAgeRow(tooltip, age)
-    if type(tooltip.Show) == "function" then tooltip:Show() end
-    armRefWords(tooltip, itemId, variant)
-    return true
-end
-
--- ── The auction count and the sell advice (Retail and WoW Forever) ──────────
+-- ── What to do with it (Retail and WoW Forever) ─────────────────────────────
 --
--- One switch for both. The delivered row's auction count (listings, not units) stands on
--- the right of the age row that dates that row, so it adds no row, and only where the row
--- is the hovered item's own. Over a stack in the carried bags one line, over the age row
--- that ends the block, says whether to auction it or vendor it (BagHighlight.lua
--- StackSellAdvice), asked only once a figure row drew; nothing where neither holds.
+-- One switch for the word and the auction count. The delivered row's auction count (listings,
+-- not units) stands at the right of the row that dates that row, so it adds no row, and only
+-- where the row is the hovered item's own. The word for a stack in the carried bags is
+-- BagHighlight.lua's StackSellAdvice, asked only once a figure row draws.
 function BBB:TooltipSellOffered()
     return retailOrForever(self) and type(self.StackSellAdvice) == "function"
 end
@@ -1517,15 +1632,15 @@ end
 --- Whether the sell word and the auction count draw: the client offers them, the kill
 --- switch leaves prices on, and the player's price line and sell switch are on.
 function BBB:TooltipSellShown()
-    if not (BBB.IN_GAME_PRICE_DELIVERY_ENABLED and self:TooltipSellOffered()) then return false end
-    local ok, on = pcall(function() return (select(14, tooltipSwitches(self))) end)
-    return ok and on == true
+    return BBB.IN_GAME_PRICE_DELIVERY_ENABLED and self:TooltipSellOffered() and switchedOn()
+        and switch.sell == true
 end
 
--- The row's auction count in words, or nil where it holds none.
-local function auctionsText(fields, row)
-    if type(fields) ~= "table" or type(row) ~= "table" then return nil end
-    local n = cellOf(fields, row, "numAuctions")
+-- The row's auction count in words, or `own`, how many the player's own scan read of the
+-- hovered variant; nil where neither is held.
+local function auctionsText(fields, row, own)
+    local n = own
+    if type(fields) == "table" and type(row) == "table" then n = cellOf(fields, row, "numAuctions") end
     if type(n) ~= "number" or n ~= n or n < 1 or n >= 2 ^ 31 or n ~= math.floor(n) then
         return nil
     end
@@ -1533,31 +1648,82 @@ local function auctionsText(fields, row)
     return BBB.FormatLabel("TOOLTIP_AUCTIONS", "%s auctions", groupedWhole(n))
 end
 
--- "auction", "vendor", "keep" or nil for the bag slot the tooltip was filled from; nil off one.
-local function sellAdvice(tooltip, itemId, slotOf)
-    if not slotOf or tooltip == rawget(_G, "ItemRefTooltip") then return nil end
-    local containers = BBB.Containers
-    local okSlot, rawBag, rawSlot = pcall(slotOf, tooltip)
-    if not okSlot or type(containers) ~= "table" then return nil end
-    local bag = readableInteger(rawBag, tonumber(containers.MIN_CONTAINER_INDEX) or -1,
-        tonumber(containers.MAX_CONTAINER_INDEX) or 32)
-    local slot = readableInteger(rawSlot, 1, MAX_SLOT_INDEX)
-    if not (bag and slot) then return nil end
-    local ok, word = pcall(BBB.StackSellAdvice, BBB, itemId, bag, slot)
-    if ok and (word == "auction" or word == "vendor" or word == "keep") then return word end
-    return nil
+-- What `total` copper of auctions brings once the house took its cut.
+local function afterCut(total)
+    return total - math.floor(total * (BBB:AHPostVendorCutBps() or 0) / 10000)
 end
 
--- What the held leveling routes need of the item, in the sell word's place, or nil
--- (Leveling.lua, WoW Forever).
-local function keepText(itemId)
-    if type(BBB.LevelingKeepCount) ~= "function" then return nil end
-    local ok, count, name = pcall(BBB.LevelingKeepCount, BBB, itemId)
-    if not ok or type(count) ~= "number" or count < 1 then return nil end
-    if type(name) == "string" and name ~= "" then
-        return BBB.FormatLabel("TOOLTIP_KEEP_ROUTE", "%s route needs %s", name, groupedWhole(count))
+-- The word for the bag slot the tooltip was filled from, "auction", "vendor", "disenchant" or
+-- "keep", or nil, and beside "vendor" why: a vendor pays more than every auction figure on hand, or,
+-- for grey goods, how little more the auction house brings. On a WoW Forever version with no price
+-- of its own only "auction" can come: the bag ring's own test, on the cheapest of any version. A
+-- price that leads in the place of the one the player holds, at `leadUnit` (a listing he saw since,
+-- or a guildmate's), must leave the word true too, or there is none.
+local function sellAdvice(leadUnit)
+    if not draw.bag then return nil end
+    local ok, word = pcall(BBB.StackSellAdvice, BBB, draw.itemId, draw.bag, draw.slot)
+    if not ok or type(word) ~= "string" then return nil end
+    local leadPays = true
+    if leadUnit and word ~= "keep" then
+        if type(BBB.SellAdviceHolds) ~= "function" then return nil end
+        local okHolds, holds, pays = pcall(BBB.SellAdviceHolds, BBB, word, draw.itemId, draw.bag,
+            draw.slot, leadUnit)
+        if not okHolds or holds ~= true then return nil end
+        leadPays = pays == true
     end
-    return BBB.FormatLabel("TOOLTIP_KEEP_ROUTES", "Leveling routes need %s", groupedWhole(count))
+    if word ~= "vendor" then return word end
+    local count, bound, noValue = shownStack()
+    if not count or bound then return word end
+    local okFigures, vendor, figures, pays = pcall(BBB.StackSaleFigures, BBB, draw.itemId, draw.link, count,
+        noValue)
+    if not okFigures or type(figures) ~= "table" then return word end
+    if leadPays and pays == true then
+        return word, label("AUC_SOURCE_VENDOR_MORE_CUT", "vendor pays more after cut")
+    end
+    local net = leadUnit and afterCut(leadUnit * count) or figures.buyoutNet or figures.marketNet
+    local more = net and vendor and net - vendor or 0
+    local money = more >= 1 and BBB:FormatMoneyIcons(more)
+    return word, money and BBB.FormatLabel("TOOLTIP_SELL_VENDOR_LITTLE", "only %s more at auction", money) or nil
+end
+
+-- A merchant who sells the item without limit for less than `buyout`, the min buyout on screen
+-- (MerchantGoods.lua): his price for one, and how long ago one of the player's characters read it.
+-- Never over his own goods, which say it themselves.
+local function addMerchantRow(tooltip, buyout)
+    if not (buyout and switch.merchant) or type(BBB.MerchantPriceFor) ~= "function"
+        or modernFill(tooltip) == "GetMerchantItem" then
+        return
+    end
+    local ok, copper, at = pcall(BBB.MerchantPriceFor, BBB, draw.itemId)
+    if not ok or type(copper) ~= "number" or copper >= buyout then return end
+    local money, age = BBB:FormatMoneyIcons(copper), shortAge(at)
+    if type(money) ~= "string" then return end
+    noteStillAgeChange(at)
+    local text = label("TOOLTIP_MERCHANT", "a merchant sells it")
+    if age then text = text .. BBB.JoinSeparator() .. BBB.FormatLabel("TOOLTIP_SEEN_AGED", "seen %s", age) end
+    addRow(tooltip, text, money)
+end
+
+--- Whether this client can say what a merchant asks: Retail and WoW Forever.
+function BBB:TooltipMerchantOffered()
+    return retailOrForever(self) and type(self.MerchantPriceFor) == "function"
+end
+
+-- What the character still needs of the item, in the sell word's place, or nil (Needs.lua).
+local function keepText(itemId)
+    if type(BBB.NeedCount) ~= "function" then return nil end
+    local ok, _, text = pcall(BBB.NeedCount, BBB, itemId)
+    return ok and text or nil
+end
+
+-- Over a merchant's goods, how many of the item are still to buy for what needs it, or nil.
+local function buyText(tooltip, itemId)
+    if type(BBB.NeedToBuy) ~= "function" or modernFill(tooltip) ~= "GetMerchantItem"
+        or not BBB:TooltipSellShown() then
+        return nil
+    end
+    local ok, _, text = pcall(BBB.NeedToBuy, BBB, itemId)
+    return ok and text or nil
 end
 
 -- The game's padlock, written inline before the player's lock where the client draws it.
@@ -1578,36 +1744,14 @@ end
 
 -- The item lock's line where the bag slot the tooltip was filled from holds a stack the
 -- player locked (BBB.Containers.playerHeld), else nil.
-local function heldLine(tooltip, slotOf)
-    if not slotOf or tooltip == rawget(_G, "ItemRefTooltip") then return nil end
-    local containers = BBB.Containers
-    if type(containers) ~= "table" or type(containers.playerHeld) ~= "function" then
-        return nil
-    end
-    local okSlot, rawBag, rawSlot = pcall(slotOf, tooltip)
-    if not okSlot then return nil end
-    local bag = readableInteger(rawBag, tonumber(containers.MIN_CONTAINER_INDEX) or -1,
-        tonumber(containers.MAX_CONTAINER_INDEX) or 32)
-    local slot = readableInteger(rawSlot, 1, MAX_SLOT_INDEX)
-    if not (bag and slot) or containers.playerHeld(bag, slot) ~= true then return nil end
+local function heldLine(bag, slot)
+    local held = bag and BBB.Containers.playerHeld
+    if type(held) ~= "function" or held(bag, slot) ~= true then return nil end
     return BBB.ItemLockMark(label("TOOLTIP_ITEM_LOCK", "Locked"))
 end
 
-local function addSellLine(tooltip, word, itemId)
-    local text
-    if word == "keep" then
-        text = keepText(itemId)
-        if text == nil then return end
-    else
-        text = word == "auction" and label("TOOLTIP_SELL_AUCTION", "Auction it")
-            or label("TOOLTIP_SELL_VENDOR", "Vendor it")
-    end
-    local r, g, b = layout.wordColor()
-    tooltip:AddLine(layout.block .. text, r, g, b)
-end
-
--- The item each tooltip's last draw put the auction count of on an age row.
-local countShown = {}
+--- Whether `tooltip`'s last draw has a long form.
+function BBB:TooltipFoldsOut(tooltip) return tooltip ~= nil and unfolds[tooltip] == true end
 
 --- Whether GameTooltip's last draw put the auction count of `itemId`'s own row (no
 --- variant's) on it: the Market's row hover then leaves its own count out.
@@ -1631,6 +1775,172 @@ end
 --- an item tooltip adds none then (the item finder's rows must carry no price).
 function BBB:TooltipOwnerIsBare(tooltip) return bareOwner(tooltip) end
 
+-- " · 3 h ago" behind a figure read before the one that dates the block, at `leadAt`, and by
+-- enough to say so; else "".
+local function olderAge(at, leadAt)
+    local age = statedStamp(at) and shortAge(at)
+    if type(age) ~= "string" or (leadAt ~= nil and (at >= leadAt or age == shortAge(leadAt))) then
+        return ""
+    end
+    noteStillAgeChange(at)
+    return BBB.JoinSeparator() .. age
+end
+
+-- ── What a piece brings disenchanted (WoW Forever) ──────────────────────────
+--
+-- For a character who can disenchant it, the materials of a piece of gear and what they bring on
+-- average after the auction house's cut (Disenchant.lua's DisenchantFigures; no `net` where one
+-- has no price); none for a piece in the bags whose slot alone says the game refuses it, by its own
+-- line or at a press this session. A refill of the same piece within the second keeps the answer.
+local materials = { link = nil, bag = nil, slot = nil, at = nil, made = nil }
+
+local function readMaterials(itemId, link)
+    if BBB:CanDisenchant(itemId, link) ~= true then return nil end
+    local made = BBB:DisenchantFigures(itemId, link)
+    if type(made) ~= "table" then return nil end
+    local page = draw.bag and BBB.DestroyLocal
+    if type(page) == "table" and type(page.slotRefused) == "function"
+        and page.slotRefused(draw.bag, draw.slot) then
+        return nil
+    end
+    return made
+end
+
+local function materialsOf(itemId, link)
+    if link == nil or type(BBB.DisenchantFigures) ~= "function"
+        or type(BBB.CanDisenchant) ~= "function" then
+        return nil
+    end
+    local now = frameClock()
+    if materials.link == link and materials.bag == draw.bag and materials.slot == draw.slot
+        and materials.at ~= nil and now ~= nil and now >= materials.at and now - materials.at < 1 then
+        return materials.made
+    end
+    local ok, made = pcall(readMaterials, itemId, link)
+    materials.link, materials.bag, materials.slot = link, draw.bag, draw.slot
+    materials.at, materials.made = now, ok and made or nil
+    return materials.made
+end
+
+-- Whether the player's own scan is what read the oldest of those materials.
+local function scanDatesMaterials(made)
+    if type(BBB.ScanPriceFor) ~= "function" then return false end
+    for _, part in ipairs(made.parts) do
+        local ok, _, at = pcall(BBB.ScanPriceFor, BBB, part.itemId)
+        if ok and at ~= nil and at == made.at then return true end
+    end
+    return false
+end
+
+-- What the piece brings disenchanted, `money`, or that one of its materials has no price; behind the
+-- label the age of the oldest of them, where it is not the block's own.
+local function addDisenchantRow(tooltip, made, money, leadAt)
+    addRow(tooltip, label("TOOLTIP_DISENCHANT", "disenchant") .. olderAge(made.at, leadAt),
+        money and BBB.FormatLabel("TOOLTIP_ABOUT", "about %s", money)
+            or label("TOOLTIP_VARIANT_UNPRICED", "no price"), not money)
+end
+
+-- What to do with the stack, first of all. A way that is not the auction house has a row of its
+-- own, with `why` or how much at its right; "Auction it" waits for the price row it opens. `made`
+-- and `money`: what the piece's materials bring, `leadAt` the instant the block is dated by.
+local function addWord(tooltip, word, why, made, money, leadAt)
+    if word == "auction" then
+        draw.word = label("TOOLTIP_SELL_AUCTION", "Auction it")
+    elseif word == "vendor" then
+        addRow(tooltip, label("TOOLTIP_SELL_VENDOR", "Vendor it"), why, true)
+    elseif word == "disenchant" then
+        addRow(tooltip, label("TOOLTIP_SELL_DISENCHANT", "Disenchant it")
+            .. (money and olderAge(made.at, leadAt) or ""),
+            money and BBB.FormatLabel("TOOLTIP_ABOUT", "about %s", money) or nil)
+    elseif word == "keep" then
+        local text = keepText(draw.itemId)
+        if text then addRow(tooltip, text) end
+    end
+end
+
+-- The block where no price row stands, nothing pricing the item or the switches hiding all that does:
+-- the last price seen of it, dim like every figure that is not live, and what the piece's materials
+-- bring, which waits for no key there. The closing row dates the first, else the second. Answers
+-- whether either is held.
+local function addUnpricedBlock(tooltip, made, bring, heads)
+    local word, why, money, words
+    if bring then word, why = sellAdvice() end
+    if switch.buyout then money, words = lastSighting() end
+    local at = bring and not money and statedStamp(made.at) or nil
+    if at then
+        draw.stamp, draw.fromScan = at, scanDatesMaterials(made)
+        words = itemAgeText(at, draw.fromScan)
+    end
+    draw.words, draw.closes, draw.at = words, words and "named" or nil, at
+    draw.priced = money ~= nil or bring ~= nil
+    addWord(tooltip, word, why, made, bring, at)
+    if money then
+        addPriceRow(tooltip, draw.variant and label("TOOLTIP_VARIANT_UNPRICED_LABEL", "this variant")
+            or label("TOOLTIP_LABEL", "min buyout each"),
+            BBB.FormatLabel("TOOLTIP_LAST_SEEN", "last seen %s", money), true)
+    end
+    if draw.word then
+        addRow(tooltip, draw.word)
+        draw.word = nil
+    end
+    if (bring or heads) and word ~= "disenchant" then addDisenchantRow(tooltip, made, bring, at) end
+    return draw.priced
+end
+
+-- Whether nothing supports the min buyout, and the market value, as what the item is worth: the
+-- quote's own verdict (BBB:ItemPriceQuote), which rests on the flags of a WoW Forever row, so a row
+-- that has none set is not quoted.
+local leadQuote = {}
+
+local function unsupportedFigures(fields, row)
+    if type(fields) ~= "table" or type(row) ~= "table" or gameVersion(BBB) ~= "forever" then
+        return false, false
+    end
+    local flags = cellOf(fields, row, "valueFlags")
+    if type(flags) ~= "number" or flags == 0 then return false, false end
+    local ok, quote = pcall(BBB.ItemPriceQuote, BBB, draw.itemId, leadQuote, draw.variant)
+    if not ok or type(quote) ~= "table" then return false, false end
+    return quote.buyoutUnsupported == true, quote.marketUnsupported == true
+end
+
+-- The min buyout with the stack's total, then the market value; `named`, under the first of
+-- them, the leading figure's own age row where the delivered rows have another. Any variant's
+-- figures under a variant with no price of its own are dim: white is the item's own live price. So
+-- is a figure nothing supports, and with one source a trusted market value leads over it; neither
+-- has a total.
+local function addPriceRows(tooltip, unit, money, marketUnit, marketMoney, named, fields, row)
+    local buyoutLabel = draw.own and label("TOOLTIP_LABEL", "min buyout each")
+        or label("TOOLTIP_ANY_VARIANT_MIN_BUYOUT", "min buyout each, any variant")
+    local marketLabel = draw.any
+        and label("TOOLTIP_MARKET_LABEL_ANY_VARIANT", "market value each, any variant")
+        or label("TOOLTIP_MARKET_LABEL", "market value each")
+    local unsure, marketUnsure = draw.unpriced and not draw.seen, draw.unpriced
+    if not draw.unpriced then
+        unsure, marketUnsure = unsupportedFigures(fields, row)
+        -- The row's doubt is of its own listing: one seen since under the market value is another.
+        if unsure and draw.seen and marketUnit and unit < marketUnit then unsure = false end
+    end
+    if money and marketMoney and unsure and not marketUnsure and not named then
+        addPriceRow(tooltip, marketLabel, marketMoney)
+        addStackRow(tooltip, marketUnit)
+        addRow(tooltip, buyoutLabel, money, true)
+        return
+    end
+    if money then
+        addPriceRow(tooltip, buyoutLabel, money, unsure)
+        if not unsure then addStackRow(tooltip, unit) end
+        if named and draw.words then addNamedRow(tooltip) end
+    end
+    if marketMoney then
+        addPriceRow(tooltip, marketLabel, marketMoney, marketUnsure)
+        -- Promoted, the market value is the figure the stack's total multiplies.
+        if not (money or marketUnsure) then addStackRow(tooltip, marketUnit) end
+    end
+end
+
+-- Draws the price block's own rows and leaves what the rows after them need in `draw`: whether the
+-- list of variants hangs and the instant it is measured by, and the instant the block is dated by
+-- (`at`). closeBlock ends it.
 local function addPriceLine(tooltip, itemId, slotOf)
     if not itemId then return end
     -- A modern tooltip can be refilled with another item with no clear dispatch: stop any
@@ -1639,12 +1949,12 @@ local function addPriceLine(tooltip, itemId, slotOf)
     stopRefRetraction(tooltip)
     stopRefWords(tooltip)
     wordsChangeAt = nil
-    countDrawn = false
     countShown[tooltip] = nil
-    shiftShaped[tooltip] = nil
+    unfolds[tooltip] = nil
     -- The item lock's line is no price: it stands above the price rows and before every
     -- gate on them.
-    local held = heldLine(tooltip, slotOf)
+    local bag, slot = filledSlot(tooltip, slotOf)
+    local held = heldLine(bag, slot)
     if held then
         local r, g, b = layout.heldColor()
         tooltip:AddLine(held, r, g, b)
@@ -1655,230 +1965,247 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- The item finder's rows: a price there would be a lookup by name.
     if bareOwner(tooltip) then return end
     -- The player's switches, resolved whole inside one containment; unreadable fails closed.
-    local readable, enabled, showStack, showMarket, showTrend, span, plain, showVariants,
-        showBuyout, showSold, soldLow, soldMedium, soldHigh, soldRange, showSell, showSeen =
-        pcall(tooltipSwitches, BBB)
-    if not (readable and enabled) then return end
-    -- The player's key, where one is chosen: the block waits for it.
-    if not BBB:TooltipKeyHeld() then return end
-    -- The house's reading is a min buyout, so it hides with that row.
-    showSeen = showSeen and showBuyout
-    -- The hovered link, and the WoW Forever price variant it names for this item.
-    local link = shownLink(tooltip)
-    local priceVariant = priceVariantOf(link, itemId)
+    if not switchedOn() then return end
+    -- The player's key, where one is chosen: the block waits for it, but for a min buyout he keeps.
+    if not (switch.kept or BBB:TooltipKeyHeld()) then return end
+    -- The hovered link, the WoW Forever price variant it names, and the slot.
+    draw.link = shownLink(tooltip)
+    draw.variant = priceVariantOf(draw.link, itemId)
+    draw.bag, draw.slot = bag, slot
     -- ONE bucket resolution for the whole draw: per figure, a window closing between them
     -- drew the buyout row and dropped the market row, and Retail re-dispatches about ten
     -- times a second.
     local row, fields, expiresAt, downloadTime, observedAt,
         buyout, fromScan, scanAt, scanEndsAt, deliveredOpen, scanOpen,
         itemObservedAt, deliveredContinuous, scanContinuous,
-        fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom, _, _, variantExact =
-        BBB:GetPriceRow(itemId, priceVariant)
-    -- The stamps come back whenever a source is OPEN, item or not, which separates "nothing
-    -- open" from "nothing priced for this item" for the once-per-session cue.
-    if not (deliveredOpen or scanOpen or peerOpen) then
-        -- A hover the sighting still leads has a figure to show: the line that the prices
-        -- ended is left for the first hover with nothing on it.
-        if showSeen and addHouseLead(tooltip, itemId, priceVariant) then return true end
-        noteWindowClosed()
-        return
-    end
+        fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom, _, _, variantExact, _, _, ownAuctions =
+        BBB:GetPriceRow(itemId, draw.variant)
     -- MARKET VALUE IS DELIVERED-ONLY (one sweep cannot honestly produce an aggregate), read
     -- off the delivered row by name with the last occurrence winning, as the bucket's column
-    -- map does. The min buyout arrives already arbitrated and validated by Bridge.
+    -- map does. The min buyout arrives already arbitrated and validated by Bridge. Each goes
+    -- through the shared validator; then a zero is no more a price than an absent cell, on
+    -- either figure (Bridge's marketCopper and ItemPriceQuote hold the same rule, so the bag
+    -- line agrees).
+    local minBuyout = type(buyout) == "number" and buyout >= 1 and BBB:FormatMoneyIcons(buyout) or nil
     local marketCol = row and fields and columnOf(fields, "marketValue")
-    -- Each cell through the shared validator; then a zero is no more a price than an absent
-    -- cell, on either figure (Bridge's marketCopper and ItemPriceQuote hold the same rule,
-    -- so the bag line agrees).
-    local minBuyout = type(buyout) == "number" and buyout >= 1 and BBB:FormatMoneyIcons(buyout)
-    local marketValue = marketCol and BBB:FormatMoneyIcons(row[marketCol])
-    local marketCell = marketValue and tonumber(row[marketCol])
-    if marketValue and not (marketCell and marketCell >= 1) then marketValue = nil end
-    if not (minBuyout or marketValue) then
-        return showSeen and addHouseLead(tooltip, itemId, priceVariant) or nil
-    end
+    local marketValue = marketCol and BBB:FormatMoneyIcons(row[marketCol]) or nil
+    local marketUnit = marketValue and math.floor(tonumber(row[marketCol]) or 0)
+    if not (marketUnit and marketUnit >= 1) then marketValue = nil end
+    local priced = minBuyout ~= nil or marketValue ~= nil
     -- A hidden min buyout takes the sweep's and the guildmate's halves with it: every row
     -- left is the delivery's, so the block has that one provenance and its close.
-    if not showBuyout then
+    if not switch.buyout then
         minBuyout = nil
-        fromScan, scanContinuous, scanEndsAt, fromPeer, peerEndsAt = false, false, nil, false, nil
+        scanContinuous, scanEndsAt, peerEndsAt = false, nil, nil
     end
+    if not minBuyout then fromScan, fromPeer = false, false end
     -- Where both rows are plain switches the market row is the player's to show or hide
     -- wherever it would draw; elsewhere a market value with no buyout above it is the only
     -- figure and stays.
-    if marketValue and not showMarket and (plain or minBuyout) then marketValue = nil end
+    if marketValue and not switch.market and (switch.plain or minBuyout) then marketValue = nil end
     -- A WoW Forever variant (PriceVariantOf answers on that client alone) the read holds no
     -- figure of its own for: the figures are the item's, any variant's, and its stack total,
     -- sales, trend and last sighting would read as this variant's, so they are not drawn.
-    local unpriced = priceVariant ~= nil and not variantExact
-    -- The delivered row's sales and trend figures, drawn after the market row.
-    local soldLabel, sold, changeLabel, change
-    if (showTrend or showSold) and row and not unpriced then
-        soldLabel, sold, changeLabel, change = trendRows(fields, row, span, showSold,
-            showTrend, soldLow, soldMedium, soldHigh, soldRange)
+    draw.unpriced = priced and draw.variant ~= nil and not variantExact
+    local lastCopper, lastAt, lastOwn
+    -- A last-seen figure is a buyout, so it hides with that row.
+    if draw.unpriced and switch.buyout then
+        lastCopper, lastAt, lastOwn = BBB:PriceVariantLastSeen(itemId, draw.variant)
     end
+    -- The instant the row with our name states: the source's that leads.
+    local datedAt
+    if fromPeer then
+        datedAt = statedStamp(peerAt)
+    elseif fromScan then
+        datedAt = statedStamp(scanAt)
+    elseif deliveredContinuous then
+        datedAt = statedStamp(itemObservedAt)
+    else
+        datedAt = statedStamp(observedAt) or statedStamp(downloadTime)
+    end
+    -- The instant and value of the figure the block leads with: an unpriced variant's last
+    -- sighting, else the min buyout's, else the delivered rows' instant alone.
+    local leadAt, leadCopper
+    if draw.unpriced then
+        leadAt, leadCopper = statedStamp(lastAt), lastCopper
+    elseif priced then
+        leadAt, leadCopper = datedAt, minBuyout and buyout or nil
+    end
+    local seenUnit, seenAt = seenLead(leadAt, leadCopper)
+    if seenUnit then
+        draw.seen, minBuyout, buyout = true, BBB:FormatMoneyIcons(seenUnit), seenUnit
+        datedAt, leadAt, leadCopper = seenAt, seenAt, seenUnit
+        fromScan, fromPeer = false, false
+    end
+    -- The delivered row's sales and trend figures.
+    local soldLabel, sold, changeLabel, change
+    if priced and (switch.trend or switch.sold) and row and not draw.unpriced then
+        soldLabel, sold, changeLabel, change = trendRows(fields, row)
+    end
+    -- What its materials bring, for a character who can disenchant the piece. No row that is switched
+    -- on gives its place to it, and with no key held the block is no taller for it than 0.97.0's: it
+    -- has the row "Auction it" gave up by opening the price row, or waits for the long form, where it
+    -- stands over the materials.
+    local sells = switch.sell and BBB:TooltipSellOffered()
+    local made = sells and not switch.kept and materialsOf(itemId, draw.link) or nil
+    local bring = made and made.net and BBB:FormatMoneyIcons(made.net) or nil
+    local heads = made ~= nil and longForm()
+    draw.made = made
     if not (minBuyout or marketValue or sold or change) then
-        return showSeen and addHouseLead(tooltip, itemId, priceVariant) or nil
+        -- The stamps come back whenever a source is OPEN, item or not, which separates
+        -- "nothing open" from "nothing priced for this item" for the once-per-session cue: the
+        -- line that the prices ended, left for the first hover with nothing on it.
+        if not (addUnpricedBlock(tooltip, made, bring, heads) or deliveredOpen or scanOpen or peerOpen) then
+            noteWindowClosed()
+        end
+        return
     end
     -- Any other variant link priced at its base item (Retail's bonus ids, a Classic random
     -- suffix, a WoW Forever green's link the variant reader cannot read) says so in its
     -- leading row; an exact variant figure is that variant's, under the plain labels.
-    local variant = unpriced or (not variantExact and namesVariantOf(link, itemId))
-    -- The stack on show, or nil (see shownStack) — asked only now that a row draws, and
-    -- only where the player shows the stack row.
-    local stack = showStack and not unpriced and shownStack(tooltip, itemId, slotOf) or nil
-    -- The count and the advice speak only of the hovered item's own figures.
-    showSell = showSell and not variant and BBB:TooltipSellOffered()
-    local count = showSell and auctionsText(fields, row) or nil
-    -- Two provenances (the sweep leads, delivered rows under it): each age sits under the
-    -- figures it dates, with only the sell word between the delivered rows and theirs.
-    -- With one provenance the age row comes last for the block.
-    local twoSources = (fromScan or fromPeer) and minBuyout and (marketValue or sold or change)
-    local itemAge, saidNoPrice
-    local lastCopper, lastAt
-    if unpriced then
-        -- A last-seen figure is a buyout, so it hides with that row.
-        if showBuyout then lastCopper, lastAt = BBB:PriceVariantLastSeen(itemId, priceVariant) end
-        saidNoPrice = addUnpricedLead(tooltip, lastCopper, lastAt)
+    draw.any = draw.unpriced or (not variantExact and namesVariantOf(draw.link, itemId))
+    -- A listing the player saw of the hovered variant is that variant's own.
+    draw.own = not draw.any or (draw.seen and draw.variant ~= nil) or false
+    draw.led = draw.own and (draw.seen or fromPeer) and buyout or nil
+    -- The count speaks only of the hovered item's own row.
+    local count = sells and not draw.any and auctionsText(fields, row, ownAuctions) or nil
+    -- Two provenances (another source leads, the delivered rows under it): the name stands on the
+    -- leading figure's own age row, and the delivered rows' closes. With one, the name closes.
+    local delivered = not (fromScan or fromPeer or draw.seen)
+    local twoSources = not delivered and minBuyout and (marketValue or sold or change) and true or false
+    local dated = true
+    if draw.seen then
+        draw.words = BBB.FormatLabel("TOOLTIP_YOU_SAW_AGED", "you saw it %s", shortAge(seenAt))
+        noteStillAgeChange(seenAt)
+    elseif fromPeer then
+        draw.words = peerAgeWords(peerAt, peerFrom)
+    elseif fromScan and scanContinuous then
+        draw.words, draw.stamp, draw.fromScan = itemAgeText(scanAt, true), scanAt, true
+    elseif fromScan then
+        draw.words = scanAgeWords(scanAt)
+    elseif deliveredContinuous then
+        draw.words, draw.stamp = itemAgeText(itemObservedAt, false), itemObservedAt
+    else
+        draw.words, dated, draw.ends = deliveredLeadWords(itemId, expiresAt, downloadTime, observedAt,
+            scanEndsAt, scanContinuous, peerEndsAt)
     end
-    if minBuyout and unpriced then
-        addFigureRow(tooltip, layout.block,
-            label("TOOLTIP_ANY_VARIANT_MIN_BUYOUT", "min buyout each, any variant"), minBuyout)
-    elseif minBuyout then
-        -- The branded row: the metric this figure is, per unit.
-        local primary = variant
-            and label("TOOLTIP_LABEL_ANY_VARIANT",
-                "BootyBayBroker · min buyout each, any variant")
-            or label("TOOLTIP_LABEL", "BootyBayBroker · min buyout each")
-        tooltip:AddDoubleLine(primary, minBuyout, 1, 0.82, 0, 1, 1, 1)
-        -- The same figure for the whole stack, directly under it.
-        addStackLine(tooltip, buyout, stack)
+    draw.closes = draw.words and "named" or nil
+    local word, why
+    if sells and not switch.kept then word, why = sellAdvice(seenUnit or fromPeer and buyout or nil) end
+    addWord(tooltip, word, why, made, bring, datedAt)
+    -- A variant the player saw a listing of has that for its price.
+    local saidNoPrice = draw.seen
+        or draw.unpriced and not switch.kept and addUnpricedLead(tooltip, lastCopper, lastAt, lastOwn) or nil
+    addPriceRows(tooltip, buyout, minBuyout, marketUnit, marketValue, twoSources, fields, row)
+    -- Only with no min buyout above it: a buyout that leads (the player's or a guildmate's newer
+    -- scan) is itself the listing the line would deny. It is a buyout, so it hides with that row.
+    if not (minBuyout or draw.unpriced) and marketValue and switch.buyout then
+        addLastSeenLine(tooltip, fields, row, itemObservedAt)
     end
-    if minBuyout then
-        if twoSources then
-            windowSeen = true
-            itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
-                fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous,
-                scanContinuous, fromPeer, peerAt, peerFrom, peerEndsAt, priceVariant)
-        end
-        if marketValue then
-            -- Muted secondary row, indented here rather than in the locale value; per unit.
-            local secondary = variant
-                and label("TOOLTIP_MARKET_LABEL_ANY_VARIANT", "market value each, any variant")
-                or label("TOOLTIP_MARKET_LABEL", "market value each")
-            addFigureRow(tooltip, layout.block, secondary, marketValue)
-        end
-    elseif marketValue and unpriced then
-        addFigureRow(tooltip, layout.block,
-            label("TOOLTIP_MARKET_LABEL_ANY_VARIANT", "market value each, any variant"), marketValue)
-    elseif marketValue then
-        -- PROMOTED, not orphaned: without a min buyout row the market row is drawn as the
-        -- leading row, with its label and palette.
-        local only = variant
-            and label("TOOLTIP_MARKET_ONLY_LABEL_ANY_VARIANT",
-                "BootyBayBroker · market value each, any variant")
-            or label("TOOLTIP_MARKET_ONLY_LABEL", "BootyBayBroker · market value each")
-        tooltip:AddDoubleLine(only, marketValue, 1, 0.82, 0, 1, 1, 1)
-        -- Promoted, the market value is the figure the stack row multiplies.
-        if stack then
-            local _, marketCopper = BBB:FormatMoney(row[marketCol])
-            addStackLine(tooltip, marketCopper, stack)
-        end
-        -- Only here: a buyout that leads (the player's or a guildmate's newer scan) is
-        -- itself the listing the line would deny. It is a buyout, so it hides with that row.
-        if showBuyout then addLastSeenLine(tooltip, fields, row, itemObservedAt) end
+    -- With no price row for it to open, the word stands alone, on the row it always had.
+    local gaveUp = word == "auction" and not (draw.word or draw.unpriced)
+    if draw.word then
+        addRow(tooltip, draw.word)
+        draw.word = nil
     end
-    addTrendRows(tooltip, soldLabel, sold, changeLabel, change, not (minBuyout or marketValue))
-    -- The house's readings, measured against the figure that leads: an unpriced variant's
-    -- last sighting, else the min buyout by its instant and value, else the delivered rows
-    -- by their instant alone. At most one draws, the newer.
-    if showSeen then
-        local leadAt, leadCopper
-        if unpriced then
-            leadAt, leadCopper = statedStamp(lastAt), lastCopper
-        elseif minBuyout and fromPeer then
-            leadAt, leadCopper = statedStamp(peerAt), buyout
-        elseif minBuyout and fromScan then
-            leadAt, leadCopper = statedStamp(scanAt), buyout
-        elseif deliveredContinuous then
-            leadAt, leadCopper = statedStamp(itemObservedAt), minBuyout and buyout or nil
-        else
-            leadAt = statedStamp(observedAt) or statedStamp(downloadTime)
-            leadCopper = minBuyout and buyout or nil
-        end
-        local unit, at = houseReading(BBB.AHSeenPrice, itemId, priceVariant, leadAt, leadCopper)
-        -- A page figure stands only beside a judged figure of the hovered item's own.
-        local figure = not unpriced and (minBuyout and buyout or marketValue and marketCell)
-        local pageUnit, pageAt
-        if type(figure) == "number" then
-            pageUnit, pageAt = houseReading(BBB.PageScanPrice, itemId, priceVariant, leadAt,
-                leadCopper)
-            if pageUnit and pageFarUnder(pageUnit, figure) then pageUnit = nil end
-        end
-        if pageUnit and not (unit and at >= pageAt) then
-            addHouseRow(tooltip, pageUnit, pageAt, true)
-        elseif unit then
-            addHouseRow(tooltip, unit, at)
-        end
-    end
-    -- A row really drew, so this player has a window to be told about the end of.
-    windowSeen = true
-    -- The word closes the figures: over the age row that ends the block, so the block
-    -- still ends on its date and the word never trails it.
-    if showSell then
-        local word = sellAdvice(tooltip, itemId, slotOf)
-        if word then addSellLine(tooltip, word, itemId) end
-    end
-    if not twoSources then
-        -- The block's one age row dates the delivered row only where that row leads.
-        itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
-            fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous,
-            fromPeer, peerAt, peerFrom, peerEndsAt, priceVariant,
-            not (fromScan or fromPeer) and count or nil)
-    end
-    -- The delivered rows' own age, under them.
-    if twoSources then
-        local dates = not marketValue and "trend" or (sold or change) and "both" or "market"
-        addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt, deliveredContinuous,
-            dates, count)
-    end
-    if countDrawn and priceVariant == nil then countShown[tooltip] = itemId end
+    if gaveUp and bring and not heads then addDisenchantRow(tooltip, made, bring, datedAt) end
+    addMerchantRow(tooltip, minBuyout and buyout)
+    if sold then addRow(tooltip, soldLabel, sold, draw.weak) end
+    if change then addRow(tooltip, changeLabel, change) end
+    addPageRow(tooltip, leadAt, leadCopper,
+        priced and not draw.unpriced and (minBuyout and buyout or marketValue and marketUnit) or nil)
+    -- "Disenchant it" has said it already.
+    if heads and word ~= "disenchant" then addDisenchantRow(tooltip, made, bring, datedAt) end
     -- The list's rows are the figures the two switches show, so it hangs only under one.
-    if showVariants and (minBuyout or marketValue) then
-        local leadStamp = deliveredContinuous and not fromScan and not fromPeer and itemObservedAt
-            or nil
-        addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyout, showMarket,
-            saidNoPrice)
+    draw.list = switch.variants and (minBuyout or marketValue) and true
+    draw.listAt = fromScan and scanAt or delivered and deliveredContinuous and itemObservedAt or nil
+    draw.listScan = fromScan and true or false
+    draw.saidNoPrice, draw.at = saidNoPrice, datedAt
+    -- What closes the block, once every other row has drawn.
+    if twoSources then
+        draw.words = deliveredRowsAge(observedAt, downloadTime, itemObservedAt, deliveredContinuous,
+            not marketValue and "trend" or (sold or change) and "both" or "market")
+        draw.closes, draw.right, draw.stamp = draw.words and "dated" or nil, count, nil
+    elseif (delivered or (fromScan and ownAuctions ~= nil)) and dated then
+        draw.right = draw.ends or count
     end
-    -- Re-run the frame's layout: on Classic the vendor price is a MoneyFrame anchored to
-    -- the LAST line when it was attached, so appended rows could overlap it. Show() is
-    -- idempotent and does not re-fire OnTooltipSetItem; a no-op on Retail.
-    if type(tooltip.Show) == "function" then tooltip:Show() end
-    if itemAge then armItemAge(itemAge) end
-    armRefRetraction(tooltip, itemId, priceVariant)
-    armRefWords(tooltip, itemId, priceVariant)
-    return true
+    -- A held price really drew, so this player has a window to be told about the end of.
+    if priced then windowSeen = true end
+    draw.priced = true
 end
 
--- ── Rows other files hang under the block (Retail and WoW Forever) ──────────
+-- ── Rows other files hang in the block (Retail and WoW Forever) ─────────────
 --
--- A file adds rows of its own under GameTooltip's price block through
--- BBB:RegisterTooltipRows, never a post-call of its own: the block's gates (the kill
--- switch, the Prices switch, a bare owner, a readable item) are asked once here. Each hook
--- writes through one writer in the block's shape, into a buffer that draws only when the
--- hook returns and every figure it wrote has an age row after it; a hook that faults costs
--- its own rows and no one else's. The one exception, WaylaidTooltip.lua, reads the tooltip
--- data's own lines and draws on the pinned window too, so it keeps a post-call and arms that
--- window's retraction through BBB:ArmPinnedRetraction.
+-- A file adds rows of its own to GameTooltip's block through BBB:RegisterTooltipRows, never a
+-- post-call of its own, in one of three places: "detail", right under the price block's own rows
+-- and on the pinned window too, "rows", under everything else, and "last", right over the closing
+-- row. The block's gates (the kill switch, the Prices switch, a bare owner, a readable item) are
+-- asked once here. Each hook writes through one writer in the block's shape, into a buffer that
+-- draws only when the hook returns and every figure it wrote has an age row after it (a detail's
+-- are the block's own, dated by the closing row); a hook that faults costs its own rows and no one
+-- else's. The one exception, WaylaidTooltip.lua, reads the tooltip data's own lines and draws on
+-- the pinned window too: it draws itself, through BBB:RegisterTooltipBlock, and arms that window's
+-- retraction through BBB:ArmPinnedRetraction.
 local MAX_ROW_HOOKS = 4
-local rowHooks = {}
-local hookRows = { n = 0, kinds = {}, texts = {}, money = {}, open = false }
+local rowHooks, rowBlocks = { detail = {}, rows = {}, last = {} }, {}
+local hookRows = { n = 0, kinds = {}, texts = {}, money = {}, dim = {}, open = false }
 local hookWriter = {}
 
-local function bufferRow(kind, text, money)
+-- What a hook may read of the fill it hangs in: the item's link, the WoW Forever variant it names,
+-- the bag slot it was filled from (nil for anything else), the instant the block is dated by, what the
+-- piece's materials bring (nil for a character who cannot have them), whether the `long` form is asked
+-- for, how many lines the tooltip had before ours, `stack()` for the count and whether it is soulbound,
+-- `ways()` for what that stack brings at auction after the cut and at a vendor, `older(at)`, " · 3 h
+-- ago" for a figure read before the block's own, and `words`, the closing row's own source and age.
+local fill = { stack = shownStack, older = function(at) return olderAge(at, draw.at) end }
+
+-- The closing row's own source and age, for a row over it that would say the same again; nil where
+-- there is none or it dates the delivered rows alone.
+local function closingWords() return draw.closes == "named" and draw.words or nil end
+
+-- What the bag stack brings after the house's cut and what a vendor pays for it, each nil where that
+-- way is shut or its figure is not the stack's own. Where another price of its own leads in the place
+-- of the one the player holds (`draw.led`), that is what the auction brings, one held or not.
+local function stackWays()
+    local count, bound, noValue = shownStack()
+    if not count or fill.bag == nil then return nil, nil end
+    local vendor, auction
+    if count == 1 then
+        local ways = BBB:GearOutlets(draw.itemId, fill.link, fill.bag, fill.slot) or {}
+        vendor, auction = ways.vendor, ways.auction
+    else
+        local figures
+        vendor, figures = BBB:StackSaleFigures(draw.itemId, fill.link, count, noValue)
+        auction = type(figures) == "table" and (figures.buyoutNet or figures.marketNet) or nil
+    end
+    if draw.led then auction = afterCut(draw.led * count) end
+    if auction and BBB:SlotNeverListable(fill.bag, fill.slot, draw.itemId, bound, {}) ~= false then
+        auction = nil
+    end
+    -- A vendor pays less for a worn piece than its item says.
+    if BBB:VendorStackDamaged(fill.bag, fill.slot) ~= false then vendor = nil end
+    return wholeNumber(auction), wholeNumber(vendor)
+end
+
+function fill.ways()
+    local ok, auction, vendor = pcall(stackWays)
+    if not ok then return nil, nil end
+    return auction and auction >= 1 and auction or nil, vendor and vendor >= 1 and vendor or nil
+end
+
+local function readFill(tooltip)
+    fill.link, fill.variant, fill.bag, fill.slot = draw.link, draw.variant, draw.bag, draw.slot
+    fill.at, fill.lines = draw.at, draw.lines
+    fill.words = closingWords()
+    fill.materials = draw.made
+    fill.long = longForm()
+end
+
+local function bufferRow(kind, text, money, dim)
     local n = hookRows.n + 1
     hookRows.n = n
     hookRows.kinds[n], hookRows.texts[n], hookRows.money[n] = kind, text, money
+    hookRows.dim[n] = dim == true
     return true
 end
 
@@ -1886,21 +2213,38 @@ local function writable(text)
     return hookRows.open and type(text) == "string" and text ~= ""
 end
 
---- The writer's three rows, each answering whether it took the row: `figure(text,
---- copper)`, a label and a whole, non-negative copper figure in the block's coins;
---- `note(text)`, a label with no figure; `age(text)`, the age row that dates the figures
---- above it, taken only under a row of the same hook's.
-function hookWriter.figure(text, copper)
+--- The writer's rows, each answering whether it took the row: `figure(text, copper)`, a label and
+--- a whole, non-negative copper figure in the block's coins; `pair(text, right)`, a label and
+--- words at its right; `note(text)`, a label with nothing there; `age(text)`, the age row that
+--- dates the figures above it, taken only under a row of the same hook's, and `dated()` in its
+--- place where the closing row's `words` say the same. `dim` true: the row in the muted ink.
+--- `foldsOut()` says what this hook draws has a long form, so the hover is built again as that
+--- form's key goes down and up.
+function hookWriter.figure(text, copper, dim)
     if not writable(text) then return false end
     copper = wholeNumber(copper)
     local money = copper and BBB:FormatMoneyIcons(copper)
     if type(money) ~= "string" then return false end
-    return bufferRow("figure", text, money)
+    return bufferRow("figure", text, money, dim)
 end
 
-function hookWriter.note(text)
+function hookWriter.pair(text, right, dim)
+    if not writable(text) or type(right) ~= "string" then return false end
+    return bufferRow("note", text, right, dim)
+end
+
+function hookWriter.note(text, dim)
     if not writable(text) then return false end
-    return bufferRow("note", text)
+    return bufferRow("note", text, nil, dim)
+end
+
+function hookWriter.foldsOut()
+    if hookRows.open then unfolds[draw.tooltip] = true end
+end
+
+function hookWriter.dated()
+    if not hookRows.open or hookRows.n == 0 then return false end
+    return bufferRow("dated")
 end
 
 function hookWriter.age(text)
@@ -1913,72 +2257,76 @@ local function hookRowsDated()
     local undated = false
     for i = 1, hookRows.n do
         local kind = hookRows.kinds[i]
-        if kind == "figure" then undated = true elseif kind == "age" then undated = false end
+        if kind == "figure" then undated = true elseif kind ~= "note" then undated = false end
     end
     return not undated
 end
 
--- The buffer onto the tooltip; `lead`: nothing drew above, so the first row carries the
--- brand and the leading row's gold. Answers `lead` for the next hook.
-local function flushHookRows(tooltip, lead)
+-- The buffer onto the tooltip.
+local function flushHookRows(tooltip)
     for i = 1, hookRows.n do
-        local kind, text = hookRows.kinds[i], hookRows.texts[i]
-        if kind == "age" then
-            addAgeRow(tooltip, text)
-        elseif lead and kind == "figure" then
-            tooltip:AddDoubleLine("BootyBayBroker" .. BBB.JoinSeparator() .. text,
-                hookRows.money[i], 1, 0.82, 0, 1, 1, 1)
-        elseif lead then
-            tooltip:AddLine("BootyBayBroker" .. BBB.JoinSeparator() .. text, 1, 0.82, 0)
-        elseif kind == "figure" then
-            addFigureRow(tooltip, layout.block, text, hookRows.money[i])
-        else
-            local r, g, b = layout.labelColor()
-            tooltip:AddLine(layout.block .. text, r, g, b)
+        if hookRows.kinds[i] == "age" then
+            addAgeRow(tooltip, hookRows.texts[i])
+        elseif hookRows.kinds[i] ~= "dated" then
+            addRow(tooltip, hookRows.texts[i], hookRows.money[i], hookRows.dim[i])
         end
-        lead = false
     end
-    return lead
 end
 
-local function runRowHook(hook, tooltip, itemId)
+local function runRowHook(hook, tooltip, itemId, place)
     hookRows.n, hookRows.open = 0, true
-    local ok = pcall(hook, tooltip, itemId, hookWriter)
+    local ok = pcall(hook, tooltip, itemId, hookWriter, fill)
     hookRows.open = false
-    return ok and hookRowsDated()
+    return ok and (place == "detail" or hookRowsDated())
 end
 
---- Hang `fn(tooltip, itemId, write)` under the price block of every GameTooltip item fill
---- on a client with the modern tooltip (Retail and WoW Forever). True once taken (a second
---- registration of the same function changes nothing), false for anything but a function
---- and past four hooks. A hook that adds rows a bare owner must not carry asks
---- TooltipOwnerIsBare itself too.
-function BBB:RegisterTooltipRows(fn)
-    if type(fn) ~= "function" then return false end
-    for i = 1, #rowHooks do
-        if rowHooks[i] == fn then return true end
+--- Hang `fn(tooltip, itemId, write, fill)` in every GameTooltip item fill on a client with the
+--- modern tooltip (Retail and WoW Forever), at `place` (above; "rows" where none is named). True
+--- once taken (a second registration of the same function changes nothing), false for anything but
+--- a function, for no such place and past four hooks in one. A hook that adds rows a bare owner
+--- must not carry asks TooltipOwnerIsBare itself too.
+function BBB:RegisterTooltipRows(fn, place)
+    local hooks = rowHooks[place or "rows"]
+    if type(fn) ~= "function" or hooks == nil then return false end
+    for i = 1, #hooks do
+        if hooks[i] == fn then return true end
     end
-    if #rowHooks >= MAX_ROW_HOOKS then return false end
-    rowHooks[#rowHooks + 1] = fn
+    if #hooks >= MAX_ROW_HOOKS then return false end
+    hooks[#hooks + 1] = fn
     return true
 end
 
-local function addHookedRows(tooltip, itemId, drew)
-    -- A fill a hook set off itself runs no hook: the buffer is the outer hook's.
-    if hookRows.open or #rowHooks == 0 or not itemId then return end
+--- Let `fn(tooltip, data, words)` draw rows of its own, on the hover and the pinned window alike,
+--- over the closing row: `data` is the item's tooltip data, `words` what a hook's `fill.words` is. It
+--- asks every gate itself, and sets each row's words through BBB:TooltipRowText.
+function BBB:RegisterTooltipBlock(fn)
+    if type(fn) ~= "function" then return false end
+    rowBlocks[#rowBlocks + 1] = fn
+    return true
+end
+
+--- `text` as the next row such a file draws: opened on a capital, and with our name only where the
+--- row is the block's first, since the closing row says it for every other.
+function BBB:TooltipRowText(text)
+    if type(text) ~= "string" then return text end
+    local alone = draw.first and not draw.closes
+    draw.first = false
+    local lead = layout.named("")
+    if text:sub(1, #lead) == lead then text = text:sub(#lead + 1) end
+    return alone and layout.named(text) or layout.opened(text)
+end
+
+local function addHookedRows(tooltip, itemId, place)
+    local hooks = rowHooks[place]
+    if #hooks == 0 or not itemId then return end
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
-    if tooltip ~= GameTooltip or bareOwner(tooltip) then return end
-    local readable, enabled = pcall(tooltipSwitches, BBB)
-    if not (readable and enabled) or not BBB:TooltipKeyHeld() then return end
-    local lead, wrote = not drew, false
-    for i = 1, #rowHooks do
-        if runRowHook(rowHooks[i], tooltip, itemId) and hookRows.n > 0 then
-            lead = flushHookRows(tooltip, lead)
-            wrote = true
-        end
+    if (tooltip ~= GameTooltip and place ~= "detail") or bareOwner(tooltip) then return end
+    if not switchedOn() or not BBB:TooltipKeyHeld() then return end
+    readFill(tooltip)
+    for i = 1, #hooks do
+        if runRowHook(hooks[i], tooltip, itemId, place) then flushHookRows(tooltip) end
     end
     hookRows.n = 0
-    if wrote and type(tooltip.Show) == "function" then tooltip:Show() end
 end
 
 -- ── The player's own max price (Retail and WoW Forever) ─────────────────────
@@ -1988,7 +2336,10 @@ end
 -- naming none only for a link naming none), or "Any price" where that line has none. The
 -- player's own figure, not market data, so it names no source or age; it draws under the
 -- Prices switch whatever the price windows say, never on a bare owner. The lines are read
--- through ShoppingLists.lua's accessor, once a write.
+-- through ShoppingLists.lua's accessor, once a write. Over a merchant's goods how many are still
+-- to buy (buyText) stands there, in place of "Any price". An item on no list and not to buy here
+-- returns before anything is built, since Retail re-dispatches the post-call many times a second
+-- while a tooltip is up.
 local listIndex = { generation = false, byItem = nil }
 
 local function listLines(itemId)
@@ -2026,30 +2377,54 @@ local function listLineFor(lines, itemId, variant)
     return nil
 end
 
--- Answers whether the row drew. `drew`: the price block drew above, so this row ranks under
--- it; else it carries the brand. An item on no list returns before anything is built, since
--- Retail re-dispatches the post-call many times a second while a tooltip is up.
-local function addListRow(tooltip, itemId, drew)
-    if not itemId or tooltip ~= GameTooltip or not retailOrForever(BBB) then return false end
-    local lines = listLines(itemId)
-    if lines == nil or bareOwner(tooltip) then return false end
-    local readable, enabled = pcall(tooltipSwitches, BBB)
-    if not (readable and enabled) or not BBB:TooltipKeyHeld() then return false end
-    local line = listLineFor(lines, itemId, priceVariantOf(shownLink(tooltip), itemId))
-    if line == nil then return false end
-    local cap = wholeNumber(line.capCopper)
+-- The player's own max price for the item, and over a merchant's goods what is still to buy.
+local function addListRow(tooltip, itemId)
+    if not itemId or tooltip ~= GameTooltip or not retailOrForever(BBB) then return end
+    local lines, buy = listLines(itemId), buyText(tooltip, itemId)
+    if (lines == nil and buy == nil) or bareOwner(tooltip) then return end
+    if not switchedOn() or not BBB:TooltipKeyHeld() then return end
+    local line = lines and listLineFor(lines, itemId, priceVariantOf(shownLink(tooltip), itemId))
+    local cap = line and wholeNumber(line.capCopper)
     local figure = cap and BBB:FormatMoneyIcons(cap)
-        or label("SHOP_WATCH_ANY_PRICE", "Any price")
-    if type(figure) ~= "string" then return false end
-    local text = label("TOOLTIP_SHOP_MAX", "your max price each")
-    if drew then
-        addFigureRow(tooltip, layout.block, text, figure)
-    else
-        tooltip:AddDoubleLine("BootyBayBroker" .. BBB.JoinSeparator() .. text, figure,
-            1, 0.82, 0, 1, 1, 1)
+        or line and not buy and label("SHOP_WATCH_ANY_PRICE", "Any price")
+    if type(figure) == "string" then
+        addRow(tooltip, label("TOOLTIP_SHOP_MAX", "your max price each"), figure)
     end
-    if type(tooltip.Show) == "function" then tooltip:Show() end
-    return true
+    if buy and draw.first then
+        addRow(tooltip, buy)
+    elseif buy then
+        local r, g, b = layout.wordColor()
+        tooltip:AddLine(layout.opened(buy), r, g, b)
+    end
+end
+
+-- Every row of ours on one fill, top to bottom.
+local function drawRows(tooltip, itemId, slotOf, data)
+    draw.lines = readableNumber(answerOf(methodOf(tooltip, "NumLines"), tooltip))
+    addPriceLine(tooltip, itemId, slotOf)
+    if data ~= nil then
+        addHookedRows(tooltip, itemId, "detail")
+        if draw.list then
+            addVariantRows(tooltip, itemId, draw.variant, draw.listAt, draw.listScan, switch.buyout,
+                switch.market, draw.saidNoPrice)
+        end
+        addListRow(tooltip, itemId)
+        addHookedRows(tooltip, itemId, "rows")
+        for i = 1, #rowBlocks do pcall(rowBlocks[i], tooltip, data, closingWords()) end
+        addHookedRows(tooltip, itemId, "last")
+    end
+    closeBlock(tooltip)
+end
+
+-- A fill one of our rows sets off itself draws nothing: the draw in progress is the outer one's.
+-- `data` is the modern tooltip's, nil on the legacy one, which has the price block alone.
+local function drawBlock(tooltip, itemId, slotOf, data)
+    if draw.busy then return end
+    beginDraw(tooltip, itemId)
+    draw.busy = true
+    local ok, err = pcall(drawRows, tooltip, itemId, slotOf, data)
+    draw.busy = nil
+    if not ok then error(err, 0) end
 end
 
 -- The item's public id->name mapping for the desktop's name index (Names.lua); a showing
@@ -2080,9 +2455,7 @@ local function onTooltipItem_Modern(tooltip, data)
     -- restricted to the frames the player is reading.
     noteItemName(itemId)
     if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
-    local drew = addPriceLine(tooltip, itemId, modernSlot)
-    local listed = addListRow(tooltip, itemId, drew)
-    addHookedRows(tooltip, itemId, drew or listed)
+    drawBlock(tooltip, itemId, modernSlot, type(data) == "table" and data or {})
 end
 
 -- Legacy (every Classic flavor: Era/TBC/Mists)
@@ -2095,7 +2468,7 @@ local function onTooltipItem_Legacy(self)
     -- above it, so the name index loses nothing.
     if itemId and self.bbbPricedItem == itemId then return end
     self.bbbPricedItem = itemId
-    addPriceLine(self, itemId, legacySlot)
+    drawBlock(self, itemId, legacySlot)
 end
 
 local function onTooltipCleared(self)
@@ -2103,7 +2476,7 @@ local function onTooltipCleared(self)
     stopRefRetraction(self)
     stopRefWords(self)
     countShown[self] = nil
-    shiftShaped[self] = nil
+    unfolds[self] = nil
     self.bbbPricedItem = nil
 end
 
@@ -2112,7 +2485,7 @@ local function onTooltipHidden(self)
     stopRefRetraction(self)
     stopRefWords(self)
     countShown[self] = nil
-    shiftShaped[self] = nil
+    unfolds[self] = nil
 end
 
 -- One script hooked on a frame that takes it, contained: another addon can replace any of
@@ -2138,7 +2511,7 @@ end
 -- left or right one), a hover showing an item is built again from the info it was filled
 -- from, as the client builds it again when an item's data arrives, so the block comes and
 -- goes with the pointer still; the pinned window refills from its link where its item has a
--- price. Shift does the same for a hover whose list of variants it shows whole. Never an item
+-- price. The long form's key does the same for a tooltip that has one. Never an item
 -- finder's row. The client's rebuild clears every line and builds again from the info alone,
 -- so only a tooltip whose every line came from its info is built again: a line its owner wrote
 -- after the fill (the mailbox's COD amount, another addon's rows) would go. A hover the client
@@ -2229,7 +2602,7 @@ end
 -- change, a setting and the price close refill it through their own paths.
 local pinnedQuote = {}
 
-local function refillPinnedForKey()
+local function refillPinnedForKey(folds)
     local tooltip = rawget(_G, "ItemRefTooltip")
     local shown = methodOf(tooltip, "IsShown")
     if not shown then return end
@@ -2239,7 +2612,7 @@ local function refillPinnedForKey()
     if itemId == nil or not holdsItsBuildAlone(tooltip, ownerOf(tooltip)) then return end
     local ok, quote = pcall(BBB.ItemPriceQuote, BBB, itemId, pinnedQuote,
         priceVariantOf(shownLink(tooltip), itemId))
-    if ok and type(quote) == "table" and (quote.buyout or quote.market) then
+    if folds or ok and type(quote) == "table" and (quote.buyout or quote.market) then
         BBB:RefreshPinnedItemWindow()
     end
 end
@@ -2249,25 +2622,30 @@ local function onModifierChanged(_, _, key)
     key = plainValue(key)
     local which = type(key) == "string" and KEY_EVENTS[key] or nil
     if which == nil or not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
-    local readable, enabled = pcall(tooltipSwitches, BBB)
-    if not (readable and enabled) then return end
+    if not switchedOn() then return end
     local ok, chosen = pcall(chosenKey, BBB)
     if not ok then chosen = nil end
+    -- The key that adds the long form to a block already shown.
+    local adds = chosen == "shift" and "alt" or "shift"
     local tooltip = rawget(_G, "GameTooltip")
-    if which == chosen or (which == "shift" and shiftShaped[tooltip]) then
-        refillHover(tooltip)
-    end
-    if which == chosen then refillPinnedForKey() end
+    if which == chosen or (which == adds and unfolds[tooltip]) then refillHover(tooltip) end
+    local folds = (which == "shift" or which == adds) and unfolds[rawget(_G, "ItemRefTooltip")] == true
+    if which == chosen or folds then refillPinnedForKey(folds) end
 end
 
-local function listenForKeys()
+local function onEvent(frame, event, ...)
+    if event == "PLAYER_LOGIN" then newLines.settle() else onModifierChanged(frame, event, ...) end
+end
+
+local function listen()
     local create = rawget(_G, "CreateFrame")
     if type(create) ~= "function" then return end
     local ok, frame = pcall(create, "Frame")
     local setScript, register = methodOf(frame, "SetScript"), methodOf(frame, "RegisterEvent")
     if not ok or not (setScript and register) then return end
-    pcall(setScript, frame, "OnEvent", function(...) pcall(onModifierChanged, ...) end)
+    pcall(setScript, frame, "OnEvent", function(...) pcall(onEvent, ...) end)
     pcall(register, frame, "MODIFIER_STATE_CHANGED")
+    pcall(register, frame, "PLAYER_LOGIN")
 end
 
 function BBB:InitTooltip()
@@ -2286,7 +2664,7 @@ function BBB:InitTooltip()
         end
         recordBuilds(GameTooltip)
         recordBuilds(ItemRefTooltip)
-        listenForKeys()
+        listen()
     else
         hookScript(GameTooltip, "OnTooltipSetItem", onTooltipItem_Legacy)
         -- The slot-fill record behind legacy rule 3 (see legacySlot). GameTooltip

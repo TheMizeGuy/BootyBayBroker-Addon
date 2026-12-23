@@ -624,7 +624,7 @@ function PACK.start(self, w, reason)
         pcall(frame.SetScript, frame, "OnUpdate", function()
             local ok, going = pcall(PACK.step)
             if ok and going then return end
-            if not ok then PACK.lost(self) end
+            if ok then notify(self) else PACK.lost(self) end
             if K.walk == nil then pcall(frame.SetScript, frame, "OnUpdate", nil) end
         end)
     end

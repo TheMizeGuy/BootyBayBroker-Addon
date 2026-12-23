@@ -416,11 +416,12 @@ local function realmKeyOf(v)
     return name and BBB.FoldCase((name:gsub("%p", ""))) or nil
 end
 
--- Where `names` keeps this realm's keys: a key no seller string can be.
-local HERE = {}
+-- Keys no seller string can be: where `names` keeps this realm's keys, and whether it stands for
+-- the whole account, whose side OwnCharacters.lua names (the buy walk's `me` is one character).
+local HERE, SIDE = {}, {}
 
 local function ownNames(self)
-    local names = { [HERE] = {} }
+    local names = { [HERE] = {}, [SIDE] = callable(self.IsOwnCharacter) }
     for _, read in ipairs({ self.GetUploadRealmName, self.GetDisplayRealmName }) do
         local ok, realm = guarded(read, self)
         local key = ok and realmKeyOf(realm) or nil
@@ -457,6 +458,7 @@ end
 local function isOwnSeller(names, seller)
     if type(seller) ~= "string" or seller == "" then return false end
     if names[BBB.FoldCase(seller)] then return true end
+    if names[SIDE] and BBB:IsOwnCharacter(seller) then return true end
     local bare, realm = seller:match("^([^%-]+)%-(.*)$")
     if bare == nil or not names[BBB.FoldCase(bare)] then return false end
     local here, key = names[HERE], realmKeyOf(realm)
@@ -1520,6 +1522,33 @@ local function modernRowShare(names, info, quantity, commodity)
     return false, rest, rest == quantity and (info.containsOwnerItem == true or account)
 end
 
+-- The other sellers one modern row names, as a list with `count`, how many the game counts
+-- there beyond this account (a row may count more owners than it names, and never fewer than
+-- the names). Nil where nobody else can be told from the account: a row flagged as holding
+-- another of its characters' auctions whose owners the roster names none of. The client lists
+-- this character as `player`.
+local function otherSellers(names, me, info)
+    local owners = BBB.PlainValue(info.owners)
+    local out, ours, alt = {}, 0, false
+    for _, listed in ipairs(type(owners) == "table" and owners or {}) do
+        local owner = BBB.PlainValue(listed)
+        if owner == "player" then
+            ours = ours + 1
+        elseif isOwnSeller(names, owner) then
+            ours = ours + 1
+            alt = alt or BBB.FoldCase(owner) ~= me
+        elseif type(owner) == "string" and owner ~= "" then
+            out[#out + 1] = owner
+        end
+    end
+    local account = BBB.PlainValue(info.containsAccountItem) == true
+    if account and not alt then return nil end
+    ours = math.max(ours, (BBB.PlainValue(info.containsOwnerItem) == true and 1 or 0)
+        + (account and 1 or 0))
+    out.count = math.max(#out, (tonumber(BBB.PlainValue(info.totalNumberOfOwners)) or 0) - ours)
+    return out.count > 0 and out or nil
+end
+
 --- The account's share of one modern search result row (a `GetItemSearchResultInfo` or
 --- `GetCommoditySearchResultInfo` table): whether all of it is ours, how many units
 --- compete, and whether its owner went unread. Nil for a row with no readable quantity.
@@ -1650,6 +1679,8 @@ local function readModernRows(self, search, request)
     local version = search.houseSuffix
     resetSortEvidence(search)
     local names = search.ownNames
+    local player = BBB:GetPlayerName()
+    local me = type(player) == "string" and BBB.FoldCase(player) or nil
     local count
     if search.commodity then
         local ok, n = guarded(ns.GetNumCommoditySearchResults, search.itemId)
@@ -1771,6 +1802,9 @@ local function readModernRows(self, search, request)
                     entry.ownUnits = quantity - competing
                 end
                 if unread then entry.hasAllInfo, entry.ownerUnread = false, true end
+                -- Whose the competing units are, for a price that has to be more than one
+                -- seller's (BBB.SellersAt).
+                if not own and not unread then entry.sellers = otherSellers(names, me, info) end
                 if version ~= nil then
                     entry.houseSuffix, entry.itemLink = version, info.itemLink
                 end

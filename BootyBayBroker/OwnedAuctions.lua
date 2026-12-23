@@ -46,7 +46,9 @@ BBB.OWNED_AUCTIONS_EXPECT_MAX = BBB.OWNED_AUCTIONS_EXPECT_MAX or 64
 BBB.OWNED_AUCTIONS_TAIL_SECONDS = BBB.OWNED_AUCTIONS_TAIL_SECONDS or 30
 BBB.OWNED_AUCTIONS_TAIL_MAX = BBB.OWNED_AUCTIONS_TAIL_MAX or 10
 -- While a posting surface says the player is at it (BBB:OwnedAuctionsNoteActivity), a post's
--- own reads wait until REST_SECONDS pass with nothing noted, then one ask goes out.
+-- own reads wait until REST_SECONDS pass with nothing noted, then one ask goes out. On Retail
+-- and WoW Forever the reads after another addon's posts and cancels wait as long after its last
+-- one: the house answers one message at a time, and ours between its posts makes it lose one.
 BBB.OWNED_AUCTIONS_REST_SECONDS = BBB.OWNED_AUCTIONS_REST_SECONDS or 8
 
 local function clampBand(v)
@@ -135,6 +137,27 @@ function BBB.OwnedAuctionStackTotal(info, quantity)
     return ownedCopper(ownedCopper(info.buyoutAmount) * count)
 end
 
+--- When one modern auction ends, in ServerNow's seconds, by the seconds the client states at
+--- `now`; nil for a sold row (its seconds count down to the mail) and where none are stated.
+function BBB.OwnedAuctionEndsAt(info, now)
+    if type(info) ~= "table" or tonumber(BBB.PlainValue(info.status)) == 1 then return nil end
+    local seconds, at = tonumber(BBB.PlainValue(info.timeLeftSeconds)), tonumber(now)
+    if seconds == nil or at == nil or seconds ~= seconds or at ~= at or seconds < 0
+        or seconds >= math.huge then
+        return nil
+    end
+    return at + math.floor(seconds)
+end
+
+--- What is left of an auction ending at `endsAt`, in words ("19 h 20 m", never less than it
+--- has), or nil without both clocks and once it has ended.
+function BBB.AuctionTimeLeftText(endsAt, now)
+    endsAt, now = tonumber(endsAt), tonumber(now)
+    local left = endsAt ~= nil and now ~= nil and endsAt - now or nil
+    if left == nil or left ~= left or left <= 0 then return nil end
+    return BBB.AgeSpanText(math.ceil(left / 60) * 60, { units = 2 })
+end
+
 -- The hour where the Long band ends, which the words for bands 3 and 4 name: 8 on Classic
 -- Era, 12 on TBC, Mists and the modern house. Asked of the client: the modern house's
 -- GetTimeLeftBandInfo(Long) edge, or the legacy AUCTION_TIME_LEFT4_DETAIL string (one
@@ -221,13 +244,43 @@ local function ownedTableRows(walkMax)
     return rows, whole
 end
 
+-- An auction runs two days at most, but the house now and then keeps one it should have removed,
+-- its time left gone negative and read as 49,710 days: unsold and with more than three days left,
+-- a row is no auction.
+BBB.OWNED_AUCTIONS_LONGEST_SECONDS = 3 * 86400
+
+local function dropDead(list, total)
+    local kept = {}
+    for _, row in ipairs(list) do
+        local seconds = tonumber(BBB.PlainValue(row.timeLeftSeconds))
+        if tonumber(BBB.PlainValue(row.status)) == 1 or seconds == nil or seconds ~= seconds
+            or seconds <= BBB.OWNED_AUCTIONS_LONGEST_SECONDS then
+            kept[#kept + 1] = row
+        end
+    end
+    local dead = #list - #kept
+    if dead == 0 then return list, total end
+    return kept, math.max(#kept, total - dead)
+end
+
+local readOwnedRows
+
 -- The player's own modern listings as the client holds them: `list, total, complete`, or nil
 -- when the client gave no answer. Blizzard's own Auctions tab reads the indexed pair
 -- (GetNumOwnedAuctions, GetOwnedAuctionInfo), so that is read first; a row missing inside
 -- the count makes the list a slice. The table getter answers when the pair is absent, and
 -- when the pair decoded nothing beside a table that holds rows. Shared by every modern
--- owned-list reader; the raw rows keep every OwnedAuctionInfo field.
+-- owned-list reader; the raw rows keep every OwnedAuctionInfo field. Dead rows (dropDead) are
+-- left out of the list and the count alike, after both getters: a list shorter than the count
+-- sends the read back to the other getter.
 function BBB.ReadModernOwnedList(cap)
+    local list, total, complete = readOwnedRows(cap)
+    if list == nil then return nil end
+    list, total = dropDead(list, total)
+    return list, total, complete
+end
+
+readOwnedRows = function(cap)
     local bound = tonumber(cap)
     if bound == nil or bound ~= bound or bound < 1 or bound >= math.huge then bound = 500 end
     local walkMax = math.floor(bound) * 4
@@ -374,8 +427,13 @@ local asker = {
     -- The answers heard this visit, and how many had been heard when each created id was
     -- announced: an id announced since the last answer is one no read can list yet.
     answers = 0, announcedAt = {},
-    -- The posting run: when the player was last noted at it, and the read its rest owes.
-    activeAt = nil, restOwed = false, restArmed = false,
+    -- The posting run: when the player was last noted at it, and the read its rest owes;
+    -- `foreignAt`, when another addon's last post or cancel was heard, and `foreignUnread`,
+    -- whether no whole answer has come since.
+    activeAt = nil, foreignAt = nil, foreignUnread = false, restOwed = false, restArmed = false,
+    -- Whether the multisell under way is another addon's, by its first event: the post lane has
+    -- closed its own by the time the last one comes. Nil while none is known.
+    multisellForeign = nil,
 }
 
 -- `carried` is left alone: the close sets it and the next show consumes it.
@@ -395,7 +453,9 @@ local function resetAsker(open)
     asker.emptyHeldSerial = 0
     asker.lastReason, asker.heard = nil, false
     asker.answers, asker.announcedAt = 0, {}
-    asker.activeAt, asker.restOwed, asker.restArmed = nil, false, false
+    asker.activeAt, asker.foreignAt, asker.multisellForeign = nil, nil, nil
+    asker.foreignUnread = false
+    asker.restOwed, asker.restArmed = false, false
 end
 
 -- The frame clock, or nil where the client publishes none.
@@ -605,15 +665,18 @@ local function onThrottleDropped(self)
     armRecheck(self)
 end
 
+-- A run the post lane settles on a read waits on the very ask a rest would hold back.
+local function readAwaited()
+    if type(BBB.AHPostAwaitsRead) ~= "function" then return false end
+    local ok, waits = pcall(BBB.AHPostAwaitsRead, BBB)
+    return ok and waits == true
+end
+
 -- THE POSTING RUN. Inside REST_SECONDS of the last activity noted, the asks a post's burst
 -- would send wait for the run to rest; then one goes out, and activity noted meanwhile
 -- moves it on. Without a timer it goes out at once, as before.
 local function posting(now)
-    -- A run the post lane settles on a read waits on the very ask this would hold back.
-    if type(BBB.AHPostAwaitsRead) == "function" then
-        local ok, waits = pcall(BBB.AHPostAwaitsRead, BBB)
-        if ok and waits == true then return false end
-    end
+    if readAwaited() then return false end
     if asker.activeAt == nil or now == nil then return false end
     if now - asker.activeAt < BBB.StoredBound(BBB.OWNED_AUCTIONS_REST_SECONDS, 8) then return true end
     -- A multisell the post lane is still listing keeps the run going, however long it takes.
@@ -622,13 +685,21 @@ local function posting(now)
     return ok and item ~= nil
 end
 
+-- Another addon is posting or cancelling: its last one is less than REST_SECONDS old.
+local function foreignRun(now)
+    return asker.foreignAt ~= nil and now ~= nil
+        and now - asker.foreignAt < BBB.StoredBound(BBB.OWNED_AUCTIONS_REST_SECONDS, 8)
+        and not readAwaited()
+end
+
 local function armRest(self)
     asker.restOwed = true
     if asker.restArmed then return end
     local rest = BBB.StoredBound(BBB.OWNED_AUCTIONS_REST_SECONDS, 8)
     local now = frameNow()
-    local wait = rest
-    if asker.activeAt ~= nil and now ~= nil then wait = math.max(0, asker.activeAt + rest - now) end
+    local wait, last = rest, asker.activeAt
+    if last == nil or (asker.foreignAt ~= nil and asker.foreignAt > last) then last = asker.foreignAt end
+    if last ~= nil and now ~= nil then wait = math.max(0, last + rest - now) end
     -- Past the rest only a multisell still listing holds the run (posting): it is looked at
     -- again each second.
     if wait <= 0 then wait = 1 end
@@ -638,7 +709,7 @@ local function armRest(self)
         if gen ~= asker.gen then return end
         asker.restArmed = false
         if not asker.houseOpen or not asker.restOwed then return end
-        if posting(frameNow()) then return armRest(self) end
+        if posting(frameNow()) or foreignRun(frameNow()) then return armRest(self) end
         asker.restOwed = false
         ask(self, "rest", false)
     end)
@@ -648,10 +719,10 @@ local function armRest(self)
     end
 end
 
--- A cancel's own expectation, never an expiry's: an expiry is a background fact.
+-- A cancel's own expectation, never an expiry's or another addon's: those are background facts.
 local function cancelOwed()
     for _, why in pairs(asker.cancelled) do
-        if why ~= "expired" then return true end
+        if why ~= "expired" and why ~= "foreign" then return true end
     end
     return false
 end
@@ -659,7 +730,64 @@ end
 -- A follow-up ask a read's contradiction armed waits for the run's rest too, unless a
 -- cancel's own expectation is what it confirms.
 local function heldForRest(self)
-    if cancelOwed() or not posting(frameNow()) then return false end
+    local now = frameNow()
+    if cancelOwed() or not (posting(now) or foreignRun(now)) then return false end
+    armRest(self)
+    return true
+end
+
+-- Whether one of the game's own pages named is on the player's screen.
+local function housePageShown(...)
+    local house = _G.AuctionHouseFrame
+    if type(house) ~= "table" then return false end
+    for index = 1, select("#", ...) do
+        local page = rawget(house, (select(index, ...)))
+        if type(page) == "table" and type(page.IsVisible) == "function" then
+            local ok, shown = pcall(page.IsVisible, page)
+            if ok and BBB.PlainValue(shown) == true then return true end
+        end
+    end
+    return false
+end
+
+-- Whether a post or a cancel the client reported is another addon's (Retail and WoW Forever):
+-- none of ours is out, made that auction or still waits on a read to show its own, and the page of
+-- the game's own that makes one is not on screen.
+local function foreignChange(self, event, id)
+    local function answers(name)
+        if type(self[name]) ~= "function" then return nil end
+        local ok, value = pcall(self[name], self)
+        if ok then return value end
+        return nil
+    end
+    if answers("AHPostRetailOrForever") ~= true or readAwaited() then return false end
+    if event == "AUCTION_CANCELED" then
+        return answers("AHCancelRecent") ~= true and not housePageShown("AuctionsFrame")
+    end
+    if type(self.AHPostCreatedIsOwn) == "function" then
+        local ok, own, counted = pcall(self.AHPostCreatedIsOwn, self, id)
+        if ok and (own == false or counted == true) then return false end
+    end
+    local lane = answers("AHPostQueueState")
+    return not (type(lane) == "table" and lane.observing == true)
+        and answers("AHPostListingItem") == nil
+        and not housePageShown("ItemSellFrame", "CommoditiesSellFrame")
+end
+
+-- Another addon's post or cancel: its read waits until that addon's run rests. Answers whether
+-- the change was one.
+local function restsForeign(self, event, id)
+    local foreign
+    if event:find("^AUCTION_MULTISELL") then
+        if event == "AUCTION_MULTISELL_START" or asker.multisellForeign == nil then
+            asker.multisellForeign = foreignChange(self, event)
+        end
+        foreign = asker.multisellForeign
+    else
+        foreign = foreignChange(self, event, id)
+    end
+    if not foreign then return false end
+    asker.foreignAt, asker.foreignUnread = frameNow(), true
     armRest(self)
     return true
 end
@@ -831,6 +959,9 @@ local function contradicted(self, list)
         and not asker.removalSeen and not asker.emptyHeld
     if not unmet and not emptyAfterRows then
         asker.confirms, asker.tails = 0, 0
+        -- An answer that already holds what another addon's run changed is the read owed for it.
+        asker.foreignUnread = false
+        if asker.restOwed and not posting(frameNow()) then asker.restOwed = false end
         return false
     end
     if armConfirm(self) then
@@ -942,7 +1073,8 @@ local function onAskerEvent(self, event, first, _, third)
     elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
         onThrottleDropped(self)
     elseif MULTISELL_EVENTS[event] then
-        if asker.houseOpen and not heldForRest(self) then armSettle(self) end
+        if not asker.houseOpen or restsForeign(self, event) or heldForRest(self) then return end
+        armSettle(self)
     else
         resumeParked(self)
     end
@@ -987,6 +1119,12 @@ function BBB:OwnedAuctionsState()
         pendingCreated = pendingCreated + 1
         if asker.announcedAt[id] == asker.answers then createdUnread[id] = true end
     end
+    -- Whether one announced since the last answer has sold already: no listing to wait on, but the
+    -- list read last is behind by its sold row.
+    local soldUnread = false
+    for id, value in pairs(asker.created) do
+        if type(value) == "number" and asker.announcedAt[id] == asker.answers then soldUnread = true end
+    end
     for _ in pairs(cancelled) do pendingCancelled = pendingCancelled + 1 end
     local spend = {}
     for index, at in ipairs(asker.spend) do spend[index] = at end
@@ -1005,11 +1143,16 @@ function BBB:OwnedAuctionsState()
         settling = asker.settleArmed,
         confirming = asker.confirmArmed,
         deferred = asker.windowArmed,
+        -- Another addon's run changed the list, and it is read once that run has rested.
+        resting = asker.restOwed and asker.foreignUnread,
+        -- Another addon is posting or cancelling, its own reads of the list between included.
+        foreignRun = foreignRun(frameNow()),
         spend = spend,
         created = created,
         cancelled = cancelled,
         pendingCreated = pendingCreated,
         createdUnread = createdUnread,
+        soldUnread = soldUnread,
         pendingCancelled = pendingCancelled,
         expecting = pendingCreated > 0 or pendingCancelled > 0 or asker.emptyHeld,
         confirms = asker.confirms,
@@ -1170,7 +1313,8 @@ function BBB:OnOwnedAuctionChanged(event, auctionID)
             rememberId(asker.cancelled, asker.cancelledOrder, id)
             -- An expiry of the same id never takes back a cancel's own mark.
             if asker.cancelled[id] and not cancelMarked then
-                asker.cancelled[id] = event == "AUCTION_CANCELED" or "expired"
+                asker.cancelled[id] = event ~= "AUCTION_CANCELED" and "expired"
+                    or (foreignChange(self, event, id) and "foreign") or true
             end
         end
     elseif event == "AUCTION_HOUSE_AUCTION_CREATED" and id then
@@ -1184,7 +1328,10 @@ function BBB:OnOwnedAuctionChanged(event, auctionID)
     -- of the run waits on (the player's own in the game's Sell tab) is read now.
     local foreign = event == "AUCTION_HOUSE_AUCTION_CREATED"
         and not self:OwnedAuctionsRunCreated(id)
-    if not foreign and heldForRest(self) then return end
+    if not foreign then
+        local made = event == "AUCTION_HOUSE_AUCTION_CREATED" or event == "AUCTION_CANCELED"
+        if (made and restsForeign(self, event, id)) or heldForRest(self) then return end
+    end
     armSettle(self)
     local now = frameNow()
     if asker.lastAskAt ~= nil and now ~= nil

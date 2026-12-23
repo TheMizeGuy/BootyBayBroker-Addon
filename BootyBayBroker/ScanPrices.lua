@@ -447,6 +447,45 @@ function BBB:ScanPriceFor(itemId)
     return value, at, endsAt, open, continuous, scanLevelMap and scanLevelMap[itemId] or nil
 end
 
+-- What the open sweep read of one version of a WoW Forever item ("of the Bear"): its lowest
+-- unit buyout, how many auctions stood behind it, and the sweep's stamp; nil where it listed
+-- none, or keeps no versions (ScanVersions.lua: a sweep nothing uploads, on an install no
+-- desktop app delivers to).
+function BBB:ScanVersionPrice(itemId, variant)
+    if type(shared.versionPrice) ~= "function" then return nil end
+    local prices, at = openScanPrices()
+    if not prices then return nil end
+    local unit, auctions = shared.versionPrice(scanPriceEnvelope, itemId, variant)
+    if unit == nil then return nil end
+    return unit, auctions, at
+end
+
+-- Append the versions of `itemId` the open sweep priced to `into` after position `n`, and
+-- answer the new length, as ScanPriceIds does for its items, and the sweep's stamp. Ids only.
+function BBB:ScanVersionIds(itemId, into, n)
+    if type(shared.versionIds) ~= "function" then return n end
+    local prices, at = openScanPrices()
+    if not prices then return n end
+    return shared.versionIds(scanPriceEnvelope, itemId, into, n), at
+end
+
+--- Whether that scan holds any version's price, behind the same choke.
+function BBB:ScanVersionsHeld()
+    return type(shared.versionsHeld) == "function" and openScanPrices() ~= nil
+        and shared.versionsHeld(scanPriceEnvelope)
+end
+
+-- The last price a sweep of the player's saw of a version of `itemId`, the open one included,
+-- or an earlier one of the item itself (`variant` nil), that the open one lists no more, and
+-- when it saw it. Display and an offer alone (Bridge.lua PriceVariantLastSeen, which asks where
+-- no price of its own stands).
+function BBB:ScanLastSeen(itemId, variant)
+    if type(shared.lastSeenPrice) ~= "function" then return nil end
+    local prices = openScanPrices()
+    if not prices or (variant == nil and prices[itemId] ~= nil) then return nil end
+    return shared.lastSeenPrice(scanPriceEnvelope, itemId, variant)
+end
+
 -- When this source stops answering (epoch seconds), or nil when none is open; through
 -- the same choke as the figures.
 function BBB:ScanPriceWindowExpiresAt()
@@ -567,6 +606,14 @@ shared.noteScanPrice = noteScanPrice
 shared.adoptScanPrices = adoptScanPrices
 shared.notifyScanSnapshotChanged = notifyScanSnapshotChanged
 
+-- The items the open snapshot prices, ids alone, for the scan lane to have the game load them
+-- (ReplicateScan.lua).
+function shared.openScanItems()
+    local ids = {}
+    for itemId in pairs(openScanPrices() or {}) do ids[#ids + 1] = itemId end
+    return ids
+end
+
 -- Close the snapshot priced under `key` (the Hardcore retraction withdrew that export).
 function shared.closeScanPricesFor(key)
     if scanPriceKey == key then installScanPrices(nil) end
@@ -580,6 +627,14 @@ function shared.adoptScanLevels(key, envelope)
     end
     scanLevelMap = levelsOf(envelope, scanPriceMap)
     if scanLevelMap then notifyScanSnapshotChanged(key) end
+end
+
+-- The versions' pass wrote into `envelope`, stored at `key`: tell the surfaces where the
+-- snapshot describes it.
+function shared.scanVersionsStored(key, envelope)
+    if scanPriceMap and scanPriceKey == key and rawequal(scanPriceEnvelope, envelope) then
+        notifyScanSnapshotChanged(key)
+    end
 end
 
 -- The login rebuild InitScanner runs: the key memo is valid for one enable, so it is

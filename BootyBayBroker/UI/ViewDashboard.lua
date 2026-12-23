@@ -266,6 +266,13 @@ local TEXT = {
     scopeHint = function(name)
         return BBB.FormatLabel("UI_DASH_SCOPE_HINT", "Click to show only %s.", name)
     end,
+    -- The same hint where the row also offers Forget, and the two presses of its menu.
+    scopeForgetHint = function(name)
+        return BBB.FormatLabel("UI_DASH_SCOPE_FORGET_HINT",
+            "Click to show only %s, right-click to forget.", name)
+    end,
+    forget = function() return label("UI_DASH_FORGET", "Forget") end,
+    forgetAgain = function() return label("UI_DASH_FORGET_AGAIN", "Press again to forget") end,
     off = function() return label("UI_DASH_STATUS_OFF", "Switched off") end,
     notConnected = function() return label("UI_DASH_STATUS_NO_APP", "Not connected") end,
     -- Beside the "Desktop app" line name, on an install no desktop app has ever
@@ -1056,26 +1063,23 @@ end
 
 -- ── The header ──────────────────────────────────────────────────────────────
 
--- A character's name as a list shows it: " · realm" after it only where the list spans
--- more than one realm. The client's spelling of a realm and its key's are one realm.
-local function sharesOneRealm(chars)
-    local realm = nil
+-- A character's name as a list shows it: where it stands after it (Dashboard.lua's `placeText`,
+-- its realm, on WoW Forever its ruleset and faction) only where the list spans more than one
+-- place. A character whose place is not known says none and counts as no other.
+local function sharesOnePlace(chars)
+    local first = nil
     for _, c in ipairs(chars or {}) do
-        if c.realm ~= nil then
-            local same = BBB.PlausibleRealmName(c.realm) or c.realm
-            if realm == nil then
-                realm = same
-            elseif same ~= realm then
-                return false
-            end
-        end
+        if first ~= nil and c.place ~= nil and c.place ~= first then return false end
+        first = first or c.place
     end
     return true
 end
 
-local function listedName(c, oneRealm)
+local function listedName(c, onePlace)
     local name = tostring(c.name or c.key)
-    if c.realm and not oneRealm then name = name .. BBB.JoinSeparator() .. tostring(c.realm) end
+    if c.placeText and not onePlace then
+        name = name .. BBB.JoinSeparator() .. tostring(c.placeText)
+    end
     return name
 end
 
@@ -3078,6 +3082,7 @@ local function paintAuctions(model)
     local card = view.auctions
     if card == nil then return end
     local a = type(model.auctions) == "table" and model.auctions or {}
+    view.auctionsPending = nil
     if a.state == "numbers" then
         setText(card.empty, nil)
         paintLine(card, 1, TEXT.listed, tostring(a.count or 0))
@@ -3093,8 +3098,12 @@ local function paintAuctions(model)
     else
         clearLines(card, 1)
         setText(card.foot, nil)
-        local pending = not view.startVisits and TEXT.auctionsPending or nil
-        setText(card.empty, a.state == "client" and TEXT.auctionsClient or pending)
+        -- What a visit counts gives way to a first visit's links (lay.trio); a client that
+        -- cannot count them says so all the same.
+        if a.state ~= "client" and not view.startVisits then
+            view.auctionsPending = TEXT.auctionsPending
+        end
+        setText(card.empty, a.state == "client" and TEXT.auctionsClient or view.auctionsPending)
     end
 end
 
@@ -3268,7 +3277,7 @@ local function paintChars(model)
     local shown = 0
     local sumGold, sumMail, sumItems = 0, 0, 0
     local anyMail = false
-    local oneRealm = sharesOneRealm(chars)
+    local onePlace = sharesOnePlace(chars)
     for i = 1, CHAR_ROWS do
         local row = card.rows[i]
         local c = chars[i]
@@ -3279,7 +3288,7 @@ local function paintChars(model)
             shown = shown + 1
             row.copper = { gold = tonumber(c.gold), mail = tonumber(c.mail),
                 items = priced and tonumber(c.value) or nil }
-            setUntrusted(row.name, listedName(c, oneRealm))
+            setUntrusted(row.name, listedName(c, onePlace))
             if type(c.gold) == "number" then setMoney(row.gold, c.gold, num) else setText(row.gold, TEXT.dash) end
             if type(c.mail) == "number" then
                 setMoney(row.mail, c.mail, num)
@@ -3383,10 +3392,11 @@ paintStart = function(model)
     local items = type(model.items) == "table" and model.items or {}
     local status = type(model.status) == "table" and model.status or {}
     -- The first step says only what holds here: switched-off prices and a realm with no
-    -- price source say so; an install the desktop app delivers hovers an item once a
-    -- price has reached the game, scan or none; a sweep's reward is named where it is
-    -- the one source and one runs (status.sweeps), on opening only while the automatic
-    -- sweep is on.
+    -- price source say so; prices that are in, whatever brought them, are there to hover
+    -- unless the player keeps them off the tooltips (status.priced, which the Classic
+    -- manifests are never handed); an install the desktop app delivers hovers an item once a
+    -- price has reached the game, scan or none; a sweep's reward is named where it is the one
+    -- source and one runs (status.sweeps), on opening only while the automatic sweep is on.
     local pricesOff = items.state == "off" or status.pricesOff == true
     local noPool = items.pool == false or status.noMarket == true
     local first
@@ -3394,6 +3404,8 @@ paintStart = function(model)
         first = TEXT.startVisitOff
     elseif noPool then
         first = TEXT.startVisitNoPool
+    elseif status.priced == true then
+        first = BBB:Preference("tooltip") == false and TEXT.startVisit or TEXT.startHover
     elseif flavorScans() and status.sweeps == true and not status.delivered then
         first = status.autoscan and TEXT.startScanOpens or TEXT.startScanPress
     elseif status.delivered or (not flavorScans() and not status.standalone) then
@@ -4550,10 +4562,18 @@ function lay.trio(y, width, narrow, rowGap, welcome)
     local surface = view.surface
     local coming = view.comingShown == true and view.coming or nil
     show(view.coming, coming ~= nil)
-    local links = welcome and view.startVisits
+    local pending = view.auctionsPending
+    local links = welcome
         and view.auctions and view.auctions.jump and view.todo and view.todo.jump
-        and not lay.hasText(view.auctions.empty) and not lay.hasText(view.todo.foot)
-        and view.todoShown == 0 and UI.SectionReachable("myauctions") and UI.SectionReachable("tasks")
+        and (pending ~= nil or not lay.hasText(view.auctions.empty))
+        and not lay.hasText(view.todo.foot)
+        and view.todoShown == 0 and UI.SectionReachable("myauctions")
+    if pending ~= nil and view.auctions then
+        setText(view.auctions.empty, not links and pending or nil)
+    end
+    -- With no Tasks row there is no link to it, and the other one takes the place of both.
+    local alone = links and not UI.SectionReachable("tasks")
+    show(view.todo, not alone)
     for _, card in ipairs({ view.auctions, view.todo }) do
         if card.jump then
             show(card.jump, links)
@@ -4570,8 +4590,13 @@ function lay.trio(y, width, narrow, rowGap, welcome)
         else
             place(view.flow, surface, 0, y, half, 2 * h + rowGap)
         end
-        place(view.auctions, surface, narrow and 0 or width - half, y, half, h)
-        place(view.todo, surface, width - half, narrow and y or y + h + rowGap, half, h)
+        if alone then
+            place(view.auctions, surface, narrow and 0 or width - half, y, narrow and width or half,
+                narrow and h or 2 * h + rowGap)
+        else
+            place(view.auctions, surface, narrow and 0 or width - half, y, half, h)
+            place(view.todo, surface, width - half, narrow and y or y + h + rowGap, half, h)
+        end
         return y + (narrow and h or 2 * h + rowGap) + rowGap
     end
     local function measure(card, w)
@@ -4642,7 +4667,10 @@ function lay.paintComing(model)
         return
     end
     setText(card.empty, nil)
-    paintLine(card, 1, TEXT.comingTotal, nil, coming.copper)
+    -- A stack among them may bring more than the one unit counted: the plus says so.
+    local more = coming.more == true
+    paintLine(card, 1, TEXT.comingTotal, more and moneyString(coming.copper, numberSize("num")) .. "+"
+        or nil, not more and coming.copper or nil)
     paintLine(card, 2, TEXT.comingSales, tostring(coming.count))
     local due = type(BBB.SaleNoticesDueText) == "function" and BBB:SaleNoticesDueText(coming) or nil
     paintLine(card, 3, TEXT.comingNext, due)
@@ -4658,9 +4686,10 @@ function lay.comingTooltip(tip)
     for i, entry in ipairs(coming.entries or {}) do
         if i > 12 then break end
         local net = moneyString(entry.net, nil)
+        if entry.some and net ~= nil then net = net .. "+" end
         local due = BBB:SaleNoticesDueText({ nextDue = entry.due, nextExact = entry.exact,
             now = coming.now })
-        tips.row(tip, ("%d %s"):format(entry.qty, entry.name), net)
+        tips.row(tip, entry.some and entry.name or ("%d %s"):format(entry.qty, entry.name), net)
         if due then tips.note(tip, due, true) end
     end
     return true
@@ -5061,9 +5090,10 @@ charTooltip = function(tip, index)
     if type(c) ~= "table" or type(BBB.SafeEcho) ~= "function" then return false end
     local name = BBB.SafeEcho(tostring(c.name or c.key), 64)
     if type(name) ~= "string" then return false end
-    if c.realm then
-        local realm = BBB.SafeEcho(tostring(c.realm), 64)
-        if type(realm) == "string" then name = name .. BBB.JoinSeparator() .. realm end
+    -- Its realm, or on WoW Forever its side, and that only on an account with more than one.
+    if c.placeText and (model.severalPlaces or not c.ruled) then
+        local stands = BBB.SafeEcho(tostring(c.placeText), 64)
+        if type(stands) == "string" then name = name .. BBB.JoinSeparator() .. stands end
     end
     tips.head(tip, name)
     local size = numberSize("small")
@@ -5093,12 +5123,12 @@ charTooltip = function(tip, index)
     end
     local age = priced and valueAgeText(detail) or nil
     if age then tips.note(tip, age, tips.block) end
-    -- The row is a press: it narrows the page to this character.
+    -- The row is a press: it narrows the page to this character, and a right-click forgets it.
     if model.scope ~= c.key then
         local short = BBB.SafeEcho(tostring(c.name or c.key), 64)
         if type(short) == "string" then
             tips.gap(tip)
-            tips.note(tip, TEXT.scopeHint(short))
+            tips.note(tip, (lay.forgettable(c) and TEXT.scopeForgetHint or TEXT.scopeHint)(short))
         end
     end
     return true
@@ -5142,6 +5172,7 @@ local function buildSection(container, win)
     view.resizeLeads, view.resizeSwallowed = nil, nil
     view.hover = nil
     view.model = nil
+    view.forgetMenu, view.forgetAsk = nil, nil
     view.plots = { gold = newPlotRecord("gold"), flow = newPlotRecord("flow") }
     local stored = type(BBB.DashboardStoredView) == "function" and BBB:DashboardStoredView() or {}
     view.range = RANGE_BY_ID[stored.range or ""] and stored.range or "7d"
@@ -5239,6 +5270,7 @@ local function buildSection(container, win)
         show(view.status.identityHover, false)
     end
     view.chars = buildCharsCard(surface)
+    for _, row in ipairs(view.chars and view.chars.rows or {}) do lay.hearRightClick(row.button) end
 
     for _, card in ipairs({ view.gold, view.flow }) do
         if card and card.hover then
@@ -5555,19 +5587,21 @@ end
 
 -- How many (listing reading, time-left band) pairs the end-of-life rule calls over at `now`
 -- (Locations.lua `BBB.OwnedAuctionEnded`): a listing past its band leaves the count and the
--- value on the clock alone, so one more pair over is a page to read again. A page counting
+-- value on the clock alone, so one more pair over is a page to read again, and so is one past
+-- the minute a listing's own end next moves the card (Dashboard.lua `turns`). A page counting
 -- listings it holds no reading time for reads again on every showing.
 function lay.ended(model, now)
     local rule = BBB.OwnedAuctionEnded
     if type(rule) ~= "function" or type(model) ~= "table" then return nil end
     local items = type(model.items) == "table" and model.items or {}
+    local auctions = type(model.auctions) == "table" and model.auctions or {}
     local per = items.perCharacter
     if type(per) ~= "table" then
-        local auctions = type(model.auctions) == "table" and model.auctions or {}
         if (tonumber(auctions.count) or 0) > 0 then return {} end
         return 0
     end
-    local over = 0
+    local turns = tonumber(auctions.turns)
+    local over = turns ~= nil and type(now) == "number" and now >= turns and 1 or 0
     for _, detail in pairs(per) do
         local parts = type(detail) == "table" and detail.parts or nil
         local listing = type(parts) == "table" and parts.auctions or nil
@@ -5818,6 +5852,7 @@ end
 -- whole gold or the silver under one (a young economy's purses are mostly silver).
 function lay.pickerRow(row, item)
     row.scopeKey, row.text = item.scopeKey, row.caption
+    lay.hearRightClick(row)
     if row.gold == nil then
         row.gold = newLabel(row, "small", "text.mid", "RIGHT", { width = 60 })
         call(row.gold, "SetPoint", "RIGHT", row, "RIGHT", -lay.pickerInset(), 0)
@@ -5929,12 +5964,12 @@ end
 -- from the top, or with the choice centred where it stands further down.
 function lay.fillPicker(popup)
     local chars = type(BBB.DashboardCharacters) == "function" and BBB:DashboardCharacters() or {}
-    local oneRealm = sharesOneRealm(chars)
+    local onePlace = sharesOnePlace(chars)
     local items = { { id = "all", scopeKey = "all", text = TEXT.scopeAll } }
     local at = 1
     for i = 1, #chars do
         local c = chars[i]
-        items[#items + 1] = { id = c.key, scopeKey = c.key, untrusted = listedName(c, oneRealm),
+        items[#items + 1] = { id = c.key, scopeKey = c.key, untrusted = listedName(c, onePlace),
             gold = type(c.gold) == "number" and flowMark(c.gold) or nil }
         if c.key == view.scope then at = #items end
     end
@@ -5946,11 +5981,13 @@ function lay.fillPicker(popup)
     if not popup:ScrollTo(first) and borrowed then popup:Select(popup:Selected()) end
 end
 
--- The picker put away by the page itself (a range press, a pick, the page scrolling or
--- going out of sight): in silence, where the player's own close sounds.
+-- The picker, or the menu that forgets a character, put away by the page itself (a range press,
+-- a pick, the page scrolling or going out of sight): in silence, where the player's own close
+-- sounds.
 function lay.closePicker()
     local popup = view.header and view.header.popup
     if popup ~= nil then popup:Close() end
+    if view.forgetMenu then view.forgetMenu:Close() end
 end
 
 --- Open or close the scope picker, filled with the characters in this economy: the
@@ -5965,6 +6002,85 @@ function BBB:ToggleDashboardScopePicker()
     lay.hangPicker(popup, view.header.scope)
     lay.fillPicker(popup)
     return popup:Toggle() == true
+end
+
+-- ── Forgetting a character (Retail and WoW Forever) ─────────────────────────
+
+-- A RIGHT-CLICK ON A CHARACTER'S ROW, in the table or in the picker, which lists the ones the
+-- table has no room for: the kit's menu at the pointer, headed by the row's own words, which tell
+-- two characters of one name apart, with one press. The first arms it in place, the second
+-- forgets (OwnCharacters.lua). As with the Ledger's Clear, the second counts only once "Press
+-- again" has stood a moment, since a double-click is one intent, and not for long.
+lay.FORGET_MIN_SECONDS = 0.4
+lay.FORGET_MAX_SECONDS = 10
+
+-- Whether a character's row offers it: never the one playing, nor on the Classic manifests.
+function lay.forgettable(c)
+    return type(BBB.ForgetCharacter) == "function" and type(UI.Menu) == "function"
+        and type(c) == "table" and c.current ~= true
+end
+
+-- A row's right-click beside the click it was built with, which hears the left one alone.
+function lay.hearRightClick(row)
+    if type(row) ~= "table" or row._rightClick or type(BBB.ForgetCharacter) ~= "function" then return end
+    local ok, click = call(row, "GetScript", "OnClick")
+    if not ok or type(click) ~= "function" then return end
+    row._rightClick = true
+    call(row, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
+    call(row, "SetScript", "OnClick", function(self, button, ...)
+        if button == "RightButton" then return lay.askForget(self.scopeKey) end
+        return click(self, button, ...)
+    end)
+end
+
+function lay.askForget(key)
+    if type(BBB.DashboardCharacters) ~= "function" then return false end
+    local chars = BBB:DashboardCharacters()
+    for _, c in ipairs(chars) do
+        if c.key == key and lay.forgettable(c) then
+            if view.forgetMenu == nil then view.forgetMenu = UI.Menu(view.container, {}) or false end
+            if not view.forgetMenu then return false end
+            view.container.forgetMenu = view.forgetMenu
+            view.forgetAsk = { key = key, name = listedName(c, sharesOnePlace(chars)) }
+            return view.forgetMenu:Open(lay.forgetEntries(view.forgetAsk))
+        end
+    end
+    return false
+end
+
+function lay.forgetEntries(asked)
+    return { { kind = "title", text = asked.name },
+        { text = asked.armed and TEXT.forgetAgain or TEXT.forget, keepOpen = true,
+            onPress = function() lay.pressForget(asked) end } }
+end
+
+function lay.pressForget(asked)
+    local now = tonumber(BBB.PlainValue(BBB.ClientCall(rawget(_G, "GetTime"))))
+    if asked.armed then
+        local age = now and asked.at and now - asked.at or nil
+        if age ~= nil and age < lay.FORGET_MIN_SECONDS then return end
+        if age == nil or age <= lay.FORGET_MAX_SECONDS then
+            view.forgetMenu:Close()
+            return BBB:ForgetDashboardCharacter(asked.key)
+        end
+    end
+    asked.armed, asked.at = true, now
+    view.forgetMenu:Rebind(lay.forgetEntries(asked))
+    UI.ExpireConfirmation(asked, lay.FORGET_MAX_SECONDS, function()
+        asked.armed, asked.at = nil, nil
+        if view.forgetAsk == asked and view.forgetMenu:IsOpen() then
+            view.forgetMenu:Rebind(lay.forgetEntries(asked))
+        end
+    end)
+end
+
+--- The player forgot a character: the page is drawn again without it, on All characters where
+--- it was the one shown.
+function BBB:ForgetDashboardCharacter(key)
+    if type(self.ForgetCharacter) ~= "function" or not self:ForgetCharacter(key) then return false end
+    if view.scope == key then return self:SetDashboardScope("all") end
+    if view.container ~= nil then self:RefreshDashboardView() end
+    return true
 end
 
 -- What one chart's last draw did. It names no market figure: the gold chart is the

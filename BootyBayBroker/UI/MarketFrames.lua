@@ -3123,13 +3123,16 @@ function F.onPrimary(view)
     F.addToList(view, id)
 end
 
--- Shopping, open on the item's own line on the list that holds it. A Shopping the player hid
--- is neither opened nor has a line picked in it.
+-- Shopping, open on the item's own line on the list that holds it, or with no line named on the
+-- list's first still to buy (Shopping.lua's ShoppingShowList). A Shopping the player hid is
+-- neither opened nor has a line picked in it.
 function F.showInShopping(view, held)
     if not F.canGo("shopping") then return end
-    if held ~= nil and held.listId ~= nil then
+    if held ~= nil and held.listId ~= nil and held.key == nil then
+        F.ask("ShoppingShowList", held.listId)
+    elseif held ~= nil and held.listId ~= nil then
         F.ask("ShoppingPickList", "local:" .. tostring(held.listId))
-        if held.key ~= nil then F.ask("ShoppingSelect", held.key) end
+        F.ask("ShoppingSelect", held.key)
     end
     F.goTo("shopping")
 end
@@ -5146,6 +5149,13 @@ function F.buildViews(view, root)
     if type(market.dealsOnChange) == "function" then
         market.dealsOnChange(function() F.onDeals(view) end)
     end
+    -- Chained, never claimed: the dock and Auctioning hear the same notice.
+    local previous = BBB.OnScanStateChanged
+    BBB.OnScanStateChanged = function(...)
+        if type(previous) == "function" then pcall(previous, ...) end
+        pcall(F.onScan, view)
+        return true
+    end
     if F.alertsOn() and type(BBB.RegisterAlertsChanged) == "function" then
         pcall(BBB.RegisterAlertsChanged, BBB, "BootyBayBrokerMarket", function() F.onAlerts(view) end)
     end
@@ -5359,12 +5369,12 @@ end
 function F.fillDeals(view)
     local p, list = view.dp, view.dealList
     if p == nil or list == nil or type(market.dealsRead) ~= "function" then return end
-    local rows, state, stale = market.dealsRead()
+    local rows, state, stale, _, _, loading = market.dealsRead()
     local copy = {}
     for k = 1, #(rows or {}) do copy[k] = rows[k] end
     local rule = BBB.MarketDeals
     if rule ~= nil then rule.sort(copy, p.sortKey, p.sortDir) end
-    p.rows, p.phase, p.stale = copy, state, tonumber(stale) or 0
+    p.rows, p.phase, p.stale, p.loading = copy, state, tonumber(stale) or 0, loading == true
     p.cache:InvalidateAll()
     F.call(list, "SetFilter", p.filter)
     F.call(list, "Refresh")
@@ -5384,14 +5394,42 @@ function F.onDeals(view)
     end
 end
 
+--- Whether the player looks at Deals where every deal's price is too old, so that a scan held
+--- back for their rest goes out at once (ScanRest.lua).
+function UI.MarketWantsScan()
+    local view = views[1]
+    local p = view and view.dp
+    return p ~= nil and p.phase == "open" and #p.rows == 0 and p.stale > 0
+        and BBB.PlainValue(F.call(view.dealList, "IsVisible")) == true
+end
+
+-- Whether fresher prices reach the list with no press: a scan of ours is being read, or at an
+-- open house is out or held back for the player's rest, which this page ends. A goblin house's
+-- prices never do.
+function F.scanComes()
+    if F.answers("IsNeutralAuctionHouse") then return false end
+    local live = F.ask("ReplicateScanState")
+    if type(live) == "table" and live.read == true then return true end
+    return F.answers("IsAuctionHouseOpen") and (live ~= nil or F.answers("ScanWaitsForRest"))
+end
+
+-- The scan lane's word, as often as once a frame while it reads: a list with nothing but old
+-- prices is painted again only where a scan began or ended.
+function F.onScan(view)
+    if UI.MarketWantsScan() and F.scanComes() ~= view.dealsWait then F.paintDealState(view) end
+end
+
 -- The deals list's own state: the model's closed and switched-off states, the pass under
 -- way, and with no row the reason none stands: every deal's min buyout older than the
--- floor, or none paying the minimum.
+-- floor, or none paying the minimum. Old prices a scan of ours is about to replace are work
+-- under way, until the model has taken in what it read, and so are items still being loaded.
 function F.paintDealState(view)
     local list, p = view.dealList, view.dp
     if list == nil or p == nil then return end
     local state = market.state()
     local variant, model = nil, nil
+    local waited = view.dealsWait
+    view.dealsWait = false
     if state == "off" then
         variant, model = "empty", F.OFF
     elseif state == "closed" then
@@ -5403,6 +5441,11 @@ function F.paintDealState(view)
         variant, model = "working", view.dealsWorking
     elseif #p.rows == 0 then
         if p.stale > 0 then
+            view.dealsWait = F.scanComes() or (waited == true and market.behind())
+        end
+        if view.dealsWait or p.loading then
+            variant, model = "working", view.dealsWorking
+        elseif p.stale > 0 then
             variant, model = "empty", F.staleModel(view)
         else
             variant, model = "empty", view.dealsNone
@@ -5694,7 +5737,7 @@ function F.openPage(view, id)
     if not view.itemPage then return end
     F.closeMenu(view)
     view.page = id
-    F.call(view.itemPage, "ShowItem", id)
+    F.call(view.itemPage, "ShowItem", id, view.linked or view.raw)
     F.paint(view)
 end
 

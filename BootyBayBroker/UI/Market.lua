@@ -70,9 +70,9 @@ local UNKNOWN, NO, YES, UNREADABLE = 0, 1, 2, 3
 
 -- ── The search fold ─────────────────────────────────────────────────────────
 --
--- The kit's (UI.FoldText), which Watch's finder folds with too, so a name matches in
+-- The kit's (UI.SearchFold), which Watch's finder folds with too, so a name matches in
 -- both alike. UI/Widgets.lua loads first on every manifest.
-M.fold = UI.FoldText
+M.fold = UI.SearchFold
 
 -- The name order's key: the fold with each Latin letter's accent taken off (and the
 -- ligatures written out), so Étoffe files under e. A name the strip leaves unchanged keys
@@ -2768,6 +2768,14 @@ function M.tooltipDraws()
     return ok and on or false
 end
 
+-- Whether that tooltip, the key up, holds the min buyout and its age alone (Tooltip.lua).
+function M.tooltipKeeps()
+    local read = BBB.TooltipKeepsBuyout
+    if type(read) ~= "function" then return false end
+    local ok, kept = pcall(read, BBB)
+    return ok and kept == true
+end
+
 -- Whether the item tooltip under the hover put this item's auction count on its age row
 -- (Tooltip.lua TooltipCountsAuctions).
 function M.tooltipCounts(id)
@@ -2836,13 +2844,13 @@ end
 -- words, and how many the player carries. Where the player's tooltip line is on, the item
 -- tooltip under the hover draws each figure the player's switches show and none they
 -- hide, so only the auctions and the bags are added, and the auctions only where that
--- tooltip did not count them.
+-- tooltip did not count them. A min buyout it keeps without its key is not said again either.
 function P.hoverLines(self, id, index, write)
     local q = BBB:ItemPriceQuote(id, M.HOVER)
     if q ~= nil then
         local all = not M.tooltipDraws()
         local e = M.hoverFor(id, q, all)
-        if all and e.buyoutText then
+        if all and e.buyoutText and not M.tooltipKeeps() then
             write:Pair(label("SHOP_LOWEST_BUYOUT", "Min buyout"), e.buyoutText)
             write:Age(e.buyoutAge or nil)
         end
@@ -2949,6 +2957,11 @@ function M.progress()
     local building = M.building and M.first
     if M.building then return M.cursor - 1, M.total, building end
     return M.total, M.total, false
+end
+
+-- Whether a source has moved that the rows on screen do not show yet.
+function M.behind()
+    return M.dirty or M.building
 end
 
 -- The last swapped build's CPU in milliseconds, or nil where no clock answered.
@@ -3140,9 +3153,10 @@ function W.itemCount(id)
 end
 
 function M.learn(id, name)
-    local folded = M.fold(name)
+    local folded, plain = M.fold(name), UI.FoldText(name)
     M.names[id], M.folded[id] = name, folded
-    M.keys[id] = M.collate(folded)
+    -- The order keeps the accents the search leaves out.
+    M.keys[id] = M.collate(plain) or plain ~= folded and plain or nil
     M.nameGen = M.nameGen + 1
     -- The asks it took matter only while the item is unnamed.
     W.tries[id] = nil
@@ -4230,13 +4244,18 @@ end
 -- The Deals view's rows: each held item's quote, read in slices of the model's own rows,
 -- judged by MarketDeals.lua on the player's own half alone. A view over held prices like
 -- the rest of the Market: no auction query, no press that moves money. A pass starts when
--- the view asks, whenever the model swaps and when the minimum changes; between swaps a row
+-- the view asks, whenever the model swaps, when the minimum changes and as the name walk brings
+-- in item data the last pass lacked (what a merchant pays is part of it); between swaps a row
 -- the freshness floor has passed leaves at that instant. Nothing here is saved.
 
 local DL = { rows = {}, next = {}, state = "idle", gen = 0, wanted = false, cursor = 1,
     stale = 0, nextStale = 0, q = {}, pq = {}, own = {}, fns = {}, sortKey = "profit",
     sortDir = "desc", armed = false, paid = nil, paidGen = nil, wakeGen = 0, wakeArmed = false,
-    wakeAt = nil }
+    wakeAt = nil, unread = 0, nextUnread = 0, passedAt = false, loadGen = 0, loadArmed = false,
+    loadOver = false, again = false }
+-- Seconds between two passes while item data lands, and how long a list with no row says it is
+-- still finding deals for want of that data.
+DL.BEAT_SECONDS, DL.LOAD_SECONDS = 3, 30
 
 function DL.rule()
     local rule = BBB.MarketDeals
@@ -4325,7 +4344,9 @@ end
 
 -- One item's deal under `ctx`, its quote read into `into` and its kind and what a merchant
 -- pays read now: the row, or nil and why not ("unpriced" where no open source prices it).
+-- `item.unread`: the client holds no data of the item yet, so what a merchant pays is unknown.
 function DL.judge(rule, ctx, id, into, item)
+    item.unread = false
     local q = BBB:ItemPriceQuote(id, into)
     if q == nil then return nil, "unpriced" end
     if not q.ownBuyout then return nil, "own" end
@@ -4333,6 +4354,8 @@ function DL.judge(rule, ctx, id, into, item)
     item.vendor, item.proven = nil, false
     if item.kind == "item" or item.kind == "plain" then
         item.vendor, item.proven = DL.vendorOf(id)
+        item.unread = item.vendor == nil and M.names[id] == nil and not W.failed[id]
+            and W.cachedName(id) == nil
     end
     return rule.judge(q, ctx, item)
 end
@@ -4370,7 +4393,7 @@ function DL.start()
         DL.tell("state")
         return true
     end
-    DL.state, DL.cursor, DL.nextStale = "building", 1, 0
+    DL.state, DL.cursor, DL.nextStale, DL.nextUnread = "building", 1, 0, 0
     DL.next = {}
     DL.ctx = rule.context(BBB)
     DL.from, DL.passGen = M.live, M.gen
@@ -4412,11 +4435,21 @@ function DL.turn()
             elseif why == "unpriced" and (M.switchedOff() or M.state ~= "open") then
                 return DL.start()
             end
+            if item.unread and (why == "short" or why == "stale") then
+                DL.nextUnread = DL.nextUnread + 1
+            end
         end
         if DL.cursor > set.n then
             DL.rows, DL.stale, DL.next = DL.next, DL.nextStale, {}
             rule.sort(DL.rows, DL.sortKey, DL.sortDir)
             DL.state = "open"
+            DL.unread, DL.passedAt = DL.nextUnread, M.frameNow() or false
+            -- The last of the data came while this pass ran: one more, and never another by itself.
+            if DL.unread > 0 and not DL.again and (W.namesPending()) <= 0 then
+                DL.again = true
+                return DL.start()
+            end
+            DL.armLoadEnd()
             DL.tell("rows")
             DL.armWake()
             return
@@ -4486,10 +4519,44 @@ function DL.armWake()
     end
 end
 
+-- Whether items the last pass could not judge are still being loaded: a list with no row says
+-- nothing of itself until then, or until LOAD_SECONDS after the model's first pass.
+function DL.loading()
+    return DL.unread > 0 and not DL.loadOver and (W.namesPending()) > 0
+end
+
+function DL.armLoadEnd()
+    if DL.unread <= 0 or DL.loadArmed then return end
+    DL.loadArmed = true
+    local gen = DL.loadGen
+    if not BBB.ClientAfter(DL.LOAD_SECONDS, function()
+        if gen ~= DL.loadGen then return end
+        DL.loadOver = true
+        if DL.wanted then DL.tell("rows") end
+    end) then
+        DL.loadOver = true
+    end
+end
+
+-- Item data landed: the pass is made again, a beat after the last while more is owed and at once
+-- when the walk owes none. The rows on screen stand until it ends.
+function DL.onNames()
+    if DL.unread <= 0 or DL.state ~= "open" then return end
+    local now = M.frameNow()
+    if (W.namesPending()) > 0 and now and DL.passedAt and now - DL.passedAt < DL.BEAT_SECONDS then
+        return
+    end
+    DL.again = false
+    DL.start()
+end
+
 function DL.onModel(reason)
     if not DL.wanted then return end
     if reason == "swap" or reason == "closed" or reason == "error" or reason == "released" then
+        DL.loadGen, DL.loadArmed, DL.loadOver, DL.again = DL.loadGen + 1, false, false, false
         DL.start()
+    elseif reason == "names" then
+        DL.onNames()
     elseif reason == "tick" then
         DL.age()
     end
@@ -4508,9 +4575,9 @@ if type(BBB.OnPreferenceChanged) == "function" then BBB:OnPreferenceChanged(DL.o
 
 -- The Deals view's reads for the frames: the rows in order (fresh copies are not made:
 -- the frames only draw them), the pass's state, the rows the floor held back, the
--- minimum in force and a generation that moves whenever any of them does.
+-- minimum in force, a generation that moves whenever any of them does, and DL.loading.
 function DL.read()
-    return DL.rows, DL.state, DL.stale, DL.ctx and DL.ctx.least or nil, DL.gen
+    return DL.rows, DL.state, DL.stale, DL.ctx and DL.ctx.least or nil, DL.gen, DL.loading()
 end
 
 -- The view is out of sight: no further pass until it asks again.
@@ -4563,6 +4630,7 @@ BBB._marketShared = {
     validate = M.validate,
     invalidate = function() M.trigger() end,
     progress = M.progress,
+    behind = M.behind,
     sourcesAhead = M.sourcesAhead,
     lastBuildMs = M.lastBuildMs,
     footprint = M.footprint,

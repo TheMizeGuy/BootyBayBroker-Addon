@@ -4,10 +4,11 @@
 -- model's one detail quote (UI/Market.lua) and its market value by day, and each figure
 -- names its own source and age through the kit's chips. Beside the figures: what a vendor
 -- pays, the player's stock at its Ledger cost (Ledger.lua's own records, no price), whether
--- this character knows a recipe that makes it, on WoW Forever each version the
--- player carries, the star and its alert lines where the alerts loaded, and two presses that
--- move no money: Copy link (the item's page on the website, selected for Ctrl+C) and Share
--- (an item line put in the chat box, sent only by the player).
+-- this character knows a recipe that makes it, on WoW Forever the version named by the link the
+-- player gave the Market and each he carries, the star and its alert lines where the alerts
+-- loaded, and two presses that move no money: Copy link (the item's page on the website, selected
+-- for Ctrl+C) and Share (the item and the player's own prices put in the chat box, sent only by the
+-- player).
 
 local _, BBB = ...
 
@@ -19,9 +20,11 @@ local label = BBB.LocaleLabel
 local K = {}      -- every function of the file
 local TEXT = {}   -- every string, as a resolver holding its literal key and fallback
 
--- At most this many carried versions are listed.
+-- At most this many versions are listed.
 K.MAX_VERSIONS = 6
 K.BY_DAY_PLOT = 28
+-- What one line of the game's chat holds, in bytes.
+K.CHAT_LINE = 255
 
 -- ── Words ───────────────────────────────────────────────────────────────────
 
@@ -35,6 +38,7 @@ TEXT.have = function() return label("MARKET_LABEL_HAVE", "You have") end
 TEXT.cost = function() return label("MARKET_ITEM_COST", "Average cost") end
 TEXT.you = function() return label("MARKET_ITEM_YOU", "you") end
 TEXT.versions = function() return label("MARKET_ITEM_VERSIONS", "Your versions") end
+TEXT.variants = function() return label("PREF_TOOLTIP_VARIANTS_LABEL", "Variants") end
 TEXT.noPrice = function() return label("MARKET_ITEM_NO_PRICE", "no price") end
 TEXT.byDay = function() return label("MARKET_LABEL_BY_DAY", "Market value by day") end
 TEXT.below = function() return label("MARKET_ITEM_ALERT_BELOW", "Alert below") end
@@ -47,6 +51,15 @@ TEXT.copy = function() return label("MARKET_ITEM_COPY_LINK", "Copy link") end
 TEXT.share = function() return label("MARKET_ITEM_SHARE", "Share") end
 TEXT.shareHint = function()
     return label("MARKET_ITEM_SHARE_HINT", "Puts this item in your chat box for you to send.")
+end
+TEXT.shareBuyout = function(money)
+    return BBB.FormatLabel("MARKET_ITEM_SHARE_BUYOUT", "min buyout %s", money)
+end
+TEXT.shareMarket = function(money)
+    return BBB.FormatLabel("MARKET_ITEM_SHARE_MARKET", "market value %s", money)
+end
+TEXT.shareAny = function(figures)
+    return BBB.FormatLabel("MARKET_ITEM_SHARE_ANY", "any variant: %s", figures)
 end
 
 function TEXT.join(a, b)
@@ -108,7 +121,7 @@ function K.build(parent, seam)
     if type(seam) ~= "table" or type(seam.quote) ~= "function" then return nil end
     local page = UI.Frame(parent, {})
     if page == nil then return nil end
-    page.seam, page.q, page.ownQ, page.vq = seam, {}, {}, {}
+    page.seam, page.q, page.ownQ, page.shareQ, page.vq = seam, {}, {}, {}, {}
     local ctrl = K.control()
     page.item = UI.ItemCell(page, { interactive = true, size = "large", font = "head" })
     page.star = UI.Button(page, { kind = "secondary", fit = true, height = ctrl,
@@ -120,7 +133,8 @@ function K.build(parent, seam)
         onClick = function() K.share(page) end })
     K.call(page.share, "SetWords", TEXT.share)
     if type(UI.AttachTooltip) == "function" and page.share ~= nil then
-        pcall(UI.AttachTooltip, page.share, { bodyFn = TEXT.shareHint })
+        pcall(UI.AttachTooltip, page.share, { bodyFn = TEXT.shareHint,
+            reasonFn = function() return page.share:Reason() end })
     end
     local body = UI.Stack(page, { scroll = true, gap = "md", scrollBand = "auto" })
     page.body = body
@@ -143,7 +157,7 @@ function K.build(parent, seam)
         prices:AddRow("vendor", { labelResolver = TEXT.vendor, kind = "money" })
         body:Add(prices, { measure = true })
     end
-    -- The carried versions: a heading, then a row a version, each figure with its own chip.
+    -- The versions: a heading, then a row a version, each figure with its own chip.
     page.versionsHead = UI.TextBlock(host, { maxLines = 1, font = "small", color = "text.mid" })
     if page.versionsHead then body:Add(page.versionsHead, { measure = true }) end
     local versions = UI.FieldRows(host, { labelMin = 110, labelMax = 260, foldSource = true,
@@ -186,6 +200,7 @@ function K.buildAlerts(page, body, host)
     if type(UI.MoneyInput) == "function" then
         local function input()
             local field = UI.MoneyInput(box, { height = ctrl, inlineEcho = true,
+                onEnter = function() K.setLines(page) end,
                 onMode = function()
                     if box.inner then
                         K.layoutAlerts(page, box.inner)
@@ -232,8 +247,9 @@ end
 -- ── Reading ─────────────────────────────────────────────────────────────────
 
 function K.methods(page)
-    function page:ShowItem(id)
+    function page:ShowItem(id, text)
         self.id = id
+        self.link, self.variant = K.linkIn(text, id)
         self.basis = K.costBasis(id)
         self.knownText = K.knownBy(id)
         self.refusalText = nil
@@ -265,6 +281,7 @@ end
 -- Every figure and word the page drew goes with it: a hidden region still carries its text.
 function K.clear(page)
     page.id, page.basis, page.knownText, page.refusalText = nil, nil, nil, nil
+    page.link, page.variant = nil, nil
     K.call(page.item, "SetItem", nil)
     local prices = page.prices
     if prices then
@@ -339,17 +356,22 @@ function K.knownBy(id)
     return nil
 end
 
--- On WoW Forever, the versions of the item the player carries, at most K.MAX_VERSIONS: each
--- version's own figure and chip where the delivery holds one, else no figure. A version is
--- named by its link's words.
-function K.carriedVersions(id)
+-- A version's name off a link of it.
+function K.nameIn(link, variant) return link:match("%[(.-)%]") or tostring(variant) end
+
+-- On WoW Forever, the version the page was opened for (`link` names `linked`: the one Share means),
+-- then those of the item the player carries, at most K.MAX_VERSIONS together: each version's own
+-- figure and chip where the delivery holds one, else no figure. A version is named by its link's
+-- words. The third answer says whether he carries every one of them.
+function K.versionsOf(id, link, linked)
     local containers = BBB.Containers
     local versionOf = type(containers) == "table" and containers.PriceVariantOf or nil
     if type(versionOf) ~= "function" or K.ask("ItemVersionKind", id) ~= "versions" then
-        return {}, {}
+        return {}, {}, true
     end
     local bags = type(containers.carriedBags) == "function" and containers.carriedBags() or { 0 }
-    local found, order = {}, {}
+    local found, order, his = {}, {}, linked == nil
+    if linked ~= nil then found[linked], order[1] = K.nameIn(link, linked), linked end
     local plain = BBB.PlainValue
     for _, bag in ipairs(bags) do
         -- Every answer the client hands back is read through the predicate first: a secret
@@ -358,20 +380,21 @@ function K.carriedVersions(id)
         n = okN and tonumber(plain(n)) or nil
         if type(n) ~= "number" or n ~= n or n < 0 or n > 1000 then n = 0 end
         for slot = 1, n do
-            local ok, itemId, _, _, _, link = pcall(containers.slotItem, bag, slot)
-            itemId, link = ok and plain(itemId) or nil, ok and plain(link) or nil
-            if type(itemId) == "number" and itemId == id and type(link) == "string" then
-                local okV, variant = pcall(versionOf, link)
+            local ok, itemId, _, _, _, held = pcall(containers.slotItem, bag, slot)
+            itemId, held = ok and plain(itemId) or nil, ok and plain(held) or nil
+            if type(itemId) == "number" and itemId == id and type(held) == "string" then
+                local okV, variant = pcall(versionOf, held)
                 variant = okV and plain(variant) or nil
+                if variant ~= nil and variant == linked then his = true end
                 if type(variant) == "number" and found[variant] == nil
                     and #order < K.MAX_VERSIONS then
-                    found[variant] = link:match("%[(.-)%]") or tostring(variant)
+                    found[variant] = K.nameIn(held, variant)
                     order[#order + 1] = variant
                 end
             end
         end
     end
-    return order, found
+    return order, found, his
 end
 
 -- A version's own words: its link's name past the item's name, which the page's head
@@ -391,7 +414,7 @@ end
 function K.paintVersions(page, id)
     local grid = page.versions
     if grid == nil then return end
-    local order, found = K.carriedVersions(id)
+    local order, found, his = K.versionsOf(id, page.link, page.variant)
     for i = 1, K.MAX_VERSIONS do
         local variant = order[i]
         local rowId = "v" .. i
@@ -417,7 +440,8 @@ function K.paintVersions(page, id)
         end
     end
     local any = #order > 0
-    K.call(page.versionsHead, any and "SetResolver" or "Clear", any and TEXT.versions or nil)
+    K.call(page.versionsHead, any and "SetResolver" or "Clear",
+        any and (his and TEXT.versions or TEXT.variants) or nil)
     K.shown(page.versionsHead, any)
     K.shown(grid, any)
 end
@@ -454,6 +478,7 @@ function K.paint(page)
         K.call(prices, "ShowRow", "vendor", vendor ~= nil)
     end
     K.paintVersions(page, id)
+    K.paintShare(page)
     local bags, all = 0, 0
     if type(seam.counts) == "function" then bags, all = seam.counts(id) end
     local have = nil
@@ -594,34 +619,96 @@ function K.copyLink(page)
     return UI.ShowWebsiteAddress(address) == true
 end
 
--- The line Share puts in the chat box: the item's link, the player's own min buyout, else
--- the market value, with that figure's own age, and the website's page. A guildmate's
--- figure is never shared. Never sent by the addon.
+-- The whole link of item `id` in `text`, a chat link the player gave the Market, and the version it
+-- names (WoW Forever); nil for none.
+function K.linkIn(text, id)
+    text = BBB.PlainValue(text)
+    if type(text) ~= "string" then return nil end
+    for link in text:gmatch("|c[^|]*|Hitem:[^|]*|h%[.-%]|h|r") do
+        if tonumber(link:match("|Hitem:(%d+)")) == id then
+            local read = type(BBB.Containers) == "table" and BBB.Containers.PriceVariantOf or nil
+            local ok, variant = false, nil
+            if type(read) == "function" then ok, variant = pcall(read, link) end
+            return link, ok and variant or nil
+        end
+    end
+    return nil
+end
+
+-- Whether the item comes in versions its one held figure does not tell apart, on either client.
+function K.comesInVersions(id)
+    local deals = BBB.MarketDeals
+    if type(deals) ~= "table" or type(deals.versionsDiffer) ~= "function" then return false end
+    local ok, differ = pcall(deals.versionsDiffer, BBB, id)
+    return ok and differ == true
+end
+
+-- The player's own figures for what Share links, the min buyout first, each in words with its age.
+-- Never a guildmate's, a listing far under the usual price, a market value nothing supports, nor
+-- such a min buyout where a market value can stand for it; and under a link's version that
+-- version's own or none.
+function K.shareFigures(page)
+    local out, q = {}, page.seam.quote(page.id, page.shareQ, page.variant)
+    if q == nil or (page.variant ~= nil and q.variantExact ~= true) then return out end
+    local function add(words, copper, source, at)
+        if type(copper) ~= "number" or copper < 1 then return end
+        local money = K.ask("FormatChatMoney", copper)
+        local age = K.ask("AgeSinceText", at)
+        -- Dated by its arrival alone, a delivery never says when the market was read.
+        if at == nil and source == "delivered" then
+            age = K.ask("AgeSinceText", q.fetchedAt)
+            age = age and BBB.FormatLabel("TOOLTIP_DELIVERY_FETCHED_AGED", "delivered %s", age)
+        end
+        if type(money) == "string" and type(age) == "string" then
+            out[#out + 1] = { words = words(money), age = age }
+        end
+    end
+    local market = not q.marketUnsupported and q.market or nil
+    if not (q.ownBuyoutFarUnder or (market and q.ownBuyoutUnsupported)) then
+        add(TEXT.shareBuyout, q.ownBuyout, q.ownSource, q.ownAsOf)
+    end
+    add(TEXT.shareMarket, market, q.marketSource, q.marketAsOf)
+    return out
+end
+
+-- The first `n` of those figures under our name, dated once where they are as old as each other.
+function K.shareWords(figures, n, versions)
+    local once, words = true, {}
+    for i = 2, n do once = once and figures[i].age == figures[1].age end
+    for i = 1, n do
+        words[i] = once and figures[i].words or (figures[i].words .. ", " .. figures[i].age)
+    end
+    local said = table.concat(words, BBB.JoinSeparator())
+    if versions then said = TEXT.shareAny(said) end
+    return ("%s (%s)"):format(said, once and "BootyBayBroker, " .. figures[1].age or "BootyBayBroker")
+end
+
+-- The line Share puts in the chat box: the link the player gave the Market, its version and all,
+-- else the item's, and his own figures. Where the line has no room for both, the market value is
+-- left out, never the link. nil where he has none. Never sent by the addon.
 function K.shareText(page)
-    local id = page.id
-    local link = type(UI.WholeItemLink) == "function" and UI.WholeItemLink(id) or nil
-    if type(link) ~= "string" then return nil end
-    local text = link
-    local q = page.seam.quote(id, page.q)
-    local own = q ~= nil and type(q.ownBuyout) == "number" and q.ownBuyout > 0
-    local figure, age = nil, nil
-    if own then
-        figure = q.ownBuyout
-        age = K.ask("PriceAgeText", K.ownQuote(page, q), nil, true, true)
-    elseif q ~= nil and type(q.market) == "number" and q.market > 0 then
-        figure = q.market
-        age = K.ask("PriceAgeText", q, "market", true, true)
+    local link = page.link or (type(UI.WholeItemLink) == "function" and UI.WholeItemLink(page.id))
+    local figures = K.shareFigures(page)
+    if type(link) ~= "string" or #figures == 0 then return nil end
+    local versions = page.variant == nil and K.comesInVersions(page.id)
+    local text
+    for n = #figures, 1, -1 do
+        text = link .. BBB.JoinSeparator() .. K.shareWords(figures, n, versions)
+        if #text <= K.CHAT_LINE then return text end
     end
-    local money = figure and K.ask("FormatChatMoney", figure) or nil
-    if type(money) == "string" then
-        local word = own and BBB.FormatLabel("MARKET_ITEM_SHARE_BUYOUT", "min buyout %s", money)
-            or BBB.FormatLabel("MARKET_ITEM_SHARE_MARKET", "market value %s", money)
-        text = TEXT.join(text, word)
-        if type(age) == "string" and age ~= "" then text = text .. " (" .. age .. ")" end
-    end
-    local url = K.url(id)
-    if url ~= nil then text = TEXT.join(text, (url:gsub("^https?://", ""))) end
     return text
+end
+
+function K.paintShare(page)
+    if #K.shareFigures(page) > 0 then
+        K.call(page.share, "SetReason", nil)
+    elseif page.variant ~= nil then
+        K.call(page.share, "SetReason", "MARKET_ITEM_SHARE_NONE_VARIANT",
+            "You have no price of your own for this variant.")
+    else
+        K.call(page.share, "SetReason", "MARKET_ITEM_SHARE_NONE",
+            "You have no price of your own for this item.")
+    end
 end
 
 -- Into the chat line the player has open, handed the keyboard as the client does for a link,
@@ -768,7 +855,9 @@ end
 -- ── The one published table ─────────────────────────────────────────────────
 
 --- The item page's builder, for UI/MarketFrames.lua: `build(parent, seam)` answers a frame
---- with ShowItem(id), Refresh(), Place(parent, x, y, width, height) and Close(), or nil.
+--- with ShowItem(id, text), Refresh(), Place(parent, x, y, width, height) and Close(), or nil.
+--- `text`, optional: what the player gave the Market to look for, whose link of that item Share
+--- names, version and all.
 --- `seam` carries `quote(id, into, variant)`, `byDay(id, into)`, `byDayHeld()`,
 --- `qualityOf(id)`, `counts(id)` and `alertsOn()`.
 UI.MarketItemPage = { build = K.build }

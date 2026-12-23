@@ -60,11 +60,10 @@ local D = {
 }
 
 -- The visit's memory: auctions judged short (by auction id), each key's browse row at
--- its last search, the items whose data was asked, every deal opened (its key: proven at the
--- hit) and the unproven deals that spent the visit's one purchase of such an item (its key:
--- "pressed", "confirmed" or "unknown"). It ends only with the visit, never with a deal's line.
+-- its last search, the items whose data was asked and every deal opened (by its key). It ends
+-- only with the visit, never with a deal's line.
 local function newVisit()
-    return { listings = {}, keys = {}, asked = {}, opened = {}, unproven = {} }
+    return { listings = {}, keys = {}, asked = {}, opened = {} }
 end
 D.visit = newVisit()
 
@@ -282,11 +281,17 @@ local function paneMounted()
     return okMode and mode == "pane"
 end
 
--- ── The vendor figure and its proof ─────────────────────────────────────────
+-- ── The vendor figure ───────────────────────────────────────────────────────
 
--- The sell price the item data states for one, read only for an item the client holds:
--- the read would ask the server for any other.
+-- Whether no merchant buys the item, whatever the item data lists for it (VendorHistory.lua).
+local function refused(itemId)
+    return ask(BBB, "MerchantRefuses", itemId) == true
+end
+
+-- The sell price the item data states for one (0 where no merchant buys it), read only for
+-- an item the client holds: the read would ask the server for any other.
 local function dataPrice(itemId, link)
+    if refused(itemId) then return 0 end
     if not cachedItem(itemId) then return nil end
     local read = itemApi("GetItemInfo")
     if read == nil then return nil end
@@ -302,6 +307,7 @@ local function dataPrice(itemId, link)
     return sellOf(itemId)
 end
 
+-- The figure, whether a sale of this character's stands behind it, and when that was.
 local function figureOf(data, paid)
     if data == nil then return nil end
     if paid ~= nil then return math.min(paid.unit, data), true, paid.at end
@@ -372,7 +378,7 @@ local function openLine(self, lead, figure, proven, paidAt, least)
             minProfit = least, foundAt = at, lead = lead } }
     D.lines[key] = line
     D.current = key
-    D.visit.opened[key] = proven == true
+    D.visit.opened[key] = true
     bump()
     return line
 end
@@ -489,7 +495,7 @@ local function endPass(d, pass)
     d.pass = nil
 end
 
--- Largest apparent profit first, proven before unproven at equal profit.
+-- Largest apparent profit first, one a merchant's sale stands behind first at equal profit.
 local function leadBefore(a, b)
     if a.profit ~= b.profit then return a.profit > b.profit end
     if a.proven ~= b.proven then return a.proven end
@@ -524,10 +530,10 @@ local function queueAsk(pass, itemId)
 end
 
 -- One browse row: a lead, an item to ask for, or passed over. `ctx` holds what one frame's
--- judging reads once: the minimum, and whether the visit's unproven allowance is spent.
+-- judging reads once: the minimum, and what merchants last paid.
 local function judge(self, s, pass, row, ctx, now)
     local d = s.deals
-    if row.pet ~= 0 or instantClass(row.itemId) ~= pass.cat.class then return end
+    if row.pet ~= 0 or instantClass(row.itemId) ~= pass.cat.class or refused(row.itemId) then return end
     local bonus = 0
     if row.suffix ~= 0 then
         bonus = whole(ask(self, "ItemSuffixBonus", row.itemId, row.suffix), 1, 2 ^ 31)
@@ -543,10 +549,6 @@ local function judge(self, s, pass, row, ctx, now)
     local figure, proven = figureOf(data, ctx.paid[tostring(row.itemId) .. ":" .. tostring(bonus)])
     if figure == nil or figure <= 0 then return end
     if row.minPrice < 1 or figure - row.minPrice < ctx.least then return end
-    if not proven and ctx.spent then
-        d.stats.unprovenLeft = d.stats.unprovenLeft + 1
-        return
-    end
     local key = tostring(row.itemId) .. ":" .. tostring(row.suffix)
     local seen = D.visit.keys[key]
     if seen ~= nil and seen.least <= ctx.least and seen.minPrice == row.minPrice and seen.quantity == row.quantity
@@ -638,27 +640,10 @@ local function nextAsk(pass)
     return nil
 end
 
--- The lead a confirmed purchase put back, or nil: an unproven one is dropped once the
--- visit's unproven purchase is spent.
-local function requeued(self, d)
-    local lead = d.requeue
-    d.requeue = nil
-    if lead ~= nil and (lead.proven or not self:WatchDealsUnprovenSpent()) then return lead end
-    return nil
-end
-
-local function nextLead(self, s, pass)
-    local d = s.deals
-    if pass.searched >= number(BBB.AHW_DEALS_CONFIRMS, 6) then return nil end
-    while #pass.leads > 0 do
-        local lead = table.remove(pass.leads, 1)
-        if lead.proven or not self:WatchDealsUnprovenSpent() then
-            pass.searched = pass.searched + 1
-            return lead
-        end
-        d.stats.unprovenLeft = d.stats.unprovenLeft + 1
-    end
-    return nil
+local function nextLead(pass)
+    if #pass.leads == 0 or pass.searched >= number(BBB.AHW_DEALS_CONFIRMS, 6) then return nil end
+    pass.searched = pass.searched + 1
+    return table.remove(pass.leads, 1)
 end
 
 -- A lead confirmed by Watch's own item search, the variant's exact key.
@@ -727,7 +712,10 @@ local function answerLead(self, s, record, ok, result, now)
     local shared, d = D.shared, s.deals
     local lead = record.line.lead
     paidIndex(self, s)
-    if not ok or type(result) ~= "table" or (tonumber(result.rowsRead) or 0) == 0 then
+    if not ok or type(result) ~= "table" then return retry(s, lead) end
+    if (tonumber(result.rowsRead) or 0) == 0 then
+        -- The listing just bought may have been its last: an empty answer then is believed.
+        if lead.sold then return end
         return retry(s, lead)
     end
     local least = self:WatchDealsMinProfit()
@@ -745,12 +733,11 @@ local function answerLead(self, s, record, ok, result, now)
     if floor ~= nil and unit >= floor then return end
     local figure, proven, paidAt = self:WatchDealVendorUnit(lead.itemId, winner.itemLink, lead.bonus)
     local seen = D.visit.listings[auctionId]
-    if seen ~= nil and seen.least <= least and seen.price == unit and seen.figure == figure and seen.proven == proven then
+    if seen ~= nil and seen.least <= least and seen.price == unit and seen.figure == figure then
         return
     end
-    if figure == nil or figure - unit < least
-        or (proven ~= true and self:WatchDealsUnprovenSpent()) then
-        D.visit.listings[auctionId] = { price = unit, figure = figure, proven = proven, least = least }
+    if figure == nil or figure - unit < least then
+        D.visit.listings[auctionId] = { price = unit, figure = figure, least = least }
         return
     end
     local line = openLine(self, lead, figure, proven, paidAt, least)
@@ -841,7 +828,8 @@ function MODE.start(self, s, plan, shared)
     D.shared = shared
     s.deals = { cats = plan.cats, catIndex = 0, firstPassLeft = #plan.cats, pass = nil,
         requeue = nil, stats = { pages = 0, whole = 0, read = 0, searched = 0, found = 0,
-            notCached = 0, unprovenLeft = 0, asks = 0, refused = 0 } }
+            notCached = 0, asks = 0, refused = 0 } }
+    ask(self, "ReadMerchantRefusals")
     paidIndex(self, s)
     listen(self, true)
 end
@@ -865,8 +853,7 @@ function MODE.work(self, s, now)
     if rows == nil then return false end
     local limit = math.max(1, math.floor(number(BBB.AHC_ROWS_PER_TURN, 500)))
     local budget = number(BBB.AHC_WORK_BUDGET_MS, 2)
-    local ctx = { least = self:WatchDealsMinProfit(), spent = self:WatchDealsUnprovenSpent(),
-        paid = paidIndex(self, s) }
+    local ctx = { least = self:WatchDealsMinProfit(), paid = paidIndex(self, s) }
     local from, count = millis(), 0
     while pass.next <= #rows and count < limit do
         local row = rows[pass.next]
@@ -888,7 +875,8 @@ function MODE.next(self, s, now)
     for _ = 1, #d.cats + 1 do
         local pass = d.pass or beginPass(d)
         if pass.rows ~= nil then return end
-        local lead = requeued(self, d)
+        local lead = d.requeue
+        d.requeue = nil
         if lead ~= nil then return confirm(self, s, lead, now) end
         if pass.paging and pass.line.out == nil then
             -- A list another sender replaced is never paged: the category starts again.
@@ -898,7 +886,7 @@ function MODE.next(self, s, now)
         pass.paging = false
         local id = nextAsk(pass)
         if id ~= nil then return issueAsk(self, s, pass, id, now) end
-        lead = nextLead(self, s, pass)
+        lead = nextLead(pass)
         if lead ~= nil then return confirm(self, s, lead, now) end
         endPass(d, pass)
     end
@@ -915,21 +903,18 @@ function MODE.hitEnded(_, _, hit)
 end
 
 -- A purchase over a deal settled: true where `uid` is a deal this visit opened, its line
--- standing or not. A purchase that may have gone through spends the visit's unproven one.
+-- standing or not.
 function MODE.settled(_, uid, kind, count)
-    local line, opened = D.lines[uid], D.visit.opened[uid]
-    if line == nil and opened == nil then return false end
-    if (kind == "confirmed" or kind == "unknown") and line == nil then
-        if opened ~= true then D.visit.unproven[uid] = kind end
-        bump()
-    elseif kind == "confirmed" or kind == "unknown" then
-        if line.deal.proven ~= true then D.visit.unproven[uid] = kind end
+    local line = D.lines[uid]
+    if line == nil then return D.visit.opened[uid] == true end
+    if kind == "confirmed" or kind == "unknown" then
         line.bought = math.min(line.qty, line.bought + math.max(1, tonumber(count) or 1))
         line.remaining = 0
         line.state = kind == "unknown" and "unconfirmed" or "bought"
         if kind == "confirmed" then
             local lead = line.deal.lead
             D.visit.keys[lead.key] = nil
+            lead.sold = true
             local shared = D.shared
             local s = shared ~= nil and shared.session() or nil
             if shared ~= nil then shared.forgetFloor(lead.key) end
@@ -973,11 +958,9 @@ function MODE.readout(_, s, state)
         "Pages read: %d. Times a category was read to its last page: %d of %d. Possible deals"
             .. " checked: %d. Deals found: %d.",
         stats.pages, stats.whole, stats.read, stats.searched, stats.found)
-    if stats.notCached > 0 or stats.unprovenLeft > 0 then
-        out[#out + 1] = BBB.FormatLabel("CMD_WATCH_DEALS_PASSED",
-            "Items skipped: %d not loaded yet, and %d with an unconfirmed vendor price, since you"
-                .. " can buy only one per visit.",
-            stats.notCached, stats.unprovenLeft)
+    if stats.notCached > 0 then
+        out[#out + 1] = BBB.FormatLabel("CMD_WATCH_DEALS_PASSED", "Items skipped: %d not loaded yet.",
+            stats.notCached)
     end
     out[#out + 1] = BBB.FormatLabel("CMD_WATCH_DEALS_ASKS",
         "Item-data asks: %d. Item-key reads counted: %d.", stats.asks,
@@ -1110,39 +1093,15 @@ function BBB:ResetWatchDealsMinProfit()
     return true
 end
 
---- Whether this visit's one purchase of an item no sale of the player's has proven is
---- spent: from the press on, whatever became of the deal's line since.
-function BBB:WatchDealsUnprovenSpent()
-    return next(D.visit.unproven) ~= nil
-end
-
---- The buy lane's press over the unproven deal `uid`, inside its own click and before its
---- bid is sent: the visit's one purchase of such an item is spent from here on. Answers
---- true once recorded.
-function BBB:WatchDealUnprovenPressed(uid)
-    if type(uid) ~= "string" or uid == "" then return false end
-    if D.visit.unproven[uid] == nil then D.visit.unproven[uid] = "pressed" end
-    bump()
-    return true
-end
-
---- A press over `uid` that bought nothing (no message went out, the game refused the call,
---- or a failure the game reported stood through its late watch): what it spent goes back.
---- A purchase that may have happened never does. Answers whether anything went back.
-function BBB:WatchDealUnprovenReleased(uid)
-    if D.visit.unproven[uid] ~= "pressed" then return false end
-    D.visit.unproven[uid] = nil
-    bump()
-    return true
-end
-
 --- What a vendor pays for one of `itemId` (its version `bonus`, 0 for none), with `link`
 --- the listing's own where known: the lower of what a merchant last paid this character for
---- that exact item and the item data's figure, proven; the item data's alone, unproven; or
---- nil while the client does not hold the item's data. Answers `copper, proven, paidAt`.
+--- that exact item and the item data's figure, proven; the item data's alone, unproven; 0
+--- where no merchant buys it, the carried bags read now; or nil while the client does not
+--- hold the item's data. Answers `copper, proven, paidAt`.
 function BBB:WatchDealVendorUnit(itemId, link, bonus)
     local id = whole(itemId, 1, 2 ^ 31)
     if id == nil then return nil end
+    ask(self, "ReadMerchantRefusals")
     local data = dataPrice(id, type(link) == "string" and link or nil)
     if data == nil then return nil end
     local paid = nil

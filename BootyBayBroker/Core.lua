@@ -130,6 +130,7 @@ function BBB:ApplyCollectionPolicy()
                 scanner.lastVisit = nil
             end
             scanner.lastEviction = nil
+            scanner.houses = nil
         else
             self.db.global.scanner = nil
         end
@@ -1196,12 +1197,33 @@ end
 
 local function loginNoteText(self)
     local okAlone, alone = pcall(self.IsStandalone, self)
-    if not (okAlone and alone == true) then return loginNote.appText(self) end
+    -- On Retail and WoW Forever prices that are in come first, whatever brought them: a line
+    -- that sends the player to scan for them would be untrue.
+    if not (okAlone and alone == true) or (BBB.FIRST_OPEN == true and loginNote.priced(self)) then
+        return loginNote.appText(self)
+    end
     return loginNote.scanText(self)
 end
 
+--- Whether this load made the account file: a player's first, whom no update is told of.
+function BBB:IsNewAccount()
+    return loginNoteFresh(self)
+end
+
+-- The line's words once it is due, its stamp set with them; nil where it is not.
+function loginNote.speak(self)
+    local g = loginNoteDue(self)
+    -- An identity that cannot key an upload has this turn's line (Notices.lua); the note
+    -- stays owed for a later login.
+    if not g or identityWords.health(self) then return nil end
+    g[loginNote.stamp] = true
+    g[loginNote.owed] = nil
+    if not loginNoteFresh(self) then return nil end
+    return loginNoteText(self)
+end
+
 -- On the PLAYER_ENTERING_WORLD fan-out (OnEnable): armed once a session, said once an
--- account.
+-- account, on the login's one turn where Notices.lua keeps it.
 function BBB:OnLoginNote()
     if loginNote.armed then return end
     local due = loginNoteDue(self)
@@ -1210,17 +1232,17 @@ function BBB:OnLoginNote()
     -- mark keeps the next load from reading this account as an old one.
     if loginNote.fresh then due[loginNote.owed] = true end
     loginNote.armed = true
-    local armed = BBB.ClientAfter(loginNote.delay, function()
-        local g = loginNoteDue(self)
-        if not g then return end
-        -- An identity that cannot key an upload has this turn's line (Notices.lua); the
-        -- note stays owed for a later login.
-        if identityWords.health(self) then return end
-        g[loginNote.stamp] = true
-        g[loginNote.owed] = nil
-        if not loginNoteFresh(self) then return end
-        pcall(function() self:Print(loginNoteText(self)) end)
-    end)
+    local armed
+    if type(self.SayAtLogin) == "function" then
+        armed = self:SayAtLogin("first", function() return loginNote.speak(self) end)
+    else
+        armed = BBB.ClientAfter(loginNote.delay, function()
+            pcall(function()
+                local text = loginNote.speak(self)
+                if text ~= nil then self:Print(text) end
+            end)
+        end)
+    end
     if not armed then loginNote.armed = false end
 end
 
@@ -1256,7 +1278,10 @@ function BBB:CharacterSummaryText()
         return BBB.LocaleLabel("STATUS_CHARACTERS_UNKNOWN", "characters tracked: unknown")
     end
     local n = 0
-    for _ in pairs(chars) do n = n + 1 end
+    for stored in pairs(chars) do
+        -- One the player forgot is in no list, so not in its count (OwnCharacters.lua).
+        if not (self.CharacterForgotten and self:CharacterForgotten(stored)) then n = n + 1 end
+    end
     local line = BBB.FormatLabel("STATUS_CHARACTERS_TRACKED", "characters tracked: %d", n)
     local key = self.GetCharacterKey and self:GetCharacterKey()
     local me = key and type(chars[key]) == "table" and chars[key] or nil
@@ -1621,7 +1646,7 @@ local function replicateVisitText(self, visit)
         segments[#segments + 1] =
             BBB.FormatLabel("CMD_STATUS_VISIT_SECONDS", "last visit: %d s", ended - started)
     end
-    return table.concat(segments, " · ")
+    return table.concat(segments, BBB.JoinSeparator())
 end
 
 function BBB:LastVisitText(visit)
@@ -1678,7 +1703,7 @@ function BBB:LastVisitText(visit)
         segments[#segments + 1] = BBB.FormatLabel("CMD_STATUS_VISIT_DOWNLOAD",
             "download: %s", told)
     end
-    return table.concat(segments, " · ")
+    return table.concat(segments, BBB.JoinSeparator())
 end
 
 -- ── The saved data: what the logout safety net read and did ──────────────────
@@ -1888,8 +1913,13 @@ function BBB:ReportSavedVarsBudget()
             "Saved data was trimmed at your last logout. See /bbb status.")
     end
     if line == nil then return end
-    self:Print(line)
-    if self.MarkSavedVarsBudgetReported then self:MarkSavedVarsBudgetReported() end
+    local function speak()
+        if self.MarkSavedVarsBudgetReported then self:MarkSavedVarsBudgetReported() end
+        return line
+    end
+    -- On the login's one turn where Notices.lua keeps it, else at once.
+    if type(self.SayAtLogin) == "function" and self:SayAtLogin("budget", speak) then return end
+    self:Print(speak())
 end
 
 -- The one sentence for a realm whose auction house this addon cannot read (Scanner.lua's
@@ -2034,6 +2064,28 @@ function BBB:ScanSyncHintText()
     return BBB.LocaleLabel("SCANMSG_CHAT_SAVE", "/reload to save."), false
 end
 
+-- The capture line on Retail and WoW Forever of a whole scan no upload took: nothing outside
+-- the game waits for it and a logout saves it, so the line ends at its count. The scan that
+-- brings the realm its first price says that instead. nil for any other capture.
+function loginNote.keptScan(self, outcome)
+    if BBB.FIRST_OPEN ~= true or outcome.uploads == true then return nil end
+    local read = outcome.priced == "whole" and shareCount(outcome.read) or nil
+    if read == nil and capturedEverything(outcome) then read = shareCount(outcome.rows) end
+    if not read or read == 0 then return nil end
+    -- Contained: this runs in the store's own turn, not behind a slash command.
+    local okTip, draws = pcall(loginNote.tooltipDraws, self)
+    if outcome.first == true and okTip and draws and loginNote.priced(self) then
+        return BBB.LocaleLabel("SCANMSG_CAPTURE_PRICED",
+            "Scan complete: item tooltips now show prices.")
+    end
+    local withheld = shareCount(outcome.withheld) or 0
+    if withheld > 0 then
+        return BBB.FormatLabel("SCANMSG_CAPTURE_ITEMS_KEPT", "Scan read %s; the game did not load"
+            .. " %s.", self:ListingPhrase(read), self:ItemCountPhrase(withheld))
+    end
+    return BBB.FormatLabel("SCANMSG_CAPTURE_KEPT", "Scan complete: %s.", self:ListingPhrase(read))
+end
+
 -- What the sweep that just ended CAPTURED, as the chat line read while the auction
 -- house is still open: the count and the one thing still owed. What it priced is the
 -- Scan tab's to say. Same completeness verdict as ScanOutcomeText. Only a capture: a
@@ -2043,6 +2095,8 @@ function BBB:ScanCaptureText(outcome)
     -- The caller's record; a raise here would come out of a bare C_Timer closure.
     if type(outcome) ~= "table" then return nil end
     if not outcome.stored then return nil end
+    local kept = loginNote.keptScan(self, outcome)
+    if kept ~= nil then return kept end
     local hint = self:ScanSyncHintText()
     -- The replicate lane's whole read (ScanOutcomeText's rung).
     local read = outcome.priced == "whole" and shareCount(outcome.read)
@@ -2446,25 +2500,22 @@ function loginNote.realm(self)
     return name or self:GetRealmKey()
 end
 
--- The first-login line on an install the desktop app writes: its prices on the item
--- tooltips with their age, or how they arrive, then /bbb. A realm no delivery reaches, or a
--- tooltip line switched off, keeps the window line.
+-- Whether the player's own switch keeps the price lines on the item tooltip.
+function loginNote.tooltipDraws(self)
+    local tooltipPref = type(self.ProfileTable) == "function" and self:ProfileTable("tooltip")
+    return priceDisplayState(tooltipPref or nil) == nil
+end
+
+-- The first-login line where prices are in, whatever brought them: where to see one, then
+-- /bbb; else on an install the desktop app writes how they arrive. A realm no delivery
+-- reaches, or a tooltip line switched off, keeps the window line.
 function loginNote.appText(self)
     if loginNote.priced(self) then
-        local tooltipPref = type(self.ProfileTable) == "function" and self:ProfileTable("tooltip")
-        if priceDisplayState(tooltipPref or nil) ~= nil then
+        if not loginNote.tooltipDraws(self) then
             return BBB.LocaleLabel("LOGIN_NOTE_WINDOW", "Type /bbb to open the window.")
         end
-        local age, words = loginNote.newestAge(self)
-        if words == "newest" then
-            return BBB.FormatLabel("LOGIN_NOTE_APP_PRICED",
-                "Item tooltips show prices, the newest updated %s. /bbb opens the window.", age)
-        elseif words == "delivered" then
-            return BBB.FormatLabel("LOGIN_NOTE_APP_PRICED_DELIVERED",
-                "Item tooltips show the prices %s. /bbb opens the window.", age)
-        end
-        return BBB.LocaleLabel("LOGIN_NOTE_APP_PRICED_NO_AGE",
-            "Item tooltips now show prices. /bbb opens the window.")
+        return BBB.LocaleLabel("LOGIN_NOTE_PRICED",
+            "Hover over any item to see its price. /bbb opens the window.")
     end
     local okLane, lane = pcall(self.CanReceivePriceDelivery, self)
     if not (BBB.IN_GAME_PRICE_DELIVERY_ENABLED and okLane and lane == true) then
@@ -3166,16 +3217,54 @@ local function logisticsSectionFor(self, word)
     return nil
 end
 
--- ── What the newest release added (/bbb new; Settings' Help tab, UI/Window.lua) ─────
--- At most three lines, newest release first, each a locale key; `forever` marks a line whose
--- feature WoW Forever alone has. Read only when the player asks: nothing is shown or printed
--- after an update. Retail and WoW Forever. Each entry names, as a literal, the release that added
--- its lines: a release that adds a line adds an entry under its own version, and one that adds
--- none adds no entry (test_toc holds the entries newest first and none newer than the package).
--- A release that gave a client fewer than three lines is followed by the lines of the releases
--- before it, since a player may never have run those; an entry no client reads any more is
+-- ── What the newest releases added (Settings' Help tab, UI/Window.lua; /bbb new) ─────
+-- Newest release first, each line a locale key; `forever` marks a line whose feature WoW
+-- Forever alone has, and `moved` one about something players use that moved or left, which the
+-- line after an update (Notices.lua) then tells of at once. `settings` = { tab, group } of the
+-- Settings page (UI/Window.lua grid.SETTINGS_TABS) makes a line the press that opens that
+-- group, so its words name no way there. Retail and WoW Forever. The first
+-- entry is always the release this package is (test_toc), with no lines where it only fixes;
+-- an older one stands for the lines it added, and an entry past the ten the page draws is
 -- dropped.
 BBB.WHATS_NEW = {
+    { version = "0.98.0", lines = {
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_FIRST_PICKED",
+                "The auction house opens with your first Ready item picked: press Post.")
+        end },
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_BUY_ONE_PRESS",
+                "Shopping: one press of Buy next now buys goods that stack.")
+        end },
+        { settings = { "sections", "panels" }, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_KEEP_NEEDED",
+                "What your craft queue and quests need is kept from being sold.")
+        end },
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_UNDERCUTS_CHECK",
+                "Undercuts checks your auctions by itself; Cancel next needs one press.")
+        end },
+        { settings = { "game", "tooltip" }, text = function()
+            return BBB.FormatLabel("WHATS_NEW_SHIFT_SUMS",
+                "Hold %s over an item to see what it sells for and costs to make.", BBB:TooltipLongFormKeys())
+        end },
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_MAIL_MATERIALS",
+                "Mail: send materials to your other characters, one press a mail.")
+        end },
+        { forever = true, moved = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_DISENCHANT",
+                "Destroy is now Disenchant: what each green brings, sold or broken down.")
+        end },
+        { forever = true, moved = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_CRAFT_NEXT",
+                "Leveling: Craft next step makes your route's next craft in one press.")
+        end },
+        { forever = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_FAVOR_TAB",
+                "Crafting has a Favor tab: Waylaid Crates by what each Favor costs.")
+        end },
+    } },
     { version = "0.97.0", lines = {
         { text = function()
             return BBB.LocaleLabel("WHATS_NEW_VENDOR_KEEP",
@@ -3183,9 +3272,9 @@ BBB.WHATS_NEW = {
         end },
     } },
     { version = "0.96.0", lines = {
-        { text = function()
+        { settings = { "sections", "docktabs" }, text = function()
             return BBB.LocaleLabel("WHATS_NEW_DOCK_TABS",
-                "The auction house opens on its Auctioning tab, and Scan is the last tab (Settings, Sections).")
+                "The auction house opens on its Auctioning tab, and Scan is the last tab.")
         end },
     } },
     { version = "0.95.0", lines = {
@@ -3193,44 +3282,52 @@ BBB.WHATS_NEW = {
             return BBB.LocaleLabel("WHATS_NEW_BID_SKIPPED",
                 "Undercuts: Cancel next skips an auction with a bid unless you pick it.")
         end },
-        { text = function()
+        { settings = { "general", "window" }, text = function()
             return BBB.LocaleLabel("WHATS_NEW_MINIMAP_LOCK",
-                "The minimap button can be locked in place (Settings, General).")
+                "The minimap button can be locked in place.")
         end },
     } },
 }
 
---- For this client: the version of the newest release that has a line for it, and its lines
---- followed by older releases' until there are three, with the version each line came in;
---- nil where no release has one.
-function BBB:WhatsNew()
+--- For this client: the version of the newest release with a line, its lines followed by older
+--- releases' to `most` (ten by default), the version each came in, whether one says that
+--- something moved, and by the line's number the `settings` of those that have one; nil where
+--- no release has a line. The package's own release stands first with "Fixes only." where it
+--- added nothing here. With `after`, only the lines of releases newer than that version, and
+--- no word of fixes.
+function BBB:WhatsNew(most, after)
     if BBB.FIRST_OPEN ~= true or type(BBB.WHATS_NEW) ~= "table" then return nil end
+    most = most or 10
     local okVersion, game = pcall(self.GetGameVersion, self)
     local forever = okVersion and game == "forever"
-    local version, lines, versions = nil, {}, {}
+    local lines, versions, moved, doors = {}, {}, false, {}
+    local function add(version, text)
+        lines[#lines + 1], versions[#versions + 1] = text, tostring(version)
+    end
     for _, release in ipairs(BBB.WHATS_NEW) do
-        if #lines >= 3 then break end
-        if type(release) == "table" and type(release.lines) == "table" then
-            for i = 1, #release.lines do
-                if #lines >= 3 then break end
-                local line = release.lines[i]
-                if type(line) == "table" and (forever or not line.forever) then
-                    local ok, text = pcall(line.text)
-                    if ok and type(text) == "string" and text ~= "" then
-                        lines[#lines + 1] = text
-                        versions[#lines] = tostring(release.version)
-                        version = version or versions[#lines]
-                    end
+        if after ~= nil and not BBB.VersionBelow(after, release.version) then break end
+        for _, line in ipairs(type(release.lines) == "table" and release.lines or {}) do
+            if #lines >= most then break end
+            if forever or not line.forever then
+                local ok, text = pcall(line.text)
+                if ok and type(text) == "string" and text ~= "" then
+                    add(release.version, text)
+                    moved = moved or line.moved == true
+                    doors[#lines] = line.settings
                 end
             end
         end
+        if after == nil and #lines == 0 and release.version == BBB.PACKAGE_VERSION then
+            add(release.version, BBB.LocaleLabel("WHATS_NEW_FIXES", "Fixes only."))
+        end
+        if #lines >= most then break end
     end
     if lines[1] == nil then return nil end
-    return version, lines, versions
+    return versions[1], lines, versions, moved, doors
 end
 
---- What's new line `i` as /bbb new and Settings' Help tab show it: the version it came in,
---- then the line. nil past the last line.
+--- What's new line `i` as /bbb new prints it: the version it came in, then the line. nil past
+--- the last line.
 function BBB:WhatsNewLine(i)
     local _, lines, versions = self:WhatsNew()
     if lines == nil or lines[i] == nil then return nil end
@@ -3365,7 +3462,7 @@ function slash.statusReport(self)
 
     local said = {}
     local function report(segments)
-        if #segments > 0 then said[#said + 1] = table.concat(segments, " · ") end
+        if #segments > 0 then said[#said + 1] = table.concat(segments, BBB.JoinSeparator()) end
     end
 
     -- The game version by its product name (plus the raw interface only for a build
@@ -3475,8 +3572,11 @@ function slash.statusReport(self)
     end
     if type(chars) == "table" then
         tracked = 0
-        for _, entry in pairs(chars) do
-            tracked = tracked + 1
+        for stored, entry in pairs(chars) do
+            -- As CharacterSummaryText counts them; the age below is any row's.
+            if not (self.CharacterForgotten and self:CharacterForgotten(stored)) then
+                tracked = tracked + 1
+            end
             -- Off disk: NaN and infinities are refused.
             local at = tonumber(type(entry) == "table" and entry.capturedAt)
             if at and at == at and at < math.huge
@@ -3942,6 +4042,15 @@ function slash.statusReport(self)
             for _, row in ipairs(docRows) do report({ row }) end
         end
     end
+    -- What the client would not load of the window's look (its font): Retail and WoW Forever,
+    -- where the Help tab leaves it to this report.
+    local look = BBB.FIRST_OPEN == true and type(BBB.UI) == "table" and BBB.UI.Theme or nil
+    if type(look) == "table" and type(look.diagnostics) == "function" then
+        local okLook, notes = pcall(look.diagnostics)
+        for _, note in ipairs(okLook and type(notes) == "table" and notes or {}) do
+            if type(note.text) == "string" then report({ note.text }) end
+        end
+    end
     report(scan)
     if BBB.FIRST_OPEN == true then slash.leadWithVerdict(self, said, priceRow, priceArm, dated) end
     self:PrintReport(said)
@@ -4119,7 +4228,7 @@ end
 -- The rows a plain `/bbb help` keeps where FirstOpen.lua loaded, in the block's own order;
 -- `/bbb help all` lists every row.
 slash.HELP_SHORT = { status = true, market = true, scan = true, autoscan = true,
-    tooltip = true, bags = true, help = true }
+    tooltip = true, bags = true, settings = true, help = true }
 
 -- `/bbb help`, `/bbb ?`, and the answer to everything no arm took. `ctx` is the
 -- handler's reading of the input and of the preferences its arms gate on; `all` is
@@ -4374,8 +4483,12 @@ function slash.helpBlock(self, ctx, all)
     -- preference. Each row names its on/off form, which also carries the typed command.
     if priceLinesReachable(self)
         and ctx.tooltipPref then
-        -- The row also says what the tooltip's two figures are: nowhere else in game does.
-        commands[#commands + 1] = { "tooltip", BBB.LocaleLabel("CMD_HELP_MEANING_TOOLTIP_TERMS",
+        -- The full list's row also says what the tooltip's two figures are: nowhere else in
+        -- game does.
+        commands[#commands + 1] = { "tooltip", BBB.FIRST_OPEN == true and not all and ctx.token ~= ""
+            and BBB.LocaleLabel("CMD_HELP_MEANING_TOOLTIP_SHORT",
+                "show or hide the prices on item tooltips with /bbb tooltip on or off")
+            or BBB.LocaleLabel("CMD_HELP_MEANING_TOOLTIP_TERMS",
             "show or hide the prices on item tooltips with /bbb tooltip on or off. Min buyout"
             .. " is the cheapest listing when the auction house was last read. Market value"
             .. " is a typical price, steadier than one listing") }
@@ -4419,6 +4532,11 @@ function slash.helpBlock(self, ctx, all)
         commands[#commands + 1] = { "new", BBB.LocaleLabel("CMD_HELP_MEANING_NEW",
             "what recent versions added") }
     end
+    -- The settings page and its search (UI/SettingsFind.lua, Retail and WoW Forever).
+    if BBB.FIRST_OPEN == true and shellOffered then
+        commands[#commands + 1] = { "settings", BBB.LocaleLabel("CMD_HELP_MEANING_SETTINGS",
+            "open the settings, or find one: /bbb settings minimap") }
+    end
     -- Unconditional and last: a player told their input is not a command needs
     -- somewhere to go.
     commands[#commands + 1] = { "help", BBB.LocaleLabel("CMD_HELP_MEANING_HELP",
@@ -4456,7 +4574,7 @@ function slash.helpBlock(self, ctx, all)
         local typedForms = {}
         for i, command in ipairs(commands) do typedForms[i] = "/bbb " .. command[1] end
         lines[#lines + 1] = BBB.FormatLabel("CMD_HELP_TYPED", "Commands: %s",
-            table.concat(typedForms, " · "))
+            table.concat(typedForms, BBB.JoinSeparator()))
     end
     self:PrintReport(lines)
 end
@@ -4512,6 +4630,20 @@ slash.TASK_DIAGNOSTICS = {
     support = "PrintWorkflowSupport", search = "PrintWorkflowSearchBudget",
 }
 
+-- With no task list on this computer, on Retail and WoW Forever: the Tasks page, whose steps
+-- say how to get one and which no row leads to. False where there is a list, and where the
+-- player put the page away.
+function slash.tasksPage(self)
+    local ui = BBB.UI
+    if BBB.FIRST_OPEN ~= true or not self.WorkflowPlanState or type(ui) ~= "table"
+        or type(ui.SectionHidden) ~= "function" or ui.SectionHidden("tasks")
+        or self:WorkflowPlanState().status ~= "none" or not openedShell(self) then
+        return false
+    end
+    slash.showSection("tasks")
+    return true
+end
+
 -- The task list and its acknowledge, on every flavor and gated on the method alone:
 -- plans are not a price feature and gate themselves at read time (WorkflowPlan.lua's plan
 -- choke). Consent and index validity are the acknowledge's own answers, spoken to
@@ -4526,7 +4658,7 @@ function slash.arms.tasks(self, arg)
     if arg == "" and self.PrintWorkflowTasks then
         -- The read-time receipt sweep first: this read is what surfaces an expiry.
         if self.CaptureWorkflowPlanReceipts then self:CaptureWorkflowPlanReceipts() end
-        self:PrintWorkflowTasks()
+        if not slash.tasksPage(self) then self:PrintWorkflowTasks() end
         return true
     end
     local diagnostic = slash.TASK_DIAGNOSTICS[arg]
@@ -4554,14 +4686,18 @@ function slash.arms.verify(self, arg)
     return true
 end
 
--- What the newest release added (Retail and WoW Forever), the lines Settings' Help tab lists.
+-- What the newest releases added (Retail and WoW Forever): the first three of the lines
+-- Settings' Help tab lists, and where that lists more, the press on it.
 function slash.arms.new(self, arg)
     if arg ~= "" or BBB.FIRST_OPEN ~= true then return false end
-    local version, lines = self:WhatsNew()
+    local version, lines = self:WhatsNew(3)
     if version == nil then return false end
     -- Each line names its own release: the lines come from several.
     local out = { BBB.LocaleLabel("CMD_NEW_HEADER", "New in recent versions:") }
     for i = 1, #lines do out[#out + 1] = "  " .. (self:WhatsNewLine(i) or lines[i]) end
+    local _, all = self:WhatsNew()
+    local link = #all > #lines and self.WhatsNewLink and self:WhatsNewLink() or nil
+    if link ~= nil then out[#out + 1] = "  " .. link end
     self:PrintReport(out)
     return true
 end
@@ -5060,8 +5196,13 @@ function slash.arms.my(self, arg)
     if arg ~= "auctions" then return false end
     return slash.arms.myauctions(self, "")
 end
-function slash.arms.settings(self, arg)
-    if arg ~= "" or not openedShell(self) then return false end
+function slash.arms.settings(self, arg, ctx)
+    if arg ~= "" then
+        -- The page's own search for the words as typed (Retail and WoW Forever).
+        local find = BBB.UI and BBB.UI.FindSettings
+        return type(find) == "function" and find(ctx.rest) == true
+    end
+    if not openedShell(self) then return false end
     slash.showSection("settings")
     return true
 end
@@ -5887,6 +6028,8 @@ function slash.context(self, input)
     local raw = type(input) == "string" and input or ""
     local verb, rest = raw:match("^%s*(%S*)%s*(.-)%s*$")
     verb = verb:lower()
+    -- The Destroy section by its name in WoW Forever's sidebar (FirstOpen.lua).
+    if verb == "disenchant" and self.CanDisenchant then verb = "destroy" end
     return {
         verb = verb,
         rest = rest,
