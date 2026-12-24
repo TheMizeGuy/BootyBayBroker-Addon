@@ -9,7 +9,7 @@
 ## Notes-ptBR: Sua ajuda na Casa de Leilões: preços nas dicas de itens, listas de compras, leilões e correio. Digite /bbb.
 ## Notes-ruRU: Помощник на аукционе: цены в подсказках предметов, списки покупок, выставление лотов и почта. Введите /bbb.
 ## Author: Meipath LLC
-## Version: 0.99.0
+## Version: 0.99.1
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen

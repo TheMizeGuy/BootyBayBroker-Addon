@@ -21,140 +21,132 @@ D.weights = {
     DRUID_BALANCE = "10 int.04914 crit.03366 hit.1094 sp2.097 sd2.097;20 int.02585 crit.03343 hit.1167 sp.92 "
         .. "sd.92;30 int.01734 crit.03331 hit.1103 sp.596 sd.596;40 int.01282 crit.03325 hit.1066 "
         .. "sp.433 sd.433;50 int.01011 crit.03323 hit.1125 sp.2669 sd.2669;60 int.008241 crit.03324 "
-        .. "hit.112 sp.1852 sd.1852",
+        .. "hit.1098 sp.2016 sd.2016",
     DRUID_FERAL_BEAR = "10 str.6751 agi.2008 ap.3375 crit.0864 hit.1272;20 str.4065 agi.1417 ap.2033 crit.08448 "
         .. "hit.1257;30 str.2851 agi.1095 ap.1425 crit.08351 hit.1249;40 str.2068 agi.08784 ap.1034 "
         .. "crit.083 hit.1246;50 str.1539 agi.07414 ap.07695 crit.08485 hit.1247;60 str.1276 "
-        .. "agi.06264 ap.0638 crit.08516 hit.1248",
-    DRUID_FERAL_BEAR_TANK = "40 str.07295 agi.1043 sta.25 ap.03649 crit.04881 hit.06649 def.0532 dodge.03694 "
-        .. "extra.01045 armor.04786 haste.03739 exp.1458;60 str.03585 agi.04605 sta.1376 ap.01793 "
-        .. "crit.03709 hit.02757 def.01032 dodge.007164 extra.007315 armor.03354 haste.02685 "
-        .. "exp.05779",
-    DRUID_FERAL_CAT = "10 str.6751 agi.2008 ap.3375 crit.0864 hit.1272;20 str.3343 agi.2949 ap.1672 crit.07643 "
-        .. "hit.07471;30 str.2593 agi.2264 ap.1297 crit.07414 hit.06482;40 str.194 agi.1744 ap.097 "
-        .. "crit.07356 hit.06266;50 str.1514 agi.1391 ap.07572 crit.07302 hit.06093;60 str.1148 "
-        .. "agi.1102 ap.05738 crit.07225 hit.05889",
+        .. "agi.06219 ap.06379 crit.08461 hit.1232",
+    DRUID_FERAL_BEAR_TANK = "40 str.09111 agi.1062 sta.25 ap.04558 crit.05019 hit.0676 def.054 dodge.03749 "
+        .. "extra.01045 armor.04786 haste.0382 exp.1478;60 str.04428 agi.05299 sta.1376 ap.02214 "
+        .. "crit.0354 hit.04358 def.02999 dodge.02082 extra.007315 armor.03354 haste.02277 exp.09729",
+    DRUID_FERAL_CAT = "10 str.6751 agi.2008 ap.3375 crit.0864 hit.1272;20 str.3287 agi.2907 ap.1644 crit.07569 "
+        .. "hit.07754;30 str.2535 agi.2226 ap.1267 crit.07351 hit.06828;40 str.1899 agi.1717 "
+        .. "ap.09496 crit.07297 hit.06622;50 str.1476 agi.1367 ap.07381 crit.07243 hit.06483;60 "
+        .. "str.1106 agi.1074 ap.05531 crit.07136 hit.06288",
     DRUID_RESTORATION = "=DRUID_BALANCE",
-    DRUID_RESTORATION_HEAL = "20 int.08249 spi.06523 crit.0323 sp.2376 heal.2376 regen.1406 mana.003907 haste.08476;40 "
-        .. "int.0446 spi.038 crit.03204 sp.1084 heal.1084 regen.07895 mana.002193 haste.08298;60 "
-        .. "int.0301 spi.02854 crit.03145 sp.04198 heal.04198 regen.05455 mana.001515 haste.08224",
-    HUNTER_BEASTMASTERY = "5 agi1.595 ap.7094 rap.7094 crit.06744 hit.1087;9 agi.9362 ap.3947 rap.3947 crit.06665 "
-        .. "hit.1087;10 agi.5091 ap.2103 rap.2103 crit.04187 hit.06776;20 agi.2945 ap.1261 rap.1261 "
-        .. "crit.04475 hit.07129;30 agi.1965 ap.08442 rap.08442 crit.04636 hit.07349;40 agi.1331 "
-        .. "ap.05649 rap.05649 crit.04647 hit.07344;50 agi.0912 ap.03798 rap.03798 crit.04553 "
-        .. "hit.07174;60 agi.06675 ap.02678 rap.02678 crit.04872 hit.07674",
-    HUNTER_MARKSMANSHIP = "5 agi1.595 ap.7094 rap.7094 crit.06744 hit.1087;9 agi.9362 ap.3947 rap.3947 crit.06665 "
-        .. "hit.1087;10 agi.5556 ap.2295 rap.2295 crit.04562 hit.07395;20 agi.3189 ap.1366 rap.1366 "
-        .. "crit.04837 hit.0772;30 agi.2118 ap.09097 rap.09097 crit.04988 hit.07919;40 agi.1435 "
-        .. "ap.06088 rap.06088 crit.05 hit.07915;50 agi.09865 ap.04108 rap.04108 crit.04916 "
-        .. "hit.07761;60 agi.07142 ap.02865 rap.02865 crit.05204 hit.0821",
-    HUNTER_SURVIVAL = "=HUNTER_MARKSMANSHIP",
-    MAGE_ARCANE = "10 int.0645 crit.03407 hit.1205 sp1.129 sd1.129;20 int.02892 crit.03394 hit.1205 sp.7167 "
-        .. "sd.7167;30 int.01791 crit.03384 hit.1205 sp.4399 sd.4399;40 int.01351 crit.03376 "
-        .. "hit.1205 sp.2507 sd.2507;50 int.01034 crit.03371 hit.1205 sp.1808 sd.1808;60 int.008244 "
-        .. "crit.03365 hit.1205 sp.137 sd.137",
-    MAGE_FIRE = "10 int.0645 crit.03407 hit.1205 sp1.472 sd1.472;20 int.02892 crit.03394 hit.1205 sp.854 "
-        .. "sd.854;30 int.01791 crit.03384 hit.1205 sp.4577 sd.4577;40 int.01351 crit.03376 hit.1205 "
-        .. "sp.3408 sd.3408;50 int.01034 crit.03371 hit.1205 sp.2299 sd.2299;60 int.008244 "
-        .. "crit.03365 hit.1205 sp.1634 sd.1634",
-    MAGE_FROST = "10 int.0645 crit.03407 hit.1205 sp1.459 sd1.459;20 int.02892 crit.03394 hit.1205 sp.83 "
-        .. "sd.83;30 int.01791 crit.03384 hit.1205 sp.4994 sd.4994;40 int.01351 crit.03376 hit.1205 "
-        .. "sp.316 sd.316;50 int.01034 crit.03371 hit.1205 sp.2041 sd.2041;60 int.008244 crit.03365 "
-        .. "hit.1205 sp.1405 sd.1405",
-    PALADIN_HOLY = "10 str.5602 agi.2097 ap.2801 crit.08313 hit.128 sp.5552 sd.5552;20 str.3321 agi.1474 "
-        .. "ap.166 crit.08184 hit.1268 sp.3215 sd.3215;30 str.2268 agi.1107 ap.1134 crit.08083 "
-        .. "hit.1259 sp.2174 sd.2174;40 str.1538 agi.08634 ap.07691 crit.07961 hit.1248 sp.1627 "
-        .. "sd.1627;50 str.118 agi.06968 ap.059 crit.07861 hit.124 sp.1273 sd.1273;60 str.09536 "
-        .. "agi.05758 ap.04768 crit.07783 hit.1233 sp.1021 sd.1021",
-    PALADIN_HOLY_HEAL = "20 int.09222 spi.07245 crit.03534 sp.4367 heal.4367 regen.1715 mana.004763 "
-        .. "haste.08832;40 int.05467 spi.05185 crit.03531 sp.1092 heal.1092 regen.1019 mana.00283 "
-        .. "haste.08662;60 int.03869 spi.03891 crit.03532 sp.04519 heal.04519 regen.07298 "
-        .. "mana.002027 haste.0862",
-    PALADIN_PROTECTION = "=PALADIN_HOLY",
-    PALADIN_PROTECTION_TANK = "40 str.04924 agi.08574 sta.2929 ap.02462 crit.02821 hit.06764 sp.1177 sd.1177 def.07982 "
-        .. "dodge.04156 parry.03324 extra.009295 armor.009287 haste.01575 exp.08453;40s str.04797 "
-        .. "agi.08738 sta.2929 ap.0238 crit.02807 hit.06898 sp.1402 sd.1402 def.08436 dodge.04296 "
-        .. "parry.03436 bv.007529 extra.009608 armor.0096 block.009241 haste.01739 exp.08608;60 "
-        .. "str.0277 agi.05586 sta.1693 ap.01385 crit.02434 hit.06624 sp.06379 sd.06379 def.07979 "
-        .. "dodge.04154 parry.03323 extra.006464 armor.00646 haste.01225 exp.07498;60s str.02605 "
-        .. "agi.05549 sta.1693 ap.01301 crit.02348 hit.06607 sp.07192 sd.07192 def.0807 dodge.04184 "
-        .. "parry.03347 bv.000913 extra.006511 armor.006507 block.001664 haste.01284 exp.07354",
-    PALADIN_RETRIBUTION = "10 str.5602 agi.2097 ap.2801 crit.08313 hit.128 sp.5552 sd.5552;20 str.3236 agi.1436 "
+    DRUID_RESTORATION_HEAL = "20 int.08995 spi.06337 crit.03517 sp.2378 heal.2378 regen.1534 mana.004262 "
+        .. "haste.08235;40 int.04015 spi.04865 crit.03522 sp.1086 heal.1086 regen.09462 mana.00182 "
+        .. "haste.08118;60 int.02607 spi.03338 crit.03525 sp.04856 heal.04856 regen.06174 "
+        .. "mana.001187 haste.0789",
+    HUNTER_BEASTMASTERY = "5 agi1.815 ap.8189 rap.8189 crit.06744 hit.1087;9 agi1.223 ap.5379 rap.5379 crit.06665 "
+        .. "hit.1087;10 agi.8308 ap.3386 rap.3386 crit.07179 hit.1146;20 agi.4296 ap.1799 rap.1799 "
+        .. "crit.07307 hit.1153;30 agi.2829 ap.1193 rap.1193 crit.07335 hit.1153;40 agi.205 ap.08643 "
+        .. "rap.08643 crit.07313 hit.1149;50 agi.1455 ap.06028 rap.06028 crit.07347 hit.1152;60 "
+        .. "agi.1103 ap.04517 rap.04517 crit.07302 hit.1143",
+    HUNTER_MARKSMANSHIP = "=HUNTER_BEASTMASTERY",
+    HUNTER_SURVIVAL = "=HUNTER_BEASTMASTERY",
+    MAGE_ARCANE = "10 int.0645 crit.03407 hit.1205 sp1.026 sd1.026;20 int.02892 crit.03394 hit.1205 sp.6671 "
+        .. "sd.6671;30 int.01791 crit.03384 hit.1205 sp.4059 sd.4059;40 int.01351 crit.03376 "
+        .. "hit.1205 sp.226 sd.226;50 int.01034 crit.03371 hit.1205 sp.1639 sd.1639;60 int.008244 "
+        .. "crit.03365 hit.1205 sp.125 sd.125",
+    MAGE_FIRE = "10 int.0645 crit.03407 hit.1205 sp1.335 sd1.335;20 int.02892 crit.03394 hit.1205 sp.7836 "
+        .. "sd.7836;30 int.01791 crit.03384 hit.1205 sp.4286 sd.4286;40 int.01351 crit.03376 "
+        .. "hit.1205 sp.3222 sd.3222;50 int.01034 crit.03371 hit.1205 sp.2158 sd.2158;60 int.008244 "
+        .. "crit.03365 hit.1205 sp.1523 sd.1523",
+    MAGE_FROST = "10 int.0645 crit.03407 hit.1205 sp1.434 sd1.434;20 int.02892 crit.03394 hit.1205 sp.8241 "
+        .. "sd.8241;30 int.01791 crit.03384 hit.1205 sp.5038 sd.5038;40 int.01351 crit.03376 "
+        .. "hit.1205 sp.318 sd.318;50 int.01034 crit.03371 hit.1205 sp.2045 sd.2045;60 int.008244 "
+        .. "crit.03365 hit.1205 sp.1578 sd.1578",
+    PALADIN_HOLY = "10 str.5602 agi.2097 ap.2801 crit.08313 hit.128 sp.5552 sd.5552;20 str.3236 agi.1436 "
         .. "int.0005258 ap.1618 crit.08063 hit.1266 sp.3272 sd.3272;30 str.2199 agi.1073 int.0004744 "
         .. "ap.1099 crit.0794 hit.1257 sp.2198 sd.2198;40 str.1488 agi.0835 int.0003996 ap.07439 "
-        .. "crit.07812 hit.1247 sp.164 sd.164;50 str.1003 agi.06627 int.0003169 ap.05016 crit.07591 "
-        .. "hit.122 sp.1296 sd.1296;60 str.07768 agi.05417 int.000327 ap.03884 crit.07463 hit.1211 "
-        .. "sp.0991 sd.0991",
-    PRIEST_DISCIPLINE = "10 int.06169 crit.03407 hit.1071 sp1.61 sd1.61;20 int.02845 crit.03395 hit.1022 sp.9807 "
-        .. "sd.9807;30 int.01819 crit.03385 hit.1048 sp.5621 sd.5621;40 int.01318 crit.03378 "
-        .. "hit.1018 sp.3913 sd.3913;50 int.0102 crit.03373 hit.09319 sp.2647 sd.2647;60 int.008244 "
-        .. "crit.0337 hit.09394 sp.191 sd.191",
-    PRIEST_DISCIPLINE_HEAL = "20 int.0762 spi.04865 crit.03038 sp.2193 heal.2193 regen.123 mana.003417 haste.08858;40 "
-        .. "int.04117 spi.03186 crit.03008 sp.08806 heal.08806 regen.07154 mana.001987 "
-        .. "haste.08606;60 int.02941 spi.02469 crit.03505 sp.04305 heal.04305 regen.05076 mana.00141 "
-        .. "haste.08689",
+        .. "crit.07812 hit.1247 sp.164 sd.164;50 str.1014 agi.06624 int.0003276 ap.05069 crit.07591 "
+        .. "hit.1221 sp.1304 sd.1304;60 str.07917 agi.05388 int.0003362 ap.03959 crit.0743 hit.1202 "
+        .. "sp.09975 sd.09975",
+    PALADIN_HOLY_HEAL = "20 int.0972 spi.0685 crit.03534 sp.4367 heal.4367 regen.1834 mana.005094 haste.085;40 "
+        .. "int.05536 spi.04776 crit.03531 sp.1092 heal.1092 regen.1036 mana.002877 haste.085;60 "
+        .. "int.03915 spi.0353 crit.03532 sp.05744 heal.05744 regen.07408 mana.002058 haste.085",
+    PALADIN_PROTECTION = "=PALADIN_HOLY",
+    PALADIN_PROTECTION_TANK = "40 str.04936 agi.08578 sta.2929 int.002089 ap.02468 crit.03369 hit.06769 sp.1174 sd.1174 "
+        .. "def.0825 dodge.04156 parry.03771 extra.009295 armor.009287 haste.01559 exp.08486;40s "
+        .. "str.0482 agi.08874 sta.2929 int.002221 ap.02384 crit.03435 hit.06997 sp.1434 sd.1434 "
+        .. "def.08872 dodge.0436 parry.03871 bv.01086 extra.009752 armor.009744 block.01333 "
+        .. "haste.01788 exp.08837;60 str.02801 agi.05585 sta.1693 int.001692 ap.01401 crit.03087 "
+        .. "hit.06585 sp.0635 sd.0635 def.08189 dodge.04154 parry.03674 extra.006464 armor.00646 "
+        .. "haste.01225 exp.0748;60s str.02633 agi.05547 sta.1693 int.001781 ap.01314 crit.03037 "
+        .. "hit.0657 sp.07172 sd.07172 def.08237 dodge.04185 parry.03623 bv.0009131 extra.006512 "
+        .. "armor.006508 block.001664 haste.01286 exp.07335",
+    PALADIN_RETRIBUTION = "=PALADIN_HOLY",
+    PRIEST_DISCIPLINE = "10 int.06169 crit.03407 hit.1067 sp1.652 sd1.652;20 int.02845 crit.03395 hit.1036 "
+        .. "sp.9451 sd.9451;30 int.01819 crit.03385 hit.1059 sp.5466 sd.5466;40 int.01318 crit.03378 "
+        .. "hit.1056 sp.3274 sd.3274;50 int.0102 crit.03373 hit.09781 sp.2301 sd.2301;60 int.008244 "
+        .. "crit.0337 hit.09852 sp.1653 sd.1653",
+    PRIEST_DISCIPLINE_HEAL = "20 int.07963 spi.04923 crit.03038 sp.2193 heal.2193 regen.1312 mana.003645 "
+        .. "haste.08492;40 int.04292 spi.03162 crit.03008 sp.08806 heal.08806 regen.07571 "
+        .. "mana.002103 haste.0835;60 int.02919 spi.02309 crit.03466 sp.04633 heal.04633 regen.05155 "
+        .. "mana.001432 haste.08499",
     PRIEST_HOLY = "=PRIEST_DISCIPLINE",
     PRIEST_HOLY_HEAL = "=PRIEST_DISCIPLINE_HEAL",
-    PRIEST_SHADOW = "10 int.06169 crit.03407 hit.1071 sp1.61 sd1.61;20 int.02845 crit.03395 hit.1035 sp1.001 "
-        .. "sd1.001;30 int.01819 crit.03385 hit.1049 sp.5595 sd.5595;40 int.01318 crit.03378 "
-        .. "hit.1019 sp.389 sd.389;50 int.0102 crit.03373 hit.09369 sp.2656 sd.2656;60 int.008244 "
-        .. "crit.0337 hit.09505 sp.1942 sd.1942",
-    ROGUE_ASSASSINATION = "10 str.4323 agi.7942 ap.4323 crit.08656 hit.09696;20 str.2562 agi.4184 ap.2562 "
-        .. "crit.08977 hit.09865;30 str.1705 agi.2697 ap.1705 crit.08838 hit.09132;40 str.1116 "
-        .. "agi.1821 ap.1116 crit.08689 hit.08586;50 str.08251 agi.1353 ap.08251 crit.08493 "
-        .. "hit.07932;60 str.06393 agi.106 ap.06393 crit.08369 hit.07513",
+    PRIEST_SHADOW = "10 int.06169 crit.03407 hit.1067 sp1.65 sd1.65;20 int.02845 crit.03395 hit.1048 sp.9622 "
+        .. "sd.9622;30 int.01819 crit.03385 hit.106 sp.5435 sd.5435;40 int.01318 crit.03378 hit.1057 "
+        .. "sp.3248 sd.3248;50 int.0102 crit.03373 hit.09828 sp.2301 sd.2301;60 int.008244 crit.0337 "
+        .. "hit.09955 sp.1672 sd.1672",
+    ROGUE_ASSASSINATION = "10 str.4503 agi.8099 ap.4503 crit.08603 hit.09541;20 str.2676 agi.4194 ap.2676 "
+        .. "crit.08673 hit.1203;30 str.1763 agi.2609 ap.1763 crit.08065 hit.1265;40 str.1217 "
+        .. "agi.1813 ap.1217 crit.07946 hit.1296;50 str.0898 agi.1334 ap.0898 crit.07681 hit.1279;60 "
+        .. "str.07219 agi.1063 ap.07219 crit.07514 hit.1277",
     ROGUE_COMBAT = "=ROGUE_ASSASSINATION",
-    ROGUE_SUBTLETY = "10 str.4323 agi.7942 ap.4323 crit.08656 hit.09696;20 str.2725 agi.4308 ap.2725 crit.0877 "
-        .. "hit.09266;30 str.1854 agi.2829 ap.1854 crit.08688 hit.08706;40 str.1307 agi.201 ap.1307 "
-        .. "crit.08664 hit.08516;50 str.08251 agi.1353 ap.08251 crit.08493 hit.07932;60 str.07562 "
-        .. "agi.1175 ap.07562 crit.08342 hit.07437",
+    ROGUE_SUBTLETY = "10 str.4503 agi.8099 ap.4503 crit.08603 hit.09541;20 str.2582 agi.4022 ap.2582 "
+        .. "crit.08255 hit.1046;30 str.1722 agi.252 ap.1722 crit.07685 hit.1161;40 str.1202 agi.1762 "
+        .. "ap.1202 crit.07562 hit.118;50 str.07775 agi.1188 ap.07775 crit.07312 hit.1164;60 "
+        .. "str.06712 agi.09904 ap.06712 crit.07117 hit.1129",
     SHAMAN_ELEMENTAL = "10 int.04747 crit.03399 hit.1205 sp1.581 sd1.581;20 int.02558 crit.03382 hit.1205 "
         .. "sp.8223 sd.8223;30 int.01751 crit.03371 hit.1205 sp.4899 sd.4899;40 int.01293 crit.03365 "
         .. "hit.1205 sp.2789 sd.2789;50 int.01027 crit.03363 hit.1205 sp.2006 sd.2006;60 int.008347 "
-        .. "crit.03363 hit.1205 sp.1468 sd.1468",
-    SHAMAN_ENHANCEMENT = "10 str.3467 agi.07487 int.02887 ap.1733 crit.05754 hit.1416 sp.4823 sd.4823;20 str.1903 "
-        .. "agi.05276 int.01634 ap.09513 crit.05509 hit.1385 sp.2872 sd.2872;30 str.1578 agi.04684 "
-        .. "int.009929 ap.07891 crit.05563 hit.1384 sp.1497 sd.1497;40 str.09812 agi.03324 "
-        .. "int.007896 ap.04906 crit.05195 hit.1432 sp.08793 sd.08793;50 str.05359 agi.01952 "
-        .. "int.007648 ap.0268 crit.04705 hit.1461 sp.08437 sd.08437;60 str.0386 agi.01413 "
-        .. "int.006524 ap.0193 crit.0451 hit.144 sp.06052 sd.06052",
+        .. "crit.03363 hit.1205 sp.1532 sd.1532",
+    SHAMAN_ENHANCEMENT = "10 str.3467 agi.07487 int.02887 ap.1733 crit.05754 hit.1416 sp.4823 sd.4823;20 str.1915 "
+        .. "agi.05311 int.01627 ap.09577 crit.05523 hit.1387 sp.2858 sd.2858;30 str.1607 agi.04753 "
+        .. "int.009783 ap.08033 crit.05589 hit.1405 sp.1474 sd.1474;40 str.09974 agi.03374 "
+        .. "int.007806 ap.04987 crit.05219 hit.1449 sp.08695 sd.08695;50 str.05411 agi.0197 "
+        .. "int.007623 ap.02705 crit.04718 hit.1463 sp.08428 sd.08428;60 str.04086 agi.01478 "
+        .. "int.006417 ap.02043 crit.04554 hit.1448 sp.0626 sd.0626",
     SHAMAN_RESTORATION = "=SHAMAN_ELEMENTAL",
-    SHAMAN_RESTORATION_HEAL = "20 int.09483 spi.07325 crit.03521 sp.2877 heal.2877 regen.1658 mana.004605 "
-        .. "haste.08801;40 int.05325 spi.04579 crit.03525 sp.1251 heal.1251 regen.09664 mana.002685 "
-        .. "haste.08712;60 int.03714 spi.03486 crit.03528 sp.05243 heal.05243 regen.06905 "
-        .. "mana.001918 haste.08658",
-    WARLOCK_AFFLICTION = "10 int.04168 crit.02746 hit.06989 sp1.575 sd1.575;20 int.02013 crit.026 hit.0668 sp.871 "
-        .. "sd.871;30 int.01339 crit.02628 hit.06376 sp.5895 sd.5895;40 int.009919 crit.02633 "
-        .. "hit.06329 sp.4422 sd.4422;50 int.007636 crit.02602 hit.06068 sp.3046 sd.3046;60 "
-        .. "int.006534 crit.02746 hit.0791 sp.204 sd.204",
-    WARLOCK_DEMONOLOGY = "10 int.03933 crit.02594 hit.06596 sp1.487 sd1.487;20 int.01877 crit.02428 hit.0623 "
-        .. "sp.8124 sd.8124;30 int.01252 crit.02462 hit.05963 sp.5513 sd.5513;40 int.009281 "
-        .. "crit.02468 hit.05922 sp.4138 sd.4138;50 int.007127 crit.02433 hit.05663 sp.2842 "
-        .. "sd.2842;60 int.006173 crit.02598 hit.07473 sp.1927 sd.1927",
-    WARLOCK_DESTRUCTION = "10 int.04168 crit.02746 hit.06989 sp1.575 sd1.575;20 int.02013 crit.026 hit.06677 "
-        .. "sp.8703 sd.8703;30 int.01339 crit.02629 hit.06375 sp.589 sd.589;40 int.00992 crit.02634 "
-        .. "hit.06327 sp.4418 sd.4418;50 int.007637 crit.02602 hit.06066 sp.3043 sd.3043;60 "
-        .. "int.006534 crit.02746 hit.0791 sp.2039 sd.2039",
-    WARRIOR_ARMS = "10 str.5938 agi.2378 ap.2969 crit.08488 hit.1244;20 str.3904 agi.158 ap.1952 crit.08461 "
-        .. "hit.1242;30 str.2584 agi.1266 ap.1292 crit.09058 hit.1323;40 str.1707 agi.1053 ap.08537 "
-        .. "crit.09581 hit.138;50 str.1335 agi.08583 ap.06677 crit.09704 hit.1391;60 str.1088 "
-        .. "agi.07173 ap.05441 crit.09895 hit.1405",
-    WARRIOR_FURY = "10 str.5938 agi.2378 ap.2969 crit.08488 hit.1244;20 str.3756 agi.1554 ap.1878 crit.08322 "
-        .. "hit.1236;30 str.2428 agi.1268 ap.1214 crit.09081 hit.1355;40 str.1724 agi.11 ap.08618 "
-        .. "crit.09992 hit.151;50 str.1355 agi.08971 ap.06776 crit.1013 hit.1527;60 str.1107 "
-        .. "agi.07502 ap.05533 crit.1033 hit.1552",
-    WARRIOR_PROTECTION = "10 str.5938 agi.2378 ap.2969 crit.08488 hit.1244;20 str.3695 agi.1563 ap.1848 crit.08372 "
-        .. "hit.1238;30 str.2393 agi.1278 ap.1197 crit.09153 hit.1362;40 str.1512 agi.1061 ap.07558 "
-        .. "crit.09657 hit.1436;50 str.1177 agi.08646 ap.05885 crit.09782 hit.145;60 str.09481 "
-        .. "agi.07209 ap.04741 crit.09952 hit.1467",
-    WARRIOR_PROTECTION_TANK = "40 str.08049 agi.1166 sta.2929 ap.04026 crit.0281 hit.06176 def.105 dodge.07413 "
-        .. "parry.0593 extra.009189 armor.009181 haste.03206 exp.1295;40s str.1461 agi.1313 sta.2929 "
-        .. "ap.06974 crit.04148 hit.07434 def.1253 dodge.07202 parry.05761 bv.1353 extra.009878 "
-        .. "armor.00987 block.08974 haste.02818 exp.1614;60 str.04294 agi.08325 sta.1693 ap.02147 "
-        .. "crit.0207 hit.06924 def.1299 dodge.09283 parry.07427 extra.006389 armor.006386 "
-        .. "haste.03781 exp.1461;60s str.05397 agi.0679 sta.1693 ap.0266 crit.02233 hit.06947 "
-        .. "def.1308 dodge.07204 parry.05552 bv.01577 extra.006472 armor.006469 block.08001 "
-        .. "haste.02853 exp.1543",
+    SHAMAN_RESTORATION_HEAL = "20 int.09968 spi.07375 crit.03521 sp.2877 heal.2877 regen.1774 mana.004927 haste.085;40 "
+        .. "int.05062 spi.03899 crit.03525 sp.1251 heal.1251 regen.09034 mana.002509 haste.085;60 "
+        .. "int.03483 spi.02867 crit.03528 sp.05388 heal.05388 regen.06351 mana.001764 haste.085",
+    WARLOCK_AFFLICTION = "10 int.3301 spi.1595 crit.03412 hit.08289 sp1.705 sd1.705 regen.2078;20 int.07276 "
+        .. "spi.05952 crit.04859 hit.09461 sp.8202 sd.8202 regen.08307;30 int.04477 spi.03352 "
+        .. "crit.04788 hit.09087 sp.5552 sd.5552 regen.04799;40 int.03194 spi.02299 crit.04633 "
+        .. "hit.08933 sp.4279 sd.4279 regen.03411;50 int.02414 spi.01642 crit.0465 hit.08753 sp.2978 "
+        .. "sd.2978 regen.02462;60 int.01925 spi.01413 crit.04442 hit.1062 sp.2053 sd.2053 "
+        .. "regen.02045",
+    WARLOCK_DEMONOLOGY = "10 int.3301 spi.1595 crit.03412 hit.08289 sp1.705 sd1.705 regen.2078;20 int.07276 "
+        .. "spi.05952 crit.04859 hit.09461 sp.8202 sd.8202 regen.08307;30 int.04477 spi.03352 "
+        .. "crit.04788 hit.09087 sp.5552 sd.5552 regen.04799;40 int.03136 spi.02069 crit.04628 "
+        .. "hit.08757 sp.4361 sd.4361 regen.03277;50 int.02472 spi.01824 crit.04604 hit.08978 "
+        .. "sp.2885 sd.2885 regen.02635;60 int.01925 spi.01413 crit.04442 hit.1062 sp.2053 sd.2053 "
+        .. "regen.02045",
+    WARLOCK_DESTRUCTION = "=WARLOCK_AFFLICTION",
+    WARRIOR_ARMS = "10 str.6546 agi.2357 ap.3273 crit.08413 hit.1241;20 str.4197 agi.1558 ap.2098 crit.08348 "
+        .. "hit.1234;30 str.2794 agi.1244 ap.1397 crit.08906 hit.1307;40 str.1882 agi.1033 ap.0941 "
+        .. "crit.09405 hit.136;50 str.1319 agi.07781 ap.06595 crit.08833 hit.1454;60 str.1072 "
+        .. "agi.06417 ap.05361 crit.08893 hit.146",
+    WARRIOR_FURY = "10 str.6546 agi.2357 ap.3273 crit.08413 hit.1241;20 str.4099 agi.154 ap.205 crit.0825 "
+        .. "hit.1229;30 str.2663 agi.1254 ap.1332 crit.08981 hit.1344;40 str.1796 agi.1116 ap.08982 "
+        .. "crit.1013 hit.1551;50 str.1365 agi.08365 ap.06827 crit.09474 hit.1597;60 str.1109 "
+        .. "agi.06859 ap.05547 crit.09487 hit.1598",
+    WARRIOR_PROTECTION = "10 str.6546 agi.2357 ap.3273 crit.08413 hit.1241;20 str.4054 agi.1549 ap.2027 crit.08297 "
+        .. "hit.1235;30 str.2637 agi.1264 ap.1318 crit.09053 hit.1354;40 str.1699 agi.1048 ap.08494 "
+        .. "crit.09545 hit.1425;50 str.1288 agi.07837 ap.06442 crit.08896 hit.147;60 str.1051 "
+        .. "agi.06456 ap.05253 crit.08948 hit.1474",
+    WARRIOR_PROTECTION_TANK = "40 str.0845 agi.1237 sta.2929 ap.04227 crit.03875 hit.06897 def.1063 dodge.06891 "
+        .. "parry.06444 extra.009189 armor.009181 haste.03352 exp.1504;40s str.1567 agi.1431 "
+        .. "sta.2929 ap.07347 crit.04734 hit.08016 def.1392 dodge.0771 parry.0685 bv.1978 extra.0102 "
+        .. "armor.01019 block.1005 haste.03138 exp.1753;60 str.03724 agi.04983 sta.1693 ap.01863 "
+        .. "crit.01404 hit.04847 def.07044 dodge.0451 parry.04049 extra.006389 armor.006386 "
+        .. "haste.01571 exp.1081;60s str.05569 agi.04951 sta.1693 ap.02747 crit.02133 hit.05189 "
+        .. "def.07333 dodge.03925 parry.03334 bv.01538 extra.00647 armor.006467 block.04406 "
+        .. "haste.01381 exp.1169",
 }
 
 -- How each build fights.
