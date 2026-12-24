@@ -1770,6 +1770,12 @@ function own.startsOver(task)
     return own.updatedClient() and not own.wants(task) and not own.netted(task) and task.origin ~= "deals"
 end
 
+-- Whether line `task` is a finished deal at the max price a press of Deals wrote. Asked for again it is a new
+-- line, at the amount asked and without that price (own.wantAgain).
+function own.dealOver(task)
+    return own.updatedClient() and not own.wants(task) and ask("ShoppingCapFrom", task) == "deal"
+end
+
 --- Where something is left to buy of item `itemId`, or of its version `suffix`, on the lists an add looks at:
 --- `{ count, names, name, listId, key }`, how many lists, their names as a set, and the first one's name, id
 --- and line; nil for none. Second, how many lists the player has.
@@ -2301,7 +2307,10 @@ function BBB:ShoppingAddItem(itemId, qty, capCopper, basis, suffix, opts)
             BBB:ShoppingSelect(row.taskUid)
             return row.taskUid, "held"
         end
-        if over == nil and (row.listId == fills or opts.keep and qty == nil) and own.startsOver(row) then over = row end
+        if over == nil and ((row.listId == fills or opts.keep and qty == nil) and own.startsOver(row)
+            or row.listId == fills and own.dealOver(row)) then
+            over = row
+        end
     end
     if over ~= nil then
         local ok, word, why = own.wantAgain(over.taskUid, qty or requestedOf(over),
@@ -2424,7 +2433,8 @@ function own.findPick(itemId, link, suffix, qty)
     local key = nil
     for _, row in ipairs(viewRows()) do
         if key == nil and isLocal(row) and row.itemId == itemId and (not row.others or row.listId == fills)
-            and own.sameVersion(row.suffix, suffix) then
+            and own.sameVersion(row.suffix, suffix)
+            and (not own.dealOver(row) or own.lineHeld(row.taskUid) or qty == nil and not own.boughtOut(row)) then
             key = row.taskUid
         end
     end
@@ -2453,8 +2463,8 @@ end
 -- one; one with something left to buy keeps its count, and so does one a press of ours keeps, while no
 -- amount is typed. `more`, for an add to a finished line, `{ capCopper, basis }` its max price where it names
 -- one: `qty` are left to buy, and the Quantity stays what Start over will ask for again, raised only where it
--- is less. Refused, with a purchase of a finished line not confirmed yet or an amount no line
--- holds. Answers true, or nil, the word and its sentence.
+-- is less; a deal's (own.dealOver) is `qty`. Refused, with a purchase of a finished line not confirmed yet or
+-- an amount no line holds. Answers true, or nil, the word and its sentence.
 function own.wantAgain(key, qty, more)
     local row = taskByUid(key)
     local again = own.boughtOut(row) or (qty ~= nil and not own.wants(row))
@@ -2466,10 +2476,13 @@ function own.wantAgain(key, qty, more)
         return nil, "line_held", TEXT.lineHeld()
     end
     if own.qtyDraftKey == key then own.dropDrafts() end
-    local whole = more ~= nil and math.max(requestedOf(row), qty) or qty
+    local deal = more ~= nil and own.dealOver(row)
+    local whole = more ~= nil and not deal and math.max(requestedOf(row), qty) or qty
     if qty ~= nil then
+        local cap = more and more.capCopper
+        if deal and cap == nil then cap = false end
         local ok, code, sentence = own.answer(BBB:ShoppingLocalSetLine(key,
-            { qty = whole, capCopper = more and more.capCopper, basis = more and more.basis }))
+            { qty = whole, capCopper = cap, basis = more and more.basis }))
         if not ok then
             BBB:ShoppingRefresh()
             return nil, code, sentence
@@ -6601,6 +6614,12 @@ own.BUY_WAITS = { listing_rechecking = true, throttle_not_ready = true }
 -- again.
 own.FINISH_EVENTS = { "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "COMMODITY_SEARCH_RESULTS_UPDATED" }
 
+-- The tab whose row a click pays for hears of it before the money goes out.
+function own.feedPays(uid)
+    local task = taskByUid(uid)
+    if task ~= nil and task.feed ~= nil then task.feed:paying(task.offer) end
+end
+
 mountBuyConfirm = function(view)
     local detail = type(view) == "table" and view.detail or nil
     if type(detail) ~= "table" then return false end
@@ -6745,8 +6764,7 @@ mountBuyConfirm = function(view)
     -- spent here.
     local function commitBuyOnce(ctx)
         local before = lastAttemptKey()
-        local task = taskByUid(ctx.taskUid)
-        if task ~= nil and task.feed ~= nil then task.feed:paying(task.offer) end
+        own.feedPays(ctx.taskUid)
         local ok, reason = commitBuy(ctx)
         if ok == true then
             ack, ackPrompt = nil, nil
@@ -6761,6 +6779,7 @@ mountBuyConfirm = function(view)
     local function completeBuy(ctx, shown, whole)
         local request = (ctx and ctx.request) or {}
         local before = lastAttemptKey()
+        own.feedPays(request.taskUid)
         local ok, reason, refusal = ask("AHBuyConfirm", {
             taskUid = request.taskUid,
             taskRevision = request.taskRevision,

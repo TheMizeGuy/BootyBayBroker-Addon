@@ -6225,6 +6225,7 @@ function grid.prefs.tip(row, control)
     local def = row.def
     UI.AttachTooltip(control, {
         captionFn = def.caption or (def.kind == "toggle" and def.text) or def.label,
+        wordsFn = def.kind == "toggle" and def.text or nil,
         bodyFn = function() return grid.prefs.body(def) end,
         reasonFn = function() return row.reason end,
         reasonOnly = true,

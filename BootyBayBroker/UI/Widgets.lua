@@ -1631,6 +1631,8 @@ function UI.AttachTooltip(frame, opts)
     local captionKey, captionFallback = opts.captionKey, opts.captionFallback
     -- Resolved on each hover, because a control's caption can change.
     local captionFn = type(opts.captionFn) == "function" and opts.captionFn or nil
+    -- The words on the control where `captionFn` heads the hover with others: said while they are cut.
+    local wordsFn = type(opts.wordsFn) == "function" and opts.wordsFn or nil
     local bodyKey, bodyFallback = opts.bodyKey, opts.bodyFallback
     -- The locale scanner can read a resolver with its literal key inside, but not a key and
     -- fallback pair passed here.
@@ -1658,8 +1660,10 @@ function UI.AttachTooltip(frame, opts)
             if not fine or type(why) ~= "string" or why == "" then return end
         end
         local head = caption
-        if head == nil and captionFn ~= nil then
-            local resolved, text = pcall(captionFn)
+        local cut = wordsFn ~= nil and self.caption ~= nil and ctl.pastWidth(self.caption)
+        local headFn = cut and wordsFn or captionFn
+        if head == nil and headFn ~= nil then
+            local resolved, text = pcall(headFn)
             if resolved and type(text) == "string" then head = text end
         end
         if head == nil and captionKey ~= nil then
@@ -2887,14 +2891,18 @@ function ctl.drawTabBadge(button, state)
     return true
 end
 
+-- By the measure the layouts place words with.
+function ctl.pastWidth(caption)
+    local ok, width = call(caption, "GetWidth")
+    return ok and type(width) == "number" and width > 0 and UI.TextWidth(caption, 0) > width + 0.5
+end
+
 function ctl.captionCut(button)
     local caption = button.caption
     if caption == nil then return false end
     local ok, cut = call(caption, "IsTruncated")
     if ok and type(cut) == "boolean" then return cut end
-    local okWidth, width = call(caption, "GetWidth")
-    return okWidth and type(width) == "number" and width > 0
-        and UI.TextWidth(caption, 0) > width + 0.5
+    return ctl.pastWidth(caption)
 end
 
 -- As the client's own tabs do. A greyed tab's tooltip already says its word whole.

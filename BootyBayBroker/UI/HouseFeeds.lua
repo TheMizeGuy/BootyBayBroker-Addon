@@ -97,7 +97,7 @@ FEED.lessWords = TEXT.less
 
 function H.newFeed(spec)
     spec.offers, spec.readGone, spec.sighted, spec.owed, spec.widths = {}, {}, false, false, {}
-    spec.held, spec.marked, spec.unsettled = {}, {}, {}
+    spec.held, spec.marked, spec.paid, spec.unsettled = {}, {}, {}, {}
     own.feeds[#own.feeds + 1] = setmetatable(spec, FEED)
     return spec
 end
@@ -150,14 +150,15 @@ function FEED:hold(offer, row)
     return offer
 end
 
--- Whether `row`, the item and version `id`, is kept out: the player let it go (`hides`), or the house left nothing
--- of it, and its price was not held since.
+-- Whether `row`, the item and version `id`, is kept out: the player let it go (`hides`), bought it, or the house left
+-- nothing of it, and its price was not held since.
 function FEED:away(id, row)
     local offer, left, mark, at = self.held[id], self.readGone[id], self.marked[id], self:readAt(row)
+    local paid = self.paid[id]
     local passed = offer ~= nil and offer.passed == true
         or mark ~= nil and (row.buyout >= mark.value or at <= mark.at)
     self.hides = self.hides or passed
-    return passed or left ~= nil and at <= left
+    return passed or left ~= nil and at <= left or paid ~= nil and at <= paid.value
 end
 
 -- The rows as they are found now. A row listed already keeps its line. What was bought here, and the row
@@ -173,11 +174,11 @@ function FEED:refill()
     for _, offer in ipairs(self.offers) do
         if self:keeps(offer) then was[offer.id] = offer end
     end
-    local marks = H.marks(self:scope())
-    self.held, self.marked, self.hides = was, marks.of, false
+    local marks, paid = H.marks(self:scope()), H.marks("bought " .. self:scope())
+    self.held, self.marked, self.paid, self.hides = was, marks.of, paid.of, false
     local rows = self:find()
     self.cut = #rows > HOUSE_ROWS_MAX
-    if self.cut then rows = self:best(rows, #marks.list) end
+    if self.cut then rows = self:best(rows, #marks.list + #paid.list) end
     for _, row in ipairs(rows) do
         if #offers >= HOUSE_ROWS_MAX then break end
         local id = self:idOf(row)
@@ -638,9 +639,9 @@ end
 -- `global.houseMarks`: a line of text for each market (Deals) and character (Upgrades), its newest mark
 -- last, each `<item and version>=<figure>@<when>`. "deals" and "upgrades" hold what the player said Not
 -- this one to, at its min buyout then: it stays away until a price read later is lower. "bought" holds
--- what was bought for a character, by its slot and a hundred for each copy it wore already, and "sent"
--- what a bid went out for, the key of its line before the item, until the purchase is booked: that can be
--- after the house closed or in a later session.
+-- what was bought for a character, by its slot and a hundred for each copy it wore already, or of a
+-- market's deals, by when the money went out (`paid`); "sent" the same, the key of its line before the
+-- item, until the purchase is booked: that can be after the house closed or in a later session.
 
 H.lines = {}
 
@@ -697,7 +698,8 @@ function BBB:ForgetHouseMarks(key)
     end
 end
 
--- Whom the purchase made over line `key` was for, the item and version, and its mark's figure; nil where none is noted.
+-- Whom the purchase made over line `key` was for, or the market's deals it was one of, the item and version, and its
+-- mark's figure; nil where none is noted.
 function H.sentFor(key)
     local ok, map = pcall(function() return BBB.db.global.houseMarks end)
     local at = key:sub(2) .. ":"
@@ -710,7 +712,18 @@ function H.sentFor(key)
     return nil
 end
 
--- The purchase of line `key`, item and version `id`, was made for the character `who`; `figure` as its mark has it.
+-- The money for line `key`, item and version `id`, went out for `who`. A line two tabs held in turn has one mark,
+-- its newest purchase's: the one before it never arrived.
+function H.payFor(who, id, figure, key)
+    local mark = key:sub(2) .. ":" .. id
+    local ok, map = pcall(function() return BBB.db.global.houseMarks end)
+    for scope in pairs(ok and type(map) == "table" and map or {}) do
+        if type(scope) == "string" and scope:find("^sent ") then H.mark(scope, mark, nil) end
+    end
+    H.mark("sent " .. who, mark, figure)
+end
+
+-- The purchase of line `key`, item and version `id`, was made for `who`, as H.sentFor answers it.
 function H.paidFor(who, id, figure, key)
     H.mark("bought " .. who, id, figure)
     H.mark("sent " .. who, key:sub(2) .. ":" .. id, nil)
@@ -808,6 +821,10 @@ function deals:judge(task, result, buys, at, click)
     offer.live, offer.total, offer.gone = row, buys.total, nil
     self.readGone[offer.id] = nil
     return nil
+end
+
+function deals:paying(offer)
+    H.payFor(self:scope(), offer.id, serverNow(), offer.key)
 end
 
 -- What was not to be had of a stack is another deal, once a newer price is held for it.
@@ -1350,7 +1367,7 @@ function ups:onHeld(offer)
 end
 
 function ups:paying(offer)
-    H.mark("sent " .. offer.who, offer.key:sub(2) .. ":" .. offer.id, self:figureOf(offer))
+    H.payFor(offer.who, offer.id, self:figureOf(offer), offer.key)
 end
 
 function ups:onBought(offer)

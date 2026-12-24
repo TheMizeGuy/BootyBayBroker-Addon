@@ -1233,6 +1233,21 @@ local visitOpen = false
 
 function surface.visitOpen() return visitOpen end
 
+-- The dock can show this page before the listener below hears of the same opening, and a paint
+-- before that would be the last visit's, painted twice. A frame later the page paints by itself, in
+-- case the opening is never heard.
+function surface.waitsForVisit(view)
+    local after = BBB.ClientAfter
+    if visitOpen or not surface.hears or view.kind ~= "dock"
+        or ask("IsAuctionHouseOpen") ~= true or type(after) ~= "function" then
+        return false
+    end
+    view.dirty = true
+    return after(0, function()
+        if view.dirty and Surface.viewIsVisible(view) then BBB:AuctioningRefresh() end
+    end) == true
+end
+
 -- The items on screen, so that item data arriving for any other item causes no repaint.
 local displayedItems = {}
 
@@ -8185,6 +8200,7 @@ local function buildView(container, host, kind)
     local hook = type(container.HookScript) == "function" and container.HookScript or nil
     if hook ~= nil then
         pcall(hook, container, "OnShow", function()
+            if surface.waitsForVisit(view) then return end
             if view.dirty or (surface.followed and surface.wordsMoved()) then BBB:AuctioningRefresh() end
         end)
         pcall(hook, container, "OnHide", function()
@@ -8821,9 +8837,11 @@ local function paintEditor(view, row)
     if type(editor.duration) == "table" and row.durationCode ~= nil then
         pcall(editor.duration.Select, editor.duration, row.durationCode)
     end
-    -- Hidden where clearing the price would only bring the same offer back.
+    -- Hidden where clearing the price would only leave the row under its min price again. A listing over the
+    -- min price it took is another matter: the rules now ask for more, and the press shows how much.
     local lowest = live and tonumber(live.lowestCopper) or nil
     local stillUnder = tookHere and took.copper == took.min and lowest ~= nil and lowest < took.min
+        and lowest < (tonumber((ask("AHPostRulesMin", row.taskUid))) or took.min)
     call(editor.reset, (row.fixedCopper ~= nil and not stillUnder) and "Show" or "Hide")
     surface.paintHide(editor)
     painting = false
@@ -10678,6 +10696,14 @@ local function paintView(view)
     return true
 end
 
+-- What a visit's lists hold still was measured on rows with no price until the visit's first prices
+-- land, so those lay the lists afresh.
+function surface.firstPrices()
+    local priced = ask("HasPrices") == true
+    if priced and surface.unpriced then surface.paneHold, surface.sold.state = nil, nil end
+    surface.unpriced = visitOpen and not priced or nil
+end
+
 function BBB:AuctioningRefresh()
     notePlanSequence()
     -- With nothing on screen, only mark the mounts dirty: a refill reads prices and walks the bags.
@@ -10686,6 +10712,7 @@ function BBB:AuctioningRefresh()
         if viewIsVisible(view) then shown = true else view.dirty = true end
     end
     if not shown then return #views end
+    surface.firstPrices()
     if advanceFrom == nil then advanceFrom = surface.postLeft() end
     if advanceFrom ~= nil then
         local from = advanceFrom
@@ -10797,6 +10824,7 @@ local entry = {
         local view = viewFor(container)
         if view == nil then return false end
         if mode ~= "compact" and mode ~= "wide" then mode = nil end
+        local shape = listShape(view)
         if view.mode ~= mode then
             view.mode = mode
             view.myListHeight = nil
@@ -10806,6 +10834,8 @@ local entry = {
             -- A dock's tab already names the section.
             if view.header ~= nil then call(view.header, mode == nil and "Show" or "Hide") end
         end
+        -- Painted before the dock said its shape: the other shape has its own columns and lines.
+        if listShape(view) ~= shape and viewIsVisible(view) then return paintView(view) end
         relayout(view)
         surface.paneRefit(view)
         return true
@@ -11021,7 +11051,8 @@ local function ensureListener()
         scheduleRefresh()
     end)
     for _, event in ipairs(LIFECYCLE_EVENTS) do
-        pcall(frame.RegisterEvent, frame, event)
+        local heard = pcall(frame.RegisterEvent, frame, event)
+        if event == "AUCTION_HOUSE_SHOW" then surface.hears = heard end
     end
     listener = frame
     syncDataEvents()

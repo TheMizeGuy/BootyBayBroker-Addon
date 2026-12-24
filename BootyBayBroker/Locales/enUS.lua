@@ -3551,8 +3551,8 @@ L["CMD_LOGISTICS_ALLOW_FULL"] = "That list already holds %d names; take one off 
     .. " /bbb logistics forget <name> first."
 -- %d is how many lists there may be, one for each realm and faction, not how many realms. Say
 -- "realm", the word players know.
-L["CMD_LOGISTICS_ALLOW_MARKETS_FULL"] = "You can only keep %d mail lists. To make room, log in"
-    .. " on a realm with one and remove every name from its list."
+L["CMD_LOGISTICS_ALLOW_MARKETS_FULL"] = "All %d mail lists are in use. On a realm with one, type"
+    .. " /bbb logistics forget <name> for every name."
 L["CMD_LOGISTICS_ALLOW_INVALID"] = "That is not a character name this addon can mail."
 L["CMD_LOGISTICS_ALLOW_UNREADABLE"] = "That list could not be changed here."
 L["CMD_LOGISTICS_ALLOW_HEADER"] = "Characters on the mail list for %s:"

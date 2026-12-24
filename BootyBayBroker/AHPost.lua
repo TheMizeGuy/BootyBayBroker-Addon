@@ -2519,13 +2519,11 @@ end
 -- bag row's own price variant where the delivery holds that variant's row exactly, or where
 -- the player's own scan read it and it is not one seller's price (BBB:QuoteOfOneSeller): that
 -- one is the player's to look at, as where nothing prices the version. None either for a bag row
--- its reading of a goblin house found nobody else selling: the held figures are the player's own
--- house's, and with no listing there to undercut they would be the price.
+-- its reading of a goblin house, or of one that may be (steps.unsoldAway), found nobody else selling:
+-- the held figures are the player's own house's, and with no listing there to undercut they would be
+-- the price.
 function steps.rowQuote(self, row)
-    if type(row.snap) == "table" and row.snap.state == "empty" and isLocalUid(row.taskUid)
-        and steps.goblinHouse(self) then
-        return nil
-    end
+    if steps.unsold(row) and steps.goblinHouse(self) or steps.unsoldAway(self, row) then return nil end
     if not steps.versioned(row) then return steps.quoteFor(self, row.itemId) end
     if row.priceVariant == nil then return nil end
     local quote = steps.quoteFor(self, row.itemId, row.priceVariant)
@@ -2551,6 +2549,18 @@ function steps.unnamedHouse(self)
     if not callable(self.IsUnidentifiedAuctionHouse) then return false end
     local ok, unnamed = pcall(self.IsUnidentifiedAuctionHouse, self)
     return not ok or unnamed == true
+end
+
+-- Whether a bag row's reading found nobody else selling.
+function steps.unsold(row)
+    return type(row.snap) == "table" and row.snap.state == "empty" and isLocalUid(row.taskUid)
+end
+
+-- The same at a house the addon cannot name, where no auction on this visit's list shows that it is the
+-- player's own: nothing held for theirs is a price there.
+function steps.unsoldAway(self, row)
+    return steps.unsold(row) and steps.unnamedHouse(self)
+        and not (callable(self.OwnListAtHome) and self:OwnListAtHome())
 end
 
 function steps.foreverClient(self)
@@ -4540,7 +4550,7 @@ end
 -- The price the player last posted at. It may have come from a price source, so the switch that
 -- turns those off hides it too. The remembered stack and duration are not prices and stay.
 local function rememberedPrice(self, row)
-    if not deliveryEnabled(self) then return nil end
+    if not deliveryEnabled(self) or steps.unsoldAway(self, row) then return nil end
     return steps.rememberedFor(self, row)
 end
 
@@ -4779,11 +4789,11 @@ end
 -- ServerNow's seconds and whether the player's own scan saw it, or nil: the lane's one read of
 -- it, behind the delivery's own read-time chokes. What one seller asked for the version in the
 -- player's newest scan prices no row (steps.rowQuote), so here it is that sighting. None at a
--- goblin house, which no sighting is of.
+-- goblin house, which no sighting is of, nor where it may be one (steps.unsoldAway).
 function steps.lastSeen(self, row)
     local read = self.PriceVariantLastSeen
     if not callable(read) or (row.priceVariant == nil and steps.versioned(row))
-        or steps.goblinHouse(self) then
+        or steps.goblinHouse(self) or steps.unsoldAway(self, row) then
         return nil
     end
     local ok, seen, at, own = pcall(read, self, row.itemId, row.priceVariant)
@@ -4851,7 +4861,8 @@ end
 -- The item's cheapest held price in any version: what an unpriced version is compared with, never
 -- its price. WoW Forever, at the player's own house.
 function steps.anyVariant(self, row)
-    if row.priceVariant == nil or not steps.foreverClient(self) or steps.goblinHouse(self) then
+    if row.priceVariant == nil or not steps.foreverClient(self) or steps.goblinHouse(self)
+        or steps.unsoldAway(self, row) then
         return nil
     end
     local quote = steps.quoteFor(self, row.itemId)
@@ -4920,8 +4931,9 @@ end
 -- The bag row as a post block in the shape a website task has, which LocalActionTask validates, and
 -- the word for what priced it; nil and `needs_price` where nothing does. Then the vendor's price
 -- where it is the min price, the rules' own max price, and steps.ruleFloor's last two answers.
-local function localBlock(self, row, quote)
-    local terms = localTerms[row.identity] or {}
+-- `untyped` leaves the player's own price out.
+local function localBlock(self, row, quote, untyped)
+    local terms = not untyped and localTerms[row.identity] or {}
     local defaults = self:AuctioningDefaults()
     local grain = self:AHPostPriceGrain()
     local now = termsNow(self) or 1
@@ -5038,6 +5050,15 @@ local function localAction(self, row, quote)
     action.maxAsks = basis ~= "fixed"
         and (basis ~= "market" or (steps.versioned(row) and steps.modernRules(self)))
     return action, basis, block
+end
+
+--- The min price the rules give bag row `taskUid` now, whatever price the player typed for it; nil
+--- where nothing prices it.
+function BBB:AHPostRulesMin(taskUid)
+    local row = rowsByUid[taskUid]
+    if row == nil or not isLocalUid(taskUid) then return nil end
+    local block = localBlock(self, row, steps.rowQuote(self, row), true)
+    return block and block.minUnitCopper.copper or nil
 end
 
 -- The shape of a row with no price yet, so that its gates and its search can run.

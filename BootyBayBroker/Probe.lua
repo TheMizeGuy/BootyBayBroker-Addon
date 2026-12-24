@@ -321,15 +321,6 @@ local function generationVerdict(self)
     return verdict, evidence
 end
 
--- Read live: a probe reports what the client answers now, not what was remembered at load.
-local function buildInfo()
-    local f = globalValue("GetBuildInfo")
-    if type(f) ~= "function" then return nil, nil end
-    local ok, version, _, _, iface = pcall(f)
-    if not ok then return nil, nil end
-    return version, tonumber(iface)
-end
-
 -- Declared here because the descriptor handlers need it before its definition.
 local guardedNumber
 
@@ -1296,6 +1287,22 @@ local function guardedString(self, method, ...)
     return value
 end
 
+-- Read live: a probe reports what the client answers now, not what was remembered at load. WoW
+-- Forever ships several builds under one patch number, so there the build's own number follows it.
+local function buildInfo(self)
+    local f = globalValue("GetBuildInfo")
+    if type(f) ~= "function" then return nil, nil end
+    local ok, patch, build, _, iface = pcall(f)
+    if not ok then return nil, nil end
+    patch, build, iface = BBB.PlainValue(patch), BBB.PlainValue(build), BBB.PlainValue(iface)
+    if guardedString(self, "GetGameVersion") == "forever"
+        and type(patch) == "string" and patch:find("^%d+%.%d+%.%d+$")
+        and type(build) == "string" and build:find("^%d+$") then
+        patch = patch .. "." .. build
+    end
+    return patch, tonumber(iface)
+end
+
 -- Nil where the method is absent, raised or not finite.
 function guardedNumber(self, method)
     local f = self[method]
@@ -1309,7 +1316,7 @@ end
 -- Shared with `/bbb verify`, so that both commands print the same. Values are raw, so each caller
 -- cuts them; nil where the client could not answer.
 function BBB:CapabilityIdentity()
-    local buildVersion, iface = buildInfo()
+    local buildVersion, iface = buildInfo(self)
     -- With no realm known the data key would carry a placeholder.
     local realm
     if type(self.KnownRealmKey) == "function" and guardedString(self, "KnownRealmKey") == nil then
@@ -1705,7 +1712,7 @@ end
 function Run.print(self)
     if not Run.on then return Run.say(self, "off") end
     if #Run.lines == 0 then return Run.say(self, "on · empty") end
-    local build, iface = buildInfo()
+    local build, iface = buildInfo(self)
     local unknown = #Run.unknown > 0 and (" · unknown=" .. table.concat(Run.unknown, ",")) or ""
     Run.say(self, ("v%s · build %s · interface %s · several=%s · clock=%s · held=%d · dropped=%d%s")
         :format(tostring(BBB.version), token(build), token(iface),

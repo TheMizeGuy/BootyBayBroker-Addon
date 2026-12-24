@@ -642,8 +642,28 @@ local function confirmedChild(child, parent)
     return ok and matches
 end
 
+-- An earlier build could store a child's line beside its parent's. Once the parent was read whole,
+-- no earlier than the child, the child's line only keeps a second row alive on the website.
+local function dropReadChildren(store, parent, row)
+    if store.identity.gameVersion ~= "forever" or parent.view ~= "unfiltered"
+        or parent.truncated or parent.unreadable or type(parent.observedAt) ~= "number" then
+        return
+    end
+    for i = #store.lines, 1, -1 do
+        local line = store.lines[i]
+        if line ~= parent and line.source == "modern" and line.name == row.name
+            and (tonumber(line.observedAt) or 0) <= parent.observedAt
+            and confirmedChild(line, row) then
+            table.remove(store.lines, i)
+        end
+    end
+end
+
 local function ensureEnumeratedLine(store, row)
-    if row.id and row.name and not findLine(store, "modern", row.id, nil) then
+    local held = row.id and row.name and findLine(store, "modern", row.id, nil)
+    if held then
+        dropReadChildren(store, held, row)
+    elseif row.id and row.name then
         -- The older window may have stored this line before the client listed it; it takes the id
         -- now.
         local legacy = findLine(store, "legacy", nil, row.name)
@@ -651,15 +671,19 @@ local function ensureEnumeratedLine(store, row)
         local saved = store.identity.gameVersion == "forever"
             and findLine(store, "modern", nil, row.name) or nil
         if saved and saved.source == "modern" then
-            -- Another line has this name and is not known to be its child: keep what is stored and
-            -- mark the set incomplete.
-            if not confirmedChild(saved, row) then
+            if saved.id == nil then
+                -- A window that named no id left only the name, which is the listed line's.
+                saved.id = row.id
+            elseif confirmedChild(saved, row) then
+                -- Kept under the id the website already has: a second id would show the profession
+                -- twice there.
+                return saved
+            else
+                -- Another line has this name and is not known to be its child: keep what is stored
+                -- and mark the set incomplete.
                 store.truncated = true
                 return nil
             end
-            -- Kept under the id the website already has: a second id would show the profession
-            -- twice there.
-            return saved
         end
     end
     return ensureLine(store, "modern", row.id, row.name)

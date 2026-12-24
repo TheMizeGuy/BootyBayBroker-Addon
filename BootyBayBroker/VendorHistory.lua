@@ -4636,16 +4636,15 @@ local function baseStart(base, n)
     return (base:sub(1, i):gsub("%s+$", ""))
 end
 
--- What a dock row's Auction cell draws: "kept" (a kept Worth more row says Kept in the money
--- column that list never gives up), "bound" (Bound gear no auction can take says so in the
+-- What a dock row's Auction cell draws: "kept" (a kept row's word where the Vendor column that
+-- holds it has given way, `vendorAway`), "bound" (Bound gear no auction can take says so in the
 -- one word its row does not show), "seen" (a row named on its variant's last sighting says so in
--- words, never as a figure of the piece), "blank" (a junk row makes no auction claim, nor a row to buy
--- that nothing prices, nor a kept row of the list to sell, whose Vendor cell says Kept), else
--- "figure" and its copper: the stack after the house's cut, the figure both lists weigh against
--- the vendor's (the Classic dock's rows carry none, and draw the quote's own). A Worth more row
--- has no `rule`.
-local function auctionDrawn(record)
-    if record.kept == true then return record.rule == nil and "kept" or "blank" end
+-- words, never as a figure of the piece), "blank" (a junk row makes no auction claim, nor a row to
+-- buy that nothing prices, nor any other kept row), else "figure" and its copper: the stack after
+-- the house's cut, the figure both lists weigh against the vendor's (the Classic dock's rows carry
+-- none, and draw the quote's own).
+local function auctionDrawn(record, vendorAway)
+    if record.kept == true then return vendorAway and "kept" or "blank" end
     if record.rule == "bound" then return "bound" end
     if record.seenUnit ~= nil then return "seen" end
     if record.auctionTotal == nil and (record.rule == "junk" or record.rule == "buy") then return "blank" end
@@ -4718,10 +4717,8 @@ local function makeWorthProvider(host)
         end
         return most
     end
-    -- "Kept" stands in the money column a list never gives up: Vendor here, Auction in the
-    -- worth-more list.
     local function vendorDrawn(row)
-        if row.kept == true then return row.rule ~= nil and "kept" or "blank" end
+        if row.kept == true then return "kept" end
         return "figure", row.vendorTotal
     end
     local function vendorMost() return mostDrawn(vendorDrawn) end
@@ -4733,9 +4730,11 @@ local function makeWorthProvider(host)
         return nil
     end
     local function auctionWords(measure)
+        -- A Worth more row (it has no `rule`) counts Kept here too: that list can give Vendor up,
+        -- and which column holds the word must move no column.
         local widest, most = nil, 0
         for _, row in ipairs(provider.rows) do
-            local kind = auctionDrawn(row)
+            local kind = auctionDrawn(row, row.rule == nil)
             local text = (kind == "bound" and TEXT.bound()) or (kind == "seen" and TEXT.seenCell())
                 or (kind == "kept" and TEXT.kept()) or nil
             local width = text ~= nil and measure(text) or 0
@@ -5021,8 +5020,6 @@ local function makeWorthProvider(host)
             call(cells.vendor, "SetInk", (vendorWord == "kept" or record.dearer) and "text.low" or "text.hi")
             if vendorWord == "kept" then
                 cells.vendor:SetResolver(TEXT.kept)
-            elseif vendorWord == "blank" then
-                cells.vendor:Clear()
             else
                 cells.vendor:SetCopper(record.vendorTotal)
             end
@@ -5031,7 +5028,7 @@ local function makeWorthProvider(host)
         local quote = record.quote
         call(cells.auction, "SetInk", (record.variant ~= nil and type(quote) == "table"
             and quote.variantExact ~= true) and "text.low" or "text.hi")
-        local drawn, copper = auctionDrawn(record)
+        local drawn, copper = auctionDrawn(record, call(self.list, "ColumnShown", "vendor") == false)
         if cells.auction and drawn == "kept" then
             call(cells.auction, "SetInk", "text.low")
             cells.auction:SetResolver(TEXT.kept)
@@ -5504,7 +5501,8 @@ function saleBar.mount(owner, container, batch)
             saleBar.hookLeave(container, container.batchPress)
             container.gearPress = saleBar.buildBatch(owner, container, saleBar.GEAR)
             saleBar.hookLeave(container, container.gearPress)
-            call(bar, "SetPrimaryFamily", { press, container.batchPress, saleBar.widestAll })
+            container.family = { press, container.batchPress, saleBar.widestAll }
+            call(bar, "SetPrimaryFamily", container.family)
             -- Hidden until the bar mounts it.
             call(press, "Hide")
             call(container.batchPress, "Hide")
@@ -5697,6 +5695,25 @@ function saleBar.slotWidths(container)
     return moved
 end
 
+-- The panel turns between To sell and To buy by itself, so Sell takes Buy next's width and both
+-- stand at one place, as long as Keep and Stop keeping still stand whole beside it. Only the
+-- language, the text size and the panel's width decide, so no state moves it.
+function saleBar.matchBuy(container)
+    local bar, family = container.bar, container.family
+    if family == nil or BBB.MERCHANT_BUY_ENABLED ~= true then return end
+    local width = tonumber((call(bar, "GetWidth"))) or 0
+    local key = width .. "|" .. tostring(call(container.barKeep, "FitWidth")) .. "|"
+        .. tostring(call(container.barOffer, "FitWidth"))
+    if width <= 0 or container.familyKey == key then return end
+    container.familyKey, family[4] = key, "BUY_NEXT"
+    call(bar, "SetPrimaryFamily", family)
+    local need = call(bar, "PlacesNeed", { secondaries = { container.barKeep, container.barOffer } })
+    if (tonumber(need) or 0) > width + 0.5 then
+        family[4] = nil
+        call(bar, "SetPrimaryFamily", family)
+    end
+end
+
 -- The bar speaks for one press at a time: the one clicked last, until the next paint gives it back
 -- to the primary. A stop the other press had left standing goes. Returns whether the bar changed
 -- hands.
@@ -5737,6 +5754,7 @@ end
 function saleBar.paintSlot(owner, container, row, phase)
     local bar = container.bar
     if bar == nil or container.barKeep == nil then return end
+    saleBar.matchBuy(container)
     local want = container.barOpen
     if row ~= nil then
         want = row.kept and container.barOffer or container.barKeep

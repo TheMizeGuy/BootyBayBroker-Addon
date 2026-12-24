@@ -12,7 +12,7 @@ BBB.version = manifestVersion or "dev"
 
 -- ci.yml, the packager and test_toc.lua read this line as text and hold it equal to every TOC's `##
 -- Version:`.
-BBB.PACKAGE_VERSION = "0.99.1"
+BBB.PACKAGE_VERSION = "0.99.2"
 
 -- What each file hands to Introspect.lua, which loads last and takes this table.
 BBB._seams = {}

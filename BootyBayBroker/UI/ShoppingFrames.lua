@@ -1918,13 +1918,17 @@ local function buildView(container, host, kind)
     container.root = root
     root._shopView = view
     call(root, "SetScript", "OnSizeChanged", onRootSize)
-    -- Text widths are measured again each time the view is shown. A window reopened within the same
-    -- visit keeps the room its header gave up.
+    -- Text widths are measured again each time the view is shown. Within one visit a window reopened
+    -- keeps the room its header gave up, and the auction house's pane the list's width, which decides
+    -- the header's form.
     call(root, "HookScript", "OnShow", function()
+        local visit = own.visitNow()
+        local again = view._shownIn == visit
+        view._namesLeast = again and own.inPane(view)
+            and math.max(view._namesLeast or 0, view._namesWidth or 0) or 0
         view._namesWidth = nil
         if type(view.runStrip) == "table" then view.runStrip._paceRoom = nil end
-        local visit = own.visitNow()
-        own.resetRooms(view, view._shownIn == visit)
+        own.resetRooms(view, again)
         view._shownIn = visit
         if view.built and own.updatedClient() and viewIsVisible(view) then
             pcall(layoutView, view)
@@ -3776,17 +3780,18 @@ function own.watchNamesRoom(list, provider)
 end
 
 -- On Retail and WoW Forever, the list width that shows whole every name listed when the view was
--- opened, beside quantity and status. It never narrows until the view is shown again, so changing a
--- line moves nothing under the pointer. 0 while hidden or with no named line.
+-- opened, beside quantity and status. It never narrows until the view is shown again, nor in the
+-- auction house's pane until the next visit (`_namesLeast`), so changing a line moves nothing under
+-- the pointer. 0 while hidden or with no named line.
 function own.namesNeed(view)
-    local kept = view._namesWidth
+    local kept, least = view._namesWidth, view._namesLeast or 0
     local rows = type(view.provider) == "table" and view.provider.rows or nil
     local arrived = view._namesEmpty and type(rows) == "table" and #rows > 0
-    if kept ~= nil and not arrived and not view._namesAgain then return kept end
-    if not viewIsVisible(view) then return kept or 0 end
+    if kept ~= nil and not arrived and not view._namesAgain then return math.max(kept, least) end
+    if not viewIsVisible(view) then return math.max(kept or 0, least) end
     view._namesAgain = nil
     view._namesWidth = math.max(kept or 0, own.measureNames(view))
-    return view._namesWidth
+    return math.max(view._namesWidth, least)
 end
 
 -- `GET_ITEM_INFO_RECEIVED` comes only for an item the client had not cached. A view that showed the

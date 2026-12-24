@@ -2845,7 +2845,7 @@ end
 -- which the line after an update says at once. `settings` = { tab, group } makes the line a button
 -- that opens that group. An entry past the ten lines the page draws can go.
 BBB.WHATS_NEW = {
-    { version = "0.99.1", lines = {} },
+    { version = "0.99.2", lines = {} },
     { version = "0.99.0", lines = {
         { text = function()
             return BBB.LocaleLabel("WHATS_NEW_DEALS_TAB",
@@ -4447,8 +4447,8 @@ function slash.logisticsAllow(self, verb, nameArg, ctx)
             elseif okAdd and why == "markets_full" then
                 -- Refused, so no other market's list is dropped to make room.
                 self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_MARKETS_FULL",
-                    "You can only keep %d mail lists. To make room, log in on a realm with one"
-                    .. " and remove every name from its list.",
+                    "All %d mail lists are in use. On a realm with one, type"
+                    .. " /bbb logistics forget <name> for every name.",
                     math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX) or 20)))
             elseif okAdd and why == "invalid_name" then
                 self:Print(BBB.LocaleLabel("CMD_LOGISTICS_ALLOW_INVALID",

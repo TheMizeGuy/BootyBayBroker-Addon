@@ -29,8 +29,7 @@ local S = {
     FAMILY_SPELL_SECONDS = 10,
     MEMORY_GENERATION = 1024,
     -- The client can hand every spawn of one creature or node the same GUID, so a remembered window
-    -- is the same source only this close to where it opened and, once it was emptied, only this
-    -- soon after.
+    -- is the same source only this close to where it opened and only this soon after.
     REPEAT_SECONDS = 120,
     REPEAT_YARDS = 15,
     MAX_SPELL_MEMO = 256,
@@ -848,11 +847,10 @@ function S.remember(key, leftover, w)
     S.memNow[key] = { left = leftover, at = w.at, place = w.place }
 end
 
--- The time limit counts only for a window that closed empty: one with something left can be opened
--- again later. A reading that either window lacks proves nothing, so the answer stays true.
+-- A reading that either window lacks proves nothing, so the answer stays true.
 function S.sameSpawn(held, w, kind)
     if kind == "item" then return true end
-    if not held.left and type(held.at) == "number" and type(w.at) == "number"
+    if type(held.at) == "number" and type(w.at) == "number"
         and w.at - held.at > S.REPEAT_SECONDS then
         return false
     end

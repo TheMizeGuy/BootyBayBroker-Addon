@@ -3925,11 +3925,24 @@ function UI.ListShownFor(list, declared, atWidth)
     return shown, widths
 end
 
+-- Which of `columns` are shown, as bits; nil before their first layout.
+function away.shownBits(columns)
+    local bits = 0
+    for i = 1, #columns do
+        local shown = columns[i].shown
+        if shown == nil then return nil end
+        if shown then bits = bits + 2 ^ i end
+    end
+    return bits
+end
+
+-- Returns whether the list has columns, and whether one gave way or came back.
 local function layoutColumns(list)
     local columns = list._columns
     if columns == nil then return false end
     local tails = list._tails
     local width = listWidth(list)
+    local was = away.shownBits(columns)
     fitShown(list, columns, tails, width)
     local x = UI.LIST_LEFT_GUTTER
     local dropped = 0
@@ -3950,7 +3963,7 @@ local function layoutColumns(list)
     end
     -- Lets a bind skip hideDroppedCells at the cost of one comparison.
     list._dropped = dropped
-    return true
+    return true, was ~= nil and was ~= away.shownBits(columns)
 end
 
 -- ── Columns the player hides (Retail and WoW Forever) ──────────────────────────
@@ -4857,11 +4870,14 @@ function UI.List(parent, opts)
         return false
     end
 
-    -- Never called in a bind, which must stay cheap.
+    -- Never called in a bind, which must stay cheap. A bind may write by which columns are shown
+    -- (ColumnShown), so the rows are bound again when one gives way or comes back.
     function frame:Layout()
-        if not layoutColumns(self) then return false end
+        local laid, moved = layoutColumns(self)
+        if not laid then return false end
         positionHeaders(self)
         for slot = 1, #self._rows do positionCells(self, self._rows[slot]) end
+        if moved then self:Refresh() end
         return true
     end
 
