@@ -4560,6 +4560,8 @@ L["WHATS_NEW_LINE"] = "%s: %s"
 L["WHATS_NEW_FIXES"] = "Solo correzioni."
 L["CMD_HELP_MEANING_NEW"] = "cosa hanno aggiunto le ultime versioni"
 L["UI_SETTINGS_NEWS"] = "Novità"
+L["WHATS_NEW_MERCHANT_BUY"] = "Dal mercante, «Da comprare» mostra ciò che ti manca ancora: premi «Compra il prossimo»."
+L["WHATS_NEW_POST_SEVERAL"] = "Un clic su «Metti all'asta» basta per tutti gli anelli, le borse o le armi identici che hai."
 L["WHATS_NEW_DEALS_TAB"] = "La casa d'aste ha la scheda Affari: «Compra il prossimo» li compra uno dopo l'altro."
 L["WHATS_NEW_UPGRADES_TAB"] = "La casa d'aste ha la scheda Upgrade: equipaggiamento in vendita migliore del tuo."
 L["WHATS_NEW_DASHBOARD_NOW"] = "La Panoramica mostra per prima cosa ciò che ti frutta oro: fai clic su una riga per andarci."
@@ -4571,8 +4573,6 @@ L["WHATS_NEW_MAIL_NEEDS"] = "Posta: «Da inviare» inizia con ciò che manca agl
 L["WHATS_NEW_FIRST_PICKED"] = "La casa d'aste si apre con il primo oggetto «Pronta» già scelto: premi «Metti all'asta»."
 L["WHATS_NEW_BUY_ONE_PRESS"] = "Acquisti: «Compra il prossimo» ora compra gli oggetti impilabili con un solo clic."
 L["WHATS_NEW_KEEP_NEEDED"] = "Ciò che serve alla coda di creazione e alle missioni non viene più proposto in vendita."
-L["WHATS_NEW_UNDERCUTS_CHECK"] = "Annullamenti: il controllo parte da solo e «Annulla il prossimo» richiede un solo clic."
-L["WHATS_NEW_SHIFT_SUMS"] = "Tieni premuto %s su un oggetto per vedere quanto rende e quanto costa crearlo."
 
 
 L["PREF_LEVELING_BANNER"] = "Banner del passo del percorso"

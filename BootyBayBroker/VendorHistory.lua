@@ -5336,16 +5336,16 @@ function saleBar.hear(container, on)
     end
 end
 
---- `fn()` at each red error of the game's while it is set, nil to hear no more: MerchantBuy.lua's, while a
---- purchase of its own is in the air.
+--- `fn(words)` at each red error of the game's while it is set, nil to hear no more: MerchantBuy.lua's, while
+--- a purchase of its own is in the air.
 function BBB:VendorHearErrors(fn)
     local frame = saleBar.errorFrame
     if frame == nil and fn ~= nil and callable(_G.CreateFrame) then
         local ok, made = pcall(_G.CreateFrame, "Frame")
         frame = ok and type(made) == "table" and made or nil
         saleBar.errorFrame = frame
-        call(frame, "SetScript", "OnEvent", function()
-            if saleBar.onError ~= nil then pcall(saleBar.onError) end
+        call(frame, "SetScript", "OnEvent", function(_, _, _, words)
+            if saleBar.onError ~= nil then pcall(saleBar.onError, BBB.PlainValue(words)) end
         end)
     end
     saleBar.onError = fn

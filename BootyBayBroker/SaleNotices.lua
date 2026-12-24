@@ -95,17 +95,16 @@ end
 -- "unsure" (an expiry of this name the record could not place), "unmatched", "ambiguous" (two
 -- prices), "unpriced". `listing` is the record's auction it was, where that is certain, and `cut`
 -- its house's, the highest where it may be any of several. A listing of several units answers one
--- unit and `upTo`, the most that can have gone, `said` where the stack was already told of.
+-- unit and `upTo`, the most that can have gone.
 function N.match(model, name, unsure, number)
     if model == nil then return nil, "model" end
     if number ~= nil then
         for i, group in ipairs(model.groups) do
-            local mark = group.ids ~= nil and group.ids[number] or nil
-            if mark then
+            if group.ids ~= nil and group.ids[number] then
                 if group.unit <= 0 then return nil, "unpriced" end
                 return { name = group.name, id = group.id, qty = 1, unit = group.unit, index = i,
                     upTo = group.qty > 1 and group.qty or nil, auction = number, listing = number,
-                    said = mark == N.SOME or nil, cut = group.cut }
+                    cut = group.cut }
             end
         end
     end
@@ -130,9 +129,7 @@ function N.match(model, name, unsure, number)
     if listings == 1 and group.ids ~= nil then only = next(group.ids) end
     local stack = group.qty > 1
     return { name = name, id = group.id, qty = 1, unit = group.unit, index = hit,
-        upTo = stack and group.qty or nil, auction = number or only, listing = only, cut = cut,
-        said = stack and ((only ~= nil and group.ids[only] == N.SOME)
-            or (group.told or 0) >= listings) or nil }
+        upTo = stack and group.qty or nil, auction = number or only, listing = only, cut = cut }
 end
 
 -- Units of `name` at each unit price, and whether any listing has no usable price.
@@ -492,8 +489,9 @@ local function notified(kind)
     return nil
 end
 
-local function groupOf(number)
-    for i, group in ipairs(N.model ~= nil and number ~= nil and N.model.groups or {}) do
+local function groupOf(number, model)
+    model = model or N.model
+    for i, group in ipairs(model ~= nil and number ~= nil and model.groups or {}) do
         if group.ids ~= nil and group.ids[number] then return i end
     end
     return nil
@@ -574,21 +572,36 @@ local function takeOff(index, number, why)
 end
 
 -- A stack sold by an unknown number of units: booked as one unit, and marked in `model` (else in
--- the record).
+-- the record). A stack has one line. A sale that fits several may be any of them, so there is none
+-- once as many were said (`N.SOME` marks and `told`) as are still up: each may have had its own.
 local function bookSome(sale, model)
-    local alike = nil
-    for _, group in ipairs(not sale.said and (model or N.model or { groups = {} }).groups or {}) do
-        if sale.listing ~= nil and group.ids ~= nil and group.ids[sale.listing] then
-            group.ids[sale.listing] = N.SOME
-        elseif sale.listing == nil and group.name == sale.name and group.unit == sale.unit
-            and group.qty == sale.upTo then
-            alike = group
+    local lines, up, own, alike = 0, 0, nil, nil
+    for _, group in ipairs((model or N.model or { groups = {} }).groups) do
+        if group.name == sale.name and group.unit == sale.unit then
+            lines = lines + (group.told or 0)
+            for number, mark in pairs(group.ids or {}) do
+                if mark == N.SOME then lines = lines + 1 end
+                if number == sale.listing then own = group.ids end
+            end
+            -- Only a message without a number can mean a listing of one unit.
+            if group.n > 0 and (group.qty > 1 or group.ids == nil or sale.auction == nil) then
+                up, alike = up + group.n, group
+            end
         end
     end
-    if alike ~= nil then alike.told = (alike.told or 0) + 1 end
+    local said = up > 0 and lines >= up
+    if own ~= nil then
+        said = said or own[sale.listing] == N.SOME
+        own[sale.listing] = N.SOME
+    elseif sale.listing ~= nil then
+        -- The stack itself has left the list since.
+        said = false
+    elseif alike ~= nil and not said then
+        alike.told = (alike.told or 0) + 1
+    end
     -- Another buyer of the same stack adds no line, and adds gold only where the message names a
     -- sale of its own.
-    if not sale.said then
+    if not said then
         book(sale)
     elseif sale.auction ~= nil and onItsWay(sale.auction) == nil then
         book(sale, true)
@@ -823,6 +836,7 @@ function N.place(model, name, id, qty, unit, number, cut, mark)
         hit.ids = hit.ids or {}
         hit.ids[number] = mark or true
     end
+    return hit
 end
 
 -- WoW Forever's faction house and the goblins' send a list each. The auctions of another house than the one
@@ -845,8 +859,9 @@ function N.keepOthers(before, model, list)
             left[number] = N.left[number]
             if group ~= nil and not (row[5] ~= nil and row[5] <= model.at) then
                 local cut = group.cut or before.cut
-                N.place(model, group.name, group.id, group.qty, group.unit, number,
+                local kept = N.place(model, group.name, group.id, group.qty, group.unit, number,
                     cut ~= model.cut and cut or nil, group.ids[number])
+                if kept ~= nil then kept.told = group.told end
                 unsure[group.name] = N.unsure[group.name]
             end
         end
@@ -898,6 +913,21 @@ local function recordOf(list, at)
     return model, sold
 end
 
+-- A part of a stack sold without a number is booked under the stack's own. Where the list shows that
+-- stack smaller and no sold row of its number, the part went under another, which nobody gave, and the
+-- stack's own sale is yet to come.
+local function disown(model, sold)
+    for _, entry in ipairs(N.coming) do
+        local was = entry.some and groupOf(entry.auction) or nil
+        local is = was and groupOf(entry.auction, model) or nil
+        if is ~= nil and model.groups[is].qty < N.model.groups[was].qty then
+            local own = false
+            for _, row in ipairs(sold) do own = own or row.auction == entry.auction end
+            if not own then entry.auction = nil end
+        end
+    end
+end
+
 -- Corrects a sale from its sold row: when its gold is due, and how many units of a stack went.
 -- Matched by auction number, else only where exactly one sale has that name and count.
 local function timeSold(sold, at, cut)
@@ -908,7 +938,7 @@ local function timeSold(sold, at, cut)
             if row.auction ~= nil and entry.auction == row.auction then
                 own, hit = true, entry
                 break
-            elseif row.seconds ~= nil and not entry.exact and entry.auction == nil
+            elseif row.seconds ~= nil and not entry.exact and entry.auction == nil and not entry.some
                 and entry.name == row.name and entry.qty == row.qty then
                 if hit ~= nil then many = true end
                 hit = entry
@@ -1003,6 +1033,7 @@ local function heardList()
     local before = N.model
     local model, sold = recordOf(list, at)
     local left, unsure = N.keepOthers(before, model, list)
+    disown(model, sold)
     local changed = timeSold(sold, at, model.cut)
     heardSoldRows(sold, countSold(model, sold))
     if before ~= nil and not before.stale and not before.unnamed and not model.unnamed

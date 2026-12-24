@@ -2845,7 +2845,16 @@ end
 -- which the line after an update says at once. `settings` = { tab, group } makes the line a button
 -- that opens that group. An entry past the ten lines the page draws can go.
 BBB.WHATS_NEW = {
-    { version = "0.99.2", lines = {} },
+    { version = "0.100.0", lines = {
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_MERCHANT_BUY",
+                "At a merchant, To buy lists what you still need: press Buy next.")
+        end },
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_POST_SEVERAL",
+                "One press of Post lists every identical ring, bag or weapon you carry.")
+        end },
+    } },
     { version = "0.99.0", lines = {
         { text = function()
             return BBB.LocaleLabel("WHATS_NEW_DEALS_TAB",
@@ -2892,14 +2901,6 @@ BBB.WHATS_NEW = {
         { settings = { "sections", "panels" }, text = function()
             return BBB.LocaleLabel("WHATS_NEW_KEEP_NEEDED",
                 "What your craft queue and quests need is kept from being sold.")
-        end },
-        { text = function()
-            return BBB.LocaleLabel("WHATS_NEW_UNDERCUTS_CHECK",
-                "Undercuts checks your auctions by itself; Cancel next needs one press.")
-        end },
-        { settings = { "game", "tooltip" }, text = function()
-            return BBB.FormatLabel("WHATS_NEW_SHIFT_SUMS",
-                "Hold %s over an item to see what it sells for and costs to make.", BBB:TooltipLongFormKeys())
         end },
     } },
 }

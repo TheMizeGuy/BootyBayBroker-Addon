@@ -12,9 +12,10 @@ local function callable(value) return type(value) == "function" end
 
 local B = {}
 
--- How long goods and gold that arrived apart may still belong together, and how long an order of our
--- own may take to arrive, in seconds.
-B.GRACE, B.ORDER_SECONDS = 5, 10
+-- How long goods and gold that arrived apart may still belong together; how long an order of our own may
+-- go without anything arriving, and how long goods may still trail the game's word that some of it is
+-- refused, in seconds.
+B.GRACE, B.ORDER_SECONDS, B.TRAIL = 5, 10, 1.5
 
 function B.now()
     local ok, now = false, nil
@@ -32,13 +33,18 @@ end
 --- anew as the game says they moved. The books are kept with it: what he sells for gold by item
 --- (`sells`), what is proved (`here`: its `units`, their `total` copper and how many are `booked`; `ids`
 --- in the order they came), what arrived and is not paid for yet (`waiting`), units bought back still to
---- arrive (`back`), what our own press ordered last (`ours`), what a purchase of the website's books
---- (`theirs`), what the proved goods cost (`cost`), and gold that left and nothing here explains: for
---- the moment (`loose`, since `looseAt`), and for good (`other`).
+--- arrive (`back`), what our own presses ordered (`orders`, with those of the merchant before that may
+--- still arrive), what a purchase of the website's books (`theirs`), what the proved goods cost (`cost`),
+--- and gold that left and nothing here explains: for the moment (`loose`, since `looseAt`), and for good
+--- (`other`).
 function BBB:MerchantBooksOpen(visit)
     B.enterAll(self, B.last)
+    local orders = {}
+    for _, order in ipairs(B.last ~= nil and B.last.orders or {}) do
+        if self:MerchantOrderDue(order) then orders[#orders + 1] = order end
+    end
     B.last = { visit = visit, sells = {}, here = {}, ids = {}, waiting = {}, back = {}, theirs = {},
-        cost = 0, loose = 0, looseAt = 0, other = 0 }
+        orders = orders, cost = 0, loose = 0, looseAt = 0, other = 0 }
     visit.books = B.last
     B.learn(B.last)
 end
@@ -126,16 +132,15 @@ function B.book(self, books, id, units)
     B.credit(self, id, units, sells.price / sells.lot)
 end
 
--- `units` more of the item are in the bags: bought back, of our own order, or bought by any other
+-- `units` more of the item are in the bags: bought back, of an order of our own, or bought by any other
 -- hand, which waits for the purse to say so.
 function B.arrived(self, books, id, units, at)
     local back = min(units, books.back[id] or 0)
     if back > 0 then books.back[id], units = books.back[id] - back, units - back end
-    local ours = books.ours
-    if ours ~= nil and ours.itemId == id then
-        local take = min(units, ours.units - ours.arrived)
+    for _, order in ipairs(books.orders) do
+        local take = order.itemId == id and self:MerchantOrderDue(order) and min(units, order.units - order.arrived) or 0
         if take > 0 then
-            ours.arrived, ours.movedAt = ours.arrived + take, at
+            order.arrived, order.movedAt = order.arrived + take, at
             B.book(self, books, id, take)
             units = units - take
         end
@@ -273,11 +278,23 @@ function BBB:MerchantBooksClose(visit, enter)
     B.enterAll(self, books)
 end
 
---- Whether goods our own press ordered are still on their way, so that a bag reading after the
+--- Whether more of `order` (MerchantOrdered's) may still arrive, and for how many seconds if nothing
+--- does: the one clock of every wait for a purchase of ours.
+function BBB:MerchantOrderDue(order)
+    if order.arrived >= order.units then return false, 0 end
+    local from, wait = max(order.at, order.movedAt or 0), B.ORDER_SECONDS
+    if order.refusedAt ~= nil then from, wait = max(from, order.refusedAt), B.TRAIL end
+    local left = from + wait - B.now()
+    return left > 0, left
+end
+
+--- Whether goods our own presses ordered are still on their way, so that a bag reading after the
 --- merchant closed is worth making.
 function BBB:MerchantOrderOwed()
-    local ours = B.last and B.last.ours
-    return ours ~= nil and ours.arrived < ours.units and B.now() - ours.at <= B.ORDER_SECONDS
+    for _, order in ipairs(B.last ~= nil and B.last.orders or {}) do
+        if self:MerchantOrderDue(order) then return true end
+    end
+    return false
 end
 
 --- The bags of a visit already closed, read again for what our own press ordered there: one more row
@@ -293,11 +310,13 @@ end
 --- come off the lists now, or the next visit would sell them again. The ledger hears nothing of those.
 function BBB:MerchantBooksLogout()
     B.enterAll(self, B.last)
-    if not self:MerchantOrderOwed() then return end
-    local ours = B.last.ours
-    local sells, units = B.last.sells[ours.itemId], ours.units - ours.arrived
-    ours.arrived = ours.units
-    B.credit(self, ours.itemId, units, sells and sells.price / sells.lot or 0)
+    for _, order in ipairs(B.last ~= nil and B.last.orders or {}) do
+        if self:MerchantOrderDue(order) then
+            local sells, units = B.last.sells[order.itemId], order.units - order.arrived
+            order.arrived = order.units
+            B.credit(self, order.itemId, units, sells and sells.price / sells.lot or 0)
+        end
+    end
 end
 
 -- ── What our presses ask ────────────────────────────────────────────────────
@@ -312,11 +331,26 @@ end
 
 --- Our own press is about to buy `units` of the item at the open merchant: they need no other proof
 --- than to arrive. Answers the order, whose `arrived` counts them and whose `movedAt` says when the
---- last came; nil with no merchant open.
+--- last came; its `refusedAt` is the press's to set. Nil with no merchant open.
 function BBB:MerchantOrdered(itemId, units)
-    if self:MerchantVisitNow() == nil then return nil end
-    B.last.ours = { itemId = itemId, units = units, arrived = 0, at = B.now() }
-    return B.last.ours
+    local visit = self:MerchantVisitNow()
+    if visit == nil then return nil end
+    local order = { itemId = itemId, units = units, arrived = 0, at = B.now(), visit = visit }
+    B.last.orders[#B.last.orders + 1] = order
+    return order
+end
+
+--- How many of the item our own presses ordered at a merchant before the open one and may still
+--- arrive, and for how many seconds at most.
+function BBB:MerchantStillComing(itemId)
+    local units, seconds = 0, 0
+    for _, order in ipairs(B.last ~= nil and B.last.orders or {}) do
+        local due, left = self:MerchantOrderDue(order)
+        if due and order.itemId == itemId and order.visit ~= B.last.visit then
+            units, seconds = units + order.units - order.arrived, max(seconds, left)
+        end
+    end
+    return units, seconds
 end
 
 --- How many of the item this character bought at the merchant open now, by whatever hand, those the

@@ -1953,7 +1953,7 @@ L["UI_DOCK_TAB_AUCTIONING"] = "Auctioning"
 L["UI_DOCK_TAB_CANCEL"] = "Cancel scan"
 -- The addon's own tab at the auction house. A product name: do not translate it.
 L["UI_DOCK_IN_AH"] = "BootyBayBroker"
--- The same tab at a merchant: how many carried stacks the addon would sell.
+-- The same tab at a merchant: how many carried stacks the addon would sell and how many goods it would buy.
 L["UI_DOCK_IN_AH_COUNT"] = "BootyBayBroker (%d)"
 -- In place of the name on the old auction house, where AH_TAB_LABEL already stands in the same row.
 L["UI_DOCK_IN_AH_LEGACY"] = "Buying and selling"
@@ -7158,7 +7158,12 @@ L["CMD_HELP_MEANING_NEW"] = "what recent versions added"
 -- A heading, a link in chat and a hover: name no version.
 L["UI_SETTINGS_NEWS"] = "What's new"
 -- What recent versions added. Name every section, tab and press by the translation it has on the
--- screen. "Deals" is UI_DOCK_TAB_DEALS, "Buy next" UI_CONFIRM_BUY_NEXT.
+-- screen.
+-- "To buy" is VENDOR_DOCK_TAB_BUY, a tab of the merchant panel, "Buy next" UI_CONFIRM_BUY_NEXT.
+L["WHATS_NEW_MERCHANT_BUY"] = "At a merchant, To buy lists what you still need: press Buy next."
+-- "Post" is UI_CONFIRM_POST_NEXT.
+L["WHATS_NEW_POST_SEVERAL"] = "One press of Post lists every identical ring, bag or weapon you carry."
+-- "Deals" is UI_DOCK_TAB_DEALS, "Buy next" UI_CONFIRM_BUY_NEXT.
 L["WHATS_NEW_DEALS_TAB"] = "The auction house has a Deals tab: Buy next buys one deal after another."
 -- WoW Forever. "Upgrades" is UI_DOCK_TAB_UPGRADES.
 L["WHATS_NEW_UPGRADES_TAB"] = "The auction house has an Upgrades tab: gear for sale that beats yours."
@@ -7181,11 +7186,6 @@ L["WHATS_NEW_FIRST_PICKED"] = "The auction house opens with your first Ready ite
 L["WHATS_NEW_BUY_ONE_PRESS"] = "Shopping: one press of Buy next now buys goods that stack."
 -- Kept off the addon's own lists that sell; the player can still sell them by hand.
 L["WHATS_NEW_KEEP_NEEDED"] = "What your craft queue and quests need is kept from being sold."
--- "Undercuts" is UI_NAV_UNDERCUTS, "Cancel next" UI_CONFIRM_CANCEL_NEXT. Only the check starts by
--- itself, never a cancel.
-L["WHATS_NEW_UNDERCUTS_CHECK"] = "Undercuts checks your auctions by itself; Cancel next needs one press."
--- %s is TOOLTIP_DETAIL_KEY or TOOLTIP_DETAIL_KEYS.
-L["WHATS_NEW_SHIFT_SUMS"] = "Hold %s over an item to see what it sells for and costs to make."
 
 -- The route is the Leveling page's, which raises a profession's skill. In the hover "this window"
 -- is the addon's own. _CHECK shares a row with Route options: keep it short. _FEE is a trainer's

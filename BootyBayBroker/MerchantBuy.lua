@@ -12,21 +12,24 @@ local ActionKit = BBB.ActionKit
 
 local ceil, floor, max, min, huge = math.ceil, math.floor, math.max, math.min, math.huge
 
--- The tab's and the press's own switch. It ships off until the owner says yes: no tab and no press, while
--- MerchantBooks.lua counts what is bought by hand. The merchant purchase's shared ones (Actions.lua's
--- "vendor_buy") shut it too.
-if BBB.MERCHANT_BUY_ENABLED == nil then BBB.MERCHANT_BUY_ENABLED = false end
+-- The press's own switch, in the stored idiom so AppData.lua can turn it off; the merchant purchase's
+-- shared ones (Actions.lua's "vendor_buy") shut it too.
+if BBB.MERCHANT_BUY_ENABLED == nil then BBB.MERCHANT_BUY_ENABLED = true end
 
 local M = {
     FAMILY = "vendor_buy", UID = "local:merchant_buy:",
-    -- How long a purchase may take to land, how long goods may still trail the game's word that some of it
-    -- is refused, and how long the press shows the wait before its bar names it, in seconds.
-    HOLD = 10, REST = 1.5, QUIET = 1,
+    -- How long the press shows the wait before its bar names it, and the longest it waits for goods that
+    -- keep coming, in seconds.
+    QUIET = 1, LONGEST = 60,
     -- The most purchases one click makes.
     CALLS = 40,
     -- The price of one purchase from which the game's own window asks before it buys, where the client
     -- does not name it.
     ASKS_FROM = 1500000,
+    -- The game's own texts for a purchase it refuses, without those a repair, a buyback or a click on
+    -- something far away brings too: a wait too long costs seconds, one too short buys twice.
+    REFUSALS = { "ERR_VENDOR_SOLD_OUT", "ERR_INV_FULL", "ERR_INTERNAL_BAG_ERROR", "ERR_ITEM_MAX_COUNT",
+        "ERR_CANT_BUY_QUANTITY", "ERR_VENDOR_HATES_YOU" },
     -- The items whose names the client was asked for.
     asked = {},
     docks = setmetatable({}, { __mode = "k" }),
@@ -121,7 +124,8 @@ end
 -- What is still to buy of each of his goods, `{ [itemId] = { count, words, lists, over } }`: what the craft
 -- queue, the quests and the crates lack, or what the open lines of the player's own lists leave to him
 -- at `asks` (copper for one) where that is more. A held route is in neither count: its goods stand on
--- the list its own Shop missing wrote, so before that press it asks for its recipes alone here. `over`: he asks
+-- the list its own Shop missing wrote, so before that press it asks for its recipes alone here. What a press
+-- of ours bought at the merchant before this one and is still on its way is not to buy again. `over`: he asks
 -- more than the max price the player typed, and no other line leaves him any.
 function M.needs(asks)
     local listed, left, out = M.ask("ShoppingAtMerchant", asks) or {}, M.ask("LevelingLeftToMerchant") or {}, {}
@@ -134,8 +138,15 @@ function M.needs(asks)
         local over = list ~= nil and list.over or nil
         if over and units > 0 then count, over = 0, nil end
         if count < 1 and units < 1 then count, words = M.leftToHim(id, left) end
-        if max(count, units) > 0 then
-            out[id] = { count = max(count, units), words = count > 0 and words or nil,
+        local lacking = max(count, units)
+        local coming, seconds = 0, nil
+        if lacking > 0 then coming, seconds = M.ask("MerchantStillComing", id) end
+        if (coming or 0) > 0 then
+            lacking = lacking - coming
+            M.wakeIn(seconds)
+        end
+        if lacking > 0 then
+            out[id] = { count = lacking, words = count > 0 and words or nil,
                 lists = units > 0 and list.lists or nil, over = over }
         end
     end
@@ -348,8 +359,7 @@ local function commit(ctx)
     local index = frozen.index
     local order = callable(buy) and index ~= nil and M.ask("MerchantOrdered", frozen.itemId, frozen.qty) or nil
     if order == nil then return false, "not_made" end
-    M.refusedAt = nil
-    M.ask("VendorHearErrors", M.refused)
+    M.ask("VendorHearErrors", function(words) M.refused(order, words) end)
     local left, blocked = frozen.qty, nil
     while left > 0 and index ~= nil and blocked == nil do
         local units = frozen.lot > 1 and frozen.lot or min(left, M.perCall(index))
@@ -372,7 +382,7 @@ local function commit(ctx)
         return false, blocked ~= nil and "refused_by_client" or "not_made"
     end
     M.flight = { order = order, container = ctx.container, frozen = frozen, visit = visit }
-    M.wakeIn(M.HOLD)
+    M.landed()
     return true
 end
 
@@ -382,38 +392,41 @@ function M.land()
     M.ask("VendorHearErrors", nil)
 end
 
--- The game said something in red while a purchase is in the air.
-function M.refused()
-    M.refusedAt = M.now()
-    M.repaint()
+-- The game said something in red while `order` is in the air. Only its word on a purchase ends the wait early:
+-- goods still on their way after another one would be bought twice.
+function M.refused(order, words)
+    if type(words) ~= "string" or words == "" then return end
+    for _, name in ipairs(M.REFUSALS) do
+        if BBB.PlainValue(rawget(_G, name)) == words then
+            order.refusedAt = M.now()
+            M.repaint()
+            return
+        end
+    end
 end
 
--- How the last purchase ended, or nil while it may still land: whole, or as much of it as came, or not at
--- all, once the game refused some of it and nothing more came since, or after M.HOLD; "cancelled" once he
--- closed, which leaves it to the record. Goods that trail on a slow realm are never taken for missing.
+-- How the last purchase ended, or nil while it may still land (BBB:MerchantOrderDue): whole, or as much of
+-- it as came, or not at all; "cancelled" once he closed, which leaves it to the record. Goods that trail on
+-- a slow realm are never taken for missing.
 function M.landed()
-    local flight, now = M.flight, M.now()
-    local order = flight.order
+    local order = M.flight.order
     if order.arrived >= order.units then return "confirmed" end
-    if flight.visit ~= M.ask("MerchantVisitNow") then return "cancelled" end
-    local ended = order.arrived > 0 and "confirmed" or "failed"
-    if now - order.at >= M.HOLD then return ended end
-    if M.refusedAt == nil then return nil end
-    local quiet = max(M.refusedAt, order.movedAt or 0)
-    if now - quiet >= M.REST then return ended end
-    if flight.quiet ~= quiet then
-        flight.quiet = quiet
-        M.wakeIn(M.REST)
-    end
+    if M.flight.visit ~= M.ask("MerchantVisitNow") then return "cancelled" end
+    local due, seconds = M.ask("MerchantOrderDue", order)
+    if not due then return order.arrived > 0 and "confirmed" or "failed" end
+    M.wakeIn(seconds)
     return nil
 end
 
--- Another look at a purchase in the air once `seconds` are past, for the client that says nothing more
--- of it.
+-- Another look at what is in the air once `seconds` are past, for the client that says nothing more of it.
+-- One stands at a time, the soonest: it asks for the next.
 function M.wakeIn(seconds)
     if not callable(BBB.ClientAfter) then return end
+    local now = M.now()
+    if M.wakeAt ~= nil and M.wakeAt > now and M.wakeAt <= now + seconds then return end
+    M.wakeAt = now + seconds
     BBB.ClientAfter(seconds + 0.1, function()
-        if M.flight ~= nil then M.repaint() end
+        if M.flight ~= nil or M.ask("MerchantVisitNow") ~= nil then M.repaint() end
     end)
 end
 
@@ -442,6 +455,7 @@ function M.outcome(container, ctx, result, code)
     elseif result == "failed" then
         -- The game's refusal ends the purchase, heard in the click or a moment after it.
         if code == "refused_by_client" then
+            if M.flight ~= nil then M.flight.order.refusedAt = M.now() end
             M.land()
             M.blockedAt = M.ask("MerchantVisitNow")
         end
@@ -495,7 +509,7 @@ function M.bar(container)
         revalidate = M.revalidate,
         -- The click reads all it acts on again, so the age of the arm proves nothing more.
         freshnessFromRevalidate = true, drawSettle = true, quietWait = M.QUIET,
-        stages = { { perform = commit, deadlineFn = function() return M.HOLD + 2 end } },
+        stages = { { perform = commit, deadlineFn = function() return M.LONGEST end } },
         outcome = function(ctx, result, code) M.outcome(container, ctx, result, code) end,
         failureSentence = M.TEXT.failed,
     })

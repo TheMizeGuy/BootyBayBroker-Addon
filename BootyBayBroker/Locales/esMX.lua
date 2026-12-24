@@ -4557,6 +4557,8 @@ L["WHATS_NEW_LINE"] = "%s: %s"
 L["WHATS_NEW_FIXES"] = "Solo correcciones."
 L["CMD_HELP_MEANING_NEW"] = "lo que agregaron las versiones recientes"
 L["UI_SETTINGS_NEWS"] = "Novedades"
+L["WHATS_NEW_MERCHANT_BUY"] = "Con un mercader, «Para comprar» muestra lo que te falta: presiona «Comprar siguiente»."
+L["WHATS_NEW_POST_SEVERAL"] = "Un clic en «Subastar» basta para todos los anillos, bolsas o armas idénticos que lleves."
 L["WHATS_NEW_DEALS_TAB"] = "La casa de subastas tiene la pestaña Gangas: «Comprar siguiente» compra una tras otra."
 L["WHATS_NEW_UPGRADES_TAB"] = "La casa de subastas tiene la pestaña Mejoras: equipo a la venta que supera al tuyo."
 L["WHATS_NEW_DASHBOARD_NOW"] = "El Panel muestra primero lo que te da oro: haz clic en una línea para ir ahí."
@@ -4568,8 +4570,6 @@ L["WHATS_NEW_MAIL_NEEDS"] = "Correo: «Por enviar» empieza con lo que a tus otr
 L["WHATS_NEW_FIRST_PICKED"] = "Al abrir las subastas, tu primer objeto «Listo» ya está elegido: presiona «Subastar»."
 L["WHATS_NEW_BUY_ONE_PRESS"] = "Compras: «Comprar siguiente» ahora compra los objetos apilables con un solo clic."
 L["WHATS_NEW_KEEP_NEEDED"] = "Lo que necesitan tu cola de fabricación y tus misiones ya no se ofrece para vender."
-L["WHATS_NEW_UNDERCUTS_CHECK"] = "Cancelaciones: la revisión empieza sola y «Cancelar siguiente» pide un solo clic."
-L["WHATS_NEW_SHIFT_SUMS"] = "Mantén %s sobre un objeto para ver en cuánto se vende y cuánto cuesta fabricarlo."
 
 
 L["PREF_LEVELING_BANNER"] = "Banner del paso de la ruta"

@@ -4559,6 +4559,8 @@ L["WHATS_NEW_LINE"] = "%s: %s"
 L["WHATS_NEW_FIXES"] = "Só correções."
 L["CMD_HELP_MEANING_NEW"] = "o que as versões recentes adicionaram"
 L["UI_SETTINGS_NEWS"] = "Novidades"
+L["WHATS_NEW_MERCHANT_BUY"] = "No comerciante, “Para comprar” mostra o que ainda falta: pressione “Comprar próximo”."
+L["WHATS_NEW_POST_SEVERAL"] = "Um clique em “Leiloar” anuncia todos os anéis, bolsas ou armas iguais que você carrega."
 L["WHATS_NEW_DEALS_TAB"] = "A Casa de Leilões tem a aba Pechinchas: “Comprar próximo” compra uma após a outra."
 L["WHATS_NEW_UPGRADES_TAB"] = "A Casa de Leilões tem a aba Melhorias: equipamentos à venda melhores que os seus."
 L["WHATS_NEW_DASHBOARD_NOW"] = "O Painel mostra primeiro o que rende ouro: clique em uma linha para ir até lá."
@@ -4570,8 +4572,6 @@ L["WHATS_NEW_MAIL_NEEDS"] = "Correio: “A enviar” começa com o que falta aos
 L["WHATS_NEW_FIRST_PICKED"] = "A Casa de Leilões abre com o primeiro item “Pronto” já escolhido: pressione “Leiloar”."
 L["WHATS_NEW_BUY_ONE_PRESS"] = "Compras: “Comprar próximo” agora compra itens empilháveis com um só clique."
 L["WHATS_NEW_KEEP_NEEDED"] = "O que sua fila de criação e suas missões exigem não é mais oferecido para venda."
-L["WHATS_NEW_UNDERCUTS_CHECK"] = "Cancelamentos: a verificação começa sozinha, e “Cancelar próximo” pede um só clique."
-L["WHATS_NEW_SHIFT_SUMS"] = "Segure %s sobre um item para ver quanto ele rende e quanto custa fabricá-lo."
 
 
 L["PREF_LEVELING_BANNER"] = "Faixa da etapa da rota"

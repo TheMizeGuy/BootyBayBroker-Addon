@@ -4560,6 +4560,8 @@ L["WHATS_NEW_LINE"] = "%s: %s"
 L["WHATS_NEW_FIXES"] = "Nur Fehlerbehebungen."
 L["CMD_HELP_MEANING_NEW"] = "was die letzten Versionen hinzugefügt haben"
 L["UI_SETTINGS_NEWS"] = "Neuerungen"
+L["WHATS_NEW_MERCHANT_BUY"] = "Beim Händler zeigt „Zu kaufen“, was dir noch fehlt: Drücke „Nächsten kaufen“."
+L["WHATS_NEW_POST_SEVERAL"] = "Ein Klick auf „Einstellen“ reicht jetzt für alle gleichen Ringe, Taschen oder Waffen."
 L["WHATS_NEW_DEALS_TAB"] = "Das Auktionshaus hat den Reiter „Schnäppchen“: „Nächsten kaufen“ kauft eins nach dem anderen."
 L["WHATS_NEW_UPGRADES_TAB"] = "Das Auktionshaus hat den Reiter „Upgrades“: Ausrüstung im Angebot, die deine übertrifft."
 L["WHATS_NEW_DASHBOARD_NOW"] = "Die Übersicht zeigt zuerst, was dir Gold bringt: Klicke auf eine Zeile, um hinzukommen."
@@ -4571,8 +4573,6 @@ L["WHATS_NEW_MAIL_NEEDS"] = "Post: „Zu senden“ beginnt mit dem, was deinen a
 L["WHATS_NEW_FIRST_PICKED"] = "Im Auktionshaus ist der erste Gegenstand mit „Bereit“ schon ausgewählt: Drücke „Einstellen“."
 L["WHATS_NEW_BUY_ONE_PRESS"] = "Einkaufen: „Nächsten kaufen“ kauft stapelbare Gegenstände jetzt mit einem Klick."
 L["WHATS_NEW_KEEP_NEEDED"] = "Was deine Herstellungswarteschlange und Quests brauchen, wird nie zum Verkauf angeboten."
-L["WHATS_NEW_UNDERCUTS_CHECK"] = "Unterboten: Die Prüfung startet von selbst, „Nächsten abbrechen“ braucht nur einen Klick."
-L["WHATS_NEW_SHIFT_SUMS"] = "Halte über einem Gegenstand %s gedrückt, um Erlös und Herstellungskosten zu sehen."
 
 
 L["PREF_LEVELING_BANNER"] = "Leveln-Schrittbanner"

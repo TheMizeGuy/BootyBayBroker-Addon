@@ -4560,6 +4560,8 @@ L["WHATS_NEW_LINE"] = "%s : %s"
 L["WHATS_NEW_FIXES"] = "Corrections uniquement."
 L["CMD_HELP_MEANING_NEW"] = "ce que les dernières versions ont ajouté"
 L["UI_SETTINGS_NEWS"] = "Nouveautés"
+L["WHATS_NEW_MERCHANT_BUY"] = "Chez un marchand, « À acheter » montre ce qu'il vous manque : cliquez sur « Acheter le suivant »."
+L["WHATS_NEW_POST_SEVERAL"] = "Un clic sur « Mettre en vente » suffit pour tous vos anneaux, sacs ou armes identiques."
 L["WHATS_NEW_DEALS_TAB"] = "L'hôtel des ventes a un onglet Affaires : « Acheter le suivant » les achète l'une après l'autre."
 L["WHATS_NEW_UPGRADES_TAB"] = "L'hôtel des ventes a un onglet Améliorations : l'équipement en vente qui surpasse le vôtre."
 L["WHATS_NEW_DASHBOARD_NOW"] = "Le Tableau de bord montre d'abord ce qui rapporte de l'or : cliquez sur une ligne pour y aller."
@@ -4571,8 +4573,6 @@ L["WHATS_NEW_MAIL_NEEDS"] = "Courrier : « À envoyer » commence par ce qui man
 L["WHATS_NEW_FIRST_PICKED"] = "À l'hôtel des ventes, le premier objet « Prête » est déjà choisi : appuyez sur « Mettre en vente »."
 L["WHATS_NEW_BUY_ONE_PRESS"] = "Achats : « Acheter le suivant » achète désormais les objets empilables en un seul clic."
 L["WHATS_NEW_KEEP_NEEDED"] = "Ce que demandent votre file de fabrication et vos quêtes n'est plus proposé à la vente."
-L["WHATS_NEW_UNDERCUTS_CHECK"] = "Annulations : la vérification démarre seule, et « Annuler le suivant » ne demande qu'un clic."
-L["WHATS_NEW_SHIFT_SUMS"] = "Maintenez %s sur un objet pour voir ce qu'il rapporte et ce que coûte sa fabrication."
 
 
 L["PREF_LEVELING_BANNER"] = "Bannière de l'étape du parcours"

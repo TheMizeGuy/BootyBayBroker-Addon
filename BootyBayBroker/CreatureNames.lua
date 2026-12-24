@@ -6,9 +6,8 @@
 -- runs at load, at login or on an event; a timer only asks again for a name not sent yet.
 local _, BBB = ...
 
--- It ships off until the owner says yes: no creature is asked for, and a kill area goes by its zone and its
--- main drop.
-if BBB.CREATURE_NAMES_ENABLED == nil then BBB.CREATURE_NAMES_ENABLED = false end
+-- Off, no creature is asked for and a kill area goes by its zone and its main drop.
+if BBB.CREATURE_NAMES_ENABLED == nil then BBB.CREATURE_NAMES_ENABLED = true end
 
 -- A name the client does not hold it has to fetch, so a miss is asked for again AGAIN[1] seconds
 -- after it and AGAIN[2] after that, and then rests REST seconds. Where none of MUTE creatures was

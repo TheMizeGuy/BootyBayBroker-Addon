@@ -12,7 +12,7 @@ BBB.version = manifestVersion or "dev"
 
 -- ci.yml, the packager and test_toc.lua read this line as text and hold it equal to every TOC's `##
 -- Version:`.
-BBB.PACKAGE_VERSION = "0.99.2"
+BBB.PACKAGE_VERSION = "0.100.0"
 
 -- What each file hands to Introspect.lua, which loads last and takes this table.
 BBB._seams = {}
@@ -1418,7 +1418,7 @@ function BBB:IsScanUploadSupported(region)
 end
 
 -- A WoW Forever character on the Hardcore ruleset (an `HC-` upload region). Every lane that
--- shares is shut for it, and only its own scan can price it (LocalSweepOnlyMarket); status
+-- shares is shut for it, and its own scan alone prices it (LocalSweepOnlyMarket); status
 -- surfaces name the state. Re-read on every call.
 function BBB:IsForeverHardcore()
     if clientCall(self.GetGameVersion, self) ~= "forever" then return false end
@@ -1496,10 +1496,10 @@ function BBB:CanReceivePriceDelivery(region)
 end
 
 -- Markets the website does not price, where the player's own scan still prices tooltips: plain and
--- Hardcore Era, WoW Forever in KR and TW, and WoW Forever Hardcore while the switch here is on. It
--- ships off until the owner says yes. Such a scan never leaves this PC. Era needs an interface number
--- too, because a client that names no build also reads as Era.
-if BBB.HARDCORE_OWN_SCAN_ENABLED == nil then BBB.HARDCORE_OWN_SCAN_ENABLED = false end
+-- Hardcore Era, WoW Forever in KR and TW, and WoW Forever Hardcore while the switch here is on.
+-- Such a scan never leaves this PC. Era needs an interface number too, because a client that names
+-- no build also reads as Era.
+if BBB.HARDCORE_OWN_SCAN_ENABLED == nil then BBB.HARDCORE_OWN_SCAN_ENABLED = true end
 function BBB:LocalSweepOnlyMarket(region)
     local version = self:GetGameVersion()
     region = region or self:GetUploadRegionKey()

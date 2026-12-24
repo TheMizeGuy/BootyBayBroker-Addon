@@ -28,9 +28,8 @@ BBB.FOREVER_MIN_DEPOSIT_COPPER = BBB.FOREVER_MIN_DEPOSIT_COPPER or 1
 BBB.AH_POST_REFUSAL_SECONDS = BBB.AH_POST_REFUSAL_SECONDS or 1
 
 -- Whether one Post press may list several identical single items on Retail and WoW Forever, read
--- at each call (BBB:AHPostSeveralPerPress). It ships off, so every press lists one, until the owner
--- says yes.
-if BBB.AH_POST_SEVERAL_ENABLED == nil then BBB.AH_POST_SEVERAL_ENABLED = false end
+-- at each call (BBB:AHPostSeveralPerPress); false makes every press list one.
+if BBB.AH_POST_SEVERAL_ENABLED == nil then BBB.AH_POST_SEVERAL_ENABLED = true end
 
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 
