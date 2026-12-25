@@ -889,12 +889,16 @@ local function recordOf(list, at)
             if whole(row.bidAmount, 1) ~= nil
                 or (status ~= 1 and BBB.PlainValue(row.bidder) ~= nil) then
                 unit = 0
+            elseif BBB.OwnedBuyoutIsTotal(status) then
+                -- Normalize each buyer's row before joining quantities. Never round a unit price.
+                unit = unit % qty == 0 and math.floor(unit / qty) or 0
             end
             local number = whole(row.auctionID, 1, N.COPPER_MAX)
             if status == 1 then
                 local seconds = whole(row.timeLeftSeconds, 0, N.INT_MAX)
                 local same = number ~= nil and byNumber[number] or nil
                 if same ~= nil then
+                    if same.unit ~= unit and BBB.OwnedBuyoutIsTotal(status) then same.unit = 0 end
                     same.qty = same.qty + qty
                     if seconds ~= nil and (same.seconds == nil or seconds < same.seconds) then
                         same.seconds = seconds
