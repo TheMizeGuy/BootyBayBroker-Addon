@@ -9,7 +9,7 @@
 ## Notes-ptBR: Sua ajuda na Casa de Leilões: preços nas dicas de itens, listas de compras, leilões e correio. Digite /bbb.
 ## Notes-ruRU: Помощник на аукционе: цены в подсказках предметов, списки покупок, выставление лотов и почта. Введите /bbb.
 ## Author: Meipath LLC
-## Version: 0.100.0
+## Version: 0.101.0
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen
@@ -324,6 +324,9 @@ CraftLearn.lua
 FarmYieldsData_Camelot.lua [AllowLoadGameType camelot]
 FarmYields.lua [AllowLoadGameType camelot]
 FarmDocuments.lua [AllowLoadGameType camelot]
+# WoW Forever only: who sells what and who teaches what, off the shared list that file holds, whose readers of
+# numbers it takes at load.
+SharedPeople.lua [AllowLoadGameType camelot]
 Farms.lua [AllowLoadGameType camelot]
 # WoW Forever only: the farm routes, offered where Ferryman is installed (camelot alone loads
 # these). The generated data, the reader and follower, which take it at login, the route

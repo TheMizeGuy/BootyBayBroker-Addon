@@ -961,6 +961,8 @@ function F.requestPaint()
     F.paintFrame()
 end
 
+F.where.repaint = F.requestPaint
+
 function F.paintFrame()
     F.paintDue = nil
     F.paint(true)

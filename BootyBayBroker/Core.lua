@@ -2845,6 +2845,12 @@ end
 -- which the line after an update says at once. `settings` = { tab, group } makes the line a button
 -- that opens that group. An entry past the ten lines the page draws can go.
 BBB.WHATS_NEW = {
+    { version = "0.101.0", lines = {
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_BUY_ALL",
+                "Once Buy next has bought several stacks at once, merchants show Buy all.")
+        end },
+    } },
     { version = "0.100.0", lines = {
         { text = function()
             return BBB.LocaleLabel("WHATS_NEW_MERCHANT_BUY",
@@ -2884,10 +2890,6 @@ BBB.WHATS_NEW = {
             return BBB.LocaleLabel("WHATS_NEW_HOLDINGS_ALL",
                 "The Ledger's Holdings covers all your characters' bags, banks and mail.")
         end },
-        { forever = true, text = function()
-            return BBB.LocaleLabel("WHATS_NEW_MAIL_NEEDS",
-                "Mail: To send starts with what your other characters' crafts lack.")
-        end },
     } },
     { version = "0.98.0", lines = {
         { text = function()
@@ -2897,10 +2899,6 @@ BBB.WHATS_NEW = {
         { text = function()
             return BBB.LocaleLabel("WHATS_NEW_BUY_ONE_PRESS",
                 "Shopping: one press of Buy next now buys goods that stack.")
-        end },
-        { settings = { "sections", "panels" }, text = function()
-            return BBB.LocaleLabel("WHATS_NEW_KEEP_NEEDED",
-                "What your craft queue and quests need is kept from being sold.")
         end },
     } },
 }

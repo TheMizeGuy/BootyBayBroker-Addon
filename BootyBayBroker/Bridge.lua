@@ -810,12 +810,12 @@ function live.resident(self, key, chunk)
         and expires == bucket.expiresAt and continuous == (bucket.deliveryMode == "continuous")
 end
 
--- The farm documents, which FarmDocuments.lua reads: it takes this table at load, sets `envelope`,
--- and closes it at its first login work. Only the login file carries them, one line a type; a later
--- line changes nothing in use.
+-- The farm documents and the shared list of trainers and vendors, which FarmDocuments.lua reads: it
+-- takes this table at load, sets `envelope`, and closes it at its first login work. Only the login
+-- file carries them, one line a type; a later line changes nothing in use.
 local farm = {
     caps = { FARM_YIELDS = 1048576, FARM_ROUTES = 4194304, CHEST_PLACES = 1048576,
-        FARM_INSTANCES = 1048576, FARM_OFF = 65536 },
+        FARM_INSTANCES = 1048576, WORLD_SERVICES = 1048576, FARM_OFF = 65536 },
     held = {}, refused = {}, live = {}, taken = {}, envelope = nil, closed = false,
 }
 BBB._farmDocumentsBridge = farm

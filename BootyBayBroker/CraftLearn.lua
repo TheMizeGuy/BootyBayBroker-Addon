@@ -232,7 +232,7 @@ local function bookSource(p, entry)
         resultQty = output and (output.qty or output[2]) or nil,
         reagents = pairsOf(r.reagents), produces = output and "item" or nil, profession = p.name,
         lineId = p.line, learn = how, state = entry.state, from = entry.from, skill = p.skill,
-        yellow = r.yellow, grey = r.grey,
+        yellow = r.yellow, grey = r.grey, scroll = r.scroll ~= nil and r.scroll.item or nil,
         taught = (r.scroll ~= nil or r.orphan == true) and "item" or "trainer" }
 end
 
@@ -327,14 +327,13 @@ local function favorCost(self, itemId, memo)
     return { copper = each * count, basis = "favor", favor = count, from = from }
 end
 
---- What learning costs, as a figure `{ copper, basis, at?, quote? }`, or nil: the fee a trainer
---- asked this character (basis "trainer", dated by that visit), else for a recipe item the
---- character has nothing (basis "held", with its `place`), else the cheaper of a merchant's price
---- one of the player's characters saw and the item's cheapest listing, since one is bought once, else what its
---- Merchant's Favor comes to (basis "favor"). nil for every Retail source and where nothing says a
---- cost; the second answer is then why: "trainer" (no trainer showed its fee), "favor" (that and the
---- third, how much Favor, where no gold is known for it), "binds" (it binds when picked up), "none"
---- (nobody lists one) or nil.
+--- What learning costs, as a figure `{ copper, basis, at?, quote? }`, or nil: the fee a trainer asked
+--- this character (basis "trainer", dated by that visit); for a recipe item nothing where he has it
+--- ("held", with its `place`), else the cheaper of a merchant's price one of the player's characters saw
+--- and the item's cheapest listing, since one is bought once, else what its Merchant's Favor comes to
+--- ("favor"). Where nothing says a cost, as for every Retail source, the second answer is why: "trainer"
+--- (none showed his fee), "favor" (the third is how much, worth no known gold), "sold" (by a merchant, at a
+--- price nobody of the player's was told), "binds" (when picked up), "none" (nobody lists one) or nil.
 function BBB:CraftLearnCost(learn, memo)
     if type(learn) ~= "table" then return nil end
     if learn.kind == "trainer" then
@@ -355,6 +354,7 @@ function BBB:CraftLearnCost(learn, memo)
     if figure ~= nil then return figure end
     local favor = whole((ask(self.LevelingFavorFact, self, item)), 1)
     if favor ~= nil then return nil, "favor", favor end
+    if ask(self.SellerKnown, self, item) == true then return nil, "sold" end
     if learn.bop == true then return nil, "binds" end
     if type(memo.unlisted) == "table" and memo.unlisted[item] then return nil, "none" end
     return nil
@@ -364,6 +364,7 @@ end
 -- recipe item is held, its Merchant's Favor, or why nothing says a cost.
 local WHY = {
     trainer = function() return label("CRAFT_LEARN_FILTER_TRAINER", "Trainer") end,
+    sold = function() return label("VENDOR_COL_MERCHANT", "Merchant") end,
     binds = function() return label("CRAFT_LEARN_BINDS", "Bind on pickup") end,
     none = function() return label("CRAFT_NONE_LISTED", "none listed") end,
 }
@@ -645,10 +646,26 @@ function BBB:RecipeItemCharacters(itemId)
     return table.concat(parts, BBB.JoinSeparator()), another
 end
 
--- The client fills one tooltip many times over, so the last item's figures serve for
+-- The client fills one tooltip many times over, so the last item's figures and words serve for
 -- `CACHE_SECONDS`.
-local held = { item = nil, basis = nil, at = nil, generation = nil, craft = nil, who = nil }
+local held = { item = nil, basis = nil, at = nil, generation = nil, craft = nil, who = nil, seller = nil }
 local generation = 0
+
+local function forget() held.item = nil end
+
+-- Who sells the recipe item elsewhere, in one line, while this character or, by `another`, one of the
+-- player's others could still learn it: for gold where a merchant's price is what it costs.
+local function sellerOf(self, itemId, another, memo)
+    local lineId, r = ask(self.LevelingBookRecipeOfItem, self, itemId)
+    local side = lineId ~= nil and r.scroll.side or nil
+    if lineId == nil or (side ~= nil and side ~= ask(self.GetUploadFaction, self)) then return nil end
+    if another ~= "learn" and (whole((ask(self.LevelingSkill, self, lineId)), 0) == nil
+        or knownIn(self, (ask(self.LevelingLineName, self, lineId)), r.spell) ~= false) then
+        return nil
+    end
+    local cost = self:CraftLearnCost(itemLearn(nil, itemId), memo)
+    return (ask(self.SellerLine, self, itemId, forget, true, cost ~= nil and cost.basis == "vendor"))
+end
 
 local function frameTime()
     local now = BBB.PlainValue((ask(rawget(_G, "GetTime"))))
@@ -660,15 +677,17 @@ local function heldCraft(self, itemId)
     local basis, now = ask(self.CraftOverlayBasis, self), frameTime()
     if held.item == itemId and held.basis == basis and held.generation == generation
         and now ~= nil and held.at ~= nil and now >= held.at and now - held.at < CACHE_SECONDS then
-        return held.craft, held.who
+        return held.craft, held.who, held.seller
     end
     local who, another = ask(self.RecipeItemCharacters, self, itemId)
-    local craft = self:RecipeItemCraft(itemId, self:CraftQuoteMemo(basis, nil, true), nil, another)
+    local memo = self:CraftQuoteMemo(basis, nil, true)
+    local craft = self:RecipeItemCraft(itemId, memo, nil, another)
     -- A recipe already known, and of no use to another character, needs no figures.
     if craft ~= nil and craft.known == true and who == nil then craft = nil end
     held.item, held.basis, held.at = itemId, basis, now
     held.generation, held.craft, held.who = generation, craft, who
-    return craft, who
+    held.seller = sellerOf(self, itemId, another, memo)
+    return craft, who, held.seller
 end
 
 -- Only a clear no from the client counts; without one the recipe book decides.
@@ -685,8 +704,9 @@ local function recipeRows(tooltip, itemId, write, fill)
     if BBB:TooltipOwnerIsBare(tooltip) then return end
     if not BBB:RecipeTooltipOffered() or BBB:Preference("tooltip.recipe") ~= true then return end
     if notARecipe(itemId) then return end
-    local craft, who = heldCraft(BBB, itemId)
+    local craft, who, seller = heldCraft(BBB, itemId)
     if who ~= nil then write.note(who) end
+    if seller ~= nil then write.note(seller) end
     if craft == nil then return end
     local profit, sums = craft.profit, craft.math
     if sums.never and sums.cost and (profit == nil or profit < 0) then

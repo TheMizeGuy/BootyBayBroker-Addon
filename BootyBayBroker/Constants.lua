@@ -12,7 +12,7 @@ BBB.version = manifestVersion or "dev"
 
 -- ci.yml, the packager and test_toc.lua read this line as text and hold it equal to every TOC's `##
 -- Version:`.
-BBB.PACKAGE_VERSION = "0.100.0"
+BBB.PACKAGE_VERSION = "0.101.0"
 
 -- What each file hands to Introspect.lua, which loads last and takes this table.
 BBB._seams = {}
@@ -21,6 +21,8 @@ BBB._seams = {}
 BBB.WEBSITE_URL = "https://bootybaybroker.com"
 BBB.WEBSITE_HOST = BBB.WEBSITE_URL:match("^%a+://([^/]+)") or BBB.WEBSITE_URL
 BBB.FEEDBACK_URL = BBB.WEBSITE_URL .. "/feedback"
+-- The page with the desktop app's download.
+BBB.APP_URL = BBB.WEBSITE_URL .. "/companion"
 
 -- ── Locale resolution ──
 --   Locales\enUS.lua loads after most files, so read a label when it is drawn: one read at load is

@@ -600,10 +600,10 @@ local function serviceSpell(tipOf, index)
     return whole(data.id, 1, SPELL_MAX)
 end
 
--- Returns the rows, whether the window lists every service, whether a name had not loaded, and each
--- row's name and kind (`OPEN.marks`). "Every service" needs all of these: at least one unavailable
--- row in the list, no filter known to hide something, and every row read and told apart. Otherwise
--- a missing recipe proves nothing.
+-- Returns the rows, whether the window lists every service, whether a name had not loaded, and
+-- `OPEN.marks`: each row's name and kind, and the filter's answer. "Every service" needs all of these:
+-- at least one unavailable row in the list, no filter known to hide something, and every row read and
+-- told apart. Otherwise a missing recipe proves nothing.
 local function trainerServices()
     local count = whole(ask(global("GetNumTrainerServices")), 0, 100000)
     local marks = { count = count }
@@ -699,8 +699,8 @@ local function trainerServices()
             end
         end
     end
-    local filter = filterShowsAll()
-    local full = unavailable and not unread and filter ~= false
+    marks.showsAll = filterShowsAll() ~= false
+    local full = unavailable and not unread and marks.showsAll
     return rows, full, unnamed, marks
 end
 
@@ -1083,6 +1083,16 @@ function PLACE.rankLine(row)
     return ok and whole(line, 1, LINE_MAX) or nil
 end
 
+-- Whether the ranks a trainer of `line` was seen to train hold the one that passes skill `rank`; true with
+-- no rank asked.
+function PLACE.trains(who, line, rank)
+    if rank == nil then return true end
+    for _, asks in ipairs(who.line == line and who.ranks or {}) do
+        if asks > rank - PLACE.RANK_STEP and asks <= rank then return true end
+    end
+    return false
+end
+
 --- The trainers this character or another of the player's on its side read that listed `spellId` (a
 --- recipe the book carries) and, with `rankAt`, the training of the rank that passes that skill in
 --- `lineId`: each `{ npcID, name, uiMapID, x, y, at }` (x and y fractions of the map), the newest
@@ -1097,13 +1107,7 @@ function BBB:LevelingTrainersFor(lineId, spellId, rankAt)
         return nil
     end
     local out, own, taken = {}, {}, {}
-    local function trains(who)
-        if rank == nil then return true end
-        for _, asks in ipairs(who.line == line and who.ranks or {}) do
-            if asks > rank - PLACE.RANK_STEP and asks <= rank then return true end
-        end
-        return false
-    end
+    local function trains(who) return PLACE.trains(who, line, rank) end
     local function take(id, who, map)
         taken[id] = true
         out[#out + 1] = { npcID = id, name = who.name, uiMapID = map, x = who.x, y = who.y, at = who.at }
@@ -1143,6 +1147,22 @@ function BBB:LevelingTrainerListed(npcId, spellId)
     return false
 end
 
+--- Whether this character's own reading of a trainer of `lineId` says that he does not teach it recipe
+--- `spellId`, or train the rank that passes skill `rankAt`: he showed the recipe as asking for something it
+--- lacks, or listed every service without it. The player's filter may have hidden anything else. Only the
+--- profession's last visit says whether it listed every service, so an earlier one's silence says nothing.
+function BBB:LevelingTrainerDenies(lineId, npcId, spellId, rankAt)
+    local line, id = whole(tonumber(lineId), 1, LINE_MAX), whole(tonumber(npcId), 1, PLACE.ID_MAX)
+    local spell, rank = whole(tonumber(spellId), 1, SPELL_MAX), whole(tonumber(rankAt), 1, SKILL_MAX)
+    local places = id ~= nil and part(BBB.LevelingStore(false), "places") or nil
+    local parsed = places ~= nil and PLACE.parse(places[id]) or nil
+    if parsed == nil or parsed.line ~= line then return false end
+    if spell ~= nil and parsed.gated[spell] then return true end
+    local at, _, full = self:LevelingTrainerVisit(line)
+    return full == true and at == parsed.at
+        and (spell ~= nil and not parsed.listed[spell] or not PLACE.trains(parsed, line, rank))
+end
+
 -- A row's name had not loaded, so the name event must read the window again.
 local trainerUnnamed = false
 
@@ -1151,8 +1171,8 @@ local RANK = { MAX = 4 }
 
 -- ── The trainer open now ────────────────────────────────────────────────────
 --
--- In memory only, for the marks on its rows (CraftOverlayTrainer.lua) and the press that learns
--- (TrainerPress.lua).
+-- In memory only, for the marks on its rows (CraftOverlayTrainer.lua), the press that learns
+-- (TrainerPress.lua) and the lessons a player shares (WorldFacts.lua).
 local OPEN = { rows = nil, at = {}, marks = {}, line = nil, told = false }
 
 -- By the service's spell and never its name, which a specialisation can share.
@@ -1265,11 +1285,19 @@ end
 function OPEN.moved()
     local was = OPEN.line
     readTrainer(BBB)
+    ask(BBB.TrainerOpened, BBB)
     if not OPEN.told and (OPEN.line or was) ~= nil then announce("trainer", OPEN.line or was) end
 end
 
 --- The profession the open trainer teaches, or nil.
 function BBB:LevelingTrainerLine() return OPEN.line end
+
+--- False where the player's filter hides available or unavailable services from the open trainer's
+--- list, or gives no readable answer; nil with no trainer open.
+function BBB:LevelingTrainerShowsAll()
+    if OPEN.rows == nil then return nil end
+    return OPEN.marks.showsAll == true
+end
 
 --- The open window's recipe and rank services, or nil with no trainer open. `kind` is the client's
 --- word ("available", "unavailable" or "used"), `tip` the service's own spell, and `profession` is

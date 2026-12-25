@@ -540,9 +540,10 @@ local function recordMerchantPrices(self)
         local okLink, link = guarded(_G.GetMerchantItemLink, index)
         local id = okLink and BBB.Containers.ParseItemLink(readable(link)) or nil
         if id == nil then isWhole = false end
+        local refused = BBB.PlainValue(sold) == false
         if id ~= nil and positive(price) and not extended then
             local unit = math.floor(price / math.max(1, positive(stack) or 1) + 0.5)
-            local held, refused = BBB.HeldByMerchant(available), BBB.PlainValue(sold) == false
+            local held = BBB.HeldByMerchant(available)
             rows[#rows + 1] = { id, unit, held = held, refused = refused }
             local seen = unit > 0 and cell(unit) .. ":" .. cell(now) .. ":" or nil
             if held == nil and not refused then
@@ -552,7 +553,7 @@ local function recordMerchantPrices(self)
                 if seen and (refused or held > 0) and teachesRecipe(id) then kept[id] = seen .. "0" end
             end
         elseif id ~= nil then
-            rows[#rows + 1] = { id }
+            rows[#rows + 1] = { id, refused = refused, other = BBB.PlainValue(extended) == true }
         end
     end
     for id, entry in pairs(kept) do store.prices[id] = entry or nil end
@@ -1730,7 +1731,10 @@ local function openVisit(self)
         for i, entry in ipairs(visit.buyback or {}) do inherited[i] = entry end
     end
     readOffers(self)
-    if callable(self.MerchantBooksOpen) then self:MerchantBooksOpen(visit) end
+    if callable(self.MerchantBooksOpen) then
+        self:MerchantBooksOpen(visit)
+        self:VendorHearPurchases()
+    end
     announce()
 end
 
@@ -1865,11 +1869,14 @@ local function onCaptureEvent(event)
             settle(BBB, false, event == "BAG_UPDATE_DELAYED")
             saidSale = visit ~= nil and visit.saidSale == true
         elseif visit ~= nil and event ~= "MERCHANT_UPDATE" then
-            -- Goods our own press ordered may land after the merchant closed.
-            if event == "BAG_UPDATE_DELAYED" and callable(BBB.MerchantOrderOwed) and BBB:MerchantOrderOwed() then
+            -- Goods our own press ordered may land after the merchant closed, and others that say how far the game is.
+            if event == "BAG_UPDATE_DELAYED" and callable(BBB.MerchantAnswersDue) and BBB:MerchantAnswersDue() then
                 local was = visit.bags
                 visit.bags = snapshotBags()
                 BBB:MerchantBooksLate(visit, was, visit.bags)
+            elseif event == "PLAYER_MONEY" and callable(BBB.MerchantBuySettled) then
+                -- And so may the gold for what had landed.
+                BBB:MerchantBuySettled()
             end
             -- Lines the visit could not fit before its close, one a turn.
             pcall(sayUnsaid, BBB)
@@ -5352,6 +5359,21 @@ function BBB:VendorHearErrors(fn)
     call(frame, fn ~= nil and "RegisterEvent" or "UnregisterEvent", "UI_ERROR_MESSAGE")
 end
 
+--- Tells MerchantBooks.lua each time the open merchant is asked for something by a call of the game's, whoever asks: his
+--- window, a task of the website's, another addon or our press, which that file knows. A drag out of his window makes the
+--- second call, which with 0 is a sale. The post-hooks change nothing; they stand from the first merchant on.
+function BBB:VendorHearPurchases()
+    if saleBar.hearsPurchases or not callable(_G.hooksecurefunc) or not callable(_G.BuyMerchantItem) then return end
+    saleBar.hearsPurchases = true
+    pcall(_G.hooksecurefunc, "BuyMerchantItem", function(index, count)
+        pcall(BBB.MerchantAskedFor, BBB, BBB.PlainValue(index), BBB.PlainValue(count))
+    end)
+    pcall(_G.hooksecurefunc, "PickupMerchantItem", function(index)
+        if BBB.PlainValue(index) ~= 0 then pcall(BBB.MerchantAskedFor, BBB, BBB.PlainValue(index)) end
+    end)
+    pcall(_G.hooksecurefunc, "BuybackItem", function() pcall(BBB.MerchantAskedBack, BBB) end)
+end
+
 function saleBar.pressOn(press, flight)
     local ctx = call(press, "Context")
     return type(ctx) == "table" and ctx.taskUid == flight.uid and ctx.prepared == flight.prepared
@@ -7166,13 +7188,13 @@ local function buildDock(owner, container)
                 return TEXT.dockWorthMore()
             end,
             becauseResolver = function() return container.emptyText or TEXT.dockNothingWorth() end },
-        -- The list to buy always has a line marked: a click on it leaves it so.
-        keepsPick = function() return container.tab == "buy" end,
+        -- What the list to buy has lit is what its press buys, so a click on such a line is that file's to answer.
+        keepsPick = function(id) return container.tab == "buy" and owner:MerchantBuyClicked(container, id) end,
         -- By the row's stable id. Another pick disarms the press, and the paint that draws its line
-        -- arms it again.
+        -- arms it again. Several at once are lit by the list to buy's own paint and are no pick.
         onSelectionChanged = function(list)
             local ok, ids = pcall(list.Selection, list)
-            local id = ok and type(ids) == "table" and ids[1] or nil
+            local id = ok and type(ids) == "table" and #ids == 1 and ids[1] or nil
             if id == container.selectedId then return end
             container.selectedId = id
             if container.tab == "buy" then
@@ -7475,7 +7497,6 @@ local function buildDock(owner, container)
             if container.tab == "sell" then container.sellPick = container.selectedId end
             container.backPick = tab == "sell" and container.sellPick or nil
             container.tab, container.worth = tab, worth
-            call(container.tabs, "Select", tab)
             -- Cleared first, so the list's callback does not take this for the player's new pick.
             container.selectedId = nil
             if container.list and callable(container.list.SetSelection) then
@@ -7488,6 +7509,8 @@ local function buildDock(owner, container)
             end
             container.line = nil
         end
+        -- Also where the panel stays: a tab clicked as its last line goes is not the one on show.
+        call(container.tabs, "Select", tab)
         container.outAlone = false
         local list, priced
         if worth then
@@ -7684,7 +7707,7 @@ local function buildDock(owner, container)
     call(container, "SetScript", "OnHide", function(self)
         -- The next showing starts afresh: its own tab, nothing picked, new measures.
         self.view, self.sellPick, self.batchHold, self.gearHold = nil, nil, nil, nil
-        self.hadSale, self.buyHold = nil, nil
+        self.hadSale, self.buyHold, self.buyPicked = nil, nil, nil
         -- The id first, so the list's selection callback finds nothing changed.
         self.selectedId, self.said, self.footShown = nil, nil, nil
         call(self.list, "SetSelection", {})

@@ -478,22 +478,36 @@ local function houseLines(write, task, token, copper, dear, reading)
     write:Age(own.heldAgeText(yard.figure, true))
 end
 
+-- Says the hovered row again: the client has named a merchant of the shared list.
+function own.hoverAgain()
+    for _, view in ipairs(shopping.views) do call(view.list, "Rehover") end
+end
+
 -- What a merchant asks for one, who and where he is and how long ago one of the player's characters
--- met him; with nobody met on record, how long ago it was read, and that another character was asked it.
+-- met him; with nobody met on record, how long ago it was read, and that another character was asked it,
+-- then, as a sentence of its own because the price is not his, who sells it by the shared list. Where no
+-- merchant's price is known, who sells it all the same.
 local function merchantLines(write, task)
     local sells = own.yardOf(task).merchant
-    if sells == nil then return end
+    if sells == nil then
+        if isLocal(task) and not task.deal and (tonumber(task.suffix) or 0) == 0 then
+            write:Text((ask("SellerLine", task.itemId, own.hoverAgain)))
+        end
+        return
+    end
     write:Text(UI.OpenOnCapital(TEXT.fillMerchant(sells.copper)))
     local who, met = ask("SellerSaid", task.itemId, sells.copper)
     local now, at = tonumber((ask("ServerNow"))), who ~= nil and met or sells.at
     local age = at ~= nil and now ~= nil and BBB.AgeAgoText(math.max(0, now - at)) or nil
-    if type(age) ~= "string" then return end
-    if who ~= nil then
-        age = who .. BBB.JoinSeparator() .. age
-    elseif sells.other then
-        age = label("TRAINER_FEE_BY_OTHER", "seen by another character") .. BBB.JoinSeparator() .. age
+    if type(age) == "string" then
+        if who ~= nil then
+            age = who .. BBB.JoinSeparator() .. age
+        elseif sells.other then
+            age = label("TRAINER_FEE_BY_OTHER", "seen by another character") .. BBB.JoinSeparator() .. age
+        end
+        write:Age(age)
     end
-    write:Age(age)
+    if who == nil then write:Text((ask("SellerListed", task.itemId, own.hoverAgain))) end
 end
 
 function provider:hoverLines(_, index, write)

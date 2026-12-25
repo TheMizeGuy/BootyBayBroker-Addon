@@ -473,11 +473,11 @@ function view.learnKept(self, rows)
     return out
 end
 
---- For the "Hide bind on pickup" filter: the recipe item binds, is not in the bags and has no price
---- in gold or Favor, so nothing says how to get it.
+--- For the "Hide bind on pickup" filter: the recipe item binds, is not in the bags, has no price in
+--- gold or Favor and no merchant known to sell it, so nothing says how to get it.
 function view.itemOutOfReach(self, row)
     local learn = type(row.learn) == "table" and row.learn or nil
     return row.figures == true and row.learnStanding ~= "known" and learn ~= nil and learn.kind == "item"
-        and learn.bop == true and learn.held ~= true and row.learnFigure == nil
+        and learn.bop == true and learn.held ~= true and row.learnFigure == nil and row.learnWhy ~= "sold"
         and not (callable(self.CraftLearnFavorText) and self:CraftLearnFavorText(learn.item) ~= nil)
 end

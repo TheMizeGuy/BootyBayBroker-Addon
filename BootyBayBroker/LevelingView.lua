@@ -1417,6 +1417,12 @@ function V.makeMatProvider()
                 write:Text(lines[index + 1])
             end
         end
+        -- What is to buy may stand with a merchant, whose line is said again once the client has named him.
+        local row = self.byId[id] or {}
+        if whole(row.buy) > 0 then
+            self.heard = self.heard or function() call(V.pane.materials.list, "Rehover") end
+            write:Text((ask("SellerLine", row.item, self.heard, nil, row.basis == "vendor")))
+        end
     end
 
     function provider:RowAtOrdinal(id) return id ~= nil and self.byId[id] or nil end
@@ -3032,9 +3038,29 @@ function V.soldAt(step)
     return nil
 end
 
--- Where the held step's trainer stands, or the merchant who sells its recipe item.
+-- The same for what V.soldAt leaves out, though a merchant is known to sell it: the book of the rank the
+-- step owes (then true as a third answer), else a recipe item the route counts at the auction house or
+-- not at all. A merchant the player's characters met who asks more than the auction house is nobody the
+-- route sends to.
+function V.offeredBy(step)
+    if type(step) ~= "table" or step.gap then return nil end
+    local function known(item, figure)
+        if item == nil or ask("SellerKnown", item) ~= true then return false end
+        return type(figure) ~= "table" or figure.basis == "vendor" or (ask("SellersMet", item) or {})[1] == nil
+    end
+    local rank, learn = step.rank, step.learn
+    if type(rank) == "table" and (type(rank.figure) == "table" or rank.unpriced) and known(rank.item, rank.figure) then
+        return rank.item, type(rank.figure) == "table" and rank.figure.basis == "vendor", true
+    end
+    if type(learn) == "table" and learn.kind == "scroll" and not learn.held and known(learn.item, learn.figure) then
+        return learn.item
+    end
+    return nil
+end
+
+-- Where the held step's trainer stands, or the merchant who sells its recipe item or its rank's book.
 function V.lookUp(held)
-    if held.item ~= nil then return (ask("SellerPlace", held.item)) end
+    if held.item ~= nil then return (ask("SellerPlace", held.item, held.dated)) end
     return (ask("LearnPlace", held.line, held.spell, held.rank))
 end
 
@@ -3074,9 +3100,11 @@ function V.holdWhere(vm, step) return V.holdWhereIn(V.where, V.line, vm, step) e
 -- For any holder of a place, the step banner's included.
 function V.holdWhereIn(held, line, vm, step)
     local trains = V.trainsAt(vm, step)
-    local item, dated, spell, rank = nil, nil, nil, nil
+    local item, dated, spell, rank, book = nil, nil, nil, nil, nil
     if trains then spell, rank = V.serviceOf(vm, step) else item, dated = V.soldAt(step) end
+    if not trains and item == nil then item, dated, book = V.offeredBy(step) end
     local key = (trains or item ~= nil) and step.key or nil
+    held.book = book
     if key == nil then
         held.key, held.line, held.place, held.forms, held.refused, held.item = nil, nil, nil, nil, nil, nil
         held.spell, held.rank, held.travel, held.told = nil, nil, nil, nil
@@ -3317,7 +3345,7 @@ local function detailLines(vm, step)
     local learn = step.learn
     local trainerLearn = type(learn) == "table" and learn.kind == "trainer"
     -- Where the trainer or the merchant stands, under the line that sends the player there.
-    local under = trainerLearn or V.where.item ~= nil
+    local under = trainerLearn or (V.where.item ~= nil and not V.where.book)
     if not under and not early then V.addWhere(out, vm, step) end
     if type(learn) == "table" and learn.kind == "trainer" and learn.seen then
         -- A fee is shown only beside where it was seen.
@@ -4696,7 +4724,8 @@ function V.stepOf(row)
 end
 
 -- What the press would do for `step`: "trip", "pin" or "marks", or nil where it stands no press. Then
--- true where a trainer one of the player's characters met teaches it, which asks Ferryman nothing.
+-- true where a trainer is known without Ferryman: one of the player's characters met him, or the shared
+-- list names him.
 function V.tripOf(vm, step)
     if type(vm) ~= "table" or vm.preview or type(step) ~= "table" or step.gap then return nil end
     -- A Learn that is a pattern of the player's own leads nowhere, whoever trains the next rank.
@@ -5804,6 +5833,7 @@ function V.schedule()
     if not callable(after) or not pcall(after, 0, V.runScheduled) then V.runScheduled() end
     return true
 end
+V.where.repaint = V.schedule
 
 -- A page that shows prices repaints when they expire; one without figures needs no timer.
 function V.armRetraction(drew)

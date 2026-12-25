@@ -1,6 +1,7 @@
 -- FarmDocuments.lua — WoW Forever only: checks and decodes the farm documents the desktop app
 -- writes into AppData.lua, and decides whether the delivered copy or the addon's own data file is
--- used. The rules and their reasons: docs/addon/world-and-farms.md.
+-- used. The shared list of trainers and vendors comes the same way; it is only checked here, and
+-- SharedPeople.lua searches it. The rules and their reasons: docs/addon/world-and-farms.md.
 local _, BBB = ...
 
 local type, ipairs, pairs, pcall, tonumber, rawget = type, ipairs, pairs, pcall, tonumber, rawget
@@ -8,16 +9,18 @@ local find, sub, byte, char, gmatch = string.find, string.sub, string.byte, stri
 local concat, floor = table.concat, math.floor
 
 -- The caps in `TYPES` must match `farm.caps` in Bridge.lua. `R` is routes, `C` chest places, `I`
--- dungeons and `O` the off list; their bounds must match what the builders write.
+-- dungeons, `W` trainers and vendors and `O` the off list; their bounds must match what the
+-- builders write.
 local D = {
     TYPES = {
         FARM_YIELDS = { magic = "farmyields 1", cap = 1048576 },
         FARM_ROUTES = { magic = "farmroutes 1", cap = 4194304 },
         CHEST_PLACES = { magic = "chestplaces 1", cap = 1048576 },
         FARM_INSTANCES = { magic = "farminstances 1", cap = 1048576 },
+        WORLD_SERVICES = { magic = "worldservices 1", cap = 1048576 },
         FARM_OFF = { magic = "farmoff 1", cap = 65536 },
     },
-    ORDER = { "FARM_YIELDS", "FARM_ROUTES", "CHEST_PLACES", "FARM_INSTANCES", "FARM_OFF" },
+    ORDER = { "FARM_YIELDS", "FARM_ROUTES", "CHEST_PLACES", "FARM_INSTANCES", "WORLD_SERVICES", "FARM_OFF" },
     -- Only LF and printable ASCII may stand, without the quote, backslash and "]", so that a
     -- document can travel inside a Lua string. The three are searched as plain text because that is
     -- faster than one pattern.
@@ -44,6 +47,7 @@ local D = {
         STEADY_CAP = 16, RARE_CAP = 4, BOUND_CAP = 48, FIELDS = 14,
         ADJ = { [100] = true, [90] = true, [75] = true, [50] = true },
     },
+    W = { MAGIC = "worldservices 1", MAX_BYTES = 1048576 },
     O = {
         MAGIC = "farmoff 1", HEADER = { "edition", "generated", "parts", "farms", "routes", "chests" },
         MAX_BYTES = 65536, GENERATED_MAX = 4102444800, FARM_MAP_MAX = 65535,
@@ -957,6 +961,30 @@ local function instancesHeaderRows(text)
     return nil
 end
 
+-- ── The list of trainers and vendors ────────────────────────────────────────
+
+--- The day the list was made (false where it names none that is one), or nil and a word for a text that
+--- may not be used. Only the header and the last line are read. The lines between are counted and not
+--- looked at, so that a later version may add its own kinds
+--- (addon/tests/tools/world_services/FORMAT.md). `text` must have passed `D.envelope`.
+function D.servicesHead(text)
+    local head, from = {}, #D.W.MAGIC + 2
+    while true do
+        local key, value, after = string.match(text, "^([a-z]+)=([^\n]*)\n()", from)
+        if key == nil then break end
+        head[key], from = value, after
+    end
+    local floorOf = D.int(head.floor, 0, D.ID_MAX)
+    local count = D.int(string.match(sub(text, -16), "\nend ([0-9]+)\n$"), 0, D.ID_MAX)
+    if floorOf == nil or count == nil then return nil, "decode" end
+    if floorOf < D.FLOOR then return nil, "floor" end
+    -- The last line counts every line but itself.
+    local n, at = -1, find(text, "\n", from, true)
+    while at ~= nil do n, at = n + 1, find(text, "\n", at + 1, true) end
+    if n ~= count then return nil, "decode" end
+    return D.realDay(head.generated) and head.generated
+end
+
 -- ── The off list ────────────────────────────────────────────────────────────
 
 -- A farm id is `<kind>:<map>:<key>`. The key is the creature of a kill area, and 0 for a gathering
@@ -1253,6 +1281,33 @@ function D.instancesInUse()
     return doc, st.word
 end
 
+--- The shared list of trainers and vendors, as text for SharedPeople.lua to search; nil where none may
+--- be used. It is no farm data: the off list has to be there as for every document, but none of its
+--- parts turns the list off, nor does the Farms switch. Settled at the first question after login.
+function D.servicesInUse()
+    if S.servicesRead then return S.services ~= nil and D.here() and S.services or nil end
+    if not bridge.closed then return nil end
+    local text = bridge.held.WORLD_SERVICES
+    S.servicesRead = true
+    if not D.here() then
+        elsewhere("WORLD_SERVICES", text)
+        return nil
+    end
+    local st = { copy = "none" }
+    if text ~= nil then
+        st.word = barred(D.offInUse(), nil, text)
+        if st.word == nil then
+            local day, why = D.servicesHead(text)
+            st.word = why
+            if why == nil then S.services, st.copy, st.date = text, "delivered", day or nil end
+        end
+    end
+    settle("WORLD_SERVICES", st)
+    return S.services
+end
+
+function BBB:SharedPeopleText() return D.servicesInUse() end
+
 --- The material's item id and how many of it one disenchant of a bound drop brings; nil where two
 --- dungeons disagree. It answers nil before PLAYER_LOGIN, because asking would close the window for
 --- farm lines. `noDecode` answers nil instead of decoding the document now.
@@ -1509,6 +1564,7 @@ function BBB:FarmDocumentsStatusRows()
         local Y = rawget(BBB, "FarmYields")
         if S.status.FARM_YIELDS == nil and type(Y) == "table" and type(Y.shipped) == "function" then pcall(Y.shipped) end
         if S.status.FARM_INSTANCES == nil then pcall(D.instancesInUse) end
+        pcall(D.servicesInUse)
     end
     local rows, any = {}, false
     for _, dataType in ipairs(D.ORDER) do
@@ -1534,7 +1590,9 @@ function BBB:FarmDocumentsStatusRows()
         else
             what = BBB.LocaleLabel("CMD_STATUS_FARM_NONE", "none")
         end
-        local row = BBB.FormatLabel("CMD_STATUS_FARM_ROW", "Farm data, %s: %s", PART[dataType](), what)
+        local row = dataType == "WORLD_SERVICES"
+            and BBB.FormatLabel("CMD_STATUS_FARM_SERVICES", "Trainers and vendors: %s", what)
+            or BBB.FormatLabel("CMD_STATUS_FARM_ROW", "Farm data, %s: %s", PART[dataType](), what)
         if (st.dropped or 0) > 0 then
             row = BBB.FormatLabel("CMD_STATUS_FARM_DROPPED", "%s · dropped: %d", row, st.dropped)
         end
@@ -1564,6 +1622,7 @@ do
                 S.instancesRead = true
                 S.instances = nil
                 S.instancesWhy = S.status.FARM_INSTANCES and S.status.FARM_INSTANCES.word or nil
+                S.servicesRead = true
             else
                 if bridge.held.FARM_YIELDS ~= nil and D.withheld() then
                     local Y = rawget(BBB, "FarmYields")
@@ -1587,6 +1646,11 @@ do
                             settle("FARM_INSTANCES", { copy = "none", word = why })
                         end
                     end
+                end
+                -- A list that may be used is not read before somebody asks.
+                if bridge.held.WORLD_SERVICES ~= nil then
+                    local okOff, off = pcall(D.offInUse)
+                    if okOff and barred(off, nil, bridge.held.WORLD_SERVICES) ~= nil then pcall(D.servicesInUse) end
                 end
             end
             pcall(self.UnregisterEvent, self, "PLAYER_LOGIN")

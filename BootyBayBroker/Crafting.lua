@@ -4420,7 +4420,7 @@ function view.learnRows(self, carried, memo)
             row.learnRow, row.elsewhere = true, true
             row.learnSkill = tonumber(source.from)
                 or (type(source.learn) == "table" and tonumber(source.learn.skill)) or nil
-            row.learnTaught = source.taught
+            row.learnTaught, row.learnItem = source.taught, source.scroll
             if all then view.learnStand(row, source) end
             attachMath(self, row, bought)
             if view.holdBack ~= nil then view.holdBack(self, row, row.key, carried, bought) end
@@ -5824,16 +5824,17 @@ end
 
 -- The To learn view's filters, each one that only hides: `floor` (copper) the recipes whose
 -- profit per craft is under it, and on WoW Forever `source` "trainer"
--- or "item" hides the recipes taught the other way, `bound` the ones whose product binds
--- when picked up or whose recipe item does out of reach (`view.itemOutOfReach`). A view, never a
--- setting; their controls stand whenever the view does.
+-- or "item" hides the recipes taught the other way, "merchant" all but those whose recipe item a
+-- merchant is known to sell, `bound` the ones whose product binds when picked up or whose recipe item
+-- does out of reach (`view.itemOutOfReach`). A view, never a setting; their controls stand whenever the
+-- view does.
 view.learnFilter = { source = nil, bound = false, floor = nil }
 
 --- Set one of the To learn view's filters (`which` "source", "bound" or "floor") and repaint.
 --- Answers false for a filter or a value it does not take.
 function BBB:SetCraftLearnFilter(which, value)
     if which == "source" then
-        if value ~= nil and value ~= "trainer" and value ~= "item" then return false end
+        if value ~= nil and value ~= "trainer" and value ~= "item" and value ~= "merchant" then return false end
         view.learnFilter.source = value
     elseif which == "bound" then
         view.learnFilter.bound = value == true
@@ -5848,6 +5849,11 @@ function BBB:SetCraftLearnFilter(which, value)
     return true
 end
 
+function view.taughtBy(self, row, source)
+    if source ~= "merchant" then return row.learnTaught == source end
+    return row.learnItem ~= nil and callable(self.SellerKnown) and self:SellerKnown(row.learnItem)
+end
+
 -- Nil while the client loads the item's data; the paint after it arrives asks again.
 function view.learnBinds(self, row)
     local item = tonumber(row.outputItemId)
@@ -5858,10 +5864,10 @@ function view.learnBinds(self, row)
 end
 
 -- `rows` less what the view's filters hide, counting it on `view.learnHidden` (`view.learnMost`: how many
--- they could); on the All
+-- they could, `view.learnSold`: whether a merchant is known to sell one of those); on the All
 -- view each profession's known and total recipes before any filter on `view.learnCounts`.
 function view.learnFiltered(self, rows, all)
-    view.learnHidden, view.learnMost, view.learnCounts = 0, 0, nil
+    view.learnHidden, view.learnMost, view.learnCounts, view.learnSold = 0, 0, nil, false
     if all then
         local counts = {}
         for _, row in ipairs(rows) do
@@ -5881,12 +5887,13 @@ function view.learnFiltered(self, rows, all)
     if view.learnBook(self) then
         rows = view.learnKept(self, rows)
         source, bound = view.learnFilter.source, view.learnFilter.bound == true
+        for _, row in ipairs(rows) do view.learnSold = view.learnSold or view.taughtBy(self, row, "merchant") end
     end
     view.learnMost = #rows
     if source == nil and not bound and floor == nil then return rows end
     local out = {}
     for _, row in ipairs(rows) do
-        if (source ~= nil and row.learnTaught ~= source) or view.underFloor(row, floor)
+        if (source ~= nil and not view.taughtBy(self, row, source)) or view.underFloor(row, floor)
             or (bound and (view.learnBinds(self, row) == true or view.itemOutOfReach(self, row))) then
             view.learnHidden = view.learnHidden + 1
         else
@@ -7691,17 +7698,17 @@ end
 
 -- ── Where a recipe is taught or its item sold (FerrymanLink.lua, WoW Forever) ─
 -- The selected To learn row's trainer, or the merchant who sells its recipe item, asked once a
--- selection, and again once somebody was met, and held on `view.where` (`key` the row's, `item` that
--- recipe item, `forms` the place's words, `refused` and `told` the clause a press left, the rest
--- BBB:HoldPlace's), drawn on the figure row under the row's cost line. A client without the lookup builds
--- none of it.
-view.where = {}
+-- selection, and again once somebody was met or named, and held on `view.where` (`key` the row's, `item`
+-- that recipe item, `gold` where a merchant's price is its cost, `forms` the place's words, `refused` and
+-- `told` the clause a press left, the rest BBB:HoldPlace's), drawn on the figure row under the row's cost
+-- line. A client without the lookup builds none of it.
+view.where = { repaint = function() scheduleRefresh() end }
 
 function view.takePlace()
     local held = view.where
     local ok, place
     if held.item ~= nil then
-        ok, place = pcall(BBB.SellerPlace, BBB, held.item)
+        ok, place = pcall(BBB.SellerPlace, BBB, held.item, held.gold)
     else
         ok, place = pcall(BBB.LearnPlace, BBB, held.profession, held.key)
     end
@@ -7709,8 +7716,9 @@ function view.takePlace()
 end
 
 -- The held place's words, written again only once something they say moved. A merchant's carry his price
--- and its age where the row's cost line does not say them. With no place, whom to ask for a trainer, where
--- the skill is there; nothing for a recipe item.
+-- and its age where the row's cost line does not say them, but for one of the shared list, whose price
+-- nobody was told. With no place, whom to ask for a trainer, where the skill is there; nothing for a
+-- recipe item.
 function view.wordWhere(self, row)
     local held = view.where
     local place, basis = held.place, type(row.learnFigure) == "table" and row.learnFigure.basis or nil
@@ -7720,7 +7728,7 @@ function view.wordWhere(self, row)
         age = self:AgeSinceText(place.at)
         if place.favor ~= nil then
             favor = basis ~= "favor" and place.favor or nil
-        elseif not dated and not place.gone then
+        elseif not dated and not place.gone and not place.shared then
             copper = (self:RecipeSellerAsks(held.item))
         end
     end
@@ -7777,6 +7785,8 @@ function view.buildWhere(host)
     frame.text = UI.Label(frame, { font = "body", color = "text.mid",
         point = { { "LEFT", frame, "LEFT", 0, 0 },
             { "RIGHT", frame.press or frame, frame.press and "LEFT" or "RIGHT", -PANE.COLUMN_GAP, 0 } } })
+    -- As figureLine: the row gets its width after the paint that wrote its words.
+    call(frame, "HookScript", "OnSizeChanged", function() view.fitWhere(frame) end)
     setShown(frame, false)
     return frame
 end
@@ -7802,8 +7812,9 @@ function view.paintWhere(self, panel, row, slot)
         held.key = nil
         return slot
     end
-    if held.key ~= row.key or self:HeldPlaceOld(held, item == nil and row.profession or nil) then
-        held.key, held.profession, held.item = row.key, row.profession, item
+    local gold = type(row.learnFigure) == "table" and row.learnFigure.basis == "vendor"
+    if held.key ~= row.key or held.gold ~= gold or self:HeldPlaceOld(held, item == nil and row.profession or nil) then
+        held.key, held.profession, held.item, held.gold = row.key, row.profession, item, gold
         held.refused, held.told = nil, nil
         view.takePlace()
     end
@@ -9021,12 +9032,18 @@ local function makeNeedsProvider()
         return true
     end
 
-    -- Locked units are left out of the Bags cell and still count as held in the Short cell.
+    -- Locked units are left out of the Bags cell and still count as held in the Short cell. What is short
+    -- may stand with a merchant, whose line is said again once the client has named him.
     function provider:hoverLines(id, _, write)
         local row = self.rows[id]
         view.ageHover(row, write)
         local n = type(row) == "table" and tonumber(row.locked) or 0
         if n > 0 then write:Text(view.lockedCount(n)) end
+        if type(row) == "table" and (tonumber(row.short) or 0) > 0 and callable(BBB.SellerLine) then
+            self.heard = self.heard or function() call(view.needList, "Rehover") end
+            write:Text(BBB:SellerLine(row.itemId, self.heard, nil,
+                type(row.figure) == "table" and row.figure.basis == "vendor"))
+        end
     end
 
     function provider:RowAtOrdinal(i) return self.rows[tonumber(i) or 0] end
@@ -10061,11 +10078,13 @@ function view.buildLearnTaught(row, height)
             { id = "any", key = "CRAFT_LEARN_FILTER_ANY", fallback = "Any source" },
             { id = "trainer", key = "CRAFT_LEARN_FILTER_TRAINER", fallback = "Trainer" },
             { id = "item", key = "CRAFT_LEARN_FILTER_ITEM", fallback = "Recipe item" },
+            { id = "merchant", key = "VENDOR_COL_MERCHANT", fallback = "Merchant" },
         },
         onSelect = function(id)
             if id ~= nil then BBB:SetCraftLearnFilter("source", id ~= "any" and id or nil) end
         end,
     })
+    if row.source ~= nil then row.source:SetChipShown("merchant", false) end
     row.bound = UI.CheckBox(row, { row = true, fit = true, faceRoom = true, height = height,
         key = "CRAFT_LEARN_FILTER_BOUND", fallback = "Hide bind on pickup",
         checked = view.learnFilter.bound == true,
@@ -10111,19 +10130,29 @@ function view.paintLearnFilters()
     view.layLearnFilters()
 end
 
+-- How wide the source chips are with the Merchant chip or without it, whichever way they stand now.
+function view.sourceWidth(chips, with)
+    local chip, width = chips:Chip("merchant"), chips:Width()
+    if (call(chip, "IsShown") == true) == with then return width end
+    local own = math.max(UI.CHIP_MIN_WIDTH, math.ceil(UI.TextWidth(chip.caption, 0) + 2 * themeSpace("md", 8)))
+    return with and width + own or width - own
+end
+
 -- Left to right the view's own chips where they share the row, the source chips, the tick, Min profit and,
 -- while some are put away, the press that brings them back, a control the line cannot hold starting the
 -- next; how many the filters hide at the last line's right end, whose room is kept while they hide nothing,
 -- so that no control moves as one of them does. Min profit keeps its words on the first line, else starts
 -- the second; there it gives up its minus and plus, then its words, before a line more, and with no amount
--- in it stays away where it would start a fourth, which the list needs more.
+-- in it stays away where it would start a fourth, which the list needs more. The Merchant chip stands while
+-- it would keep a recipe of the view's, and is the first to go: only pressed does it start a third line.
 -- A change in the lines reflows the pane once.
 function view.layLearnFilters()
     local row = view.learnFilters
     if row == nil or not view.learnFiltersShown then return end
     local width = tonumber(call(row, "GetWidth")) or 0
     local gap, lineGap = themeSpace("md", 8), themeSpace("sm", 4)
-    local lines, x = 1, view.learnShares and view.learnChipsShown and view.learnChips:Width() or 0
+    local start = view.learnShares and view.learnChipsShown and view.learnChips:Width() or 0
+    local lines, x = 1, start
     local controls = {}
     for _, key in ipairs({ "source", "bound", "least" }) do controls[#controls + 1] = row[key] end
     local function widthOf(control)
@@ -10153,21 +10182,34 @@ function view.layLearnFilters()
         call(control, "SetPoint", "TOPLEFT", row, "TOPLEFT", x, -(lines - 1) * (row.line + lineGap))
         x = x + w
     end
-    for _, control in ipairs(controls) do
-        if control == row.least then
-            local room = width > 0 and width - after or math.huge
-            local w = view.fitFloor(control, x > 0 and room - x - gap or room, lines == 1 and x > 0)
-            local away = w == nil and x > 0 and lines > 2 and view.learnFilter.floor == nil
-            if w == nil and not away then
-                if x > 0 then lines, x = lines + 1, 0 end
-                w = view.fitFloor(control, room) or view.fitFloor(control, math.huge, false, true)
+    -- Answers the lines taken, the largest count's own included, which no filter pressed changes.
+    local function lay(source)
+        lines, x = 1, start
+        for _, control in ipairs(controls) do
+            if control == row.least then
+                local room = width > 0 and width - after or math.huge
+                local w = view.fitFloor(control, x > 0 and room - x - gap or room, lines == 1 and x > 0)
+                local away = w == nil and x > 0 and lines > 2 and view.learnFilter.floor == nil
+                if w == nil and not away then
+                    if x > 0 then lines, x = lines + 1, 0 end
+                    w = view.fitFloor(control, room) or view.fitFloor(control, math.huge, false, true)
+                end
+                setShown(control, not away)
+                if not away then place(control, w) end
+            else
+                place(control, control == row.source and source or widthOf(control))
             end
-            setShown(control, not away)
-            if not away then place(control, w) end
-        else
-            place(control, widthOf(control))
         end
+        return lines + (view.learnShares and width > 0 and x + after > width and 1 or 0)
     end
+    if row.source ~= nil and row.source:Chip("merchant") ~= nil then
+        local chips = row.source
+        local with = view.sourceWidth(chips, true)
+        local stands = view.learnFilter.source == "merchant" or (view.learnSold == true
+            and (width <= 0 or with <= width) and lay(with) <= math.max(2, lay(view.sourceWidth(chips, false))))
+        if (call(chips:Chip("merchant"), "IsShown") == true) ~= stands then chips:SetChipShown("merchant", stands) end
+    end
+    lay()
     -- Where the chips share the row, a count that does not fit takes the next line instead of going
     -- away.
     if need > 0 and view.learnShares and width > 0 and x + gap + need > width then lines, x = lines + 1, 0 end

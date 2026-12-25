@@ -97,7 +97,9 @@ L["TOOLTIP_SELL_DISENCHANT"] = "Disenchant it"
 L["TOOLTIP_ABOUT"] = "about %s"
 L["TOOLTIP_DISENCHANT"] = "disenchant"
 -- An item a merchant sells without limit for less than the min buyout; his price for one is on the
--- right. Not "vendor", which on this tooltip is where the player sells.
+-- right. Not "vendor", which on this tooltip is where the player sells. Also where such a line names
+-- who sells an item (TRAVEL_SELLS) and the game has not named him yet: "A merchant sells it ·
+-- Stormwind City · 120 yd".
 L["TOOLTIP_MERCHANT"] = "a merchant sells it"
 -- One tooltip line, joined by " · ": who else of the player's characters holds the item, and this
 -- one's bank ("40 on Bankalt · 28 in your bank"). The %s are a count, a character's name and, in
@@ -514,6 +516,7 @@ L["AH_TAB_AUCTIONS"] = "Your auctions: %d stored"
 L["AH_TAB_BMAH_ONE"] = "Black Market: %d market"
 L["AH_TAB_BMAH"] = "Black Market: %d markets"
 
+-- Also the hover of the press UI_DASH_STATUS_APP on an item's page in the Market.
 L["AH_TAB_APP_SOURCE"] = "The desktop app is at bootybaybroker.com"
 -- On a Mac, where the app does not run. Promise no Mac version.
 L["AH_TAB_APP_SOURCE_MAC"] = "The desktop app runs on Windows"
@@ -4838,6 +4841,7 @@ L["UI_DASH_STATUS_TITLE"] = "Prices and sync"
 L["UI_DASH_STATUS_PRICES"] = "Price data"
 -- Stands under "Price data", whose age is that of the prices, not of the player's scan.
 L["UI_DASH_STATUS_SCAN"] = "Your own scan"
+-- Also a press on an item's page in the Market, which shows the app's address: keep it short.
 L["UI_DASH_STATUS_APP"] = "Desktop app"
 L["UI_DASH_STATUS_NONE_OPEN"] = "None right now"
 L["UI_DASH_STATUS_OFF"] = "Switched off"
@@ -5954,6 +5958,9 @@ L["AUC_RULES_UNDERCUT_TIP"] = "0 matches the lowest listing's price."
 -- The press's caption, bare and with the number of stacks it sells.
 L["VENDOR_DOCK_SELL_ALL"] = "Sell all"
 L["VENDOR_DOCK_SELL_ALL_N"] = "Sell all (%d)"
+-- The press under the list To buy, over all the lines lit in it: %d is how many goods those are. As short as
+-- Sell all.
+L["VENDOR_DOCK_BUY_ALL_N"] = "Buy all (%d)"
 -- Sells the bound gear the character has outgrown, which Sell all never takes. As short as Sell
 -- all.
 L["VENDOR_DOCK_SELL_GEAR"] = "Sell gear"
@@ -6421,40 +6428,42 @@ L["CMD_PRESSES_LINE_UNTIMED"] = "%s — presses: %d · clicks while greyed: %d �
 L["CMD_PRESSES_NONE"] = "No presses recorded this session."
 L["CMD_PRESSES_CLEARED"] = "Press timings cleared."
 -- The label stands beside a small chart: about as short as the English. _NONE is the hover of a day
--- with no figure.
+-- with no figure. _APP stands under the label in the chart's place, on an item's page of a player who
+-- never used the desktop app, over the press UI_DASH_STATUS_APP.
 L["MARKET_LABEL_BY_DAY"] = "Market value by day"
 L["MARKET_BY_DAY_NONE"] = "No price that day"
--- WoW Forever, the Leveling page's selected step: where the nearest trainer of the
--- profession stands, from the Ferryman addon where it is installed, on one line beside a
--- press. TRAVEL_WHERE joins the trainer's name and the zone, both the client's own words;
--- TRAVEL_YARDS is the distance from the player in whole yards (%s the grouped number),
--- after a " · ". TRAVEL_GO is the press that hands the trip to Ferryman: one or two words,
--- and not the word the page uses for the leveling route. TRAVEL_REFUSED stands in the
--- line's place when Ferryman did not take the trip (most often over a trip the player set
--- there): one short clause.
+L["MARKET_BY_DAY_APP"] = "This chart needs the desktop app."
+-- WoW Forever, the Leveling page's selected step: where a trainer of the profession stands, on one
+-- line beside a press. TRAVEL_WHERE joins the trainer's name and the zone, both the client's own
+-- words; TRAVEL_YARDS is the distance from the player in whole yards (%s the grouped number), after
+-- a " · ". TRAVEL_GO is the press that hands the trip to Ferryman: one or two words, and not the word
+-- the page uses for the leveling route. TRAVEL_REFUSED stands in the line's place when Ferryman did
+-- not take the trip (most often over a trip the player set there): one short clause.
 L["TRAVEL_WHERE"] = "%s, %s"
 L["TRAVEL_YARDS"] = "%s yd"
 L["TRAVEL_GO"] = "Directions"
 L["TRAVEL_REFUSED"] = "Ferryman refused the trip"
--- _TEACHES: one of the player's characters saw the trainer teach it. _NEAREST: only the nearest
--- trainer, who may not. _PIN sets the game's own map pin, here and on the Farm routes page: one or
--- two words. _PIN_REFUSED: a place and its map coordinates.
+-- _TEACHES: a player saw the trainer teach it. _NEAREST: only the nearest trainer, who may not. Both are
+-- labels, before his name or, until the game has named him, before his zone alone. _PIN sets the game's
+-- own map pin, here and on the Farm routes page: one or two words. _PIN_REFUSED: a place and its map
+-- coordinates.
 L["TRAVEL_TEACHES"] = "Teaches it: %s"
 L["TRAVEL_NEAREST"] = "Might teach it: %s"
 L["TRAVEL_PIN"] = "Map pin"
 L["TRAVEL_PIN_REFUSED"] = "No map pin here: %s"
--- The same line for a recipe an item teaches, there and on the Recipes tab: the merchant one of the
--- player's characters met who sells that item (%s his name, zone and distance, as above); his price
--- ("8s") may follow after a " · ", then TRAVEL_FEW where he had only a few of it, or TRAVEL_SOLD_OUT in
--- the price's place where he had none left when he was met. Both lower case.
+-- The same line for an item a merchant sells, there, on the Recipes tab and on hovers: the merchant
+-- (%s his name, zone and distance, as above); his price ("8s") may follow after a " · ", then TRAVEL_FEW
+-- where he had only a few of it, or TRAVEL_SOLD_OUT in the price's place where he had none left when one
+-- of the player's characters met him. Both lower case. A line too short for TOOLTIP_MERCHANT, where he
+-- has no name yet, says VENDOR_COL_MERCHANT and his zone.
 L["TRAVEL_SELLS"] = "Sold by %s"
 L["TRAVEL_FEW"] = "limited stock"
 L["TRAVEL_SOLD_OUT"] = "sold out"
--- In that line's place where none of the player's characters has met a trainer who teaches it: the
--- game's city guards tell where each profession's trainer stands; _SHORT is the same where the line has
--- no room for it. The press TRAVEL_MARKS stands beside it, which switches on the game's own marks of
--- trainers on the minimap (one or two words); _HINT is that press's hover, and TRAVEL_MARKED what it
--- leaves behind: the minimap shows only the trainers nearby.
+-- In that line's place where no trainer who teaches it is known: the game's city guards tell where
+-- each profession's trainer stands; _SHORT is the same where the line has no room for it. The press
+-- TRAVEL_MARKS stands beside it, which switches on the game's own marks of trainers on the minimap
+-- (one or two words); _HINT is that press's hover, and TRAVEL_MARKED what it leaves behind: the
+-- minimap shows only the trainers nearby.
 L["TRAVEL_ASK"] = "Ask a city guard for a trainer"
 L["TRAVEL_ASK_SHORT"] = "Ask a city guard"
 L["TRAVEL_MARKS"] = "Show trainers"
@@ -6868,6 +6877,8 @@ L["CMD_STATUS_FARM_ROUTES_DELIVERED"] = "%d delivered, from data of %s"
 L["CMD_STATUS_FARM_DROPPED"] = "%s · dropped: %d"
 L["CMD_STATUS_FARM_REFUSED"] = "%s · refused: %s"
 L["CMD_STATUS_FARM_HELD"] = "Farm %s: switched off"
+-- The same row for the shared list of trainers and vendors, which is no farm data.
+L["CMD_STATUS_FARM_SERVICES"] = "Trainers and vendors: %s"
 L["FARMS_KIND_ALL"] = "All"
 L["FARMS_KIND_KILLS"] = "Kills"
 L["FARMS_KIND_MINING"] = "Mining"
@@ -7159,6 +7170,9 @@ L["CMD_HELP_MEANING_NEW"] = "what recent versions added"
 L["UI_SETTINGS_NEWS"] = "What's new"
 -- What recent versions added. Name every section, tab and press by the translation it has on the
 -- screen.
+-- "Buy next" is UI_CONFIRM_BUY_NEXT, "Buy all" VENDOR_DOCK_BUY_ALL_N without its count, both presses of the merchant
+-- panel. A player's first merchant has Buy next alone.
+L["WHATS_NEW_BUY_ALL"] = "Once Buy next has bought several stacks at once, merchants show Buy all."
 -- "To buy" is VENDOR_DOCK_TAB_BUY, a tab of the merchant panel, "Buy next" UI_CONFIRM_BUY_NEXT.
 L["WHATS_NEW_MERCHANT_BUY"] = "At a merchant, To buy lists what you still need: press Buy next."
 -- "Post" is UI_CONFIRM_POST_NEXT.
@@ -7177,15 +7191,11 @@ L["WHATS_NEW_CAP_ALERT"] = "Type a max price on a list, and a note tells you whe
 L["WHATS_NEW_LOOT_WINDOW"] = "The loot window says your gold an hour: Shift-click the minimap button."
 -- "Ledger" is UI_NAV_LEDGER, "Holdings" UI_LEDGER_HOLDINGS.
 L["WHATS_NEW_HOLDINGS_ALL"] = "The Ledger's Holdings covers all your characters' bags, banks and mail."
--- "Mail" is UI_NAV_MAIL, "To send" the page's own tab.
-L["WHATS_NEW_MAIL_NEEDS"] = "Mail: To send starts with what your other characters' crafts lack."
 -- "Ready" is AUC_ROW_READY, "Post" UI_CONFIRM_POST_NEXT.
 L["WHATS_NEW_FIRST_PICKED"] = "The auction house opens with your first Ready item picked: press Post."
 -- "Shopping" is UI_NAV_SHOPPING, "Buy next" UI_CONFIRM_BUY_NEXT. Goods that stack: cloth, ore,
 -- potions.
 L["WHATS_NEW_BUY_ONE_PRESS"] = "Shopping: one press of Buy next now buys goods that stack."
--- Kept off the addon's own lists that sell; the player can still sell them by hand.
-L["WHATS_NEW_KEEP_NEEDED"] = "What your craft queue and quests need is kept from being sold."
 
 -- The route is the Leveling page's, which raises a profession's skill. In the hover "this window"
 -- is the addon's own. _CHECK shares a row with Route options: keep it short. _FEE is a trainer's

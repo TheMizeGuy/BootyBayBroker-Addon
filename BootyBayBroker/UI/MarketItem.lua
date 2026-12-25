@@ -23,6 +23,7 @@ local TEXT = {}   -- every string, as a resolver holding its literal key and fal
 -- How many versions are listed before the press that lists the rest.
 K.FIRST_VERSIONS = 10
 K.BY_DAY_PLOT = 28
+K.BY_DAY_BOX = 14 + K.BY_DAY_PLOT + 14
 -- The bytes one line of the game's chat holds.
 K.CHAT_LINE = 255
 
@@ -59,6 +60,9 @@ end
 TEXT.inBags = function(n) return BBB.FormatLabel("AUC_SUB_HAVE", "%d in bags", n) end
 TEXT.noPrice = function() return label("MARKET_ITEM_NO_PRICE", "no price") end
 TEXT.byDay = function() return label("MARKET_LABEL_BY_DAY", "Market value by day") end
+TEXT.needsApp = function() return label("MARKET_BY_DAY_APP", "This chart needs the desktop app.") end
+TEXT.app = function() return label("UI_DASH_STATUS_APP", "Desktop app") end
+TEXT.appSource = function() return label("AH_TAB_APP_SOURCE", "The desktop app is at bootybaybroker.com") end
 TEXT.below = function() return label("MARKET_ITEM_ALERT_BELOW", "Alert below") end
 TEXT.above = function() return label("MARKET_ITEM_ALERT_ABOVE", "Alert above") end
 TEXT.set = function() return label("MARKET_ITEM_ALERT_SET", "Set") end
@@ -310,7 +314,8 @@ function K.buildAlerts(page, body, host)
 end
 
 -- The market value by day, where the delivery carries the item's line, its ends and its hover
--- the band's own (UI/MarketFrames.lua).
+-- the band's own (UI/MarketFrames.lua). Where the desktop app would bring one (K.appWouldBring), a
+-- sentence that says so and a press to the app's address stand in the line's place.
 function K.buildByDay(page, body, host)
     if type(UI.PriceLine) ~= "function" then return end
     local box = UI.Frame(host, {})
@@ -323,7 +328,13 @@ function K.buildByDay(page, body, host)
     box.last = UI.Label(box, { font = "small", color = "text.low", justify = "RIGHT" })
     if box.line and type(page.seam.hoverByDay) == "function" then page.seam.hoverByDay(box.line, page) end
     page.byDayPoints = {}
-    body:Add(box, { height = 14 + K.BY_DAY_PLOT + 14 })
+    box.words = UI.Label(box, { font = "small", color = "text.low" })
+    K.call(box.words, "SetResolver", TEXT.needsApp)
+    box.app = UI.Button(box, { kind = "ghost", fit = true, height = K.control(),
+        onClick = function() K.showAddress(BBB.APP_URL) end })
+    K.call(box.app, "SetWords", TEXT.app)
+    if box.app ~= nil then box.app._hintFn = TEXT.appSource end
+    body:Add(box, { height = K.BY_DAY_BOX })
 end
 
 -- ── Reading ─────────────────────────────────────────────────────────────────
@@ -680,7 +691,7 @@ function K.paint(page)
     K.call(page.known, "SetUntrusted", page.knownText or "")
     K.shown(page.known, page.knownText ~= nil)
     K.paintStar(page)
-    K.paintByDay(page)
+    K.paintByDay(page, priced)
     if prices and priced and type(seam.shareAges) == "function" then seam.shareAges(prices, q) end
     K.call(page.body, "Reflow")
 end
@@ -801,7 +812,14 @@ end
 
 -- ── The market value by day ─────────────────────────────────────────────────
 
-function K.paintByDay(page)
+-- Whether the desktop app would bring this realm its lines and never wrote to this install: on WoW
+-- Forever's US and EU realms, and not on a Mac, where the app does not run.
+function K.appWouldBring()
+    return K.ask("GetGameVersion") == "forever" and K.ask("CanReceivePriceDelivery") == true
+        and K.ask("IsStandalone") == true and K.ask("GameRunsOnMac") ~= true
+end
+
+function K.paintByDay(page, priced)
     local box, seam = page.byDayBox, page.seam
     if box == nil then return end
     local series, endDay = nil, nil
@@ -811,7 +829,13 @@ function K.paintByDay(page)
         series, endDay = seam.byDay(page.id, page.byDayPoints)
     end
     local on = type(series) == "table" and type(endDay) == "number"
-    K.shown(box, on)
+    local app = not on and priced and not page.own and K.appWouldBring()
+    K.shown(box, on or app)
+    K.shown(box.line, on)
+    K.shown(box.first, on)
+    K.shown(box.last, on)
+    K.shown(box.words, app)
+    K.shown(box.app, app)
     page.byDayEnd = on and endDay or nil
     if not on then return end
     K.call(box.line, "Set", series)
@@ -861,11 +885,12 @@ function K.url(id)
     return ("%s/%s/item/%d%s"):format(base, slug, id, K.house(slug))
 end
 
-function K.copyLink(page)
-    local address = K.url(page.id)
+function K.showAddress(address)
     if address == nil or type(UI.ShowWebsiteAddress) ~= "function" then return false end
     return UI.ShowWebsiteAddress(address) == true
 end
+
+function K.copyLink(page) return K.showAddress(K.url(page.id)) end
 
 -- The link of item `id` in what the player gave the Market, and the version it names.
 function K.linkIn(text, id)
@@ -1106,6 +1131,8 @@ function K.layoutByDay(page, inner)
     if box == nil then return end
     K.place(box.title, box, 0, 0, inner, 14)
     K.place(box.line, box, 0, -14, inner, K.BY_DAY_PLOT)
+    K.place(box.words, box, 0, -14, inner, 14)
+    K.place(box.app, box, 0, K.control() - K.BY_DAY_BOX)
     box.inner = inner
     K.sayEnds(page)
 end

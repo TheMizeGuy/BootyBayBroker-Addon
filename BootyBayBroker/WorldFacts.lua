@@ -1,5 +1,6 @@
--- Records where WoW Forever's service NPCs and mailboxes stand and what vendors offer, from the
--- windows the player opens: ids, places and days, never a name, a price or another player.
+-- Records where WoW Forever's service NPCs and mailboxes stand, what vendors offer and what
+-- profession trainers teach, from the windows the player opens: ids, places and days, never a name,
+-- a price or another player.
 
 local _, BBB = ...
 
@@ -8,6 +9,9 @@ if BBB.WORLD_FACTS_ENABLED == nil then BBB.WORLD_FACTS_ENABLED = true end
 BBB.WORLD_FACTS_QUEUE_MAX = BBB.WORLD_FACTS_QUEUE_MAX or 600
 
 local MAX_WORLD_FACT_ROWS = 800
+-- Characters all rows may hold together: one trainer's lessons can fill 4,500, and the saved file has
+-- no room for 800 such rows.
+local MAX_WORLD_FACT_TEXT = 1020000
 
 local S = {
     KEY = "worldFacts",
@@ -17,13 +21,20 @@ local S = {
     REV = 1,
     HEAD_CELLS = 20,
     MAX_ITEMS = 64,
+    -- Rows of a merchant's list that are read: gear and class goods are judged out before the cut to
+    -- `MAX_ITEMS`, so how many of them this character is shown decides nothing.
+    MAX_ROWS = 512,
     MAX_UNITS = 1000,
+    MAX_LESSONS = 400,
+    -- Readings of a merchant's list that brought nothing new; then his updates are ignored.
+    MAX_IDLE_READS = 3,
     -- Rows one character writes on one UTC day.
     MAX_DAY_ROWS = 300,
     MAX_EVICTIONS = 32,
     MAX_TRAINER_SERVICES = 400,
-    MAX_CLASS_LINES = 8,
     MAX_GOSSIP_OPTIONS = 32,
+    -- Items whose verdict is kept; past it all are judged anew.
+    MAX_JUDGED = 4096,
     MAX_CLASS = 31,
     MAX_DAY = 65535,
     DAY_SECONDS = 86400,
@@ -37,8 +48,9 @@ local S = {
     I32_MIN = -2147483648,
     I32_MAX = 2147483647,
 
-    -- Saved codes. The desktop app's reader holds the same ones, so never renumber them.
-    KIND = { place = 1, stock = 2 },
+    -- Saved codes. The desktop app's reader holds the same ones, so never renumber them. `stable` and
+    -- `class` are never recorded: either would tell the class of whoever opened the window.
+    KIND = { place = 1, stock = 2, lessons = 3 },
     OBJECT = { creature = 1, object = 2 },
     SERVICE = {
         trainer = 1, innkeeper = 2, banker = 4, auctioneer = 8, vendor = 16, stable = 32,
@@ -52,11 +64,9 @@ local S = {
     MAX_FLAGS = 7,
     ITEM_FLAG = { limited = 1, otherCost = 2 },
     MAX_ITEM_FLAGS = 3,
-    -- Skill line ids. A row says 0 when the profession could not be read.
+    -- Skill line ids. 0 stands for a profession not read, and such a trainer is not recorded.
     PROFESSION_LINES = { 129, 164, 165, 171, 182, 185, 186, 197, 202, 333, 356, 393, 755, 773 },
 
-    -- Members of `Enum.TrainerType`; any other counts as "other".
-    TRAINER_KINDS = { General = "general", Tradeskills = "profession", Pet = "pet" },
     FACTION_WORDS = { Alliance = "alliance", Horde = "horde", Neutral = "neither" },
     -- Icon file ids, the only thing used of a talk option. Trainers and vendors are missing because
     -- their own windows say more.
@@ -68,30 +78,37 @@ local S = {
         { "Banker", 8, "banker" }, { "AccountBanker", 67, "banker" },
         { "CharacterBanker", 68, "banker" }, { "MailInfo", 17, "mailbox" },
         { "Binder", 20, "innkeeper" }, { "Auctioneer", 21, "auctioneer" },
-        { "StableMaster", 22, "stable" },
     },
     EVENTS = {
-        "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "TRAINER_SHOW", "MERCHANT_SHOW",
-        "MERCHANT_UPDATE", "MERCHANT_CLOSED", "MAIL_SHOW", "PET_STABLE_SHOW", "CONFIRM_BINDER",
-        "GOSSIP_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "TRAINER_CLOSED", "MAIL_CLOSED",
-        "PET_STABLE_CLOSED", "GOSSIP_CLOSED",
+        "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "TRAINER_SHOW", "TRAINER_UPDATE", "MERCHANT_SHOW",
+        "MERCHANT_UPDATE", "MERCHANT_CLOSED", "MAIL_SHOW", "CONFIRM_BINDER", "GOSSIP_SHOW",
+        "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "TRAINER_CLOSED", "MAIL_CLOSED", "GOSSIP_CLOSED",
     },
+    -- `Enum.ItemClass`: weapons, armour, ammunition and quivers, each with the subclasses that are tools
+    -- for anyone (a mining pick or a hammer, and a fishing pole).
+    GEAR = { [2] = { [14] = true, [20] = true }, [4] = {}, [6] = {}, [11] = {} },
     -- Everything this file may read from the client; a test holds it to the list.
     READS = {
         "CreateFrame", "GetBuildInfo", "UnitGUID", "UnitPlayerControlled", "UnitFactionGroup",
-        "UnitClassBase", "UnitPosition", "UnitOnTaxi", "UnitInVehicle", "IsInInstance",
+        "UnitPosition", "UnitOnTaxi", "UnitInVehicle", "IsInInstance",
         "IsTradeskillTrainer", "GetNumTrainerServices", "GetTrainerServiceSkillLine",
-        "GetNumTalentTabs", "GetTalentTabInfo",
         "CanMerchantRepair", "GetMerchantNumItems", "GetMerchantItemID", "GetMerchantItemInfo",
-        "GetMerchantFilter", "LE_LOOT_FILTER_ALL",
         "C_Map.GetBestMapForUnit", "C_Map.GetPlayerMapPosition", "C_Trainer.GetTrainerType",
         "C_TradeSkillUI.GetTradeSkillDisplayName", "C_MerchantFrame.GetItemInfo",
         "C_GossipInfo.GetOptions", "Enum.PlayerInteractionType", "Enum.TrainerType",
+        "C_Item.GetItemInfo", "C_TooltipInfo.GetItemByID", "ITEM_CLASSES_ALLOWED",
+        "ITEM_RACES_ALLOWED", "RETRIEVING_ITEM_INFO", "Enum.TooltipDataLineType",
+        "Enum.TooltipDataUsageRequirementType",
     },
 
     -- Session state: never saved.
-    merchant = nil,
+    -- A trainer's lessons read before his record is held.
+    early = nil,
+    -- The open trainer, while the client does not call him one of a profession.
+    untyped = nil,
     held = {},
+    judged = {},
+    judgedCount = 0,
     seen = nil,
     written = nil,
     refusals = {},
@@ -109,6 +126,7 @@ for word, code in pairs(S.TRAINER) do S.TRAINER_BY_CODE[code] = word end
 for word, code in pairs(S.FACTION) do S.FACTION_BY_CODE[code] = word end
 S.PROFESSION_LINE_SET = {}
 for _, line in ipairs(S.PROFESSION_LINES) do S.PROFESSION_LINE_SET[line] = true end
+S.MAX_CELLS = S.HEAD_CELLS + math.max(3 * S.MAX_ITEMS, S.MAX_LESSONS)
 
 -- ── Reading the client ──────────────────────────────────────────────────────
 
@@ -323,17 +341,13 @@ end
 
 -- ── What a window serves ────────────────────────────────────────────────────
 
--- Class, weapon, riding and portal trainers all answer "general".
-function S.trainerKind()
-    local answer = S.int(S.first("C_Trainer.GetTrainerType"), 0, S.I32_MAX)
-    local kinds = S.value("Enum.TrainerType")
-    if answer == nil or type(kinds) ~= "table" then return nil end
-    for name, value in pairs(kinds) do
-        if type(name) == "string" and S.plain(value) == answer then
-            return S.TRAINER_KINDS[name] or "other"
-        end
-    end
-    return nil
+-- Whether the open trainer teaches a profession. Where the client says what he is, that alone counts.
+function S.teachesProfession()
+    local answer = S.call("C_Trainer.GetTrainerType")
+    -- `type` sees a secret's real type, and a secret is an answer.
+    if answer == nil or type(answer[1]) == "nil" then return S.first("IsTradeskillTrainer") == true end
+    local kind = S.int(answer[1], 0, S.I32_MAX)
+    return kind ~= nil and kind == S.field(S.value("Enum.TrainerType"), "Tradeskills")
 end
 
 -- The skill line a profession trainer teaches, or 0 if unclear. Services name their line in the
@@ -356,57 +370,6 @@ function S.skillLine()
         end
     end
     return found
-end
-
--- The names of the player's class skill lines, or nil. They come from the talent tabs, because no
--- call that names the lines directly has been confirmed in the game. A tab's name is the first
--- answer, or the second after an id.
-function S.classLines()
-    local count = S.int(S.first("GetNumTalentTabs"), 1, S.MAX_CLASS_LINES)
-    if count == nil then return nil end
-    local lines = {}
-    for i = 1, count do
-        local tab = S.call("GetTalentTabInfo", i)
-        if tab == nil then return nil end
-        local name = S.plain(tab[1])
-        if type(name) == "number" then name = S.plain(tab[2]) end
-        if type(name) ~= "string" or name == "" then return nil end
-        lines[name] = true
-    end
-    return lines
-end
-
--- A class trainer's services are all on the class's own lines and cover at least two. Weapon and
--- riding trainers teach other lines, and a portal trainer only one of the Mage's.
-function S.classTrainer()
-    local lines = S.classLines()
-    if lines == nil then return false end
-    local count = S.int(S.first("GetNumTrainerServices"), 1, S.MAX_TRAINER_SERVICES)
-    if count == nil then return false end
-    local seen, distinct = {}, 0
-    for i = 1, count do
-        local line = S.first("GetTrainerServiceSkillLine", i)
-        if type(line) ~= "string" or not lines[line] then return false end
-        if not seen[line] then
-            seen[line] = true
-            distinct = distinct + 1
-        end
-    end
-    return distinct >= 2
-end
-
--- The trainer's type with its class or skill line; nil for a pet trainer or an unclear one. A class
--- trainer teaches the class of whoever opens the window.
-function S.trainerFacts()
-    local kind = S.trainerKind()
-    if kind == "pet" then return nil end
-    local tradeskill = S.first("IsTradeskillTrainer")
-    if tradeskill == true or kind == "profession" then return "profession", S.skillLine() end
-    if kind ~= "general" or tradeskill ~= false then return nil end
-    local class = S.call("UnitClassBase", "player")
-    local id = class and S.int(class[2], 1, S.MAX_CLASS)
-    if id == nil or not S.classTrainer() then return nil end
-    return "class", id
 end
 
 function S.gossipServices()
@@ -456,25 +419,28 @@ function S.observe(services, close, kind)
     if who.objectKind == "creature" then details.faction = S.faction() end
     if services.vendor then details.repairs = S.first("CanMerchantRepair") == true end
     if services.trainer then
-        local trainerType, detail = S.trainerFacts()
-        if trainerType == nil then return S.refuse("trainer_unplaced") end
-        details.trainerType = trainerType
-        if trainerType == "class" then details.classId = detail else details.skillLine = detail end
+        if not S.teachesProfession() then return S.refuse("no_profession") end
+        details.trainerType, details.skillLine = "profession", S.skillLine()
     end
-    local npc = S.npcOf(who)
+    local npc, early = S.npcOf(who), S.early
     S.hold({ close = close, kind = kind, npc = npc,
         key = ("%s|%s|%s|%s"):format(close, tostring(kind), tostring(S.servicesMask(services)), npc),
-        details = details })
+        details = details, taught = services.trainer and early and early.npc == npc and early or nil })
     return true
 end
 
 function S.one(service, close, kind) return S.observe({ [service] = true }, close, kind) end
 
--- The same window again replaces the earlier record, and another NPC's records are let go.
+-- The same window again replaces the earlier record, and another NPC's records are let go. A trainer's
+-- lessons stay, because the same window without a closing event between is one visit.
 function S.hold(item)
     local kept = {}
     for _, held in ipairs(S.held) do
-        if held.npc == item.npc and held.key ~= item.key then kept[#kept + 1] = held end
+        if held.npc == item.npc and held.key ~= item.key then
+            kept[#kept + 1] = held
+        elseif held.key == item.key then
+            item.taught = item.taught or held.taught
+        end
     end
     kept[#kept + 1] = item
     while #kept > S.MAX_HELD do table.remove(kept, 1) end
@@ -494,13 +460,17 @@ function S.opened()
         if npc ~= nil and held.npc == npc then kept[#kept + 1] = held end
     end
     S.held = kept
-    if S.merchant ~= nil and "creature:" .. S.merchant.id ~= npc then S.merchant = nil end
 end
 
 function S.still(first, now)
     if now == nil or first == nil or now.continent ~= first.continent then return false end
     local dy, dx = now.posY - first.posY, now.posX - first.posX
     return dy * dy + dx * dx <= S.STILL_YARDS * S.STILL_YARDS
+end
+
+function S.keep(details)
+    local ok, stored = pcall(S.write, BBB, details)
+    if ok and stored == true then S.recorded = S.recorded + 1 end
 end
 
 -- Writes what the window showed, but only if the character still stands where it was read.
@@ -513,8 +483,7 @@ function S.release(close, kind)
             if here == nil then here = S.readPlace() or false end
             if here and S.still(item.details.place, here) then
                 item.details.day = S.today() or item.details.day
-                local ok, stored = pcall(S.write, BBB, item.details)
-                if ok and stored == true then S.recorded = S.recorded + 1 end
+                for _, row in ipairs(S.rowsOf(item)) do S.keep(row) end
             else
                 S.refuse("moved")
             end
@@ -523,11 +492,32 @@ function S.release(close, kind)
         end
     end
     for _, item in ipairs(kept) do S.held[#S.held + 1] = item end
-    if close == "MERCHANT_CLOSED" then
-        if here == nil and S.merchant ~= nil then here = S.readPlace() or false end
-        S.flushStock(here)
-    end
 end
+
+-- The rows a window leaves: the place, and beside it what a merchant sells or a trainer teaches. None
+-- for a merchant with no good that everyone is shown, nor for a trainer of no known profession.
+function S.rowsOf(item)
+    local d = item.details
+    if item.goods == nil then
+        local lessons = S.lessonsOf(item)
+        if d.skillLine == 0 then
+            S.refuse("no_profession")
+            return {}
+        end
+        return { d, lessons }
+    end
+    local items = {}
+    for _, good in ipairs(item.goods) do
+        if #items < S.MAX_ITEMS and S.forEveryone(good[1]) then items[#items + 1] = good end
+    end
+    if #items == 0 then
+        S.refuse("no_goods")
+        return {}
+    end
+    return { d, { kind = "stock", day = d.day, id = d.id, place = d.place, items = items } }
+end
+
+-- ── A merchant's goods ──────────────────────────────────────────────────────
 
 -- `{ id, units, flags }`: never a price, and never how many of a limited supply are left.
 function S.stockItem(i)
@@ -554,61 +544,203 @@ function S.stockItem(i)
     return { id, units, flags }
 end
 
--- With a class filter on, the merchant list shows only part of the stock.
-function S.listShowsAll()
-    if S.fn("GetMerchantFilter") == nil then return true end
-    local all = S.int(S.value("LE_LOOT_FILTER_ALL"), 0, S.I32_MAX)
-    return all ~= nil and S.int(S.first("GetMerchantFilter"), 0, S.I32_MAX) == all
+-- How many rows of the merchant's list there are to read.
+function S.stockCount()
+    return math.min(S.int(S.first("GetMerchantNumItems"), 0, S.U32) or 0, S.MAX_ROWS)
 end
 
-function S.readStock()
-    if not S.listShowsAll() then
-        S.refuse("stock_filtered")
-        return nil
-    end
-    local count = S.int(S.first("GetMerchantNumItems"), 0, S.U32) or 0
-    if count > S.MAX_ITEMS then count = S.MAX_ITEMS end
+-- The player's filter can hide goods, so a missing one is no proof that he does not sell it.
+function S.readStock(count)
     local items = {}
     for i = 1, count do
         local item = S.stockItem(i)
-        if item then items[#items + 1] = item end
+        if item then
+            items[#items + 1] = item
+            -- Asking has the client load it before the window closes and it is judged.
+            if S.judged[item[1]] == nil then S.itemClass(item[1]) end
+        end
     end
     return items
 end
 
--- The stock is read now and at every update, and the fullest list is written when the window
--- closes.
+-- The stock is read now and while an update shows a longer list. The fullest is judged and written
+-- when the window closes, on the day of the writing: one open past midnight must not write an older
+-- day than the store's newest.
 function S.onMerchantShow()
-    S.merchant = nil
-    S.one("vendor", "MERCHANT_CLOSED")
-    local who = S.who()
-    if who == nil or who.objectKind ~= "creature" then return end
-    local place = S.readPlace()
-    if place == nil then return end
-    local items = S.readStock()
-    if items == nil then return end
-    S.merchant = { id = who.id, place = place, day = S.today(), items = items }
+    local item = S.one("vendor", "MERCHANT_CLOSED") and S.held[#S.held] or nil
+    if item ~= nil and item.details.objectKind == "creature" then
+        item.goods, item.idle = S.readStock(S.stockCount()), 0
+    end
 end
 
--- Uses the day of the writing: a window open past midnight must not write an older day than the
--- store's newest.
-function S.flushStock(here)
-    local pending = S.merchant
-    S.merchant = nil
-    if pending == nil or #pending.items == 0 then return end
-    if not (here and S.still(pending.place, here)) then return S.refuse("moved") end
-    local ok, stored = pcall(BBB.RecordWorldFact, BBB, {
-        kind = "stock", day = S.today() or pending.day, id = pending.id, place = pending.place,
-        items = pending.items,
-    })
-    if ok and stored == true then S.recorded = S.recorded + 1 end
-end
-
+-- An update comes with every purchase, so a list already read whole is not read again. One with a row
+-- the client never gives up would be, each time, but for `MAX_IDLE_READS`.
 function S.onMerchantUpdate()
-    local pending = S.merchant
-    if pending == nil then return end
-    local again = S.readStock()
-    if again ~= nil and #again > #pending.items then pending.items = again end
+    for _, held in ipairs(S.held) do
+        if held.goods ~= nil and held.idle < S.MAX_IDLE_READS then
+            local count = S.stockCount()
+            if count > #held.goods and held.npc == S.npcOf(S.who()) then
+                local again = S.readStock(count)
+                if #again > #held.goods then held.goods = again else held.idle = held.idle + 1 end
+            end
+        end
+    end
+end
+
+-- ── Which goods everyone is shown ───────────────────────────────────────────
+--
+-- A merchant's window can hide goods by class and race, so one that it shows to some alone would tell
+-- the character's. What is read here is the item's own and the same for every character.
+
+-- The words of a client string, up to its first place; nil for none.
+function S.opening(name)
+    local format = S.plain(S.value(name))
+    return type(format) == "string" and format:match("^[^%%]+") or nil
+end
+
+-- The left words of a tooltip line, "" where it has none; nil for a line that does not read.
+function S.wordsOf(line)
+    local ok, text = pcall(S.index, line, "leftText")
+    if not ok then return nil end
+    -- `type` sees a secret's real type, while `S.plain` makes it nil.
+    if type(text) == "nil" then return "" end
+    text = S.plain(text)
+    return type(text) == "string" and text or nil
+end
+
+-- Whether the client marks the line as the races or the classes that may use the item.
+function S.raceOrClass(line)
+    local kind = S.field(S.value("Enum.TooltipDataLineType"), "UsageRequirement")
+    local need = S.field(S.value("Enum.TooltipDataUsageRequirementType"), "RaceClass")
+    return kind ~= nil and need ~= nil and S.field(line, "type") == kind
+        and S.field(line, "requirementType") == need
+end
+
+-- Whether the item's tooltip names the classes or the races that may use it, told by the client's own
+-- words or by its mark. nil while it does not read, or without those words. Only the first line says
+-- that the item is loading; further down, what a recipe makes can be.
+function S.namesClassesOrRaces(id)
+    local classes, races = S.opening("ITEM_CLASSES_ALLOWED"), S.opening("ITEM_RACES_ALLOWED")
+    local loading = S.opening("RETRIEVING_ITEM_INFO")
+    if classes == nil or races == nil or loading == nil then return nil end
+    local lines = S.field(S.first("C_TooltipInfo.GetItemByID", id), "lines")
+    if type(lines) ~= "table" or #lines == 0 then return nil end
+    for i = 1, #lines do
+        local line = S.field(lines, i)
+        local words = S.wordsOf(line)
+        if words == nil or (i == 1 and (words == "" or words == loading)) then return nil end
+        if words:sub(1, #classes) == classes or words:sub(1, #races) == races or S.raceOrClass(line) then
+            return true
+        end
+    end
+    return false
+end
+
+-- An item's class and subclass, nil until the client has loaded it; the name and the price before them
+-- are never kept.
+function S.itemClass(id)
+    local facts = S.tail("C_Item.GetItemInfo", 12, id) or {}
+    return S.int(facts[1], 0, S.I32_MAX), S.int(facts[2], 0, S.I32_MAX)
+end
+
+-- False for a good that only some classes or races may use, and for gear (`S.GEAR`), of which the
+-- window may hide what a class cannot use. nil while the client has not loaded it: left out like
+-- those, but asked again next time.
+function S.forEveryone(id)
+    if S.judged[id] ~= nil then return S.judged[id] end
+    local class, sub = S.itemClass(id)
+    if class == nil or sub == nil then return nil end
+    local tools, verdict = S.GEAR[class], false
+    if tools == nil or tools[sub] then
+        local named = S.namesClassesOrRaces(id)
+        if named == nil then return nil end
+        verdict = not named
+    end
+    if S.judgedCount >= S.MAX_JUDGED then S.judged, S.judgedCount = {}, 0 end
+    S.judged[id], S.judgedCount = verdict, S.judgedCount + 1
+    return verdict
+end
+
+-- ── What a trainer teaches ──────────────────────────────────────────────────
+
+-- The profession most of the open trainer's lessons belong to, and the spells of those lessons,
+-- rising; nil for none. They come from the list LevelingObserve.lua holds, so the window is not read
+-- twice. A service that is no recipe or rank of that profession is left out. Where the player's filter
+-- hides some, only the profession is kept: the rest would tell the character's skill.
+function S.lessonsListed()
+    local rows = S.guarded(BBB, "LevelingTrainerServices")
+    local line = S.int(S.guarded(BBB, "LevelingTrainerLine"), 1, S.I32_MAX)
+    if type(rows) ~= "table" or not S.PROFESSION_LINE_SET[line] then return nil end
+    local seen, lessons = {}, {}
+    for _, row in ipairs(rows) do
+        local spell = S.int(S.field(row, "spell") or S.field(row, "tip"), 1, S.I32_MAX)
+        if spell ~= nil and not seen[spell] and S.field(row, "line") == line then
+            seen[spell] = true
+            lessons[#lessons + 1] = spell
+        end
+    end
+    if #lessons == 0 then return nil end
+    if S.guarded(BBB, "LevelingTrainerShowsAll") ~= true then return { line = line, lessons = {} } end
+    table.sort(lessons)
+    for i = #lessons, S.MAX_LESSONS + 1, -1 do lessons[i] = nil end
+    return { line = line, lessons = lessons }
+end
+
+-- LevelingObserve.lua calls this each time it has read a trainer's window, and drops its list when
+-- the window closes. So the fullest reading is kept with the record held for that trainer. The first
+-- can come before that record does, since the client promises no order between two files' events; it
+-- waits in `S.early` until this file has handled its own.
+function S.onTrainerRead(reason) pcall(S.takeLessons, reason) end
+
+function S.takeLessons(reason)
+    if reason ~= "trainer" or not S.armed() then return end
+    local taught = S.lessonsListed()
+    if taught == nil then return end
+    taught.npc = S.npcOf(S.who())
+    for _, held in ipairs(S.held) do
+        if held.npc == taught.npc and held.details.skillLine ~= nil then
+            if held.taught == nil or #taught.lessons > #held.taught.lessons then held.taught = taught end
+            return
+        end
+    end
+    S.early = taught
+end
+
+function S.onTrainerShow()
+    S.untyped = nil
+    if S.one("trainer", "TRAINER_CLOSED") ~= true and not S.teachesProfession() then
+        S.untyped = S.npcOf(S.who())
+    end
+end
+
+-- A window can open before its services or the trainer's type are there, or with a filter that hides
+-- them all.
+function S.onTrainerUpdate()
+    local npc = S.npcOf(S.who())
+    for _, held in ipairs(S.held) do
+        if held.details.skillLine == 0 and held.npc == npc then
+            held.details.skillLine = S.skillLine()
+        end
+    end
+    if S.untyped ~= nil and S.untyped == npc and S.teachesProfession() then S.onTrainerShow() end
+end
+
+-- The row of the lessons read at this trainer, or nil. It names the same profession as his place: the
+-- lessons settle one the window's own words left at 0, and are let go where those say another.
+function S.lessonsOf(item)
+    local d, taught = item.details, item.taught
+    if taught == nil or d.objectKind ~= "creature" then return nil end
+    if d.skillLine == 0 then d.skillLine = taught.line end
+    if d.skillLine ~= taught.line then
+        S.refuse("two_professions")
+        return nil
+    end
+    if #taught.lessons == 0 then
+        S.refuse("filtered")
+        return nil
+    end
+    return { kind = "lessons", day = d.day, id = d.id, place = d.place, skillLine = d.skillLine,
+        lessons = taught.lessons }
 end
 
 -- ── The store ───────────────────────────────────────────────────────────────
@@ -749,15 +881,22 @@ function S.cap()
     return math.floor(cap)
 end
 
+function S.textOf(row)
+    local packed = type(row) == "table" and row[3] or nil
+    return type(packed) == "string" and #packed or 0
+end
+
+-- The oldest rows give way to a new one, by their number and by their text.
 function S.admit(store, row)
-    local cap = S.cap()
+    local cap, text = S.cap(), S.textOf(row)
+    for i = 1, #store.rows do text = text + S.textOf(store.rows[i]) end
     local budget = S.MAX_EVICTIONS
-    while #store.rows >= cap and budget > 0 do
-        table.remove(store.rows, 1)
+    while (#store.rows >= cap or text > MAX_WORLD_FACT_TEXT) and budget > 0 do
+        text = text - S.textOf(table.remove(store.rows, 1))
         S.bump(store, "overflowLost")
         budget = budget - 1
     end
-    if #store.rows >= cap then
+    if #store.rows >= cap or text > MAX_WORLD_FACT_TEXT then
         S.bump(store, "overflowLost")
         return false
     end
@@ -779,10 +918,11 @@ function S.dayMemory(store, day)
     return S.seen.keys
 end
 
--- One row a day for an NPC with the same services in the same ten-yard cell, and one for a vendor's
--- stock.
+-- One row a day for an NPC with the same services in the same ten-yard cell, one for a vendor's stock
+-- and one for a trainer's lessons.
 function S.dayKey(d)
     if d.kind == "stock" then return ("s%d"):format(d.id) end
+    if d.kind == "lessons" then return ("l%d"):format(d.id) end
     local p = d.place
     return ("p%d.%d.%d.%d.%d"):format(d.id, d.servicesMask, p.continent,
         math.floor(p.posX / S.CELL_YARDS), math.floor(p.posY / S.CELL_YARDS))
@@ -870,8 +1010,20 @@ function S.placeCells(place)
     return { f, map, mapX, mapY, place.continent, place.posY, place.posX, height }
 end
 
--- The 20 head cells and three for each item, or nil. The same rules as the wire's `WorldFact`, so
--- nothing is written that another side refuses.
+-- Adds the number of lessons and each lesson, which must rise; nil for any other list.
+function S.addLessons(cells, lessons)
+    local last = 0
+    cells[#cells + 1] = #lessons
+    for i = 1, #lessons do
+        if not S.whole(lessons[i], last + 1, S.I32_MAX) then return nil end
+        last = lessons[i]
+        cells[#cells + 1] = last
+    end
+    return cells
+end
+
+-- The 20 head cells, then three for each item of a stock and one for each lesson; or nil. The same
+-- rules as the wire's `WorldFact`, so nothing is written that another side refuses.
 function S.cells(d)
     local W = S.whole
     local addon, build = S.addonVersion(), S.clientBuild()
@@ -910,11 +1062,18 @@ function S.cells(d)
         local items = d.items
         if type(items) ~= "table" or #items < 1 or #items > S.MAX_ITEMS then return nil end
         head = { S.KIND.stock, S.REV, addon, build, S.OBJECT.creature, d.id, 0, 0, 0, 0, 0 }
+    elseif d.kind == "lessons" then
+        if type(d.lessons) ~= "table" or #d.lessons < 1 or #d.lessons > S.MAX_LESSONS
+            or not S.PROFESSION_LINE_SET[d.skillLine] then
+            return nil
+        end
+        head = { S.KIND.lessons, S.REV, addon, build, S.OBJECT.creature, d.id, 0, 0, 0, d.skillLine, 0 }
     else
         return nil
     end
     local cells = head
     for _, cell in ipairs(place) do cells[#cells + 1] = cell end
+    if d.kind == "lessons" then return S.addLessons(cells, d.lessons) end
     local items = d.kind == "stock" and d.items or {}
     cells[#cells + 1] = #items
     -- By index, so a hole refuses the row rather than writing fewer triples than its count.
@@ -937,12 +1096,12 @@ function S.split(packed)
     local cells, n = {}, 0
     for raw in (packed .. ","):gmatch("([^,]*),") do
         n = n + 1
-        if n > S.HEAD_CELLS + 3 * S.MAX_ITEMS then return nil end
+        if n > S.MAX_CELLS then return nil end
         local pattern = (n >= 17 and n <= 19) and "^%-?%d+$" or "^%d+$"
         if not raw:find(pattern) then return nil end
         cells[n] = tonumber(raw)
     end
-    if n < S.HEAD_CELLS or (n - S.HEAD_CELLS) % 3 ~= 0 then return nil end
+    if n < S.HEAD_CELLS then return nil end
     return cells, n
 end
 
@@ -976,6 +1135,21 @@ function S.decode(row)
         ordinal = ordinal, day = day, kind = kind, rev = c[2], addon = c[3], build = c[4],
         id = c[6], place = place,
     }
+    if kind == "lessons" then
+        if c[5] ~= S.OBJECT.creature or c[7] ~= 0 or c[8] ~= 0 or c[9] ~= 0 or c[11] ~= 0
+            or not S.PROFESSION_LINE_SET[c[10]] or not W(c[20], 1, S.MAX_LESSONS)
+            or n ~= S.HEAD_CELLS + c[20] then
+            return nil
+        end
+        record.skillLine, record.lessons = c[10], {}
+        local last = 0
+        for i = 1, c[20] do
+            local spell = c[S.HEAD_CELLS + i]
+            if not W(spell, last + 1, S.I32_MAX) then return nil end
+            record.lessons[i], last = spell, spell
+        end
+        return record
+    end
     if not W(c[20], 0, S.MAX_ITEMS) or n ~= S.HEAD_CELLS + 3 * c[20] then return nil end
     if kind == "stock" then
         if c[5] ~= S.OBJECT.creature or c[7] ~= 0 or c[8] ~= 0 or c[9] ~= 0 or c[10] ~= 0
@@ -1037,10 +1211,10 @@ function S.noteWritten(store, ordinal)
     end
 end
 
---- The only writer. Returns true, or false and the reason. `details` holds `kind` ("place" or
---- "stock"), `day`, `id` and `place`. A place adds `objectKind`, `services` (a set of words),
---- `repairs`, `faction`, and `trainerType` with `classId` or `skillLine`; a stock adds `items`,
---- each `{ itemId, units, flags }`.
+--- The only writer. Returns true, or false and the reason. `details` holds `kind` ("place", "stock" or
+--- "lessons"), `day`, `id` and `place`. A place adds `objectKind`, `services` (a set of words),
+--- `repairs`, `faction`, and `trainerType` with `classId` or `skillLine`; a stock adds `items`, each
+--- `{ itemId, units, flags }`; lessons add `skillLine` and `lessons`, spell ids rising.
 function BBB:RecordWorldFact(details) return S.write(self, details) end
 
 function S.write(self, details)
@@ -1086,11 +1260,11 @@ S.HANDLERS = {
             S.one(service, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", S.int(kind, 0, S.I32_MAX))
         end
     end,
-    TRAINER_SHOW = function() S.one("trainer", "TRAINER_CLOSED") end,
+    TRAINER_SHOW = function() S.onTrainerShow() end,
+    TRAINER_UPDATE = function() S.onTrainerUpdate() end,
     MERCHANT_SHOW = function() S.onMerchantShow() end,
     MERCHANT_UPDATE = function() S.onMerchantUpdate() end,
     MAIL_SHOW = function() S.one("mailbox", "MAIL_CLOSED") end,
-    PET_STABLE_SHOW = function() S.one("stable", "PET_STABLE_CLOSED") end,
     -- The innkeeper's question has no closing event, but the talk window it comes from has.
     CONFIRM_BINDER = function() S.one("innkeeper", "GOSSIP_CLOSED") end,
     GOSSIP_SHOW = function()
@@ -1099,7 +1273,7 @@ S.HANDLERS = {
     end,
 }
 for _, close in ipairs({ "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "TRAINER_CLOSED", "MERCHANT_CLOSED",
-    "MAIL_CLOSED", "PET_STABLE_CLOSED", "GOSSIP_CLOSED" }) do
+    "MAIL_CLOSED", "GOSSIP_CLOSED" }) do
     S.HANDLERS[close] = function(kind) S.release(close, kind) end
 end
 
@@ -1116,18 +1290,19 @@ function S.sync()
             pcall(frame.UnregisterEvent, frame, event)
         end
     end
-    if not armed then S.merchant, S.held = nil, {} end
+    if not armed then S.early, S.held = nil, {} end
 end
 
 -- `CONFIRM_BINDER` is missing because it is asked inside a talk window.
 S.OPENS = { PLAYER_INTERACTION_MANAGER_FRAME_SHOW = true, TRAINER_SHOW = true, MERCHANT_SHOW = true,
-    MAIL_SHOW = true, PET_STABLE_SHOW = true, GOSSIP_SHOW = true }
+    MAIL_SHOW = true, GOSSIP_SHOW = true }
 
 function S.dispatch(_, event, ...)
     if not S.armed() then return end
     if S.OPENS[event] then pcall(S.opened) end
     local handler = S.HANDLERS[event]
     if handler then pcall(handler, ...) end
+    S.early = nil
 end
 
 function S.start()
@@ -1138,6 +1313,7 @@ function S.start()
     if not ok or type(made) ~= "table" then return end
     S.frame = made
     pcall(made.SetScript, made, "OnEvent", S.dispatch)
+    S.guarded(BBB, "RegisterLevelingListener", S.onTrainerRead)
     S.sync()
 end
 
@@ -1155,7 +1331,7 @@ end
 --- market's are then taken back.
 function BBB:RetractRulesetWorldFacts()
     if S.guarded(self, "ForeverRulesetHardcore") ~= true then return end
-    S.merchant, S.held = nil, {}
+    S.early, S.held = nil, {}
     local written = S.written
     S.written = nil
     local store = S.peek()
@@ -1212,6 +1388,6 @@ BBB._seams.WorldFactState = function()
         seenDay = store and store.seenDay or nil, seenRows = store and store.seenRows or 0,
         storeRef = store and store.storeRef or nil,
         generation = store and store.generation or nil,
-        stockPending = S.merchant ~= nil, refusals = refusals, recorded = S.recorded,
+        refusals = refusals, recorded = S.recorded,
     }
 end

@@ -1,12 +1,10 @@
--- FerrymanLink.lua — WoW Forever: where to learn a recipe or a rank or buy a recipe item, and the
--- way there. A trainer one of the player's characters saw list it, or a merchant one of them met
--- (WhoSells.lua keeps where each stands), comes first; else Ferryman, the travel planner addon built
--- beside this one, named here through the global table it publishes, answers the nearest trainer of
--- the profession. From the player's click a trip goes to Ferryman where it takes one, else the
--- game's own map pin is set, else, with nobody to lead to, the game marks trainers on the minimap.
--- Ferryman absent, not ready, or answering nothing whole, its calls here answer nil. Nothing here
--- runs at load or on an event, and on a timer only a click's trip, handed over two frames after this
--- addon's stop of the one it repeats.
+-- FerrymanLink.lua — WoW Forever: where to learn a recipe or a rank or buy an item, and the way there.
+-- Whoever one of the player's characters met (WhoSells.lua) comes first, then the shared list
+-- (SharedPeople.lua), whose people have no name until the client gives one (CreatureNames.lua). For a
+-- trainer who only might teach it Ferryman is asked too: the travel planner addon built beside this one,
+-- named here through the global table it publishes, whose calls may be missing or answer nothing whole.
+-- From the player's click a trip goes to Ferryman, else the game's own map pin is set, else its marks of
+-- trainers go on the minimap. Nothing here runs at load or on an event.
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
@@ -120,18 +118,6 @@ end
 
 local function skillLineOf(key) return bookLineOf(key, TRAINER_LINES) end
 
---- The nearest trainer of a profession this character's faction can use, or nil. The lookup may be
---- slow, so ask only for what is selected.
-function BBB:TrainerPlace(professionKey)
-    local trainer = ferryman("Trainer")
-    if trainer == nil then return nil end
-    local line = skillLineOf(professionKey)
-    if line == nil then return nil end
-    local ok, answer = pcall(trainer, line)
-    if not ok then return nil end
-    return placeOf(answer)
-end
-
 local function clientCall(space, name)
     local ns = BBB.PlainValue(rawget(_G, space))
     if type(ns) ~= "table" then return nil end
@@ -182,6 +168,63 @@ local function zoneOf(map)
     return said(field(answer, "name"))
 end
 
+-- Somebody of the shared list (SharedPeople.lua) as a place, `shared`: by a name held already, else ""
+-- and said by his zone until the client names him (BBB:HoldPlace); nil with neither.
+local function listedPlace(who)
+    if type(who) ~= "table" then return nil end
+    local name, zone = said(who.name) or said(ask(BBB.CreatureName, who.npcID)) or "", zoneOf(who.uiMapID)
+    if name == "" and zone == nil then return nil end
+    return { name = name, uiMapID = who.uiMapID, x = who.x, y = who.y, zone = zone, yards = yardsOf(who.yards),
+        npcID = who.npcID, shared = true }
+end
+
+local function ferrymansTrainer(professionKey)
+    local trainer, line = ferryman("Trainer"), skillLineOf(professionKey)
+    if trainer == nil or line == nil then return nil end
+    local ok, answer = pcall(trainer, line)
+    return ok and placeOf(answer) or nil
+end
+
+local function trainerMet(place) return place.npcID ~= nil and ask(BBB.PersonMetAt, "t", place.npcID) ~= nil end
+
+-- Ferryman's trainer `place` or the shared list's `other`, whoever is nearer.
+local function nearerOf(place, other)
+    if place == nil or other == nil then return place or other end
+    if place.npcID == other.npcID or other.yards == nil then return place end
+    return place.yards ~= nil and place.yards <= other.yards and place or other
+end
+
+-- The same of Ferryman's nearest trainer of the profession and the list's `listed`. Ferryman knows the
+-- trainers of the account's own play too, so where one of them was `asked` about something and did not list
+-- it, the list's goes first.
+local function nearestTrainer(professionKey, listed, asked)
+    local place, other = ferrymansTrainer(professionKey), listedPlace(listed)
+    if asked and place ~= nil and other ~= nil and place.npcID ~= other.npcID and trainerMet(place) then return other end
+    return nearerOf(place, other)
+end
+
+-- Whom to try before `certain`, whom the list says teaches it but on another map than the player's: the nearest
+-- trainer of the profession on the player's own of whom nothing is known, neither by a meeting nor by a lesson
+-- of the list, unless `certain` is no farther. A guard's point has no creature to meet, so it would never go.
+local function untriedHere(professionKey, line, certain)
+    local map = playerMap()
+    if map == nil or certain.uiMapID == map then return nil end
+    local place = ferrymansTrainer(professionKey)
+    if place ~= nil and (place.uiMapID ~= map or place.npcID == nil or trainerMet(place)
+        or ask(BBB.SharedTeaches, place.npcID) == true) then
+        place = nil
+    end
+    place = nearerOf(place, listedPlace(ask(BBB.SharedTrainerUntried, line, map)))
+    if place ~= nil and place.yards ~= nil and certain.yards ~= nil and certain.yards <= place.yards then return nil end
+    return place
+end
+
+--- The nearest trainer of a profession this character's faction can use, or nil. The lookup may be
+--- slow, so ask only for what is selected.
+function BBB:TrainerPlace(professionKey)
+    return nearestTrainer(professionKey, ask(BBB.SharedTrainer, bookLineOf(professionKey)), false)
+end
+
 -- Takes a spell id or a recipe key ("s:<id>").
 local function spellOf(service)
     if type(service) == "string" then service = tonumber(service:match("^s:(%d+)$")) end
@@ -192,6 +235,7 @@ end
 -- newest first): the nearest on the player's own map, else the one met last, one met where the client
 -- gave no place only where there is no other. A copy in a place's shape, and the entry it is of.
 local function seenPlace(seen)
+    if seen[1] == nil then return nil end
     local map, px, py = playerSpot()
     local best, bestYards, bestGap, unplaced = nil, nil, nil, nil
     for _, entry in ipairs(seen) do
@@ -216,12 +260,12 @@ local function seenPlace(seen)
 end
 
 --- Where to learn a recipe or a rank of a profession: `{ name, uiMapID, x, y, zone?, yards?,
---- npcID?, teaches }`, a copy of plain values. A trainer one of the player's characters saw list
---- it comes first (`teaches` true): the nearest on the player's own map, else the one seen most
---- recently. Else Ferryman's nearest trainer of the profession, as TrainerPlace answers,
---- `teaches` false: not checked for this recipe or rank. `service` is the recipe's spell id
---- or key ("s:<id>"), `rankAt` the skill the rank's training passes; with neither, the
---- answer is TrainerPlace's as it is. Ask only for what is selected.
+--- npcID?, shared?, teaches }`, a copy of plain values. `teaches` is true for a trainer one of the
+--- player's characters saw list it (the nearest on the player's own map, else the one seen last), then
+--- for the nearest the shared list says teaches it; false for the nearest of the profession. One of whom
+--- nothing is known yet, on the player's own map, goes before one of the list's who stands farther off on
+--- another. `service` is the recipe's spell id or key ("s:<id>"), `rankAt` the skill the rank's training
+--- passes; with neither the answer is TrainerPlace's. Ask only for what is selected.
 function BBB:LearnPlace(professionKey, service, rankAt)
     local spell, rank = spellOf(service), id(rankAt)
     local asked = spell ~= nil or rank ~= nil
@@ -232,35 +276,72 @@ function BBB:LearnPlace(professionKey, service, rankAt)
         place.teaches = true
         return place
     end
-    place = self:TrainerPlace(professionKey)
-    if place ~= nil and asked then place.teaches = false end
+    if not asked then return self:TrainerPlace(professionKey) end
+    local listed = ask(BBB.SharedTrainer, line, spell, rank)
+    local certain = type(listed) == "table" and listed.teaches and listedPlace(listed) or nil
+    if certain ~= nil then
+        place = untriedHere(professionKey, line, certain)
+    else
+        place = nearestTrainer(professionKey, listed, true)
+    end
+    if place == nil then place = certain end
+    if place ~= nil then place.teaches = place == certain end
     return place
 end
 
---- Where a merchant one of the player's characters met sells recipe item `itemId`, as LearnPlace
---- answers a place, with `sells` true, `at` when he was met, `few` where he had only so many and
---- `favor` where Merchant's Favor is what he asks; nil where nobody met sells it. The nearest on the
---- player's own map, else the one met last; one who had none left (`gone`, said in his price's place)
---- only where nobody met had it. It asks Ferryman nothing.
-function BBB:SellerPlace(itemId)
-    local sellers, stocked = ask(BBB.SellersMet, itemId), {}
+--- Where a merchant sells `itemId`, as LearnPlace answers a place, with `sells` true and `few` where he
+--- keeps only so many. Of those the player's characters met, the nearest on the player's own map, else
+--- the one met last, with `at` when that was and `favor` where Merchant's Favor is what he asks; else the
+--- nearest of the shared list, of whom no price and no day is known; else one who had none left when he
+--- was met (`gone`, said in his price's place). With `forGold`, as beside a merchant's price in gold, only
+--- one who asks nothing else. nil where nobody is known, which costs a hover that asks it of every row
+--- nothing. It asks Ferryman nothing.
+function BBB:SellerPlace(itemId, forGold)
+    local sellers = ask(BBB.SellersMet, itemId)
     if type(sellers) ~= "table" then return nil end
-    for _, seller in ipairs(sellers) do
-        local _, _, _, gone = BBB.SellerOffer(seller, itemId)
-        if not gone then stocked[#stocked + 1] = seller end
+    local place, who, out = nil, nil, nil
+    if sellers[1] ~= nil then
+        local stocked = {}
+        out = {}
+        for _, seller in ipairs(sellers) do
+            local copper, _, _, gone = BBB.SellerOffer(seller, itemId)
+            local list = gone and out or stocked
+            if copper ~= nil or not forGold then list[#list + 1] = seller end
+        end
+        place, who = seenPlace(stocked)
     end
-    local place, who = seenPlace(#stocked > 0 and stocked or sellers)
-    if place == nil then return nil end
-    local _, favor, few, gone = BBB.SellerOffer(who, itemId)
-    place.sells, place.at, place.favor, place.few, place.gone = true, who.at, not gone and favor or nil, few, gone
-    if gone then place.asks = label("TRAVEL_SOLD_OUT", "sold out") end
+    if place == nil then
+        local listed = ask(BBB.SharedSeller, itemId, forGold)
+        place = listedPlace(listed)
+        if place ~= nil then
+            place.sells, place.few = true, listed.few or nil
+            return place
+        end
+        if out ~= nil then place, who = seenPlace(out) end
+    end
+    if place ~= nil then
+        local _, favor, few, gone = BBB.SellerOffer(who, itemId)
+        place.sells, place.at, place.favor, place.few, place.gone = true, who.at, not gone and favor or nil, few, gone
+    else
+        local listed = ask(BBB.SharedSellerOut, itemId, forGold)
+        place = listedPlace(listed)
+        if place == nil then return nil end
+        place.sells, place.at, place.gone = true, listed.at, true
+    end
+    if place.gone then place.asks = label("TRAVEL_SOLD_OUT", "sold out") end
     return place
+end
+
+--- Whether SellerPlace would name anybody, whatever he asks, for a list that asks it of every row.
+function BBB:SellerKnown(itemId)
+    local met = ask(BBB.SellersMet, itemId)
+    return type(met) == "table" and met[1] ~= nil or ask(BBB.SharedSells, itemId) == true
 end
 
 --- Whether LearnPlace can name a place for a recipe or a rank, asking Ferryman nothing: a
---- trainer one of the player's characters saw list it (then `true, true`), or a Ferryman whose
---- Trainer answers the profession's line. A list of steps may ask it of every row; LearnPlace
---- itself, of what is selected or pressed.
+--- trainer one of the player's characters saw list it or one of the shared list (then `true, true`),
+--- or a Ferryman whose Trainer answers the profession's line. A list of steps may ask it of every row;
+--- LearnPlace itself, of what is selected or pressed.
 function BBB:LearnPlaceOffered(professionKey, service, rankAt)
     local spell, rank = spellOf(service), id(rankAt)
     local line = (spell ~= nil or rank ~= nil) and bookLineOf(professionKey) or nil
@@ -271,6 +352,7 @@ function BBB:LearnPlaceOffered(professionKey, service, rankAt)
             return true, true
         end
     end
+    if line ~= nil and ask(BBB.SharedTrains, line, spell, rank) == true then return true, true end
     return ferryman("Trainer") ~= nil and skillLineOf(professionKey) ~= nil
 end
 
@@ -366,7 +448,8 @@ function BBB:TravelOffered()
 end
 
 --- `form` 1 gives name, zone and distance, 2 drops the zone, 3 gives the name alone. A place with
---- no name is said by its zone, which is never dropped.
+--- no name is said by its zone, which is never dropped; before a merchant's stands that one sells it, in
+--- the last form his trade alone.
 function BBB:PlaceWhereText(place, form)
     if type(place) ~= "table" then return nil end
     local name, zone = said(place.name), said(place.zone)
@@ -385,16 +468,21 @@ function BBB:PlaceWhereText(place, form)
         text = BBB.FormatLabel("TRAVEL_TEACHES", "Teaches it: %s", text)
     elseif place.teaches == false then
         text = BBB.FormatLabel("TRAVEL_NEAREST", "Might teach it: %s", text)
-    elseif place.sells then
+    elseif place.sells and name ~= nil then
         text = BBB.FormatLabel("TRAVEL_SELLS", "Sold by %s", text)
+    elseif place.sells then
+        local lead = form <= 2 and BBB.UI.OpenOnCapital(label("TOOLTIP_MERCHANT", "a merchant sells it"))
+            or label("VENDOR_COL_MERCHANT", "Merchant")
+        text = lead .. BBB.JoinSeparator() .. text
     end
     return text
 end
 
---- The same line in every form a surface may fall back to where its room runs short, the longest
---- first. A merchant's carries `place.asks`, his price in the surface's own words where nothing beside
---- it says it, and at its longest that he had only a few and how long ago he was met; `dated` where the
---- cost over it is his price, with its age. With no place, whom to ask for a trainer.
+--- The same line in every form a surface may fall back to where its room runs short, the longest first
+--- and at the last who or where alone. A merchant's carries `place.asks`, his price in the surface's own
+--- words where nothing beside it says it, and at its longest that he had only a few and how long ago he
+--- was met; `dated` where the cost over it is his price, with its age. With no place, whom to ask for a
+--- trainer.
 function BBB:PlaceForms(place, dated)
     if place == nil then
         return { label("TRAVEL_ASK", "Ask a city guard for a trainer"), label("TRAVEL_ASK_SHORT", "Ask a city guard") }
@@ -403,6 +491,7 @@ function BBB:PlaceForms(place, dated)
     if whole == nil then return forms end
     if not place.sells then
         for form = 1, 3 do forms[form] = self:PlaceWhereText(place, form) end
+        forms[4] = said(place.name) or said(place.zone)
         return forms
     end
     local function with(text, more)
@@ -513,11 +602,52 @@ function BBB:WayThere(place, professionKey)
     return self:PinOffered() and "pin" or nil
 end
 
+-- The name of somebody of the shared list, asked of the client: at once where it has it, else `onArrive`
+-- runs once it does.
+local function askName(place, onArrive)
+    if place ~= nil and place.shared and place.name == "" then
+        place.name = said(BBB:CreatureName(place.npcID, onArrive)) or ""
+    end
+end
+
 --- Put LearnPlace's or SellerPlace's answer in a surface's holder: `place`, `travel` (WayThere's word) and
---- `met`, the count of people met it was looked up at (BBB:PeopleMetSerial).
+--- `met`, the count of people met it was looked up at (BBB:PeopleMetSerial). Where the client names
+--- somebody of the shared list only later, the place is looked up again and `held.repaint` runs, unless
+--- the line says what a press did.
 function BBB:HoldPlace(held, place, professionKey)
     held.place = type(place) == "table" and place or nil
     held.travel, held.met, held.marked = self:WayThere(held.place, professionKey), ask(self.PeopleMetSerial), nil
+    held.heard = held.heard or function()
+        local now = held.place
+        if now == nil or not now.shared or now.name ~= "" or held.refused ~= nil or held.told ~= nil
+            or self:CreatureName(now.npcID) == nil then
+            return
+        end
+        held.met = nil
+        if callable(held.repaint) then pcall(held.repaint) end
+    end
+    askName(held.place, held.heard)
+end
+
+--- Who sells `itemId` and where, for a hover, which has no press: SellerPlace's line at its longest, or
+--- nil. `onArrive`, one function a surface, runs once the client names a merchant said by his zone here.
+--- With `elsewhere` nil for the one whose window is open; `forGold` as in SellerPlace.
+function BBB:SellerLine(itemId, onArrive, elsewhere, forGold)
+    local place = self:SellerPlace(itemId, forGold)
+    if place == nil or (elsewhere and place.npcID ~= nil and place.npcID == (BBB.WindowNpc())) then return nil end
+    askName(place, onArrive)
+    return self:PlaceForms(place)[1]
+end
+
+--- The same for beside a price in gold that somebody else asked: a merchant of the shared list who takes
+--- nothing but gold.
+function BBB:SellerListed(itemId, onArrive)
+    local listed = ask(BBB.SharedSeller, itemId, true)
+    local place = listedPlace(listed)
+    if place == nil then return nil end
+    place.sells, place.few = true, listed.few or nil
+    askName(place, onArrive)
+    return self:PlaceForms(place)[1]
 end
 
 --- Whether a holder's answer has to be looked up again, since somebody was met. Else, with nobody known, its

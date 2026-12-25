@@ -953,6 +953,15 @@ function BBB:CraftQueueShort(itemId)
     return 0
 end
 
+--- Whether one of the two items may be wanted for what the other is wanted for (P.standsFor, over the queue's
+--- plan as it stands): to buy both at once could meet one need twice.
+function BBB:CraftStandsFor(a, b)
+    local plan = P.now(self)
+    local reach = plan ~= nil and plan.reach or {}
+    if plan ~= nil then plan.reach = reach end
+    return P.standsFor(self, plan, reach, a, b)
+end
+
 -- What the crafts of `plan` take from the player's other characters, a station and a tool among it, which no
 -- list then holds: `{ { itemId, units } }`, the most first, those of `items` alone where given.
 function P.leftOff(plan, items)

@@ -1,9 +1,10 @@
 -- CreatureNames.lua — WoW Forever only: what the client calls a creature, by its number, in the
--- player's language. The Farm routes page (FarmsView.lua) asks for the creatures of a kill area,
--- which its document lists by number alone. The name is read off the tooltip data the client gives
--- for a creature link made up here: it carries no realm and no spawn, so it stands for no creature
--- in the world and nothing is read about one. Names are kept in session memory alone, and nothing
--- runs at load, at login or on an event; a timer only asks again for a name not sent yet.
+-- player's language. The Farm routes page (FarmsView.lua) asks for the creatures of a kill area and
+-- FerrymanLink.lua for a trainer or merchant of the shared list, both of which the delivered
+-- documents know by number alone. The name is read off the tooltip data the client gives for a
+-- creature link made up here: it carries no realm and no spawn, so it stands for no creature in the
+-- world and nothing is read about one. Names are kept in session memory alone, and nothing runs at
+-- load, at login or on an event; a timer only asks again for a name not sent yet.
 local _, BBB = ...
 
 -- Off, no creature is asked for and a kill area goes by its zone and its main drop.

@@ -81,15 +81,19 @@ end
 -- ── The store ───────────────────────────────────────────────────────────────
 --
 -- One map a side, by the person: `t` (a trainer) or `s` (a seller) and his npc id. Each is one
--- string, `at:map:x:y:`, when and where he was last met (0 for a part the client did not give),
--- then a trainer's `line:listed:ranks:name` (recipes he listed to a character as learnable, the
--- skills his ranks ask for) or a seller's `recipes:goods:name` (recipe items, and craft goods he
--- sells without limit), each `item=copper`, or `item=f` and its Merchant's Favor; behind one he
--- counts, `!` where he had a few and `-` where he had none left.
+-- string, `at:map:x:y:`, when and where he was last met (0 for a part the client did not give), then
+-- a trainer's `line:listed:ranks:name` (recipes he would teach a character, the skills his ranks ask
+-- for) or a seller's `recipes:goods:name` (recipe items, and craft goods he sells without limit), each
+-- `item=copper`, or `item=f` and its Merchant's Favor; behind one he counts, `!` where he had a few and
+-- `-` where he had none left.
+
+-- Behind a seller's goods stands `r` where his whole list had no other recipe item, `g` where it had no other
+-- goods but such as he counts. Only then is the record's silence a no: an older version wrote neither mark.
 
 -- `seen` holds the records read, each until its string moves; `serial` counts the people written
--- and let go.
-local M = { seen = {}, kinds = {}, serial = 0 }
+-- and let go. For the session alone, by their keys: `bare` who was met and had nothing a record keeps, and
+-- `refused` the goods a merchant would not sell this character.
+local M = { seen = {}, kinds = {}, serial = 0, bare = {}, refused = {} }
 
 -- This side's people, made only by a write; nil where the store holds a shape this build did not write.
 local function peopleOf(create)
@@ -132,6 +136,7 @@ local function readPerson(key, text)
         local recipes, goods, name = rest:match("^([^:]*):([^:]*):(.+)$")
         if name == nil then return nil end
         who.name, who.sells, who.recipes = name, {}, recipes ~= ""
+        who.all = { recipe = goods:find("r", 1, true) ~= nil, goods = goods:find("g", 1, true) ~= nil }
         for item, asks in (recipes .. "," .. goods):gmatch("(%d+)=(f?%d+[!-]?)") do
             item = whole(item, 1, ITEM_MAX)
             if item ~= nil then who.sells[item] = asks end
@@ -195,26 +200,33 @@ local function kindOf(item)
     return kind
 end
 
--- What a row of a merchant's list says of an item this file keeps, as the record writes it: `item, asks`.
+-- What a row of a merchant's list says of an item this file keeps: `item, kind, offer`, the offer as the record
+-- writes it, nil where it keeps none. Then true where the record's silence would be a wrong no: not of goods he
+-- merely counts or a recipe that costs something besides gold, which the shared list says of them itself.
 local function offerOf(row)
     local item = whole(row[1], 1, ITEM_MAX)
     local kind = item ~= nil and kindOf(item) or nil
     if not kind then return nil end
     local favor = whole(row.favor, 1, FAVOR_MAX)
     local copper = whole(row[2], 1, MONEY_MAX)
-    if favor == nil and copper == nil then return nil end
+    local counted = type(row.held) == "number"
     -- Goods he counts, or will not sell this character, are no supply; an item that teaches is bought once.
-    if kind == "goods" and (favor ~= nil or row.held ~= nil or row.refused) then return nil end
-    local left = type(row.held) == "number" and (row.held > 0 and "!" or "-") or ""
-    return item, (favor ~= nil and "f" .. cell(favor) or cell(copper)) .. left
+    if kind == "goods" and (copper == nil or row.held ~= nil or row.refused) then
+        return item, kind, nil, copper == nil or row.refused == true or not counted
+    elseif copper == nil and favor == nil then
+        return item, kind, nil, not row.other
+    end
+    local left = counted and (row.held > 0 and "!" or "-") or ""
+    return item, kind, (favor ~= nil and "f" .. cell(favor) or cell(copper)) .. left
 end
 
 -- How well he can sell it by the mark behind an offer: not now, a few times, always.
 local STOCK = { ["-"] = 0, ["!"] = 1 }
 local function stockOf(asks) return STOCK[asks:sub(-1)] or 2 end
 
--- The items of one kind as a record writes them, at most `room` bytes of them, and the room left.
-local function written(sells, kind, room)
+-- The items of one kind as a record writes them, at most `room` bytes of them, and the room left. `all[kind]`
+-- goes where one does not fit.
+local function written(sells, kind, room, all)
     local ids, parts = {}, {}
     for item in pairs(sells) do
         if kindOf(item) == kind then ids[#ids + 1] = item end
@@ -222,18 +234,36 @@ local function written(sells, kind, room)
     table.sort(ids)
     for _, item in ipairs(ids) do
         local part = cell(item) .. "=" .. sells[item]
-        if #part + 1 > room then break end
+        if #part + 1 > room then all[kind] = false break end
         parts[#parts + 1], room = part, room - #part - 1
     end
     return table.concat(parts, ","), room
 end
 
+local function marksOf(all) return (all.recipe and "r" or "") .. (all.goods and "g" or "") end
+
+-- Whether the merchant `key` last listed `item` as one he will not sell this character.
+local function refuses(key, item)
+    local held = M.refused[key]
+    return held ~= nil and held[item] == true
+end
+
+-- `refused` has every good he lists now, true for one he would not sell.
+local function noteRefused(key, refused)
+    for item, is in pairs(refused) do
+        if refuses(key, item) ~= is then
+            M.refused[key] = M.refused[key] or {}
+            M.refused[key][item], M.serial = is, M.serial + 1
+        end
+    end
+end
+
 --- What the merchant whose window is open sells, as VendorHistory.lua and LevelingObserve.lua read his
---- list: `rows` each `{ item, copper, held, refused, favor }` for one of it (`held` how many he has, false
---- where the client will not say and nil for no limit; `refused` where he will not sell it to this
---- character; `favor` where Merchant's Favor is what it costs; the item alone where its reader has no
---- price of it), `whole` true where every row was read. What a visit reads is joined, and takes the place
---- of what his last visit left once a read is whole, but for an item he still lists and nobody priced.
+--- list: `rows` each `{ item, copper, held, refused, other, favor }` for one of it (`copper` nil where its
+--- reader has no price of it; `held` how many he has, false where the client will not say and nil for no
+--- limit; `refused` where he will not sell it to this character; `other` where it costs something besides gold,
+--- `favor` Merchant's Favor), `isWhole` true where every row was read. What a visit reads is joined, and takes
+--- the place of what his last visit left once a read is whole, but for an item he still lists and nobody priced.
 function BBB:SellerMet(rows, isWhole)
     if type(rows) ~= "table" then return end
     local id, name = BBB.WindowNpc()
@@ -242,20 +272,24 @@ function BBB:SellerMet(rows, isWhole)
     if now == nil then return end
     local visit = M.visit
     if visit == nil or visit.id ~= id then
-        visit = { id = id, sells = {}, unpriced = {} }
+        visit = { id = id, sells = {}, unpriced = {}, gaps = {} }
         visit.map, visit.x, visit.y = BBB.StandingAt()
         M.visit = visit
     end
-    local read = {}
+    local read, gaps, refused = {}, {}, {}
     for _, row in ipairs(rows) do
         visit.unpriced[row[1]] = row[2] == nil and row.favor == nil or nil
-        local item, asks = offerOf(row)
-        -- Of two rows of one item, the one he has more of.
-        if item ~= nil and (read[item] == nil or stockOf(asks) > stockOf(read[item])) then read[item] = asks end
+        local item, kind, asks, isGap = offerOf(row)
+        -- Of two rows of one item, the one he has more of, and the one he would sell.
+        if asks ~= nil and (read[item] == nil or stockOf(asks) > stockOf(read[item])) then read[item] = asks end
+        if item ~= nil then gaps[item] = gaps[item] or isGap and kind or false end
+        if kind == "goods" then refused[item] = row.refused == true and refused[item] ~= false end
     end
     for item, asks in pairs(read) do visit.sells[item] = asks end
+    for item, kind in pairs(gaps) do visit.gaps[item] = kind or nil end
     visit.whole = visit.whole or isWhole == true
     local key = "s" .. cell(id)
+    noteRefused(key, refused)
     local was = people[key] ~= nil and person(key, people[key]) or nil
     if people[key] ~= nil and was == nil then return end
     local sells, map, x, y = visit.sells, visit.map, visit.x, visit.y
@@ -267,16 +301,61 @@ function BBB:SellerMet(rows, isWhole)
         for item, asks in pairs(visit.sells) do sells[item] = asks end
     end
     if x == nil and was ~= nil and was.x ~= nil then map, x, y = was.uiMapID, place(was.x), place(was.y) end
+    -- Whether that is all he lists of a kind.
+    local all = { recipe = visit.whole or was ~= nil and was.all.recipe, goods = visit.whole or was ~= nil and was.all.goods }
+    for item, kind in pairs(visit.gaps) do
+        if sells[item] == nil then all[kind] = false end
+    end
     if next(sells) == nil then
         if was ~= nil then people[key], M.seen[key], M.serial = nil, nil, M.serial + 1 end
+        -- Nobody is kept for nothing, but the shared list may name him for what he did not have.
+        if visit.whole and visit.bare ~= marksOf(all) and ask(self.SharedPeopleText, self) ~= nil then
+            visit.bare, M.bare[key], M.serial = marksOf(all), { at = now, name = name, all = all }, M.serial + 1
+        end
         return
     end
-    local recipes, room = written(sells, "recipe", PERSON_BYTES - HEAD_BYTES)
-    local body = table.concat({ cell(map or 0), cell(x or 0), cell(y or 0), recipes,
-        (written(sells, "goods", room)), name }, ":")
+    M.bare[key] = nil
+    local recipes, room = written(sells, "recipe", PERSON_BYTES - HEAD_BYTES, all)
+    local goods = (written(sells, "goods", room, all))
+    local body = table.concat({ cell(map or 0), cell(x or 0), cell(y or 0), recipes, goods .. marksOf(all), name }, ":")
     if visit.body == body then return end
     visit.body = body
     keep(people, key, now, body)
+end
+
+-- Somebody met as his record has him, or as he was met this session with nothing to keep, nil for one nobody met;
+-- then his key.
+local function personMet(kind, npcId)
+    local id, people = whole(BBB.PlainValue(npcId), 1, ID_MAX), peopleOf(false)
+    if id == nil then return nil end
+    local key = kind .. cell(id)
+    return people ~= nil and people[key] ~= nil and person(key, people[key]) or M.bare[key], key
+end
+
+--- When one of the player's characters of this side last met somebody, and his name: `kind` "s" for a
+--- merchant, "t" for a trainer; nil for one nobody met.
+function BBB:PersonMetAt(kind, npcId)
+    local who = personMet(kind, npcId)
+    if who == nil then return nil end
+    return who.at, who.name
+end
+
+--- What meeting the merchant `npcId` says of `itemId`: true where he had it, false where he was out of it or his
+--- record without it says that he does not sell it, `false, true` where he would not sell it to this character this
+--- session, nil where nobody met him or nothing is said. A record that holds all he listed of a kind says no by its
+--- silence: of an item that teaches whatever his stock, of goods where he never runs out (`few`: he counts them),
+--- never of what costs something besides gold (`other`), which it keeps for Merchant's Favor alone.
+function BBB:SellerSays(npcId, itemId, few, other)
+    local item = whole(BBB.PlainValue(itemId), 1, ITEM_MAX)
+    if item == nil then return nil end
+    local who, key = personMet("s", npcId)
+    if refuses(key, item) then return false, true end
+    if who == nil then return nil end
+    local asks = who.sells ~= nil and who.sells[item] or nil
+    if asks ~= nil then return stockOf(asks) > 0 end
+    local kind = not other and kindOf(item) or nil
+    if kind and who.all[kind] and (kind == "recipe" or not few) then return false end
+    return nil
 end
 
 --- Whether a trainer is kept as of just `at`, by the read made then: told off his record's first field.
@@ -327,6 +406,23 @@ function BBB:TrainerMet(npcId, read)
     keep(people, key, at, body)
 end
 
+--- The trainer whose window is open is met also where it showed nothing this character lacks and so left no
+--- record, or a page would lead back to him for good as one who might teach it. The shared list then says his
+--- profession; one it does not know is met for the session.
+function BBB:TrainerOpened()
+    local id, name = BBB.WindowNpc()
+    local people = id ~= nil and ask(self.SharedPeopleText, self) ~= nil and peopleOf(true) or nil
+    local now = people ~= nil and whole(ask(self.ServerNow, self), 1, EPOCH_MAX) or nil
+    local key = now ~= nil and "t" .. cell(id) or nil
+    if key == nil or people[key] ~= nil or M.bare[key] ~= nil then return end
+    local line, map, x, y = ask(self.SharedTrainerLine, self, id), BBB.StandingAt()
+    if line ~= nil and x ~= nil then
+        self:TrainerMet(id, { at = now, map = map, x = x, y = y, line = line, listed = {}, ranks = {}, name = name })
+    else
+        M.bare[key], M.serial = { at = now, name = name }, M.serial + 1
+    end
+end
+
 -- ── The answers ─────────────────────────────────────────────────────────────
 
 local NOBODY = {}
@@ -349,8 +445,10 @@ local function known()
             table.insert(held.trainers[who.line], who)
         elseif who ~= nil then
             for item in pairs(who.sells) do
-                held.sellers[item] = held.sellers[item] or {}
-                table.insert(held.sellers[item], who)
+                if not refuses(key, item) then
+                    held.sellers[item] = held.sellers[item] or {}
+                    table.insert(held.sellers[item], who)
+                end
             end
         end
     end

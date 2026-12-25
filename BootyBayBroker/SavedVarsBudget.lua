@@ -44,7 +44,8 @@
 -- house's last scan took (`global.scanner.houses`), what the last own scan's goods stood at
 -- (`global.scanLevels`), what the bags said
 -- no merchant buys (`global.merchantRefused`), the client build that refused the Disenchant press
--- (`global.disenchantRefused`), whom the player's goods are mailed to (`global.mailTo`), what
+-- (`global.disenchantRefused`) and the one that took several purchases of one press at a merchant
+-- (`global.merchantWhole`), whom the player's goods are mailed to (`global.mailTo`), what
 -- the player let go of on the auction house's Deals and Upgrades tabs (`global.houseMarks`), the
 -- realm registry, the verify and record tables, profiles, every consented upload table and
 -- everything the PLAYER wrote are never dropped. A file still past the line is recorded as a
