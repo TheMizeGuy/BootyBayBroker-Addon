@@ -4409,6 +4409,7 @@ local function inboxCensus(now)
             if key then
                 local S = INVOICE_KEY_SEPARATOR
                 census[#census + 1] = { index = i, digest = digestOf(key),
+                    itemName = invoice.itemName, count = count, paid = paid,
                     reading = tonumber(daysLeft), expiry = invoiceExpiry(now, daysLeft),
                     mailCells = tostring(invoice.buyout) .. S .. tostring(invoice.deposit)
                         .. S .. tostring(invoice.consignment) }
@@ -4416,6 +4417,70 @@ local function inboxCensus(now)
         end
     end
     return census
+end
+
+-- Forever can deliver one confirmed purchase in several letters. Only claim a complete
+-- group sent together; never subtract a partial delivery from a booking on speculation.
+function stand.claimSplit(self, cells, expiry)
+    if not expiry or not cells.who or not callable(self.GetGameVersion)
+        or self:GetGameVersion() ~= "forever" then return false end
+    local _, booked = claimTables(self)
+    local tolerance = BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600)
+    local lifetime = BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 86400)
+    local candidates = {}
+    for _, held in ipairs(booked or {}) do
+        if held.character == cells.who and held.itemName == cells.itemName
+            and tonumber(held.at) and math.abs(expiry - lifetime - held.at) <= tolerance
+            and (tonumber(held.count) or 0) > cells.count
+            and (tonumber(held.buyoutCopper) or 0) > cells.paid then
+            candidates[#candidates + 1] = held
+        end
+    end
+    if #candidates == 0 then return false end
+
+    local read = currentRead()
+    if read.census == nil then read.census = inboxCensus(cells.now) or false end
+    local parts, found = {}, false
+    local total = { itemName = cells.itemName, realmKey = cells.realmKey, who = cells.who,
+        count = 0, paid = 0, now = cells.now }
+    for _, part in ipairs(read.census or {}) do
+        -- daysLeft is a floating point reading, rounded down to seconds.
+        if part.itemName == cells.itemName and part.expiry and math.abs(part.expiry - expiry) <= 2 then
+            if read.assigned[part.index] ~= nil or not wholeCount(part.count) or part.count == 0
+                or not wholeCount(part.paid) or part.paid == 0 then return false end
+            parts[#parts + 1] = part
+            found = found or part.digest == cells.digest
+            total.count = total.count + part.count
+            total.paid = total.paid + part.paid
+        end
+    end
+    if not found or #parts < 2 then return false end
+    local booking
+    for _, held in ipairs(candidates) do
+        if invoiceGap(held, total, expiry, sentAfterBooking, true) then
+            if booking then return false end
+            booking = held
+        end
+    end
+    if not booking then return false end
+
+    -- Single-invoice matches take precedence. Check every part before changing any claim.
+    for _, part in ipairs(parts) do
+        part.realmKey, part.who, part.character, part.now = cells.realmKey, cells.who, cells.who, cells.now
+        if consumedMark(self, part, {}, true) or takeBooked(self, part, part.expiry, true)
+            or matchPending(self, part, part.expiry, true)
+            or ledgerHoldsMail(self, part.itemName, part.count, part.paid, part.expiry) then
+            return false
+        end
+    end
+    for index, held in ipairs(booked) do
+        if held == booking then
+            table.remove(booked, index)
+            for _, part in ipairs(parts) do markConsumed(self, part, cells.now, held.at) end
+            return true
+        end
+    end
+    return false
 end
 
 -- Mail.lua's question carries no index. Identical mails are handed out in inbox order, each after
@@ -4636,10 +4701,11 @@ local function claimInvoice(self, invoiceType, sender, subject, itemName, count,
     local expiry = invoiceExpiry(now, daysLeft)
     local mail = { digest = cells.digest, expiry = expiry, realmKey = cells.realmKey,
         character = who }
-    -- Nothing could own it, so the inbox is not read a second time.
+    -- Only a live inbox can establish that all parts of a split purchase are present.
     if (claimsOnly or not consumedMark(self, mail, used or {}, true))
         and not takeBooked(self, cells, expiry, true)
         and not matchPending(self, cells, expiry, true)
+        and (used or claimsOnly or not stand.claimSplit(self, cells, expiry))
     then
         return false
     end
