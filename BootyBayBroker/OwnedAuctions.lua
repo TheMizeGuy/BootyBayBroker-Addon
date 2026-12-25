@@ -101,13 +101,18 @@ function BBB.OwnedAuctionTimeLeftBand(info)
     return band + 1
 end
 
--- On the modern house `buyoutAmount` is the price of one unit, so the stack total is that times
--- `quantity`.
+-- Forever changes buyoutAmount from a unit price to the buyer's total on sold rows.
+function BBB.OwnedBuyoutIsTotal(status)
+    return status == 1 and BBB:GetGameVersion() == "forever"
+end
+
 function BBB.OwnedAuctionStackTotal(info, quantity)
     if type(info) ~= "table" then return 0 end
     local count = ownedCount(quantity)
-    if not count then return 0 end
-    return ownedCopper(ownedCopper(info.buyoutAmount) * count)
+    if not count or count == 0 then return 0 end
+    local amount = ownedCopper(info.buyoutAmount)
+    if BBB.OwnedBuyoutIsTotal(clampStatus(info.status)) then return amount end
+    return ownedCopper(amount * count)
 end
 
 --- When an auction ends, in `ServerNow` seconds. Nil for a sold row, whose seconds count down to
