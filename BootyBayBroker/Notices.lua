@@ -158,9 +158,8 @@ local function faultOf(self, state)
     return "unconfirmed"
 end
 
--- Whether only the player's own scan prices this WoW Forever market. There nothing but the scan's
--- own key prices, whatever realm is known. In Korea and Taiwan that is so, too, while the market has
--- no name to look a delivered price up by.
+-- Whether this WoW Forever market has no name to look a desktop delivery up by, so the player's
+-- scan or a price file has to stand on its own.
 local function ownScanOnly(self)
     if clientCall(self.GetGameVersion, self) ~= "forever" then return false end
     return clientCall(self.LocalSweepOnlyMarket, self) == true
@@ -170,8 +169,7 @@ end
 
 -- Why the identity shuts the price lookup: "realm" where no realm is known, "character" where the
 -- region is unread, or the faction where the market key carries one (all but Retail's). An unread
--- name shuts nothing, since it keys no price. Where only the own scan prices, the lookup is shut
--- unless the scan's key answers.
+-- name shuts nothing, since it keys no price.
 local function pricesClosed(self, state)
     local known = clientCall(self.GetKnownRealmName, self)
     if known ~= nil and #(state and state.missing or EMPTY) == 0 then return nil end
@@ -180,6 +178,7 @@ local function pricesClosed(self, state)
         for _, part in ipairs(known ~= nil and state and state.missing or {}) do
             if part == "faction" then return "character" end
         end
+        if clientCall(self.PackagedPricesOpen, self) == true then return nil end
         return "realm"
     end
     if known == nil then return "realm" end

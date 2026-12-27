@@ -342,8 +342,7 @@ local function rebuildScanPrices(armRetry)
     -- The newer of the uploaded and the local scan. A corrupt time sorts oldest.
     local envelope = currentEnvelope(key)
     local held = currentEnvelope(key, LOCAL_SCAN_STORE)
-    if held and (not envelope or BBB.NormalizeStamp(held, "scannedAt")
-        > BBB.NormalizeStamp(envelope, "scannedAt")) then
+    if held and (not envelope or shared.madeAt(held) > shared.madeAt(envelope)) then
         envelope = held
     end
     if not envelope then return end

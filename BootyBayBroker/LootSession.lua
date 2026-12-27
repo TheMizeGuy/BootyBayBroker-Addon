@@ -849,6 +849,8 @@ function L.onLoot(ready)
     local n = L.lootCount()
     local now = L.now()
     local w = L.window
+    -- Before anything is taken, and long after the balance came: a 0 is one now.
+    if ready and L.lastMoney == nil then L.lastMoney = L.money() end
     if ready and w ~= nil and L.otherWindow(w, n) then
         L.closeWindow()
         w = nil

@@ -186,10 +186,13 @@ function BBB:MailOnWayLetters(text, readAt, now)
     return out
 end
 
---- The text after the receiver's mailbox was read at `readAt`, or nil where nothing is left.
+--- The text after the receiver's mailbox was read at `readAt` (nil for never), or nil where nothing is left.
 function BBB:MailOnWaySettled(text, readAt, now)
     if type(text) ~= "string" or type(now) ~= "number" then return nil end
-    return W.pack(W.settle(W.unpack(text), tonumber(readAt) or 0), now)
+    local model = W.unpack(text)
+    -- One filed ahead of the clock was sent by now, or no reading would answer for it until then.
+    for _, letter in ipairs(model.letters) do letter.at = math.min(letter.at, now) end
+    return W.pack(W.settle(model, tonumber(readAt) or 0), now)
 end
 
 --- What is on its way to a character: `{ [itemId] = count }`.

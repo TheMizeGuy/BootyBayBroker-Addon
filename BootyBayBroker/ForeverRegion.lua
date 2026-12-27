@@ -1,5 +1,5 @@
--- WoW Forever in Korea and Taiwan, once the website has opened them (`ForeverRegionOpen` in
--- Bridge.lua): which of the two a character is in, and what its market is called. A Taiwanese
+-- WoW Forever in Korea and Taiwan: which of the two a character is in, and what its market is
+-- called. BootyBayBroker Data can ask before the website opens the region. A Taiwanese
 -- client can call itself Korean, and one scan filed under the wrong region would set that region's
 -- prices for everyone. So nothing is kept for upload until the realm id in the player's GUID or
 -- Battle.net settles the region.
@@ -50,6 +50,7 @@ end
 local function lookAgain()
     battleNet.armed, battleNet.due = false, nil
     clientCall(BBB.GetUploadRealmName, BBB)
+    if battleNet.prices then clientCall(battleNet.prices, BBB) end
 end
 
 local function battleNetRegion()
@@ -84,6 +85,13 @@ local function decide(answer, row, account, language)
     end
     local supposed = BY_LANGUAGE[language or ""]
     return supposed or answer, supposed and "language" or nil, false
+end
+
+local function judged(answer)
+    local row, account = rowRegion(), battleNetRegion()
+    local region, by, settled = decide(answer, row, account,
+        BBB.PlainValue(clientCall(rawget(_G, "GetLocale"))))
+    return region, by, settled, row, account
 end
 
 -- What the last read made of it. `waiting` is set while `follow` is due.
@@ -136,12 +144,10 @@ shared.judge(function(answer, via)
         note(answer, nil, false)
         return answer, via
     end
-    local row, account = rowRegion(), battleNetRegion()
-    local region, by, settled = decide(answer, row, account,
-        BBB.PlainValue(clientCall(rawget(_G, "GetLocale"))))
+    local region, by, settled, row, account = judged(answer)
     -- Where neither a row nor the ruleset names the market, nothing can be filed either.
     if settled and row == nil and shared.marketName(region) == nil then settled = false end
-    -- In a region still shut nothing is uploaded anyway, and the own scan alone prices it.
+    -- In a region still shut nothing is uploaded anyway.
     if not open(region) then settled = nil end
     note(region, settled, row ~= nil and account ~= nil and row ~= account)
     return region, by or via, settled
@@ -185,4 +191,24 @@ shared.markets = {
 function shared.marketName(region)
     local names = shared.markets[region]
     return names and names[clientCall(BBB.ForeverRuleset, BBB) or ""] or nil
+end
+
+-- The price file may use a supposed region. Also return the other ruleset's key in case of a
+-- correction, and the next time a read may ask Battle.net after the timed retries end.
+function BBB:ForeverSnapshotKey(answer, recheck)
+    if not PAIR[answer] then return nil end
+    local faction = self:GetUploadFaction()
+    if faction ~= "Alliance" and faction ~= "Horde" then return nil end
+    battleNet.prices = recheck
+    local region, _, _, row = judged(answer)
+    local name, names = shared.marketName(region), shared.markets[region]
+    if name == nil then return nil end
+    if row == region or row == "both" then
+        local id = shared.realmId()
+        name = self:HelperRealmRow(region, id) or (shared.rows[region] and shared.rows[region][id])
+        if name ~= names.normal and name ~= names.pvp then return nil end
+    end
+    local function key(realm) return region .. "/" .. (realm:gsub(" ", "")) .. "-" .. faction end
+    local retry = battleNet.region == nil and not battleNet.armed and battleNet.due or nil
+    return key(name), key(name == names.normal and names.pvp or names.normal), retry
 end

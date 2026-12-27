@@ -25,7 +25,7 @@ end
 -- number from 0 to under 2^53. Warband bank gold is left out: it belongs to the account and would
 -- count once per character.
 local function readCopper()
-    local copper = tonumber(BBB.ClientCall(_G.GetMoney))
+    local copper = tonumber((BBB.PlainValue(BBB.ClientCall(_G.GetMoney))))
     if not copper or copper ~= copper or copper < 0 or copper >= math.huge
             or copper >= 2 ^ 53 or copper ~= math.floor(copper) then return nil end
     return copper

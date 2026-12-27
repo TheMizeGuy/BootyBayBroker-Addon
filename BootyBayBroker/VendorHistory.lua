@@ -662,13 +662,16 @@ local function versionLink(held)
     return link, variant
 end
 
--- Nil where this client has no reader for the buyback list.
-local function readBuyback()
+-- Nil where this client has no reader for the buyback list or leaves any of it out: an entry that is
+-- not read is not one bought back. With `partly` such an entry stands in the list as `unread`. Where
+-- only the name is missing, the item's id and price say which it is.
+local function readBuyback(partly)
     if not callable(_G.GetNumBuybackItems) or not callable(_G.GetBuybackItemInfo) then
         return nil
     end
     local okCount, n = guarded(_G.GetNumBuybackItems)
-    n = okCount and positive(n) or 0
+    n = okCount and whole(BBB.PlainValue(n), 0, math.huge) or nil
+    if n == nil then return nil end
     local ns = _G.C_MerchantFrame
     local byId = type(ns) == "table" and callable(ns.GetBuybackItemID) and ns.GetBuybackItemID
         or nil
@@ -676,27 +679,28 @@ local function readBuyback()
     for index = 1, math.min(n, BUYBACK_WINDOW) do
         local ok, name, _, price, quantity = guarded(_G.GetBuybackItemInfo, index)
         name = ok and readable(name) or nil
-        if name ~= nil then
-            local entry = { name = name, price = positive(price) or 0,
-                qty = positive(quantity) or 1 }
-            if byId then
-                local okId, id = guarded(byId, index)
-                if okId then entry.itemId = positive(id) end
-            end
-            local okLink, link = guarded(_G.GetBuybackItemLink, index)
-            link = okLink and readable(link) or nil
-            -- For a buyback whose sale no row or record holds.
-            entry.linkId = link and tonumber(link:match("item:(%d+)")) or nil
-            -- The link is kept only where it names a WoW Forever version, which the sale is then
-            -- judged on. A readable link naming none makes the entry a plain item.
-            local version = link and linkPriceVariant(BBB, entry.itemId or entry.linkId, link) or nil
-            if version then
-                entry.link, entry.version = link, version
-            elseif link then
-                entry.plain = true
-            end
-            list[#list + 1] = entry
+        local entry = { name = name, price = positive(price) or 0, qty = positive(quantity) or 1 }
+        if byId then
+            local okId, id = guarded(byId, index)
+            if okId then entry.itemId = positive(id) end
         end
+        if name == nil and (entry.itemId == nil or entry.price == 0 or positive(quantity) == nil) then
+            if not partly then return nil end
+            entry.unread = true
+        end
+        local okLink, link = guarded(_G.GetBuybackItemLink, index)
+        link = okLink and readable(link) or nil
+        -- For a buyback whose sale no row or record holds.
+        entry.linkId = link and tonumber(link:match("item:(%d+)")) or nil
+        -- The link is kept only where it names a WoW Forever version, which the sale is then
+        -- judged on. A readable link naming none makes the entry a plain item.
+        local version = link and linkPriceVariant(BBB, entry.itemId or entry.linkId, link) or nil
+        if version then
+            entry.link, entry.version = link, version
+        elseif link then
+            entry.plain = true
+        end
+        list[#list + 1] = entry
     end
     return list
 end
@@ -710,17 +714,27 @@ local function sameEntry(a, b)
     return a.name == b.name
 end
 
--- Returns the entries added (sales) and removed (buybacks), or nil where the change is unclear. A
--- full list that keeps nothing of the last reading in place is not twelve new sales: a client that
--- replaces a slot in place looks the same, so the money settles it.
+-- A list with nothing in it read yet could not show that sales had shifted it, once it is full.
+local function noneRead(list)
+    for _, entry in ipairs(list or {}) do
+        if not entry.unread then return false end
+    end
+    return list ~= nil and #list > 0
+end
+
+-- Returns the entries added (sales) and removed (buybacks), or nil where the change is unclear. An
+-- entry the visit's opening could not read is any that stands in its place. A full list that keeps
+-- nothing of the last reading in place is not twelve new sales: a client that replaces a slot in place
+-- looks the same, so the money settles it.
 local function diffBuyback(prev, cur)
     local n, m = #prev, #cur
+    local function stands(a, b) return a.unread or sameEntry(a, b) end
     if m == n - 1 then
         for skip = 1, n do
             local match, j = true, 1
             for i = 1, n do
                 if i ~= skip then
-                    if not sameEntry(prev[i], cur[j]) then match = false break end
+                    if not stands(prev[i], cur[j]) then match = false break end
                     j = j + 1
                 end
             end
@@ -732,7 +746,7 @@ local function diffBuyback(prev, cur)
         if keep <= m then
             local match = true
             for i = 1, keep do
-                if not sameEntry(prev[drop + i], cur[i]) then match = false break end
+                if not stands(prev[drop + i], cur[i]) then match = false break end
             end
             -- Entries scroll off the front only when the list is full, and at least one must
             -- survive to prove a shift.
@@ -759,8 +773,9 @@ local pastVisits = {}
 -- This session's recorded sales, oldest first, at most BUYBACK_WINDOW: an older sale has left the
 -- buyback list.
 local session = {}
--- The buyback list as this session first read it. It holds sales made before a /reload, which
--- `session` cannot know; a buyback of one is matched to its stored row.
+-- The buyback list as it stood when this session first opened a merchant, from the first reading that
+-- names all of it; nil until then. It holds sales made before a /reload, which `session` cannot know; a
+-- buyback of one is matched to its stored row.
 local inherited = nil
 -- How many of the newest rows to search for a sale from before a /reload. An entry still in the
 -- list has at most eleven later sales, plus what was bought back since.
@@ -1084,10 +1099,7 @@ end
 local function takeFrom(list, entry)
     if type(list) ~= "table" then return false end
     for i = 1, #list do
-        if sameEntry(list[i], entry) then
-            table.remove(list, i)
-            return true
-        end
+        if sameEntry(list[i], entry) then return table.remove(list, i) end
     end
     return false
 end
@@ -1253,6 +1265,10 @@ local function markBoughtBack(self, entry)
     end
     if takeFrom(inherited, entry) then
         local index = store ~= nil and newestRowFor(store, entry, nil, named) or nil
+        local row = index ~= nil and unpackRow(store.rows[index]) or nil
+        if callable(self.VendorUnmarkedBack) then
+            pcall(self.VendorUnmarkedBack, self, row and row.itemId or id, row and row.variant or named, entry.qty)
+        end
         if index ~= nil then return flagBoughtBack(store, index) end
         -- A sale from before the /reload without a row: nothing to flag, but the item still stays
         -- off this visit's list to sell.
@@ -1342,7 +1358,7 @@ end
 function itemLock.inBuyback(sale, alike)
     if type(sale) ~= "table" or sale.boughtBack then return false end
     for _, entry in ipairs(lastBuyback() or {}) do
-        if entryNamesSale(entry, sale) or entryNamesPart(entry, sale)
+        if entryNamesSale(entry, sale, entry.version) or entryNamesPart(entry, sale, entry.version)
             or (alike and entryNamesItem(entry, sale, entry.version)) then
             return true
         end
@@ -1406,7 +1422,7 @@ function BBB:VendorBuybackRows()
     for i = #session, 1, -1 do
         local sale = session[i]
         for j = #live, 1, -1 do
-            if entryNamesSale(live[j], sale) then
+            if entryNamesSale(live[j], sale, live[j].version) then
                 out[sale.index] = true
                 table.remove(live, j)
                 break
@@ -1417,7 +1433,7 @@ function BBB:VendorBuybackRows()
     for i, entry in ipairs(inherited or {}) do earlier[i] = entry end
     for j = #live, 1, -1 do
         if takeFrom(earlier, live[j]) then
-            local index = newestRowFor(store, live[j], out)
+            local index = newestRowFor(store, live[j], out, live[j].version)
             if index ~= nil then out[index] = true end
         end
     end
@@ -1681,11 +1697,22 @@ local function settle(self, final, bagsMoved)
     -- Not read at the close: a client may answer an empty list once its merchant is gone, which
     -- would look like every sale bought back at once.
     local listed = visit.buyback ~= nil
+    for _, entry in ipairs(visit.buyback or {}) do listed = listed and not entry.unread end
     local buyback = (not final) and readBuyback() or nil
     local added, removed = nil, nil
     if buyback ~= nil then
+        if #buyback >= BUYBACK_WINDOW and noneRead(visit.buyback) then visit.buyback = nil end
         added, removed = diffBuyback(visit.buyback or {}, buyback)
+        -- Which of these he sold on this visit only the stacks that leave can tell.
+        for _, entry in ipairs(visit.buyback == nil and added or {}) do entry.unsure = true end
         if added ~= nil then
+            if inherited == nil then
+                inherited = {}
+                for i, entry in ipairs(buyback) do
+                    if entry.unsure or i <= #buyback - #added then inherited[#inherited + 1] = entry end
+                end
+                for _, entry in ipairs(removed) do inherited[#inherited + 1] = entry end
+            end
             for _, entry in ipairs(removed) do
                 -- An entry that carries only a name is the item it named in the bags.
                 if entry.itemId == nil then
@@ -1696,7 +1723,8 @@ local function settle(self, final, bagsMoved)
                 -- An entry still waiting on its drop was never recorded, so it just goes and the
                 -- purse stands as before it. Anything else is a recorded sale bought back, or one
                 -- that nothing had proved yet, whose entry does now.
-                if not takeFrom(visit.candidates, entry) then
+                local waited = takeFrom(visit.candidates, entry)
+                if not waited or waited.unsure then
                     visit.buybackCost = visit.buybackCost + entry.price
                     if not markBoughtBack(self, entry) and takeEntry(self, entry) then
                         markBoughtBack(self, entry)
@@ -1771,17 +1799,21 @@ local function openVisit(self)
     visit = {
         open = true, serial = visitsOpened, merchant = merchantText(), openMoney = money(),
         bags = bags, seen = seen, byName = byName,
-        buyback = readBuyback(), pending = {}, expected = {}, unproved = {}, proved = {}, candidates = {},
+        buyback = readBuyback(true), pending = {}, expected = {}, unproved = {}, proved = {}, candidates = {},
         left = {}, leftBound = {},
         sales = {}, booked = 0, warnings = {}, unsaid = unsaid, recorded = 0,
         buybackCost = 0, gap = 0, unrecorded = 0, backKeys = {},
         locks = itemLock.carried(), heldLeft = {}, offers = {},
     }
+    if noneRead(visit.buyback) and #visit.buyback >= BUYBACK_WINDOW then visit.buyback = nil end
     itemLock.listen()
     -- Whatever this session's first reading holds was sold before a /reload.
     if inherited == nil then
-        inherited = {}
-        for i, entry in ipairs(visit.buyback or {}) do inherited[i] = entry end
+        local list = readBuyback()
+        if list ~= nil then
+            inherited = {}
+            for i, entry in ipairs(list) do inherited[i] = entry end
+        end
     end
     readOffers(self)
     if callable(self.MerchantBooksOpen) then
@@ -6146,7 +6178,7 @@ function sell.batchRoom(owner)
     for position = 1, held - 1 do
         for _, warning in ipairs(visit.warnings or {}) do
             local sale = warning.sale
-            if type(sale) == "table" and entryNamesSale(list[position], sale)
+            if type(sale) == "table" and entryNamesSale(list[position], sale, list[position].version)
                 and sell.warningStands(owner, warning, keptMemo) then
                 keep = position
                 break
@@ -7779,11 +7811,13 @@ if callable(BBB.OnPreferenceChanged) then
     end)
 end
 -- A price source can open or close mid-visit, which changes what the list to sell holds.
-if callable(BBB.RegisterPriceSourcesListener) then
-    BBB:RegisterPriceSourcesListener(function()
-        if not sell.offered() then return end
-        for container in pairs(sell.docks) do pcall(container.Repaint, container) end
-    end)
+for _, name in ipairs({ "RegisterPriceSourcesListener", "RegisterScanSnapshotListener" }) do
+    if callable(BBB[name]) then
+        BBB[name](BBB, function()
+            if not sell.offered() then return end
+            for container in pairs(sell.docks) do pcall(container.Repaint, container) end
+        end)
+    end
 end
 -- Worn gear, equipment sets and repairs change what the list offers without moving anything in the
 -- bags. RegisterEvent raises on an event the client does not know.

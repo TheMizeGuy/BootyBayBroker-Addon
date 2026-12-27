@@ -41,6 +41,8 @@ local MAX_DELIVERY_LEAD_SECONDS = 300
 -- once realm, region, build and (on Classic) faction are all known; until then each lookup computes
 -- it.
 local sessionDataKey
+-- A price file can name a Korean or Taiwanese market even where no realm may key an upload.
+local snapshotKey
 local pricePoolEligible = false
 
 -- Whether `SettlePrices` has run since the realm's identity was last resolved.
@@ -99,9 +101,10 @@ function BBB:RetractRulesetRealms()
     end
 end
 
--- Both memos may rest on a ruleset or build reading that has since changed.
+-- The keys and the pool may rest on a ruleset or build reading that has since changed.
 function BBB:ResetPriceIdentity()
     sessionDataKey = nil
+    snapshotKey = nil
     pricePoolEligible = false
     pricesSettled = false
 end
@@ -1867,11 +1870,11 @@ local function arbitrateWithPeer(self, bucket, itemId, scanBuyout, scanAt, peerB
 end
 
 -- ── BootyBayBroker Data (WoW Forever) ──
---   A separate load-on-demand addon that hands over a price file. Asked for once a session, out of
---   combat, while no fresh delivery is held; it prices this realm until `ceiling`.
+--   Each region's folder loads once, out of combat, while no fresh delivery is held.
+--   - asked: true once the folder ran, or the character's two raw faction houses in KR and TW
 --   - due, fight: the load waits for the next frame, or for combat to end
 --   - held: what the loading folder handed over, false once a malformed call spent it
-local packagedPrices = { asked = false, due = false, fight = false, listening = false,
+local packagedPrices = { asked = {}, due = false, fight = false, listening = false,
     receiving = nil, held = nil, bucket = nil, key = nil, builtAt = nil, FAULT = {} }
 
 function packagedPrices.ceiling(builtAt)
@@ -1884,8 +1887,19 @@ end
 
 function packagedPrices.dated(builtAt, now)
     local ceiling = packagedPrices.ceiling(builtAt)
-    return type(now) == "number" and now == now and ceiling ~= nil and now < ceiling
-        and builtAt <= now + MAX_DELIVERY_LEAD_SECONDS
+    if type(now) ~= "number" or ceiling == nil then return false end
+    if now >= ceiling then
+        -- A clock set back must not let an expired file price another market.
+        for folder, file in pairs(packagedPrices.asked) do
+            if type(file) == "table" and file.builtAt <= builtAt then packagedPrices.asked[folder] = true end
+        end
+        if packagedPrices.builtAt and packagedPrices.builtAt <= builtAt then
+            packagedPrices.bucket, packagedPrices.key, packagedPrices.builtAt = nil, nil, nil
+        end
+        packagedPrices.retryAt = nil
+        return false
+    end
+    return builtAt <= now + MAX_DELIVERY_LEAD_SECONDS
 end
 
 -- The price file's own spelling of a realm key: "us/<world>" in lowercase letters and digits, then
@@ -1893,7 +1907,8 @@ end
 function packagedPrices.world(key)
     if type(key) ~= "string" then return nil end
     local region, realm, faction = key:match("^(%u%u)/(.+)%-(%a+)$")
-    if (region ~= "US" and region ~= "EU") or (faction ~= "Alliance" and faction ~= "Horde") then
+    if (region ~= "US" and region ~= "EU" and region ~= "KR" and region ~= "TW")
+        or (faction ~= "Alliance" and faction ~= "Horde") then
         return nil
     end
     return region:lower() .. "/" .. (realm:lower():gsub("[^a-z0-9]", "")), faction,
@@ -1944,7 +1959,10 @@ function packagedPrices.wanted(self, key)
     local okVersion, version = pcall(self.GetGameVersion, self)
     if not okVersion or version ~= "forever" then return nil end
     local _, _, folder = packagedPrices.world(key)
-    if folder == nil or not packagedPrices.unserved(self, key) then return nil end
+    if folder == nil or key == packagedPrices.key then return nil end
+    local file = packagedPrices.asked[folder]
+    if file == true or (file and not file[key]) then return nil end
+    if self:HasPricePool() and not packagedPrices.unserved(self, key) then return nil end
     return folder
 end
 
@@ -1974,15 +1992,35 @@ function BBB.IsDataFolder(folder)
     return type(folder) == "string" and folder:find("^BootyBayBrokerData_") ~= nil
 end
 
+-- A Taiwanese client can call itself Korean. Ask Battle.net only if a file is installed.
+function packagedPrices.market(self, key)
+    if not priceDeliveryEnabled(self) or self:GetGameVersion() ~= "forever" then return nil end
+    local region = key and key:match("^([^/]+)/") or self:GetUploadRegionKey()
+    if region ~= "KR" and region ~= "TW" then return key end
+    if packagedPrices.present("BootyBayBrokerData_KR") or packagedPrices.present("BootyBayBrokerData_TW") then
+        return self:ForeverSnapshotKey(region, packagedPrices.recheck)
+    end
+    return nil
+end
+
 -- Load a frame later, so a settle that runs inside a hover compiles nothing there.
 function packagedPrices.settle(self, key)
-    if packagedPrices.asked or packagedPrices.due or packagedPrices.fight then return end
-    local folder = packagedPrices.wanted(self, key)
+    snapshotKey = nil
+    snapshotKey, packagedPrices.other, packagedPrices.retryAt = packagedPrices.market(self, key)
+    if snapshotKey == nil or packagedPrices.due or packagedPrices.fight then return end
+    local folder = packagedPrices.wanted(self, snapshotKey)
     if not folder or not packagedPrices.present(folder) then return end
     packagedPrices.due = true
     if not BBB.ClientAfter(0, function() pcall(packagedPrices.load, self) end) then
         packagedPrices.due = false
     end
+end
+
+-- Take the old price down even where the corrected region's folder is missing.
+function packagedPrices.recheck(self)
+    local before = snapshotKey
+    packagedPrices.settle(self, sessionDataKey)
+    if before ~= snapshotKey and packagedPrices.bucket ~= nil then self:NotifyPriceSourcesChanged() end
 end
 
 -- Reported once a session. `FAULT` is a table, so no name from AppData.lua can take its place.
@@ -2002,15 +2040,46 @@ function packagedPrices.fault(self, err)
         .. BBB.LocaleLabel("CMD_FAULT_REPORT", " — please report it at bootybaybroker.com."))
 end
 
--- Keep this realm's house of the price file. By-day lines and variants in it are dropped.
-function packagedPrices.keep(self, key, held)
-    local now = self:ServerNow()
-    if not packagedPrices.dated(held.builtAt, now) then return false end
+function packagedPrices.read(folder)
+    local load = packagedPrices.api("LoadAddOn")
+    if load == nil then return nil end
+    packagedPrices.asked[folder] = true
+    packagedPrices.receiving, packagedPrices.held = folder:sub(-2):lower(), nil
+    local ok, loaded = pcall(load, folder)
+    if ok then loaded = BBB.PlainValue(loaded) end
+    local held = packagedPrices.held
+    packagedPrices.receiving, packagedPrices.held = nil, nil
+    if ok and loaded and type(held) == "table" then return held end
+    return nil
+end
+
+function packagedPrices.house(held, key)
     local world, faction = packagedPrices.world(key)
     local pair = world and held.worlds[world]
     local house = type(pair) == "table" and pair[faction == "Alliance" and 1 or 2] or nil
     local chunk = type(house) == "number" and held.houses[house] or nil
-    if type(chunk) ~= "string" then return false end
+    return type(chunk) == "string" and chunk or nil
+end
+
+-- A rule or realm id can arrive late. Keep just the two possible chunks for a correction and
+-- decode only the one that applies now.
+function packagedPrices.keep(self, folder, key, other)
+    local file = packagedPrices.asked[folder]
+    local held = file or packagedPrices.read(folder)
+    if not held then return false end
+    local now = self:ServerNow()
+    if not packagedPrices.dated(held.builtAt, now) then return false end
+    local chunk
+    if file then
+        chunk = file[key]
+    else
+        chunk = packagedPrices.house(held, key)
+        if other then
+            packagedPrices.asked[folder] = { builtAt = held.builtAt, [key] = chunk,
+                [other] = packagedPrices.house(held, other) }
+        end
+    end
+    if chunk == nil then return false end
     local payload, fault = loadDataChunk(chunk, "BBB-PriceData")
     if fault == nil and (type(payload) ~= "table" or payload.deliveryMode ~= "continuous"
         or payload.gameVersion ~= "forever" or payload.expiresAt ~= nil) then
@@ -2035,11 +2104,10 @@ function packagedPrices.keep(self, key, held)
     return true
 end
 
--- The session's one load. In combat it waits for the fight to end.
+-- In combat the load waits for the fight to end.
 function packagedPrices.load(self)
     packagedPrices.due = false
-    if packagedPrices.asked then return end
-    local key = sessionDataKey or primeDataKey(self)
+    local key = snapshotKey
     local folder = packagedPrices.wanted(self, key)
     if not folder then return end
     if BBB.ClientInCombat() then
@@ -2050,38 +2118,32 @@ function packagedPrices.load(self)
         packagedPrices.fight = packagedPrices.listening
         return
     end
-    local load = packagedPrices.api("LoadAddOn")
-    if load == nil then return end
-    packagedPrices.asked = true
-    packagedPrices.receiving, packagedPrices.held = folder:sub(-2):lower(), nil
-    local ok, loaded = pcall(load, folder)
-    if ok then loaded = BBB.PlainValue(loaded) end
-    local held = packagedPrices.held
-    packagedPrices.receiving, packagedPrices.held = nil, nil
-    if not (ok and loaded) or type(held) ~= "table" then return end
-    local okKeep, kept = pcall(packagedPrices.keep, self, key, held)
-    if not okKeep then
-        packagedPrices.fault(self, kept)
-    elseif kept then
+    local okKeep, kept = pcall(packagedPrices.keep, self, folder, key, packagedPrices.other)
+    if okKeep and kept then
         self:NotifyPriceSourcesChanged()
+    else
+        local file = packagedPrices.asked[folder]
+        if type(file) == "table" then file[key] = nil end
+        if not okKeep then packagedPrices.fault(self, kept) end
     end
 end
 
 -- The price file's bucket where it may price `key` now: not past its ceiling, and no fresh or newer
 -- delivery held. Past the ceiling it is released. Answers the same three values as `currentBucket`.
-function packagedPrices.open(self, key)
-    local bucket = packagedPrices.bucket
-    if bucket == nil or key ~= packagedPrices.key then return nil end
-    local now, builtAt = self:ServerNow(), packagedPrices.builtAt
-    local ceiling = packagedPrices.ceiling(builtAt)
-    if type(now) == "number" and ceiling ~= nil and now >= ceiling then
-        packagedPrices.bucket, packagedPrices.key, packagedPrices.builtAt = nil, nil, nil
-        return nil
+function packagedPrices.open(self, key, delivered)
+    if packagedPrices.retryAt and snapshotKey then
+        local frame = BBB.PlainValue(BBB.ClientCall(rawget(_G, "GetTime")))
+        if type(frame) == "number" and frame >= packagedPrices.retryAt then
+            packagedPrices.retryAt = nil
+            pcall(packagedPrices.recheck, self)
+        end
     end
-    if not packagedPrices.dated(builtAt, now) then return nil end
+    local bucket = packagedPrices.bucket
+    if bucket == nil or key ~= snapshotKey or key ~= packagedPrices.key then return nil end
+    local now = self:ServerNow()
+    if not packagedPrices.dated(packagedPrices.builtAt, now) then return nil end
     local open, _, continuous = windowIsOpen(self, bucket, now)
     if not open then return nil end
-    local delivered = packagedPrices.delivered(self, key)
     if packagedPrices.fresh(self, delivered, now)
         or not packagedPrices.leads(self, bucket, delivered, now) then
         return nil
@@ -2100,7 +2162,12 @@ local function currentBucket(self)
     -- A leftover AppData.lua may hold prices for a realm the website does not price, such as plain
     -- Era.
     if not pricePoolEligible then
-        if not self:HasPricePool() then return nil end
+        local region = self:GetUploadRegionKey()
+        if not region then return nil end
+        if not self:HasPricePool(region) then
+            if region == "KR" or region == "TW" then return packagedPrices.open(self, snapshotKey) end
+            return nil
+        end
         pricePoolEligible = true
     end
     local key = dataKey(self)
@@ -2110,7 +2177,7 @@ local function currentBucket(self)
     local open, now, continuous = windowIsOpen(self, bucket)
     if not open then return packagedPrices.open(self, key) end
     if packagedPrices.bucket ~= nil then
-        local packaged, at, endless = packagedPrices.open(self, key)
+        local packaged, at, endless = packagedPrices.open(self, key, bucket)
         if packaged then return packaged, at, endless end
     end
     return bucket, now, continuous
@@ -2231,12 +2298,12 @@ end
 function BBB:SettlePrices()
     local key = primeDataKey(self)
     resolvePending(self, key or dataKey(self))
+    pcall(packagedPrices.settle, self, key)
     -- Until then the key matches nothing, and releasing would discard every chunk for the session.
     if not key then return end
     local first = not pricesSettled
     pricesSettled = true
     if first then live.api.tell() end
-    pcall(packagedPrices.settle, self, key)
     -- WoW Forever may correct its ruleset after login and settle again under the other key, so keep
     -- that one's chunk.
     local twin, held, login
@@ -3689,11 +3756,12 @@ function BBB:RecordRealm()
     local realm = self:GetUploadRealmName()
         or self:RegionUnsettled() and self:GetKnownRealmName() or nil
     if not realm then return end
-    local faction = self:GetFactionKey()
-    local realmKey = realm
-
     local realms = self:GlobalTable("realms")
     if not realms then return end
+    -- A faction the client does not name is not "Neutral": the realm keeps the one it had.
+    local faction, realmKey = self:GetUploadFaction(), realm
+    local before = realms[region .. "/" .. realm]
+    if faction == nil then faction = type(before) == "table" and before.faction or "Neutral" end
     if self.IS_CLASSIC then
         -- A Pandaren before the faction choice has no auction house, and a "-Neutral" row would be
         -- asked for from then on.

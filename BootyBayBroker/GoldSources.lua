@@ -173,8 +173,10 @@ end
 -- The purse moved: by the trade just made, at the open mailbox, or by a letter taken as that closed.
 function S.moved()
     local now, was = S.client("GetMoney"), S.purse
+    -- Without an answer the last balance stands, so that the next one still shows the whole move.
+    if now == nil then return end
     S.purse = now
-    if now == nil or was == nil or now == was then return end
+    if was == nil or now == was then return end
     local by, trade, visit = now - was, S.trade, S.visit
     if trade ~= nil and trade.due == by and (trade.closed == nil or S.lately(trade.closed)) then
         S.trade = nil
@@ -275,13 +277,19 @@ function BBB:GoldSourcesObserveInbox(letters, total)
     if type(letters) == "table" then S.account(letters, S.whole(total)) end
 end
 
+-- The balance the next move is counted from.
+function S.base() S.purse = S.client("GetMoney") or S.purse end
+
 local HANDLERS = {
     PLAYER_ENTERING_WORLD = function()
+        -- A 0 may be read here before the balance has come, so it waits for a window it can move at.
         S.purse, S.visit, S.trade = S.client("GetMoney"), nil, nil
+        if S.purse == 0 then S.purse = nil end
         S.book()
     end,
     PLAYER_MONEY = function() S.moved() end,
     MAIL_SHOW = function()
+        S.base()
         local _, now = S.book()
         S.visit = { at = now, seen = {} }
     end,
@@ -291,7 +299,10 @@ local HANDLERS = {
         visit.closed = S.client("GetTime") or 0
         if next(visit.seen) ~= nil then S.settleSoon() end
     end,
-    TRADE_SHOW = function() S.trade = {} end,
+    TRADE_SHOW = function()
+        S.base()
+        S.trade = {}
+    end,
     TRADE_ACCEPT_UPDATE = function(player, target) S.accepted(player, target) end,
     TRADE_CLOSED = function()
         if S.trade ~= nil and S.trade.closed == nil then S.trade.closed = S.client("GetTime") or 0 end

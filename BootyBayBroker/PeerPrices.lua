@@ -125,6 +125,11 @@ local function liveVersion(self)
     return nil
 end
 
+-- Whether fewer than `seconds` have gone by since `at`; never since a time ahead of the clock.
+local function within(at, now, seconds)
+    return at ~= nil and at <= now and now - at < seconds
+end
+
 local function peerWindow()
     local v = BBB.StoredBound(BBB.PEER_PRICE_WINDOW_SECONDS, PEER_WINDOW_CEILING)
     if type(v) ~= "number" or v ~= v then v = PEER_WINDOW_CEILING end
@@ -795,7 +800,7 @@ local function offerTo(self, sender, key, theirStamp)
     local now = serverNow(self)
     if not now then return false end
     local last = lane.offeredTo[sender]
-    if last and now - last < PEER_ASK_INTERVAL_SECONDS then return true end
+    if within(last, now, PEER_ASK_INTERVAL_SECONDS) then return true end
     local _, at = snapshotFor(self, true)
     if not validStamp(at) or at < theirStamp + PEER_MIN_GAIN_SECONDS then return false end
     local ready = prepare(self, key)
@@ -837,7 +842,7 @@ local function onSnapshot(self, key)
     if not now then return end
     local keep = {}
     for _, want in ipairs(lane.pendingWants) do
-        if now - want.at < PEER_ASK_INTERVAL_SECONDS
+        if within(want.at, now, PEER_ASK_INTERVAL_SECONDS)
             and not (want.key == key and trusted(self, want.spelled)
                 and offerTo(self, want.sender, key, want.stamp)) then
             keep[#keep + 1] = want
@@ -1142,7 +1147,7 @@ takeFrom = function(self, round, offers, from, quiet)
         if lane.takes >= PEER_MAX_TAKES_PER_ASK then break end
         local offer = offers[i]
         local taken = lane.takenFrom[offer.sender]
-        if now and current and not (taken and now - taken < PEER_ASK_INTERVAL_SECONDS)
+        if now and current and not within(taken, now, PEER_ASK_INTERVAL_SECONDS)
             and offer.stamp <= now and now - offer.stamp < peerWindow()
             and offer.stamp > heldStamp(self, round.key)
             and trusted(self, offer.spelled)
@@ -1200,12 +1205,11 @@ local function onOffer(self, text, channel, sender, spelled)
     if key ~= marketKey(self) then return end
     local now = serverNow(self)
     if not now or stamp > now or now - stamp >= peerWindow() then return end
-    if lane.askedKey ~= key or not lane.lastAskAt
-        or now - lane.lastAskAt >= PEER_ASK_INTERVAL_SECONDS then
+    if lane.askedKey ~= key or not within(lane.lastAskAt, now, PEER_ASK_INTERVAL_SECONDS) then
         return
     end
     local taken = lane.takenFrom[sender]
-    if taken and now - taken < PEER_ASK_INTERVAL_SECONDS then return end
+    if within(taken, now, PEER_ASK_INTERVAL_SECONDS) then return end
     if lane.takes >= PEER_MAX_TAKES_PER_ASK or stamp <= heldStamp(self, key) then return end
     local round = lane.collecting
     if not round or round.key ~= key then round = openRound(self, key, false) end
@@ -1333,7 +1337,7 @@ local function ask(self, manual, afterRoster)
     local key = marketKey(self)
     local now = serverNow(self)
     if not key or not now then return "held" end
-    if lane.lastAskAt and now - lane.lastAskAt < PEER_ASK_INTERVAL_SECONDS then
+    if within(lane.lastAskAt, now, PEER_ASK_INTERVAL_SECONDS) then
         return "wait", PEER_ASK_INTERVAL_SECONDS - (now - lane.lastAskAt)
     end
     local channels = groupChannels()

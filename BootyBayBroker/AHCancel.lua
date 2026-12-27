@@ -3180,10 +3180,10 @@ function BBB:AHCancelPrepare(request)
         local ns = modernHouse()
         if live.auctionId == nil then return refuse("item_absent") end
         -- The row is still on the list, so a no is the game refusing, for example a sold auction
-        -- waiting for its mail.
+        -- waiting for its mail. No answer is no yes.
         if callable(ns.CanCancelAuction) then
             local ok, allowed = pcall(ns.CanCancelAuction, live.auctionId)
-            if not ok or allowed == false then
+            if not ok or BBB.PlainValue(allowed) ~= true then
                 return refuse("client_refused", { gate = "C_AuctionHouse.CanCancelAuction" })
             end
         end
@@ -3310,7 +3310,9 @@ local function commit(prepared)
         local ok, quoted = pcall(ns.GetCancelCost, prepared.auctionId)
         if ok then cost = countOf(quoted) end
     end
-    if cost ~= nil and shown ~= nil and cost > shown then
+    -- A cost the client stopped telling since that check is not zero.
+    local untold = cost == nil and unreadCost(prepared.fingerprint, prepared.auctionId).kind == "unread"
+    if untold or (cost ~= nil and shown ~= nil and cost > shown) then
         return commitRefusal(prepared, "revalidation_diff", {
             diff = { field = "cancelCost", was = shown, now = cost } })
     end
@@ -3379,6 +3381,10 @@ local receipt = ActionKit.taskReceipt
 -- ── The observation window ──────────────────────────────────────────────────
 
 local lastOutcome = nil
+-- By auction, the cancels an error closed, and how many seconds the game may still answer one
+-- (`bookRefusedLate`).
+local refusedLate = {}
+local REFUSED_LATE_SECONDS = 60
 local settleAttempt
 
 -- Nil where it cannot be read, never 0: the refund is a subtraction and would book the player's
@@ -3598,6 +3604,11 @@ settleAttempt = function(self)
         cancelCostCopper = row.cancelCostCopper,
         refundedDepositCopper = refunded,
     }
+    if row.auctionId ~= nil then
+        row.endedAt = frameClock()
+        refusedLate[row.auctionId] = row.clientError ~= nil and row or nil
+        row.closedOn = lastOutcome
+    end
     attempt = nil
     disarmListWatch()
     watchMoney(self, false)
@@ -3640,6 +3651,30 @@ function BBB:AHCancelRefused(word)
     return true
 end
 
+-- An error that names no auction may have closed a cancel that was still on its way. The event names
+-- it, so it is booked now; what else moved the purse meanwhile is not known.
+local function bookRefusedLate(self, auctionId)
+    if auctionId == nil then return end
+    local row, open = refusedLate[auctionId], attempt
+    refusedLate[auctionId] = nil
+    -- A press since on the same auction is the one the event answers.
+    if row == nil or (open ~= nil and open.auctionId == auctionId) then return end
+    local now = frameClock()
+    if now == nil or row.endedAt == nil or now - row.endedAt > REFUSED_LATE_SECONDS then return end
+    row.refusal, row.heldError, row.blockReason, row.clientError = nil, nil, nil, nil
+    row.done, row.cancelled, row.moneyBefore = false, true, nil
+    local own, latest = row.closedOn, lastOutcome
+    attempt = row
+    settleAttempt(self)
+    local waits = open ~= nil and not open.done
+    -- The page takes a new outcome for the answer to the latest press.
+    if waits or latest ~= own then lastOutcome = latest end
+    if not waits then return end
+    attempt = open
+    armListWatch(self)
+    watchMoney(self, true)
+end
+
 function BBB:OnAHCancelAuctionCanceled(_event, auctionId)
     -- The event comes before the list is read again, so the row leaves the queue now.
     if auctionId ~= nil then lane.leaving[auctionId] = true end
@@ -3649,6 +3684,7 @@ function BBB:OnAHCancelAuctionCanceled(_event, auctionId)
         end
         pcall(reconcileQueue, self)
     end
+    bookRefusedLate(self, auctionId)
     if not attempt or attempt.done then return end
     -- The player may have cancelled another auction in the game's own window meanwhile.
     if attempt.auctionId ~= nil and auctionId ~= nil and auctionId ~= attempt.auctionId then

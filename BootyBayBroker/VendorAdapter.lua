@@ -1075,11 +1075,11 @@ end
 
 -- Sales of `itemKey` that no task has claimed: this visit's, and those of earlier visits back to
 -- `since`. Answers `{ qty, proceeds, ranges, visit, through }`, where `ranges` holds the positions
--- read per visit; nil without an open visit.
-local function priorSales(self, itemKey, since)
+-- read per visit; nil without an open visit, or with `ended` without any.
+local function priorSales(self, itemKey, since, ended)
     if type(itemKey) ~= "string" then return nil end
     local visit = currentVisit(self)
-    if visit == nil or visit.open ~= true then return nil end
+    if visit == nil or (visit.open ~= true and not ended) then return nil end
     local prior = { qty = 0, proceeds = 0, ranges = {}, visit = visit.serial,
         through = #visit.sales }
     while visit ~= nil do
@@ -1096,6 +1096,61 @@ local function priorSales(self, itemKey, since)
     end
     prior.qty, prior.proceeds = lessOwed(prior.qty, prior.proceeds, owedOf(self, itemKey))
     return prior
+end
+
+-- What an earlier session sold for a task and the player had not marked as sold when it ended.
+local function unmarkedSales(uid, revision)
+    local _, entry = bookedSoFar(SOLD, uid, revision)
+    return positive(entry and entry.unmarked) or 0
+end
+
+-- The visits end with the session, and with them what tells a sale that waits for its mark. `beyond`: what
+-- went of the item past what its tasks wanted.
+local function keepUnmarked(self)
+    local taken, beyond = {}, {}
+    for uid, since in pairs(sellSince) do
+        local ok, identity = pcall(self.WorkflowTaskIdentity, self, uid)
+        local key = ok and type(identity) == "table" and identity.itemKey or nil
+        local prior = priorSales(self, key, since.serial, true)
+        if prior ~= nil then
+            local record = taskRecord(self, uid)
+            local left = (positive(identity.qty) or 0) - bookedSoFar(SOLD, uid, since.revision, record)
+                - unmarkedSales(uid, since.revision)
+            local units = math.max(0, math.min(prior.qty - (taken[key] or 0), left))
+            taken[key] = (taken[key] or 0) + units
+            if units + unmarkedSales(uid, since.revision) > 0 then
+                local store = progressStore(true, SOLD)
+                local entry = store and store[uid]
+                if type(entry) ~= "table" or entry.revision ~= since.revision then
+                    entry = { revision = since.revision, qty = 0 }
+                end
+                entry.unmarked = (positive(entry.unmarked) or 0) + units
+                if store then store[uid] = entry end
+                beyond[key] = { entry = entry, qty = prior.qty - taken[key] }
+            end
+        end
+    end
+    for _, rest in pairs(beyond) do rest.entry.beyond = (positive(rest.entry.beyond) or 0) + rest.qty end
+end
+
+--- `units` of a sale from before the /reload were bought back: off what went beyond the tasks for the item, then off
+--- what they keep for their mark, whichever of them had been marked.
+function BBB:VendorUnmarkedBack(itemId, variant, units)
+    local plain = "i:" .. tostring(itemId)
+    local version = plain .. ":" .. tostring(variant)
+    for _, kept in ipairs({ "beyond", "unmarked" }) do
+        for uid, entry in pairs(progressStore(false, SOLD) or {}) do
+            local held = type(entry) == "table" and positive(entry[kept]) or 0
+            if held > 0 and units > 0 then
+                local ok, identity = pcall(self.WorkflowTaskIdentity, self, uid)
+                local key = ok and type(identity) == "table" and identity.itemKey or nil
+                if key == plain or key == version then
+                    local take = math.min(units, held)
+                    entry[kept], units = held - take, units - take
+                end
+            end
+        end
+    end
 end
 
 -- Counts a reading's earlier sales again, because the player may have bought one back or another
@@ -1211,8 +1266,9 @@ local function sellResolve(self, uid)
     since = since ~= nil and since.revision == (record and record.revision or nil)
         and since.serial or nil
     local prior = priorSales(self, action.itemKey, since)
-    local fromPrior = prior ~= nil and math.min(prior.qty, remaining) or 0
-    local want = remaining - fromPrior
+    local unmarked = prior ~= nil and math.min(unmarkedSales(uid, record and record.revision or nil), remaining) or 0
+    local fromPrior = prior ~= nil and math.min(prior.qty, remaining - unmarked) or 0
+    local want = remaining - unmarked - fromPrior
     local source, seen, unreadable, variant = nil, true, nil, nil
     if want > 0 then
         source, seen, unreadable, variant = anchorFrom(index, action.itemKey, want)
@@ -1290,6 +1346,7 @@ local function sellResolve(self, uid)
             proceeds = fromPrior > 0 and math.floor(prior.proceeds * fromPrior / prior.qty) or 0,
             ranges = prior.ranges,
         } or nil,
+        unmarked = unmarked,
         -- Sales after this position are the ones the press may confirm.
         visit = prior ~= nil and { serial = prior.visit, through = prior.through } or nil,
     }
@@ -1396,6 +1453,7 @@ function BBB:VendorSellPrepare(request)
         done = resolved.done,
         remaining = resolved.remaining,
         prior = resolved.prior,
+        unmarked = resolved.unmarked,
         visit = resolved.visit,
         liveUnitCopper = resolved.liveUnitCopper,
         before = {
@@ -1412,8 +1470,12 @@ function BBB:VendorSellObserve(prepared)
     if type(prepared) ~= "table" then return "unknown" end
     if visitProves(prepared) then
         local proof = visitProof(self, prepared)
-        if proof == nil or proof.qty <= 0 then return "unknown", { sold = 0 } end
-        local detail = { sold = proof.qty, proceeds = proof.proceeds }
+        -- One bought back since the reading no longer counts.
+        local unmarked = math.min(positive(prepared.unmarked) or 0,
+            unmarkedSales(prepared.taskUid, prepared.taskRevision))
+        if proof == nil or proof.qty + unmarked <= 0 then return "unknown", { sold = 0 } end
+        local detail = { sold = proof.qty + unmarked, proceeds = proof.proceeds }
+        if proof.qty <= 0 then return "confirmed", detail end
         if proof.proceeds % proof.qty == 0 then detail.unitCopper = proof.proceeds / proof.qty end
         return "confirmed", detail
     end
@@ -1473,6 +1535,7 @@ function BBB:VendorSellHeldStale(prepared)
     local open = visit ~= nil and visit.open == true and visit.serial or nil
     local read = type(prepared.visit) == "table" and prepared.visit.serial or nil
     if open ~= read then return true end
+    if (positive(prepared.unmarked) or 0) > unmarkedSales(prepared.taskUid, prepared.taskRevision) then return true end
     local prior = prepared.prior
     if type(prior) ~= "table" then return false end
     local live = heldPrior(self, prepared)
@@ -1499,7 +1562,7 @@ function BBB:VendorSellHeldOnly(taskUids)
             local since = sellSince[uid]
             since = since ~= nil and since.revision == revision and since.serial or nil
             local prior = priorSales(self, identity.itemKey, since)
-            if prior ~= nil then want = want - math.min(prior.qty, want) end
+            if prior ~= nil then want = math.max(0, want - prior.qty - unmarkedSales(uid, revision)) end
             index = index or bagIndex(api, BBB.Containers.carriedBags())
             local carried = index.byKey[identity.itemKey]
             if want > 0 and carried ~= nil and carried.heldUnits > 0 and carried.free < want
@@ -1696,6 +1759,8 @@ local function buyResolve(self, uid)
         buyQty = buyQty,
         unitCopper = unit,
         totalCopper = total,
+        lotCopper = price,
+        lotUnits = stack,
         taskRevision = revision,
     }
 end
@@ -1735,6 +1800,8 @@ function BBB:VendorBuyPrepare(request)
         buyQty = resolved.buyQty,
         unitCopper = resolved.unitCopper,
         totalCopper = resolved.totalCopper,
+        lotCopper = resolved.lotCopper,
+        lotUnits = resolved.lotUnits,
         before = {
             carried = api and carriedCount(api, BBB.Containers.carriedBags(), resolved.itemKey)
                 or nil,
@@ -1844,6 +1911,7 @@ local function buyCommit(self, prepared)
         return commitRefusal(self, prepared, "adapter_unsupported")
     end
     local called = guarded(performed, resolved.index, resolved.buyQty)
+    if callable(self.MerchantTaskAsked) then pcall(self.MerchantTaskAsked, self) end
 
     local refused = refusalVerdict(self, token)
     if callable(self.DisarmWorkflowAction) then
@@ -1915,9 +1983,9 @@ function BBB:VendorBuyBindCommit(button, context)
     return true
 end
 
--- What a purchase made by hand cost, from the merchant's price on the row; nil where nothing
+-- What `bought` units of a purchase from the press cost at the price it was made at; nil where nothing
 -- arrived or there is no price.
-local function guidedSpend(prepared, bought)
+local function pressSpend(prepared, bought)
     if bought <= 0 then return nil end
     if bought == prepared.buyQty and positive(prepared.totalCopper) ~= nil then
         return prepared.totalCopper
@@ -1927,7 +1995,15 @@ local function guidedSpend(prepared, bought)
     return unit * bought
 end
 
+-- What a purchase made by hand cost, at what the merchant asks for his lot: his price for one is rounded up.
+local function guidedSpend(handoff, bought)
+    if bought <= 0 then return nil end
+    return math.floor(handoff.lotCopper * bought / handoff.lotUnits + 0.5)
+end
+
 local awaitingBags = false
+-- The reading a purchase by hand is measured against, as it was last taken.
+local armedReading = nil
 
 -- A new reading for a purchase by hand closes the wait for an earlier one of the same item. Other
 -- items may still be arriving and keep theirs.
@@ -1967,9 +2043,32 @@ function BBB:VendorBuyGuidedArm(prepared, standing)
     prepared.handoff = ActionKit.stampPending(self, {
         carried = carried, tab = buybackCount(), itemKey = prepared.itemKey, taskUid = prepared.taskUid,
         taskRevision = prepared.taskRevision, deviceRef = prepared.deviceRef, planSequence = prepared.planSequence,
-        buyQty = prepared.buyQty, unitCopper = prepared.unitCopper, totalCopper = prepared.totalCopper,
+        lotCopper = prepared.lotCopper, lotUnits = prepared.lotUnits, unitCopper = prepared.unitCopper,
     }, prepared.qty)
+    armedReading = prepared.handoff
     return true
+end
+
+--- `units` of the item came that no task's purchase brought: the merchant panel's own press ordered them, or a
+--- sale was bought back (MerchantBooks.lua). The readings that would take them for theirs start past them.
+function BBB:VendorBuyOthersCame(itemId, units)
+    local key, api = "i:" .. tostring(itemId), BBB.Containers.readApi()
+    if api == nil then return end
+    local now = carriedCount(api, BBB.Containers.carriedBags(), key)
+    local function skip(lot)
+        local from = positive(lot.carried)
+        if from ~= nil then lot.carried = from + math.max(0, math.min(units, now - from)) end
+    end
+    for _, entry in pairs(progressStore(false, BOUGHT) or {}) do
+        local kept = type(entry) == "table" and entry.pending or nil
+        if type(kept) == "table" and kept.key == key then skip(kept) end
+    end
+    if armedReading ~= nil and armedReading.itemKey == key then skip(armedReading) end
+    if pending ~= nil and pending.itemKey == key and type(pending.before) == "number" then
+        skip(pending.prepared.before)
+        pending.before = pending.prepared.before.carried
+        pending.reported = now ~= pending.before
+    end
 end
 
 -- What came of a purchase, read off the bags. One made by hand counts only what arrives at the
@@ -2126,7 +2225,7 @@ function BBB:VendorBuyLateSettle(prepared)
     -- more than the whole.
     local whole = positive(prepared.totalCopper)
     local function spentFor(n)
-        local spent = guidedSpend(prepared, n)
+        local spent = pressSpend(prepared, n)
         if spent ~= nil and whole ~= nil and spent > whole then spent = whole end
         return spent
     end
@@ -2187,6 +2286,7 @@ end
 -- After a reload the bags can be read at once. After a login they may not be there yet, so wait for
 -- their first update.
 local function onRecoveryEvent(frame, event, _, reloading)
+    if event == "PLAYER_LOGOUT" then return keepUnmarked(BBB) end
     if event == "MERCHANT_CLOSED" then
         departed = {}
         for lot, uid in pairs(lateRead) do
@@ -2230,6 +2330,7 @@ do
             frame:SetScript("OnEvent", onRecoveryEvent)
             pcall(frame.RegisterEvent, frame, "PLAYER_ENTERING_WORLD")
             pcall(frame.RegisterEvent, frame, "MERCHANT_CLOSED")
+            pcall(frame.RegisterEvent, frame, "PLAYER_LOGOUT")
         end
     end
 end

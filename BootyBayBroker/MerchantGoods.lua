@@ -77,7 +77,8 @@ function BBB:MerchantGoodsSeen(offers)
     end
     for id, asked in pairs(offers) do
         local entry = held[id]
-        if asked and entry ~= nil and asked < entry.copper and now - entry.at < HIGHER_KEPT_SECONDS then
+        if asked and entry ~= nil and asked < entry.copper and entry.at <= now
+            and now - entry.at < HIGHER_KEPT_SECONDS then
             keep(id, entry.copper, entry.at)
         elseif asked then
             keep(id, asked, now)

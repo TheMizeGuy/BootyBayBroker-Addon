@@ -459,6 +459,17 @@ function B.failed()
     B.pending = nil
 end
 
+--- Our own confirm that the client refused, however early it said so: no answer to it will come.
+function BBB:BoughtRefused(item, qty)
+    for i = #B.confirmed, 1, -1 do
+        local held = B.confirmed[i]
+        if not held.succeeded and not held.named and held.item == item and held.qty == qty then
+            table.remove(B.confirmed, i)
+            return
+        end
+    end
+end
+
 -- Once per namespace table. The start is noted as well, because the confirm's answer can arrive
 -- inside the confirm's own call, before its hook runs.
 function B.hook()
@@ -488,11 +499,30 @@ end
 
 -- ── Public ──────────────────────────────────────────────────────────────────
 
+--- The commodity purchases confirmed in any window that the game has not answered yet, as `{ item, qty }`.
+function BBB:BoughtUnanswered()
+    local out, at = {}, now()
+    for _, held in ipairs(B.confirmed) do
+        if not held.succeeded and not held.named and not (held.at ~= nil and at ~= nil
+            and at - held.at >= (tonumber(BBB.AH_BUY_OBSERVE_SECONDS) or 10)) then
+            out[#out + 1] = { item = held.item, qty = held.qty }
+        end
+    end
+    return out
+end
+
 function BBB:BoughtComing(itemId)
     local item = whole(itemId, 1, INT_MAX)
     if item == nil then return 0 end
     B.settle(B.expire())
     return B.countOf(item)
+end
+
+--- What a deleted character of this name had on its way never comes.
+function BBB:BoughtForget()
+    local held = store(false)
+    if held ~= nil then held.coming = nil end
+    B.list = nil
 end
 
 --- Bought with no answer from the game, as the invoice in the open mailbox proves.

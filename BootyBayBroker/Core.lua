@@ -479,7 +479,7 @@ end
 -- `row` picks the wording for a status row, where the realm stands first ("in-game prices: %s
 -- ..."), over the one that follows "for".
 function identityWords.unknownRealm(self, row)
-    if identityWords.scanKeyed(self) then
+    if identityWords.scanKeyed(self) or loginNote.packagedOpen(self) then
         if row then return BBB.LocaleLabel("STATUS_REALM_HERE_ROW", "this realm") end
         return BBB.LocaleLabel("STATUS_REALM_HERE", "this realm")
     end
@@ -810,7 +810,7 @@ local function noPriceLaneText(self)
             "in-game prices: not available on WoW Forever hardcore realms yet"),
             "FOREVER_HARDCORE"
     end
-    if localSweepOnly(self) and foreverClient(self) then
+    if localSweepOnly(self) and foreverClient(self) and not loginNote.packagedOpen(self) then
         return BBB.LocaleLabel("CMD_STATUS_PRICES_OWN_SCANS_FOREVER_REGION",
             "in-game prices: from your own scans only — none are delivered in this region yet"),
             "FOREVER_REGION"
@@ -2840,6 +2840,12 @@ end
 -- which the line after an update says at once. `settings` = { tab, group } makes the line a button
 -- that opens that group. An entry past the ten lines the page draws can go.
 BBB.WHATS_NEW = {
+    { version = "0.102.1", lines = {
+        { forever = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_REGIONAL_DATA",
+                "BootyBayBroker Data can show prices for Korea and Taiwan.")
+        end },
+    } },
     { version = "0.102.0", lines = {
         { forever = true, text = function()
             return BBB.LocaleLabel("WHATS_NEW_KOREA_TAIWAN",
@@ -3337,7 +3343,7 @@ function slash.statusReport(self)
     -- Why no price shows, for the verdict (`slash.VERDICTS`), which Classic does not print.
     local priceArm = not BBB.IN_GAME_PRICE_DELIVERY_ENABLED and "OFF" or nil
     if BBB.IN_GAME_PRICE_DELIVERY_ENABLED then
-        if not self:CanReceivePriceDelivery() then
+        if not self:CanReceivePriceDelivery() and not loginNote.packagedOpen(self) then
             -- The sentence names the game versions that are served, not this client's, so it cannot
             -- read as a promise. A market priced only by the player's own scans names that scan
             -- instead.

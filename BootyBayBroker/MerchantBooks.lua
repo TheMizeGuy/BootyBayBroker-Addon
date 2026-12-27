@@ -37,7 +37,7 @@ end
 
 --- A merchant opened: `visit` is VendorHistory.lua's record of him, whose `rows` and `bags` it reads anew as the game
 --- says they moved. The books are kept with it: what he sells for gold by item (`sells`); what is proved (`here`: its
---- `units` and `total` copper, those `booked` and `entered`; `ids` in the order they came) and what it cost (`cost`);
+--- `units` and `total` copper, those `booked` and `entered`, and the units our presses `ordered`; `ids` in the order they came) and what it cost (`cost`);
 --- what arrived and is not paid for yet, in the order it came (`waiting`); units bought back still to arrive (`back`);
 --- what our own presses ordered (`orders`, with those of the merchant before that may still arrive) and when some of it
 --- last came (`cameAt`); what a purchase of the website's books (`theirs`); and the gold that left and nothing here
@@ -140,18 +140,52 @@ end
 
 -- ── The proof ───────────────────────────────────────────────────────────────
 
--- `units` of the item were bought here, by `sells`: the order of ours they came for, else his price for it.
-function B.book(self, books, id, units, sells)
+-- `units` of the item were bought here, by `sells`: the order of ours they came for (`ordered`), else his price for it.
+function B.book(self, books, id, units, sells, ordered)
     local row, copper = books.here[id], B.costOf(sells, units)
     if row == nil then
-        row = { units = 0, total = 0, booked = 0, entered = 0 }
+        row = { units = 0, total = 0, booked = 0, entered = 0, ordered = 0 }
         books.here[id] = row
         books.ids[#books.ids + 1] = id
     end
     row.name = sells.name or row.name
     row.units, row.total = row.units + units, row.total + copper
+    if ordered then row.ordered = row.ordered + units end
     books.cost = books.cost + copper
     B.credit(self, id, units, sells.price / sells.lot)
+end
+
+-- `units` of the item came that no task of the website's bought: its own reading of the bags must not take them.
+function B.notTheirs(self, id, units)
+    if units > 0 and callable(self.VendorBuyOthersCame) then pcall(self.VendorBuyOthersCame, self, id, units) end
+end
+
+-- How many units of the item other hands have asked for since the game last had a word for `click`. It may have
+-- refused all that is missing of it, so those are served first; none while the word may have been about another
+-- hand's request of before it. Once he has closed nothing else books what was bought by hand, so of those only a
+-- task's press, which books its own, is served before the order.
+function B.askedSince(id, click, closed)
+    local units = 0
+    for _, other in ipairs(click.toldAt ~= nil and B.owed() or {}) do
+        if other.at <= click.toldAt then return 0 end
+        if other.itemId == id and (other.task or not closed) then units = units + other.units end
+    end
+    return units
+end
+
+-- Gives `units` that came to our own orders of the item that may still be due; answers what is left.
+function B.toOrders(self, books, id, units, at)
+    for _, order in ipairs(books.orders) do
+        local due = order.itemId == id and self:MerchantOrderDue(order)
+        local take = due and min(units - B.askedSince(id, order.click, books.closed), order.units - order.arrived) or 0
+        if take > 0 then
+            order.arrived, order.click.movedAt, books.cameAt = order.arrived + take, at, at
+            B.heard()
+            B.book(self, books, id, take, order, true)
+            units = units - take
+        end
+    end
+    return units
 end
 
 -- `units` more of the item are in the bags: bought back, of an order of our own, or bought by any other
@@ -162,15 +196,10 @@ function B.arrived(self, books, id, units, at)
         books.back[id], units = books.back[id] - back, units - back
         B.heard()
     end
-    for _, order in ipairs(books.orders) do
-        local take = order.itemId == id and self:MerchantOrderDue(order) and min(units, order.units - order.arrived) or 0
-        if take > 0 then
-            order.arrived, order.click.movedAt, books.cameAt = order.arrived + take, at, at
-            B.heard()
-            B.book(self, books, id, take, order)
-            units = units - take
-        end
-    end
+    local known = back + units
+    units = B.toOrders(self, books, id, units, at)
+    known = known - units
+    B.notTheirs(self, id, known)
     if units < 1 then return end
     B.heard()
     local asked = B.came(id, units, at)
@@ -202,7 +231,7 @@ end
 
 -- A sale bought back brings its goods in at what it sold for, never at his row's price: those that
 -- arrived ahead of the list's word leave the ones waiting to be proved.
-function B.boughtBack(books, entry)
+function B.boughtBack(self, books, entry)
     B.heard()
     for i, other in ipairs(B.others) do
         if other.back then
@@ -213,12 +242,14 @@ function B.boughtBack(books, entry)
     local id = tonumber(entry.itemId or entry.linkId)
     if id == nil then return end
     local units = max(1, tonumber(entry.qty) or 1)
+    local whole = units
     for i = #books.waiting, 1, -1 do
         local held = books.waiting[i]
         local take = held.id == id and min(held.units, units) or 0
         held.units, units = held.units - take, units - take
         if held.units == 0 then table.remove(books.waiting, i) end
     end
+    B.notTheirs(self, id, whole - units)
     books.back[id] = (books.back[id] or 0) + units
 end
 
@@ -293,7 +324,7 @@ function B.settle(self, books, was, bags, removed)
     local at = B.now()
     B.learn(books)
     B.expire(books, at)
-    for _, entry in ipairs(removed or {}) do B.boughtBack(books, entry) end
+    for _, entry in ipairs(removed or {}) do B.boughtBack(self, books, entry) end
     if was ~= bags then B.arrivals(self, books, was, bags, at) end
     local paid, cost, loose = B.unexplained(books), books.cost, books.loose
     if paid == nil then return end
@@ -351,7 +382,11 @@ end
 function BBB:MerchantBooksClose(visit, enter)
     local books = visit.books
     if books == nil then return end
+    local waiting = books.waiting
     books.closed, books.enter, books.waiting = true, enter, {}
+    for _, held in ipairs(waiting) do
+        if held.asked then B.toOrders(self, books, held.id, held.units, held.at) end
+    end
     B.enterAll(self, books)
 end
 
@@ -494,6 +529,12 @@ function BBB:MerchantAskedFor(index, count)
     B.owe(self, asked)
 end
 
+--- What he was just asked for was asked by a press of a website's task.
+function BBB:MerchantTaskAsked()
+    local asked = B.others[#B.others]
+    if asked ~= nil then asked.task = true end
+end
+
 --- He was asked to give a sale back.
 function BBB:MerchantAskedBack() B.owe(self, { back = true, units = 0 }) end
 
@@ -502,7 +543,8 @@ function B.owe(self, asked)
     -- A word of this very moment is the client's own about this request, said inside the call: it goes with it.
     if B.othersDeniedAt ~= B.now() then B.owed() end
     table.insert(B.others, asked)
-    B[asked.back and "backAt" or "handAt"] = B.now()
+    asked.at = B.now()
+    B[asked.back and "backAt" or "handAt"] = asked.at
     if callable(self.MerchantBuyHears) then self:MerchantBuyHears() end
 end
 
@@ -518,7 +560,7 @@ function BBB:MerchantOrderRefused(maybe)
     for _, order in ipairs(B.last ~= nil and B.last.orders or {}) do
         local click = order.click
         if self:MerchantOrderDue(order) and click.denied < B.missing(click) then
-            click.told = true
+            click.told, click.toldAt = true, B.now()
             B.heard()
             if not maybe then click.denied, click.refusedAt = click.denied + 1, B.now() end
             return
@@ -613,14 +655,15 @@ function BBB:MerchantBoughtHere(itemId)
 end
 
 --- A purchase that books `units` of the item in the ledger itself (a task of the website's): they are
---- left out of the visit's rows. Answers how many of them the last visit booked as it closed, which
---- the caller leaves out instead.
+--- left out of the visit's rows. Answers how many of them the last visit booked as it closed, those our own
+--- press ordered aside, which the caller leaves out instead.
 function BBB:MerchantBooksClaim(itemId, units)
     local books = B.last
     if books == nil then return 0 end
     local row = books.here[itemId]
     if books.closed then
-        local had = row ~= nil and min(units, row.booked - (row.claimed or 0)) or 0
+        local had = row ~= nil and min(units, row.units - row.ordered - (books.theirs[itemId] or 0)
+            - (row.claimed or 0)) or 0
         if had > 0 then row.claimed = (row.claimed or 0) + had end
         return max(0, had)
     end

@@ -159,7 +159,7 @@ function FEED:hold(offer, row)
     end
     -- An answer of the house stands over what was held before it. A price held since takes it back, and where it is
     -- another price the row is read again before a press stands over it.
-    if offer.readAt ~= nil and self:readAt(row) > offer.readAt then
+    if offer.readAt ~= nil and (self:readAt(row) > offer.readAt or not BBB:HasPassed(offer.readAt)) then
         local same = offer.live ~= nil and offer.live.buyout == row.buyout
         offer.live, offer.total, offer.gone, offer.readAt = nil, nil, nil, nil
         if not same then own.readAnew(offer.key) end
@@ -174,9 +174,10 @@ function FEED:away(id, row)
     local offer, left, mark, at = self.held[id], self.readGone[id], self.marked[id], self:readAt(row)
     local paid = self.paid[id]
     local passed = offer ~= nil and offer.passed == true
-        or mark ~= nil and (row.buyout >= mark.value or at <= mark.at)
+        or mark ~= nil and (row.buyout >= mark.value or at <= mark.at and BBB:HasPassed(mark.at))
     self.hides = self.hides or passed
-    return passed or left ~= nil and at <= left or paid ~= nil and at <= paid.value
+    return passed or left ~= nil and at <= left and BBB:HasPassed(left)
+        or paid ~= nil and at <= paid.value and BBB:HasPassed(paid.value)
 end
 
 -- The rows as they are found now. A row listed already keeps its line. What was bought here, and the row

@@ -10,6 +10,8 @@ BBB.Containers = Containers
 -- Bounds what the client may claim: another addon can set these globals, and a loop to 1e9 would
 -- freeze the game. Every bound is well above any real client's.
 local MAX_BAG_SLOTS = 20
+-- No bag of any client holds as many.
+local MAX_CONTAINER_SLOTS = 4000
 -- The highest id in use is 23, the ninth account bank tab of Retail and WoW Forever. -1 is the main
 -- bank on Classic but the keyring on those two, which the callers' own lists leave out.
 local MIN_CONTAINER_INDEX = -1
@@ -306,10 +308,19 @@ end
 function Containers.numSlots(bag)
     local C = _G.C_Container
     if type(C) == "table" and type(C.GetContainerNumSlots) == "function" then
-        return tonumber(C.GetContainerNumSlots(bag)) or 0
+        return tonumber((C.GetContainerNumSlots(bag))) or 0
     end
     local gNum = _G.GetContainerNumSlots
-    return (type(gNum) == "function" and tonumber(gNum(bag))) or 0
+    return (type(gNum) == "function" and tonumber((gNum(bag)))) or 0
+end
+
+-- Nil where the client does not say, which `numSlots` cannot tell from a bag without a slot.
+function Containers.sizeOf(bag)
+    local C = _G.C_Container
+    local fn = type(C) == "table" and C.GetContainerNumSlots or _G.GetContainerNumSlots
+    local n = tonumber((BBB.PlainValue(BBB.ClientCall(fn, bag))))
+    if not n or n ~= n or n < 0 or n > MAX_CONTAINER_SLOTS then return nil end
+    return math.floor(n)
 end
 
 -- Nil for a link the client marks secret, which addon code cannot compare.

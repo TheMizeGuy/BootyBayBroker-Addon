@@ -852,8 +852,9 @@ local function completeSearch(self, search)
     local totalTrusted = numTotal ~= nil and numTotal >= search.rowsRead
     local whole
     if search.generation == "modern" then
-        -- A read that the time budget or the row limit cut short is only a part.
-        whole = search.hasFullResults == true and not search.budgetStopped
+        -- A read that the time budget or the row limit cut short is only a part, and so is one with a
+        -- row nobody could read.
+        whole = search.hasFullResults == true and not search.budgetStopped and search.droppedRows == 0
             and search.rowsRead >= (tonumber(search.rowsHeld) or 0)
     else
         whole = totalTrusted and search.rowsRead >= numTotal
@@ -1291,7 +1292,7 @@ local function itemKeyVerdict(self, ns, key, itemId, exact)
         or info.isPet == true then
         return "refuse", "item_key_ambiguous"
     end
-    if type(info.isCommodity) ~= "boolean" then
+    if type((BBB.PlainValue(info.isCommodity))) ~= "boolean" then
         return "refuse", "search_shape_unverified"
     end
     return "proceed", nil, info
@@ -1504,13 +1505,21 @@ local function readModernRows(self, search, request)
     local names = search.ownNames
     local player = BBB:GetPlayerName()
     local me = type(player) == "string" and BBB.FoldCase(player) or nil
-    local count
+    -- A row nobody could read, and, ahead of the cheapest one read, a cheaper listing it may be.
+    local function dropRow()
+        search.droppedRows = search.droppedRows + 1
+        if search.matched == 0 then search.sortBroken = true end
+    end
+    local answered, count
     if search.commodity then
-        local ok, n = guarded(ns.GetNumCommoditySearchResults, search.itemId)
-        count = ok and (tonumber(n) or 0) or 0
+        answered, count = guarded(ns.GetNumCommoditySearchResults, search.itemId)
     else
-        local ok, n = guarded(ns.GetNumItemSearchResults, search.itemKey)
-        count = ok and (tonumber(n) or 0) or 0
+        answered, count = guarded(ns.GetNumItemSearchResults, search.itemKey)
+    end
+    count = answered and tonumber((BBB.PlainValue(count))) or nil
+    if count == nil then
+        count = 0
+        dropRow()
     end
     search.rowsHeld = count
     local walk = search.commodity and self:AHSearchBuyWalk() or nil
@@ -1527,7 +1536,7 @@ local function readModernRows(self, search, request)
         if walk ~= nil then walk.row(ok and info or nil) end
         -- Never default a missing field: a buyout of zero would look free.
         if not ok or type(info) ~= "table" then
-            search.droppedRows = search.droppedRows + 1
+            dropRow()
         else
             local quantity = tonumber(info.quantity)
             local buyout, perAuction
@@ -1586,7 +1595,7 @@ local function readModernRows(self, search, request)
                 end
             end
             if not quantity or quantity <= 0 or buyout == nil then
-                search.droppedRows = search.droppedRows + 1
+                dropRow()
             elseif proven then
                 local own, competing, unread =
                     modernRowShare(names, info, quantity, search.commodity == true)

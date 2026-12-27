@@ -353,6 +353,19 @@ function BBB:RecordUnkeyedGoldVisit(mailCopper, mailTruncated)
     return self:RecordGoldSample(copper, at, mailCopper, mailTruncated)
 end
 
+--- A character whose ruleset was read late takes what was filed under its other key to `to`, unless a
+--- history stands there already.
+function BBB:MoveGoldSeries(from, to)
+    if type(from) ~= "string" or from == to then return end
+    for _, field in ipairs({ "goldSeries", "valueSeries" }) do
+        local store = peekStore(field)
+        if store ~= nil and store.chars[from] ~= nil then
+            if type(to) == "string" and store.chars[to] == nil then store.chars[to] = store.chars[from] end
+            store.chars[from] = nil
+        end
+    end
+end
+
 -- ── The reads ───────────────────────────────────────────────────────────────
 
 -- A copy of the window's cells and their flags, so a caller cannot edit the saved data; the first is bucket

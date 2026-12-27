@@ -10,7 +10,7 @@ BBB.version = manifestVersion or "dev"
 
 -- ci.yml, the packager and test_toc.lua read this line as text and hold it equal to every TOC's `##
 -- Version:`.
-BBB.PACKAGE_VERSION = "0.102.0"
+BBB.PACKAGE_VERSION = "0.102.1"
 
 -- What each file hands to Introspect.lua, which loads last and takes this table.
 BBB._seams = {}
@@ -970,6 +970,14 @@ end
 BBB.ClientCall = clientCall
 BBB.ClientCallAll = clientCallAll
 
+local function headerAnswer(ok, ...) return ok, ok and select("#", ...) < 2, ... end
+
+--- GetInboxHeaderInfo's answer behind two of ours: whether it did not raise, and whether it was silent. A
+--- header without a row says nothing, not even that its letter holds no gold.
+function BBB.InboxHeader(index)
+    return headerAnswer(clientCallAll(_G.GetInboxHeaderInfo, index))
+end
+
 --- A refusal by the client is remembered per build, since the next build may allow it.
 function BBB.ClientBuild()
     local ok, _, build = clientCallAll(rawget(_G, "GetBuildInfo"))
@@ -1362,6 +1370,17 @@ end
 
 function BBB:ServerNow()
     return clockFrom(_G.GetServerTime) or clockFrom(_G.time)
+end
+
+-- The server's clock and the PC's, which `ServerNow` falls back to, may be some seconds apart.
+local CLOCKS_APART_SECONDS = 60
+
+-- Whether a kept time can be one that has been. `ServerNow` may have read a wrong PC clock when it was
+-- kept, and one ahead of the clock now would outrank everything that comes until then.
+function BBB:HasPassed(at)
+    if type(at) ~= "number" then return false end
+    local now = self:ServerNow()
+    return now == nil or at <= now + CLOCKS_APART_SECONDS
 end
 
 -- Uses `self` so a copy of the addon table can redirect it.

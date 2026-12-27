@@ -146,7 +146,7 @@ function BBB:ListedUnits(itemId, quote)
     local at = type(quote) == "table" and tonumber(quote.asOf) or nil
     if at == nil then return nil end
     local held = shown[itemId]
-    if held ~= nil and held.at >= at then return held.n, held.at end
+    if held ~= nil and held.at >= at and BBB:HasPassed(held.at) then return held.n, held.at end
     local n = nil
     if quote.fromScan == true then n = scanned(itemId, at) end
     return n, n ~= nil and at or nil

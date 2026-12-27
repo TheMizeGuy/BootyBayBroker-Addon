@@ -30,6 +30,8 @@ local MAX_STAGES = 64
 local LATE_SECONDS = 5
 -- How long the reading made at the Send press may stand in for the send's own.
 local PRESS_SECONDS = 5
+-- How long after a take a nameless failure may still be its own.
+local DOUBT_SECONDS = 10
 local SEP = "\30"
 
 local KINDS = { sale = true, won = true, returned = true, player = true, system = true }
@@ -286,13 +288,13 @@ end
 
 -- - `total`: the character's mail count at the last walk.
 -- - `owed`: letters that count says left and no walk saw leave; negative while the walks are ahead.
--- - `claimed`: answered takes per amount of gold; `claimedGold` is their sum, `gained` the sum of
---   all `rises`.
+-- - `answered`: the gold of each answered take, in order; `claimedGold` is their sum, `gained` the
+--   sum of all `rises`.
 -- - `failures`: the mail results in `results` that failed and named no item.
 -- - `asking`: the frame in which the take-money dialog last asked, until the next take.
 local function freshVisit()
     return { snapshot = nil, stages = {}, total = nil, owed = 0, purse = nil, rises = {},
-        gained = 0, claimed = {}, claimedGold = 0, lateUntil = nil, results = 0, failures = 0,
+        gained = 0, answered = {}, claimedGold = 0, lateUntil = nil, results = 0, failures = 0,
         opened = {}, movedAt = nil }
 end
 
@@ -434,6 +436,7 @@ end
 local hooked = {}
 -- Calls made this session by anyone.
 local takesMade, sendsMade = 0, 0
+local takeAt = nil
 
 local function newStage(letter, kind, content, link)
     local stage = {
@@ -462,7 +465,7 @@ end
 local function confirm(self, stage, content, held)
     local gold = content.money - content.cod
     if gold > 0 then
-        visit.claimed[gold] = (visit.claimed[gold] or 0) + 1
+        visit.answered[#visit.answered + 1] = gold
         visit.claimedGold = visit.claimedGold + gold
     end
     stage.confirmed = true
@@ -691,6 +694,45 @@ local function answerMasked(self, kept, fresh, listed)
     end
 end
 
+-- Where the takes stand in `golds` that brought a rise of `gold`: one of just that, else the first
+-- neighbours that make it up.
+local function broughtBy(golds, gold)
+    for i = 1, #golds do
+        if golds[i] == gold then return i, i end
+    end
+    for first = 1, #golds do
+        local sum = golds[first]
+        for last = first + 1, #golds do
+            sum = sum + golds[last]
+            if sum == gold then return first, last end
+            if sum > gold then break end
+        end
+    end
+    return nil
+end
+
+-- The rises that no answered take accounts for, oldest first, and the gold of the answered takes
+-- that no rise shows yet.
+local function unclaimedRises()
+    local golds = {}
+    for i, gold in ipairs(visit.answered) do golds[i] = gold end
+    local function claim(rises, several)
+        local rest = {}
+        for _, rise in ipairs(rises) do
+            local first, last = broughtBy(golds, rise.gold)
+            if first and (several or first == last) then
+                for _ = first, last do table.remove(golds, first) end
+            else
+                rest[#rest + 1] = rise
+            end
+        end
+        return rest
+    end
+    local left = claim(visit.rises, false)
+    if #left > 0 and #golds > 1 then left = claim(left, true) end
+    return left, golds
+end
+
 --- Mail.lua's walk of the open mailbox: one record per letter, and `total`, the character's mail
 --- count (nil where unknown). A letter that shrank or left with a take behind it is an opened one.
 function BBB:MailHistoryObserveInbox(letters, total)
@@ -703,6 +745,7 @@ function BBB:MailHistoryObserveInbox(letters, total)
     local was = visit.snapshot
     visit.snapshot = now
     total = whole(total, 0, MAX_COUNT)
+    visit.cut = visit.cut or total ~= nil and #now < total
     if total ~= nil then
         if visit.total ~= nil and total < visit.total then
             visit.owed = visit.owed + (visit.total - total)
@@ -792,8 +835,9 @@ end
 -- ── Takes still waiting when the mailbox closes ────────────────────────────
 --
 -- The inbox stops answering then, so the purse is the witness: for `LATE_SECONDS`, a rise of
--- exactly the take's gold that no answered take accounts for. Each gets a row of its own, because
--- identical letters taken in a run cannot be told apart by index.
+-- exactly the take's gold that no answered take accounts for, or of the gold of several takes in a
+-- row, whose answers the client told in one. Each gets a row of its own, because identical letters
+-- taken in a run cannot be told apart by index.
 
 local function purseNow()
     local fn = rawget(_G, "GetMoney")
@@ -812,24 +856,11 @@ local function noteRise()
     local rises = visit.rises
     rises[#rises + 1] = { gold = now - was, at = frameNow() }
     visit.gained = visit.gained + (now - was)
-    -- A dropped rise takes its oldest claim with it.
+    -- A dropped rise takes the takes it answered with it.
     while #rises > MAX_STAGES * 2 do
-        local gone = table.remove(rises, 1).gold
-        local claimed = visit.claimed[gone]
-        if claimed then visit.claimed[gone] = claimed > 1 and claimed - 1 or nil end
+        local first, last = broughtBy(visit.answered, table.remove(rises, 1).gold)
+        for _ = first or 1, last or 0 do table.remove(visit.answered, first) end
     end
-end
-
--- The oldest rise of this amount that no answered take accounts for.
-local function unclaimedRise(gold)
-    local skip = visit.claimed[gold] or 0
-    for _, rise in ipairs(visit.rises) do
-        if rise.gold == gold then
-            if skip == 0 then return rise end
-            skip = skip - 1
-        end
-    end
-    return nil
 end
 
 -- Whether the failures since this take could be its own. A failure that names no item may answer
@@ -858,21 +889,57 @@ local function onTakeMoneyAsked()
     visit.asking = frameNow() or true
 end
 
+-- Whether a success is taken for this one's although a failure followed. It may have been another's,
+-- so not while more letters of the same gold wait, refused or not, than the purse has gold for.
+local function vouched(stage)
+    if not stage.granted then return false end
+    local gold, counted, risen = stage.content.money, {}, 0
+    for _, rise in ipairs((unclaimedRises())) do risen = risen + rise.gold end
+    for _, other in ipairs(visit.stages) do
+        if other.after ~= nil and not other.confirmed and not other.walkSeen
+            and other.content.money == gold and not counted[other.identity] then
+            counted[other.identity], risen = true, risen - gold
+        end
+    end
+    return risen >= 0
+end
+
+-- The takes that a rise may still answer, each letter's gold once.
+local function waitingTakes()
+    local out = {}
+    for _, stage in ipairs(visit.stages) do
+        if stage.after ~= nil and not stage.confirmed and not stage.walkSeen
+            and stage.content.money > stage.content.cod and not stage.held
+            and (not mayBeRefused(stage) or vouched(stage)) then
+            local again = false
+            for _, other in ipairs(out) do again = again or waitingRepeat(other, stage) end
+            if not again then out[#out + 1] = stage end
+        end
+    end
+    return out
+end
+
 local function settleLate(self)
     local lateUntil = visit.lateUntil
     local now = frameNow()
     if lateUntil == nil or now == nil or now > lateUntil then return end
-    for _, stage in ipairs(visit.stages) do
-        local gold = stage.content.money - stage.content.cod
-        if stage.after ~= nil and not stage.confirmed and not stage.walkSeen and gold > 0
-            and visit.claimedGold + gold <= visit.gained and not stage.held
-            and not mayBeRefused(stage) then
-            local rise = unclaimedRise(gold)
-            if rise ~= nil then
+    for _, rise in ipairs((unclaimedRises())) do
+        -- One rise may also hold the gold of a take that a walk has answered already.
+        local _, golds = unclaimedRises()
+        local shown, waiting = #golds, waitingTakes()
+        for _, stage in ipairs(waiting) do golds[#golds + 1] = stage.content.money - stage.content.cod end
+        local first, last = broughtBy(golds, rise.gold)
+        local brought = 0
+        for i = math.max(first or 1, shown + 1), last or 0 do brought = brought + golds[i] end
+        if brought > 0 and visit.claimedGold + brought <= visit.gained then
+            for i = math.max(first, shown + 1), last do
+                local stage = waiting[i - shown]
                 confirm(self, stage, stage.content, nil)
                 coverRepeats(stage)
+                -- A letter the last walk no longer showed is in no reading of the mailbox's gold,
+                -- and after a list cut short a later reading may be without it too.
                 if callable(self.MailGoldLeft) then
-                    pcall(self.MailGoldLeft, self, gold, rise.at, stage.letter ~= nil)
+                    pcall(self.MailGoldLeft, self, golds[i], rise.at, stage.letter ~= nil and not visit.cut)
                 end
             end
         end
@@ -1017,14 +1084,26 @@ local function writeSent(self, out)
     return row ~= nil
 end
 
+local function dropUnsent()
+    if outgoing ~= nil and outgoing.written == nil then outgoing = nil end
+end
+
 local function onSendSuccess(self)
     local out = outgoing
     if out == nil or out.written ~= nil then return end
     writeSent(self, out)
 end
 
-local function dropUnsent()
-    if outgoing ~= nil and outgoing.written == nil then outgoing = nil end
+--- Whether a failure that names no item, or a declined question of the game's, may be a take's and
+--- not a send's: a take was asked for shortly before. A letter in such doubt is kept waiting, and is
+--- on record only once the client says that it went.
+function BBB:MailTakeLately()
+    local now = frameNow()
+    return takeAt ~= nil and now ~= nil and now - takeAt <= DOUBT_SECONDS
+end
+
+local function doubtUnsent()
+    if not BBB:MailTakeLately() then dropUnsent() end
 end
 
 -- A failure naming an item is a refused take of it: it handed nothing over, so the take is dropped.
@@ -1033,7 +1112,7 @@ local function onMailFailed(itemID)
     local id = whole(itemID, 1, MAX_COUNT)
     if id == nil then
         visit.failures = visit.failures + 1
-        return dropUnsent()
+        return doubtUnsent()
     end
     local stages = visit.stages
     for i = #stages, 1, -1 do
@@ -1086,15 +1165,15 @@ local function installHooks()
     if not callable(hook) then return end
     local handlers = {
         TakeInboxMoney = function(index)
-            takesMade = takesMade + 1
+            takesMade, takeAt = takesMade + 1, frameNow()
             pcall(onTake, "TakeInboxMoney", index)
         end,
         TakeInboxItem = function(index, slot)
-            takesMade = takesMade + 1
+            takesMade, takeAt = takesMade + 1, frameNow()
             pcall(onTake, "TakeInboxItem", index, slot)
         end,
         AutoLootMailItem = function(index)
-            takesMade = takesMade + 1
+            takesMade, takeAt = takesMade + 1, frameNow()
             pcall(onTake, "AutoLootMailItem", index)
         end,
         SendMail = function(recipient, subject)
@@ -1456,12 +1535,27 @@ local HANDLERS = {
         R.atLogin()
     end,
     MAIL_SEND_SUCCESS = function() onSendSuccess(BBB) end,
-    MAIL_SUCCESS = function() visit.results = visit.results + 1 end,
+    MAIL_SUCCESS = function()
+        visit.results = visit.results + 1
+        -- It vouches for no more takes than the last walk still showed letters alike: a later one may
+        -- have asked for the same letter again.
+        local shown = {}
+        for _, letter in ipairs(visit.snapshot or {}) do
+            shown[letter.identity] = (shown[letter.identity] or 0) + 1
+        end
+        for _, stage in ipairs(visit.stages) do
+            local left = shown[stage.identity] or 0
+            if left > 0 and not (stage.confirmed or stage.walkSeen)
+                and (stage.granted or visit.failures == stage.failures) then
+                stage.granted, shown[stage.identity] = true, left - 1
+            end
+        end
+    end,
     MAIL_FAILED = function(itemID)
         visit.results = visit.results + 1
         onMailFailed(itemID)
     end,
-    SECURE_TRANSFER_CANCEL = dropUnsent,
+    SECURE_TRANSFER_CANCEL = doubtUnsent,
     SECURE_TRANSFER_CONFIRM_TAKE_MAIL_MONEY = onTakeMoneyAsked,
 }
 

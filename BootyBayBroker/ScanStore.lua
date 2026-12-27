@@ -602,6 +602,13 @@ local function currentEnvelope(key, store)
     return envelope
 end
 
+-- When a stored scan was made, to weigh it against another: 0, the oldest, where nothing says or the
+-- time is ahead of the clock. Such a scan prices nothing, so it may keep none out that does.
+function shared.madeAt(envelope)
+    local at = BBB.NormalizeStamp(envelope, "scannedAt")
+    return BBB:HasPassed(at) and at or 0
+end
+
 -- In a pcall, because an error in a listener must never end a scan.
 local function notifyScanState()
     if BBB.OnScanStateChanged then pcall(BBB.OnScanStateChanged, BBB) end
@@ -788,7 +795,7 @@ function shared.rekeyLocal(from, to, realm, region)
     if moving ~= nil then
         local held = store[to]
         if type(moving) == "table" and (type(held) ~= "table"
-            or BBB.NormalizeStamp(moving, "scannedAt") > BBB.NormalizeStamp(held, "scannedAt")) then
+            or shared.madeAt(moving) > shared.madeAt(held)) then
             moving.realm, moving.region = realm, region
             store[to] = moving
             writes[to] = rawequal(writes[from], moving) and moving or nil
@@ -968,7 +975,7 @@ local function lastScanEnvelope(self, key)
     local e = type(exports) == "table" and exports[key] or nil
     local h = type(held) == "table" and held[key] or nil
     if type(h) == "table" and (type(e) ~= "table"
-        or BBB.NormalizeStamp(h, "scannedAt") > BBB.NormalizeStamp(e, "scannedAt")) then
+        or shared.madeAt(h) > shared.madeAt(e)) then
         return h, true
     end
     if e ~= nil then return e, false end
@@ -1198,11 +1205,11 @@ local function StoreExport(rows, region, stats)
             if window > ceiling then window = ceiling end
             local margin = math.max(0,
                 BBB.StoredBound(BBB.SCAN_WINDOW_RENEWAL_MARGIN_SECONDS, 60 * 60))
-            earnsWindow = BBB.NormalizeStamp(prior, "scannedAt") <= now - (window - margin)
+            earnsWindow = shared.madeAt(prior) <= now - (window - margin)
         end
     end
     if not walked and not earnsWindow and priorRows > rowTotal and now
-        and BBB.NormalizeStamp(prior, "scannedAt") > now - keepBetter
+        and shared.madeAt(prior) > now - keepBetter
     then
         return false, "kept-better"
     end

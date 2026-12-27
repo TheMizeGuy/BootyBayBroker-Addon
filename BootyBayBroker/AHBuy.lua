@@ -405,8 +405,9 @@ local function clientCommodityVerdict(itemId, key)
     if not key then return nil end
     local ok, info = guarded(ns.GetItemKeyInfo, key)
     if not ok or type(info) ~= "table" then return nil end
-    if type(info.isCommodity) ~= "boolean" then return nil end
-    return info.isCommodity
+    local commodity = BBB.PlainValue(info.isCommodity)
+    if type(commodity) ~= "boolean" then return nil end
+    return commodity
 end
 
 -- Reads a row by the search's own rule, so the re-read and the ranking agree. Answers whether none
@@ -2592,10 +2593,19 @@ local function completeIfReached(self, row, requested, total, before)
         taskUid = row.taskUid,
         taskRevision = row.taskRevision,
         deviceRef = row.deviceRef,
+        accountGeneration = row.accountGeneration,
     })
 end
 
+local function ledgerStored(self, details)
+    local ok, stored = pcall(self.RecordLedgerObservation, self, "purchase_observed", details)
+    return ok and stored == true
+end
+
 local function bookConfirmed(self, row)
+    -- What was read of the good before is not what the house holds now. The game may confirm by the auction
+    -- or the payment alone, which names no item to the pages that keep such a reading.
+    if callable(self.AHPostNoteBought) then pcall(self.AHPostNoteBought, self, tonumber(row.itemId)) end
     -- `count` is what the call was made for, never an event's figure or a change in the bags: mail,
     -- loot and stacking move those too.
     if row.lane == "local" then
@@ -2618,10 +2628,12 @@ local function bookConfirmed(self, row)
         })
         completeIfReached(self, row, row.requestedQty, total, before)
     end
-    -- The ledger hears of it now, not hours later from the invoice.
+    -- The ledger hears of it now, not hours later from the invoice. Where it refuses the row, the
+    -- invoice is left to the mail code.
     local total, count = tonumber(row.totalCopper), tonumber(row.count)
+    local stored = true
     if callable(self.RecordLedgerObservation) and total and count then
-        pcall(self.RecordLedgerObservation, self, "purchase_observed", {
+        stored = ledgerStored(self, {
             basis = "client_event",
             itemId = row.itemId,
             itemName = row.itemName,
@@ -2634,12 +2646,13 @@ local function bookConfirmed(self, row)
     end
     -- A buyer invoice follows every purchase, commodities included. Remember this one, so that
     -- neither this file nor the mail books it again.
-    if total and count then
+    if total and count and stored then
         local realmKey, unnamed = stand.key(self)
         local who = BBB:GetPlayerName()
         local okNow, now = guarded(self.ServerNow, self)
         local held = {
             itemName = row.itemName,
+            itemId = row.itemName == nil and row.itemId or nil,
             baseName = row.baseName,
             count = count,
             buyoutCopper = total,
@@ -2668,6 +2681,8 @@ local function pendingRow(self, row, failedOnError)
         -- its tasks would be credited.
         planSequence = row.planSequence,
         deviceRef = row.deviceRef,
+        accountGeneration = (not isLocal) and callable(self.WorkflowListGeneration)
+            and self:WorkflowListGeneration(row.deviceRef, row.planSequence) or nil,
         requestedQty = (not isLocal) and row.requestedQty or nil,
         itemId = row.itemId,
         itemName = row.itemName,
@@ -2691,7 +2706,9 @@ end
 -- another action while our buyout is still on its way. For `AH_BUY_LATE_WATCH_SECONDS` the attempt
 -- is booked if its auction is named, or if its item is named beside a payment of exactly its price
 -- and nothing else could explain that. After that only the invoice can confirm it.
-local late = { rows = {}, frame = nil, armed = false }
+-- `errored` names, by auction, the attempt an error closed last: an auction sells once, so a new
+-- attempt on it takes over whatever the client still says of it.
+local late = { rows = {}, frame = nil, armed = false, errored = {} }
 local LATE_EVENTS = { MONEY_EVENT, "ITEM_PURCHASED", "AUCTION_HOUSE_PURCHASE_COMPLETED" }
 
 local function releaseLate(entry)
@@ -2733,6 +2750,30 @@ local function bookLate(self, entry, signal)
     end
     local refresh = self.ShoppingRefresh
     if callable(refresh) then pcall(refresh, self) end
+end
+
+-- Bought.lua notes every confirm it hears, ours too; a refused one is owed no answer.
+local function notBought(self, row)
+    if row.commodity and callable(self.BoughtRefused) then
+        pcall(self.BoughtRefused, self, tonumber(row.itemId), tonumber(row.count))
+    end
+end
+
+-- The new attempt on the same auction stands for the errored one from here: its watch ends as the call
+-- goes out, and its pending row goes once the new one is booked or kept itself.
+function late.retried(self, row, settled)
+    if row.auctionId == nil then return end
+    for index = #late.rows, 1, -1 do
+        local entry = late.rows[index]
+        if entry and entry.row ~= row and entry.row.auctionId == row.auctionId then releaseLate(entry) end
+    end
+    local key = settled and late.errored[row.auctionId] or nil
+    if key == nil then return end
+    late.errored[row.auctionId] = nil
+    local rows = pendingRowsIfAny(self)
+    for index = type(rows) == "table" and #rows or 0, 1, -1 do
+        if type(rows[index]) == "table" and rows[index].attemptKey == key then table.remove(rows, index) end
+    end
 end
 
 local function hearLate(event, first)
@@ -2909,10 +2950,15 @@ settleAttempt = function(self)
         details.payload = { result = "unknown" }
         receipt(self, "action_result_observed", details)
     end
+    if outcome ~= "failed" or errorClosed then late.retried(self, row, true) end
     if outcome == "unknown" or errorClosed then
         rememberPending(self, pendingRow(self, row, errorClosed))
     end
-    if errorClosed then watchLate(row) end
+    if failure == "protection_refused" then notBought(self, row) end
+    if errorClosed then
+        if row.auctionId ~= nil then late.errored[row.auctionId] = row.attemptKey end
+        watchLate(row)
+    end
     -- The client holds no purchase any more, so a refusal reported later must not act on it.
     local ended = lastPurchaseEnd
     if row.commodity and failure ~= "protection_refused" and type(ended) == "table"
@@ -3040,6 +3086,17 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
 
     local pending = attempt
     pending.token = token
+    -- Another window's purchase still waits for its answer, which names nothing and may come first.
+    if pending.commodity and callable(self.BoughtUnanswered) then
+        local okOthers, others = pcall(self.BoughtUnanswered, self)
+        for _, other in ipairs(okOthers and type(others) == "table" and others or {}) do
+            pending.foreignPurchase = true
+            pending.foreignStarts = pending.foreignStarts or {}
+            table.insert(pending.foreignStarts, { itemId = other.item, quantity = other.qty })
+        end
+    end
+
+    late.retried(self, pending)
 
     buyCalls = buyCalls + 1
     -- Never retried. The client may fire its success event inside the call, which settles the
@@ -3049,7 +3106,8 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
     -- A refusal the client reports later is caught when the window closes.
     local okRefusal, refusal = guarded(self.WorkflowActionRefusal, self, pending.token)
     if okRefusal and refusal ~= nil and refusal ~= "unknown" then
-        if attempt == pending then settleAttempt(self) end
+        -- Settled inside the call, it was so before Bought.lua's hook noted the confirm.
+        if attempt == pending then settleAttempt(self) else notBought(self, pending) end
         return true, prepared
     end
     if pending.done then return true, prepared end
@@ -4218,15 +4276,23 @@ local function markConsumed(self, mail, now, boughtAt)
     return row
 end
 
--- Without an item name the row could never be matched, so it is not kept.
 rememberBooked = function(self, row, now)
-    if type(row) ~= "table" or type(row.itemName) ~= "string" or row.itemName == "" then
-        return
-    end
     local _, booked = claimTables(self)
     if not booked then return end
     booked[#booked + 1] = row
     pruneClaims(booked, now)
+end
+
+-- A purchase booked before the client knew the item's name (`claim`) is told by its id's name now,
+-- which a version's name holds too. Still without one any item matches: once is safer than twice.
+local function sameItem(held, cells, claim)
+    if held.itemName ~= nil then
+        return held.itemName == cells.itemName
+            or (held.baseName ~= nil and held.baseName == cells.itemName)
+    end
+    if not claim then return false end
+    local name = clientItemName(BBB, held.itemId)
+    return name == nil or cells.itemName:find(name, 1, true) ~= nil
 end
 
 -- Seconds between when `held` was bought and when the mail was sent, or nil where the mail cannot
@@ -4234,13 +4300,12 @@ end
 -- `claim` also accepts the same house under another realm's name.
 local function invoiceGap(held, cells, expiry, notBefore, claim)
     if type(held) ~= "table"
-        or (held.itemName ~= cells.itemName
-            and (held.baseName == nil or held.baseName ~= cells.itemName))
         or tonumber(held.count) ~= cells.count
         or tonumber(held.buyoutCopper) ~= cells.paid
         or not (pendingIsHere(held, cells.realmKey, cells.who) or (claim and stand.sameHouse(
             stand.named(held.realmFaction), cells.realmKey, held.character, cells.who)))
-        or not sentForBooking(held.at, expiry) or not notBefore(held.at, expiry) then
+        or not sentForBooking(held.at, expiry) or not notBefore(held.at, expiry)
+        or not sameItem(held, cells, claim) then
         return nil
     end
     local at = tonumber(held.at)
@@ -4354,6 +4419,7 @@ local function matchPending(self, cells, expiry, peek)
     return rows[best], best
 end
 
+-- Answers whether the ledger holds it now; where not, the invoice is left to the mail code.
 local function confirmFromInvoice(self, held, index, count, paid)
     local rows = pendingRowsIfAny(self)
     if type(rows) == "table" and rows[index] == held then table.remove(rows, index) end
@@ -4375,13 +4441,14 @@ local function confirmFromInvoice(self, held, index, count, paid)
             taskUid = held.taskUid,
             taskRevision = held.taskRevision,
             deviceRef = held.deviceRef,
+            accountGeneration = held.accountGeneration,
             payload = { result = "confirmed", progress = { qty = total } },
         })
         completeIfReached(self, held, held.requestedQty, total, before)
     end
 
     if callable(self.RecordLedgerObservation) then
-        pcall(self.RecordLedgerObservation, self, "purchase_observed", {
+        return ledgerStored(self, {
             basis = "client_event",
             itemId = held.itemId,
             itemName = held.itemName,
@@ -4392,6 +4459,7 @@ local function confirmFromInvoice(self, held, index, count, paid)
             press = held.press,
         })
     end
+    return true
 end
 
 -- Both walks of one MAIL_INBOX_UPDATE share a read; a new frame or another inbox size starts a new
@@ -4477,10 +4545,10 @@ local function claimMail(self, used, cells, expiry, claimsOnly)
     end
     local held, index = matchPending(self, cells, expiry)
     if held then
+        invoiceMatches = invoiceMatches + 1
+        if not confirmFromInvoice(self, held, index, cells.count, cells.paid) then return false end
         local row = markConsumed(self, mail, cells.now, held.at)
         if row then used[row] = true end
-        invoiceMatches = invoiceMatches + 1
-        confirmFromInvoice(self, held, index, cells.count, cells.paid)
         return true
     end
     return false
@@ -4615,11 +4683,14 @@ local function assignTwins(self, read, cells)
             end
         end
         bindNearest(read, options, function(option)
-            markTaken(option)
             invoiceMatches = invoiceMatches + 1
             for index, held in ipairs(rows) do
                 if held == option.row then
-                    confirmFromInvoice(self, held, index, cells.count, cells.paid)
+                    if confirmFromInvoice(self, held, index, cells.count, cells.paid) then
+                        markTaken(option)
+                    else
+                        read.assigned[option.entry.index] = false
+                    end
                     break
                 end
             end
@@ -4630,6 +4701,17 @@ local function assignTwins(self, read, cells)
         if read.assigned[entry.index] == nil then read.assigned[entry.index] = false end
     end
     claimsLast(read, twins)
+end
+
+-- The invoice of an attempt still in its window is here before the client's answer: the window closes
+-- now, so that the mail proves it and nothing heard later books it again.
+local function closeForMail(self, itemName, count, paid)
+    local row = attempt
+    if row == nil or row.done or tonumber(row.count) ~= count or tonumber(row.totalCopper) ~= paid
+        or (row.itemName ~= nil and row.itemName ~= itemName and row.baseName ~= itemName) then
+        return
+    end
+    settleAttempt(self)
 end
 
 -- Whether a buyer invoice is ours: already booked, belonging to a purchase booked from its window,
@@ -4644,6 +4726,7 @@ local function claimInvoice(self, invoiceType, sender, subject, itemName, count,
     if not count or not paid then return false end
     local key = invoiceKey(sender, subject, itemName, count, paid)
     if not key then return false end
+    closeForMail(self, itemName, count, paid)
 
     local realmKey, unnamed = stand.key(self)
     local who = BBB:GetPlayerName()

@@ -4232,6 +4232,15 @@ function S.paintBarNow(self, view, row, sequence)
         return
     end
 
+    -- Figures that change under a resting pointer stand a moment before a click takes them, as a row
+    -- that comes under it does.
+    local drawn = view.drawnPress
+    if drawn ~= nil and drawn.key == row.key and drawn.family == family
+        and factsDiff(family, drawn.prepared, prepared) ~= nil then
+        view.handOn = { key = row.key }
+    end
+    view.drawnPress = { key = row.key, family = family, prepared = prepared }
+
     local ctx = { taskUid = row.taskUid, localKey = row.localKey, prepared = prepared,
         asOf = frameNow(), shownAt = S.shownAt(view, row) }
     call(primary, "SetContext", ctx)

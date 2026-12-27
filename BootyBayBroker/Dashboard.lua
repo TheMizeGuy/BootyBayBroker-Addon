@@ -166,10 +166,14 @@ end
 
 -- The auction house this client's prices are for, or nil where it cannot be named.
 local function marketKey()
-    if answer("GetUploadRegionKey") == nil then return nil end
+    local faction = answer("GetUploadFaction")
+    if answer("GetUploadRegionKey") == nil or faction == nil then return nil end
+    -- The key reads the faction again, and calls one the client does not name neutral.
     local key = answer("GetDataKey")
-    if type(key) == "string" and key ~= "" then return key end
-    return nil
+    if type(key) ~= "string" or key == "" or key:find("-Neutral", 1, true) and faction ~= "Neutral" then
+        return nil
+    end
+    return key
 end
 
 local function localDay(at)
@@ -403,13 +407,18 @@ local function claimSession()
     local key = currentKey()
     if key == nil then return nil end
     if session.key == key then return session end
+    answer("DashboardStartClean", key)
     session = { key = key, notes = {} }
     local map = storeMap("items", false)
     local packed = map and map[key]
     for _, name in ipairs(notes.ORDER) do session.notes[name] = notes.read(packed, name) end
+    -- Before any mailbox is read here: what another character sent was sent by now.
+    if session.notes.onWay ~= nil and serverNow() ~= nil then
+        session.notes.onWay = answer("MailOnWaySettled", session.notes.onWay, nil, serverNow())
+    end
     local stored = type(packed) == "string" and parseItems(packed) or nil
     if stored ~= nil then
-        session.bank = stored.parts.bank
+        session.bags, session.bank = stored.parts.bags, stored.parts.bank
         session.auctions, session.away = stored.parts.auctions, stored.parts.away
         -- An older file has one list alone, of whichever house was read last: the goblins' ("n") is theirs.
         local first = session.away == nil and session.auctions ~= nil and session.auctions.rows[1] or nil
@@ -419,7 +428,7 @@ local function claimSession()
         session.mail = stored.parts.mail
         session.mailGold = stored.parts.mailGold
         session.sales = stored.sales
-        session.disenchant = stored.disenchant
+        session.disenchant, session.market = stored.disenchant, stored.market
     end
     return session
 end
@@ -458,8 +467,8 @@ end
 -- A link with a bonus list, the thirteenth field its count: what a vendor pays rests on it.
 local BONUS_LIST = "item:%d+" .. (":[^:|]*"):rep(11) .. ":[1-9]"
 
--- Inventory.lua feeds this counter too while it reads the bank. Links and bound copies stay in the
--- local snapshot and are never uploaded.
+-- Answers true where it counted the slot. Inventory.lua feeds this counter too while it reads the
+-- bank. Links and bound copies stay in the local snapshot and are never uploaded.
 local function countSlot(byId, order, rawId, rawCount, isBound, noValue, rawLink)
     local id = itemIdOf(BBB.PlainValue(rawId))
     local count = countOf(BBB.PlainValue(rawCount), 10000)
@@ -478,12 +487,13 @@ local function countSlot(byId, order, rawId, rawCount, isBound, noValue, rawLink
     if suffix then key = key .. "~" .. suffix end
     local row = byId[key]
     if row == nil then
-        if #order >= MAX_PART_ROWS then return end
+        if #order >= MAX_PART_ROWS then return true end
         row = { id, 0, bound, link, unsold, suffix }
         byId[key] = row
         order[#order + 1] = row
     end
     row[2] = math.min(row[2] + count, MAX_COUNT)
+    return true
 end
 
 function BBB:DashboardBankCounter()
@@ -509,27 +519,29 @@ function BBB:DashboardStoreBank(rows, at, slots)
     return false
 end
 
--- Answers how many slots answered beside the goods in them.
+-- The goods, how many slots answered beside them and whether the client left any of it unanswered.
 local function walkContainers(list)
     local containers = BBB.Containers
-    if type(containers) ~= "table" or type(containers.numSlots) ~= "function"
+    if type(containers) ~= "table" or type(containers.sizeOf) ~= "function"
         or type(containers.slotItem) ~= "function" then
         return nil
     end
-    local byId, order, seen = {}, {}, 0
+    local byId, order, seen, unread = {}, {}, 0, false
     for _, bag in ipairs(list) do
-        local okSlots, slots = pcall(containers.numSlots, bag)
-        slots = okSlots and tonumber(slots) or 0
-        if slots ~= slots or slots < 0 then slots = 0 end
-        if slots > 400 then slots = 400 end
+        local slots = containers.sizeOf(bag)
+        if slots == nil then unread, slots = true, 0 end
         seen = seen + slots
-        for slot = 1, math.floor(slots) do
+        for slot = 1, slots do
             local ok, rawId, rawCount, isBound, noValue, rawLink = pcall(containers.slotItem, bag, slot)
-            if ok then countSlot(byId, order, rawId, rawCount, isBound, noValue, rawLink) end
+            unread = unread or not ok
+            if ok and not countSlot(byId, order, rawId, rawCount, isBound, noValue, rawLink) then
+                -- A slot that says anything holds something.
+                unread = unread or type(rawId) ~= "nil" or type(rawCount) ~= "nil"
+            end
         end
     end
-    if seen == 0 then return nil end
-    return order, seen
+    if seen == 0 or unread and #order == 0 then return nil end
+    return order, seen, unread or nil
 end
 
 local function readBags()
@@ -539,9 +551,9 @@ local function readBags()
     end
     local ok, list = pcall(containers.carriedBags)
     if not ok or type(list) ~= "table" then return nil end
-    local rows = walkContainers(list)
+    local rows, _, partial = walkContainers(list)
     if rows == nil then return nil end
-    return { at = serverNow(), rows = rows }
+    return { at = serverNow(), rows = rows, partial = partial }
 end
 
 local function readBank()
@@ -551,8 +563,8 @@ local function readBank()
     end
     local ok, list = pcall(containers.bankContainersToScan)
     if not ok or type(list) ~= "table" or #list == 0 then return nil end
-    local rows, slots = walkContainers(list)
-    if rows == nil then return nil end
+    local rows, slots, partial = walkContainers(list)
+    if rows == nil or partial then return nil end
     return { at = serverNow(), rows = rows }, slots
 end
 
@@ -800,11 +812,13 @@ local function readOwnedModern()
                 local total = 0
                 if type(BBB.OwnedAuctionStackTotal) == "function" then
                     local fine, value = pcall(BBB.OwnedAuctionStackTotal, a, qty)
-                    if fine then total = copperOf(value) or 0 end
+                    if fine then total = copperOf(value) or 0 else cut = true end
                 end
                 local row = { id, qty, total, band or 0 }
                 if BBB.FIRST_OPEN == true then ownRow.cells(row, a, at, neutral) end
                 rows[#rows + 1] = row
+            else
+                cut = true
             end
         end
     end
@@ -859,6 +873,7 @@ local function inboxItemId(index, slot, rawId)
     local id = itemIdOf(rawId)
     if id then return id end
     local ok, link = BBB.ClientCallAll(_G.GetInboxItemLink, index, slot)
+    link = BBB.PlainValue(link)
     if not ok or type(link) ~= "string" then return nil end
     return itemIdOf(link:match("item:(%d+)"))
 end
@@ -876,12 +891,14 @@ local function readMailbox()
     slots = math.min(math.floor(slots), MAX_ATTACHMENT_SLOTS)
     local byId, rows, money = {}, {}, 0
     for i = 1, num do
-        local fine, _, _, sender, subject, rawMoney, cod, daysLeft, itemCount =
-            BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
-        if not fine then
+        local fine, silent, _, _, sender, subject, rawMoney, cod, daysLeft, itemCount = BBB.InboxHeader(i)
+        local charge = tonumber((BBB.PlainValue(cod))) or (cod == nil and 0 or nil)
+        local copper = copperOf(BBB.PlainValue(rawMoney)) or (rawMoney == nil and 0 or nil)
+        truncated = truncated or silent
+        if not fine or charge == nil or copper == nil then
             truncated = true
-        elseif (tonumber(cod) or 0) <= 0 then
-            money = money + (copperOf(rawMoney) or 0)
+        elseif charge <= 0 then
+            money = money + copper
             -- A header with no item count is a mail with nothing attached.
             local spoke = sender ~= nil or subject ~= nil or rawMoney ~= nil or cod ~= nil
                 or daysLeft ~= nil
@@ -895,8 +912,10 @@ local function readMailbox()
                 if got and (name ~= nil or rawId ~= nil) then
                     seen = seen + 1
                     -- A currency is answered like an item, with its own number in the id's place.
-                    local id = not BBB.PlainValue(isCurrency) and inboxItemId(i, slot, rawId) or nil
-                    local n = countOf(count)
+                    local currency = BBB.PlainValue(isCurrency)
+                    local id = not currency and inboxItemId(i, slot, BBB.PlainValue(rawId)) or nil
+                    local n = countOf(BBB.PlainValue(count))
+                    if not currency and (id == nil or n == nil) then truncated = true end
                     if id and n then
                         local row = byId[id]
                         if row == nil and #rows < MAX_PART_ROWS then
@@ -1127,7 +1146,7 @@ local function mailReadAt(c)
     for _, reading in ipairs({ own.mail or {}, own.mailGold or {}, { at = entry.mailGoldAt },
         type(entry.mail) == "table" and entry.mail or {} }) do
         local stamp = stampOf(reading.at)
-        if stamp ~= nil and (at == nil or stamp > at) then at = stamp end
+        if stamp ~= nil and (at == nil or stamp > at) and BBB:HasPassed(stamp) then at = stamp end
     end
     return at
 end
@@ -1222,7 +1241,8 @@ local function writeItems()
         return true
     end
     -- Another character's page may price these items only at the same auction house.
-    parts.market = marketKey()
+    s.market = marketKey() or s.market
+    parts.market = s.market
     -- If the spellbook cannot be read at logout, the session's last answer stands.
     if answer("HeldCopyRule") == true then
         disenchants({ current = true })
@@ -1722,7 +1742,9 @@ function BBB:RetractRulesetDashboard()
     if not key then return end
     self:DropDashboardCharacter(key)
     answer("DropCooldowns", key)
+    answer("DropKnownRecipes", key)
     answer("ForgetGearRecord", key)
+    answer("MoveGoldSeries", key, self:GetCharacterKey())
 end
 
 local characterGold
@@ -1920,7 +1942,31 @@ function BBB:DropDashboardCharacter(key)
     end
 end
 
---- What the account's stores say of one character of the running economy (`me`, the key of the
+-- The key cleaned this session. A record that still proves the deleted character must not take what
+-- the new one has learnt since.
+local cleaned = nil
+
+--- Where the character playing was made again under a deleted one's name, drops what only that one held
+--- or knew: its items, recipes, cooldowns, marks and purchases on the way. Its gold history and trades
+--- stay, being the player's own. The roll-up names the last one played under the key. Answers whether
+--- it dropped anything.
+function BBB:DashboardStartClean(key)
+    if cleaned == key then return false end
+    local _, _, class = BBB.ClientCallAll(_G.UnitClass, "player")
+    local before = self:DashboardKnownCharacter(key, key)
+    if not BBB.CharacterRecordRecreated(before, (BBB.PlainValue(BBB.ClientCall(_G.UnitLevel, "player"))),
+        (BBB.PlainValue(class))) then return false end
+    cleaned = key
+    for _, name in ipairs({ "DropDashboardCharacter", "DropKnownRecipes", "DropCooldowns", "ForgetHouseMarks",
+        "BoughtForget" }) do
+        answer(name, key)
+    end
+    -- The record the desktop app reads is replaced there, which its next capture would do only later.
+    answer("EnsureCharacterEntry", true)
+    return true
+end
+
+-- What the account's stores say of one character of the running economy (`me`, the key of the
 --- character playing), none of them read whole: `{ key, name, at, class, level, faction,
 --- disenchant, skills, market, roster }`, each nil where nothing on record says it, or nil for a
 --- character no store places here.
@@ -2856,6 +2902,8 @@ end
 -- none of them (`c.boughtApart`).
 local function characterParts(c)
     if c.parts ~= nil then return c.parts end
+    -- Two readers weighed by time: one whose time lies ahead of the clock says nothing of when it was.
+    local function when(at) return at ~= nil and BBB:HasPassed(at) and at or 0 end
     local parts = {}
     c.parts = parts
     -- A realm the game does not confirm claims no session: the character playing then stands by the
@@ -2876,9 +2924,9 @@ local function characterParts(c)
             -- Bags and bank are taken separately, each only where the collector's is newer.
             local invAt = stampOf(inventory.at) or capturedAt
             local bankAt = stampOf(inventory.bankAt) or invAt
-            local takeBags = parts.bags == nil or (invAt or 0) > (parts.bags.at or 0)
+            local takeBags = parts.bags == nil or when(invAt) > when(parts.bags.at)
             local takeBank = inventory.includesBank == true
-                and (parts.bank == nil or (bankAt or 0) > (parts.bank.at or 0))
+                and (parts.bank == nil or when(bankAt) > when(parts.bank.at))
             if takeBags or takeBank then
                 -- Take the bound copies already counted in the other half off this one.
                 local kept = nil
@@ -2936,7 +2984,7 @@ local function characterParts(c)
             -- it later, and on WoW Forever, where it is one house's list and this file keeps two,
             -- only where this file has none.
             local lead = BBB.FIRST_OPEN ~= true and 0 or gameVersion() == "forever" and math.huge or 60
-            if parts.auctions == nil or (at or 0) > (parts.auctions.at or 0) + lead then
+            if parts.auctions == nil or when(at) > when(parts.auctions.at) + lead then
                 local rows = {}
                 for _, row in ipairs(auctions.entries) do
                     if type(row) == "table" and tonumber(row[6]) ~= 1 then
@@ -2953,7 +3001,7 @@ local function characterParts(c)
         local mail = entry.mail
         if type(mail) == "table" and type(mail.items) == "table" then
             local at = stampOf(mail.at)
-            if parts.mail == nil or (at or 0) > (parts.mail.at or 0) then
+            if parts.mail == nil or when(at) > when(parts.mail.at) then
                 local rows = {}
                 for _, row in ipairs(mail.items) do
                     if type(row) == "table" then
@@ -4071,11 +4119,14 @@ function valueWatch.arm()
     later("value", VALUE_DEBOUNCE, valueWatch.sample)
 end
 
-if type(BBB.RegisterPriceSourcesListener) == "function" then
-    pcall(BBB.RegisterPriceSourcesListener, BBB, function()
+-- A delivery is announced by the one, the player's own scan by the other, which loads after this file.
+function valueWatch.hear(name)
+    if type(BBB[name]) ~= "function" then return false end
+    return pcall(BBB[name], BBB, function()
         if BBB.FIRST_OPEN == true then valueWatch.repriced = true end
     end)
 end
+valueWatch.hear("RegisterPriceSourcesListener")
 
 -- What was bought waits in the mailbox from then on.
 if type(BBB.BoughtWatch) == "function" then pcall(BBB.BoughtWatch, BBB, notifyItems) end
@@ -4092,10 +4143,13 @@ function goals.login()
 end
 
 handlers.PLAYER_ENTERING_WORLD = function(login)
+    valueWatch.scans = valueWatch.scans or valueWatch.hear("RegisterScanSnapshotListener")
     bank.open = false
     -- No mailbox window survives a loading screen.
     mail.open, mail.vouched, mail.armed = false, false, false
     if BBB.PlainValue(login) == true then goals.login() end
+    -- Asked again here, since a claim made earlier may have read no level yet.
+    if session.key ~= nil and answer("DashboardStartClean", session.key) then session = {} end
     claimSession()
 end
 

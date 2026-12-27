@@ -329,6 +329,14 @@ local function heldFigure(version)
     if type(at) ~= "number" or type(now) ~= "number" or not maxAge or now - at > maxAge then
         return nil
     end
+    -- Read before the player's own last post or cancel of this version, it may be that very listing's
+    -- price (as steps.heldStands in AHPost.lua).
+    local suffix = 0
+    if version.variant ~= nil then suffix = ask("ItemSuffixOfBonus", version.variant) end
+    for _, act in ipairs({ "AHPostLastPostedAt", "AHPostLastCancelledAt" }) do
+        local acted = ask(act, version.itemId, suffix)
+        if type(acted) == "number" and acted >= at then return nil end
+    end
     return figure, quote
 end
 
@@ -946,6 +954,8 @@ function BBB:InitAHSellSlot()
         end
         ask("OnPreferenceChanged", onSwitched)
         ask("RegisterPriceSourcesListener", onSwitched)
+        -- It is handed the market's key, which `onSwitched` would take for another setting's name.
+        ask("RegisterScanSnapshotListener", function() onSwitched() end)
         -- No price or item event follows a change of a lock.
         local C = BBB.Containers
         if type(C) == "table" and callable(C.onLockChange) then

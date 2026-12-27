@@ -853,9 +853,12 @@ function BBB:CraftKnownWrits(key)
     return type(text) == "string" and text or nil
 end
 
+--- A character's copy goes, and with the one playing its own index: another held it before.
 function BBB:DropKnownRecipes(key)
     local store = KNOWN_BY.store(false)
     if store ~= nil and type(store[key]) == "table" then store[key] = nil end
+    local db = key == KNOWN_BY.who() and charDb(false) or nil
+    if db ~= nil then db.craftKnown = nil end
 end
 
 --- Called once the game has named the character (IdentityRepair.lua). Answers how many copies it
@@ -2970,7 +2973,8 @@ function BBB:CraftMadeItems(sums)
 end
 
 --- What to shop for: the recipe's own row, and one for each made material the account does not hold
---- enough of, with its `maker`. Stock is drawn on once however many branches take it. Also answers
+--- enough of, with its `maker`. Stock, and what a craft makes past its branch's need, is drawn on once
+--- however many branches take it. Also answers
 --- the made items, whose own lines those crafts cover.
 function BBB:CraftMakeRows(recipe, crafts, sums, carried, stored)
     local rows, covered = { { recipe = recipe, crafts = crafts } }, {}
@@ -2992,6 +2996,7 @@ function BBB:CraftMakeRows(recipe, crafts, sums, carried, stored)
         covered[id] = true
         if short <= 0 then return nil end
         local runs = math.ceil(short / part.figure.makes)
+        held[id] = held[id] + runs * part.figure.makes - short
         rows[#rows + 1] = { recipe = part.figure.recipe, crafts = runs, maker = part.figure.maker }
         return runs
     end)

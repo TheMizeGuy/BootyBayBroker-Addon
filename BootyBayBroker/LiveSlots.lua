@@ -94,6 +94,16 @@ local function offered(self)
     return count, window
 end
 
+-- The clock was put back since these were noted, so none of them says how long ago anything was. A
+-- step of a few seconds is no reason to load again.
+local function forgetAhead(now)
+    for _, name in ipairs({ "lastAt", "triggerAt", "loginAt" }) do
+        if state[name] ~= nil and state[name] > now + LIVE_TRIGGER_SPACING_SECS then
+            state[name], state.timerDue, state.heldUntil = nil, nil, nil
+        end
+    end
+end
+
 -- The login already read its own window's bytes, so no trigger loads in that window.
 local function triggerDueAt(now, window)
     local due = state.triggerAt and (state.triggerAt + LIVE_TRIGGER_SPACING_SECS) or now
@@ -209,6 +219,7 @@ function BBB:ConsumeLiveSlot(reason)
     end
     local now = serverNow(self)
     if not now then return false, "clockless" end
+    forgetAhead(now)
     local windowAt = math.floor(now / window)
     local paced = timer and not watched(self)
     if timer then
@@ -370,6 +381,7 @@ function BBB:LiveSlotState()
     local count, window = offered(self)
     if not count then return nil end
     local now = serverNow(self)
+    if now then forgetAhead(now) end
     local left = slotsLeft(count)
     return {
         count = count, window = window, used = state.used, left = left,

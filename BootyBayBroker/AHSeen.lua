@@ -564,6 +564,6 @@ function BBB:AHSeenPrice(itemId, variant)
         local set = bonus and held.variants[id]
         entry = set and set[bonus]
     end
-    if entry == nil then return nil end
+    if entry == nil or not BBB:HasPassed(entry[2]) then return nil end
     return entry[1], entry[2], entry[3], entry[4]
 end

@@ -559,7 +559,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
             local n = tonumber(self:GetContents())
             if n == nil then return pane:PutBack() end
             local kept, undo = F.ask("MailLocalAmount", typing.group, typing.key, n)
-            typing.undo = typing.undo or undo
+            typing.undo, typing.n = typing.undo or undo, kept == true and n or nil
             pane:Kept(kept)
         end)
         F.call(box, "SetScript", "OnEnterPressed", function(self) F.call(self, "ClearFocus") end)
@@ -578,6 +578,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
     function pane:PutBack()
         local undo = pane.typing and pane.typing.undo
         if undo == nil then return end
+        pane.typing.n = nil
         undo()
         pane:Kept(true)
     end
@@ -893,9 +894,24 @@ function BBB.MailLocalBuildPane(_, parent, opts)
 
     -- ── The repaint ─────────────────────────────────────────────────────────
 
+    -- Goods that come or go under a number still in its box do not change how many stacks of it go.
+    function pane:Read()
+        local reading, typing = BBB:MailLocalReading(), pane.typing
+        if typing == nil or typing.n == nil then return reading end
+        for _, group in ipairs(reading.groups) do
+            local item = group.id == typing.group and group.byItem[typing.key] or nil
+            if item ~= nil and item.ticked and item.all ~= nil
+                and #item.stacks ~= math.min(typing.n, item.all)
+                and F.ask("MailLocalAmount", typing.group, typing.key, typing.n) == true then
+                return BBB:MailLocalReading()
+            end
+        end
+        return reading
+    end
+
     function pane:Refresh()
         pane.dirty, pane.due = nil, nil
-        local reading = BBB:MailLocalReading()
+        local reading = pane:Read()
         pane.reading = reading
         F.call(pane.chips, "Offer")
         F.call(pane.chips, "Select", "send", true)

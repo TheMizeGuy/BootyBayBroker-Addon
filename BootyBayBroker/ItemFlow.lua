@@ -769,6 +769,8 @@ end
 
 -- The recipient is only checked against this account's own characters, never kept.
 function IF.onSendMail(recipient)
+    -- One letter waits at a time, so an answer from now on is not for the last.
+    IF.sending = nil
     if not IF.armed() then return end
     local items = IF.stagedAttachments()
     local cod = tonumber(IF.first(rawget(_G, "GetSendMailCOD"))) or 0
@@ -994,7 +996,10 @@ IF.HANDLERS = {
     MAIL_SEND_SUCCESS = function() IF.onSendSuccess() end,
     -- One that names an item is a refused take of it, and says nothing of a letter still waiting.
     MAIL_FAILED = function(itemID)
-        if IF.count(IF.plain(itemID), 2147483647) == nil then IF.sending = nil end
+        if IF.count(IF.plain(itemID), 2147483647) ~= nil then return end
+        -- It may be the answer to a take of gold.
+        if type(BBB.MailTakeLately) == "function" and BBB:MailTakeLately() then return end
+        IF.sending = nil
     end,
     MAIL_SUCCESS = function() IF.onMailSuccess() end,
     DELETE_ITEM_CONFIRM = function(...) IF.onDeleteConfirm(...) end,

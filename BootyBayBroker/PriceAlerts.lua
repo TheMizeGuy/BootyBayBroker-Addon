@@ -452,8 +452,12 @@ function A.side(line, figure, under)
     return figure.copper > line and "c" or "n"
 end
 
+-- When the entry's newest figure was read, or nil: a time ahead of the clock holds back no later one.
+function A.judgedAt(entry) return BBB:HasPassed(entry.at) and entry.at or nil end
+
 function A.fresh(entry, figure)
-    return figure ~= nil and (entry.at == nil or figure.at > entry.at)
+    local at = A.judgedAt(entry)
+    return figure ~= nil and (at == nil or figure.at > at)
 end
 
 -- Moves the entry's sides and answers the crossings, or nil where nothing moved. An unlisted item
@@ -461,7 +465,7 @@ end
 -- prices before it knows which are baits, both under one stamp; `A.before` lets its second word on
 -- the line over replace the first.
 function A.judge(entry, index, under, over)
-    local crossed, at = nil, entry.at
+    local crossed, at = nil, A.judgedAt(entry)
     for _, line in ipairs({ { "below", "sb", under }, { "above", "sa", over } }) do
         local side, held, figure = line[1], line[2], line[3]
         local now = entry[side] ~= nil and figure ~= nil
@@ -594,7 +598,7 @@ function A.saw(key, copper, at)
     if not A.live(BBB) or at == nil then return end
     local _, list = A.list(BBB)
     local entry, index = A.find(list, key)
-    if entry == nil or entry.below == nil or (entry.at ~= nil and at <= entry.at)
+    if entry == nil or entry.below == nil or (A.judgedAt(entry) ~= nil and at <= entry.at)
         or A.mixed(entry.id, entry.variant) then
         return
     end

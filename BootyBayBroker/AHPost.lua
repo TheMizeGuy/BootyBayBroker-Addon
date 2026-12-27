@@ -763,7 +763,7 @@ function BBB:AHPostCommodityStatus(itemKey, location)
     end
     local infoOk, info = guarded(ns.GetItemKeyInfo, keyArg)
     local crossed = nil
-    if infoOk and type(info) == "table" and type(info.isCommodity) == "boolean" then
+    if infoOk and type(info) == "table" and type((BBB.PlainValue(info.isCommodity))) == "boolean" then
         crossed = info.isCommodity and "commodity" or "item"
     end
     if verdict == nil then
@@ -879,6 +879,8 @@ function BBB:AHPostSnapshotVerdict(ok, result, reason)
     if type(rows) ~= "table" or #rows == 0 then
         -- Every row was another version's, so the house did list something.
         if (tonumber(result.keyDropped) or 0) > 0 then return "unavailable", reason end
+        -- No row of a listing that was not read to its end is not a listing without rows.
+        if result.whole == false and result.soldOut ~= true then return "unavailable", reason end
         return "empty"
     end
     return "answered"
@@ -2696,7 +2698,8 @@ end
 
 --- The player bought some of an item, on a page of ours or the game's: what was read of it before is not what is
 --- left, on either page. The game names the item alone, so every version's reading goes. Heard from the game's
---- own events (observeHandler) and, for a purchase it confirms without naming the item, from Bought.lua.
+--- own events (observeHandler), from our own purchases as they are booked (AHBuy.lua) and, for one it confirms
+--- without naming the item, from Bought.lua.
 function BBB:AHPostNoteBought(itemId)
     if itemId == nil then return end
     self:OnAHResultClaimed({ itemID = itemId }, "buy")
@@ -3464,7 +3467,8 @@ function steps.marketTerms(self)
 end
 
 --- When this character last posted the item here, in server seconds, or nil. `suffix` names one
---- version (0 the plain item); nil asks about all.
+--- version (0 the plain item); nil asks about all. A post noted ahead of the clock is left out, or no
+--- later price would judge the item until that time comes.
 function BBB:AHPostLastPostedAt(itemId, suffix)
     if not positiveInt(itemId) then return nil end
     local terms = steps.marketTerms(self)
@@ -3474,7 +3478,7 @@ function BBB:AHPostLastPostedAt(itemId, suffix)
     for identity, packed in pairs(terms) do
         if steps.versionAsked(identity, prefix, want) then
             local at = (parseTerms(packed) or {}).at
-            if at ~= nil and (newest == nil or at > newest) then newest = at end
+            if at ~= nil and (newest == nil or at > newest) and self:HasPassed(at) then newest = at end
         end
     end
     return newest
@@ -3618,7 +3622,7 @@ function BBB:AHPostLastCancelledAt(itemId, suffix)
         if type(key) == "string" and key:sub(1, #prefix) == prefix and type(at) == "number" then
             local version = key:sub(#prefix + 1)
             if (want == nil or version == "*" or version == want)
-                and (newest == nil or at > newest) then
+                and (newest == nil or at > newest) and self:HasPassed(at) then
                 newest = at
             end
         end
@@ -4524,6 +4528,7 @@ referenceKeyOf = function(self, row)
     local reference, kind = localReference(quote, remembered)
     if not reference then return "none" .. steps.unpricedKey(self, row) .. bait end
     local key = kind .. ":" .. tostring(reference)
+    if steps.awayHouse(self) then key = key .. ":away" end
     if steps.vendorsOwn(self, row) then key = key .. ":vendor" end
     local buyout = quote and not quote.buyoutFarUnder and quote.buyout
     if buyout and steps.buyoutFloor(self) then
@@ -4837,10 +4842,10 @@ local function localAction(self, row, quote)
     action.followedCopper = followed
     if worth then action.normalUnitCopper = worth end
     -- A max price measured off a single listing or the last post never cuts a live price without
-    -- asking. Nor does a version's market value, which rests on the few listings of one snapshot, or
-    -- the most a post may ask (steps.ruleMax).
+    -- asking. Nor does a version's market value, which rests on the few listings of one snapshot, the
+    -- most a post may ask (steps.ruleMax), or the own house's market value at another house.
     action.maxAsks = basis ~= "fixed" and (basis ~= "market" or ruleMax >= moneyCeiling()
-        or (steps.versioned(row) and steps.modernRules(self)))
+        or (steps.versioned(row) and steps.modernRules(self)) or steps.awayHouse(self))
     return action, basis, block
 end
 
@@ -8212,8 +8217,10 @@ settleAttempt = function(self)
         outcome, reasonCode = "failed", "client_error"
     elseif row.postError and not row.created and not unfinished
         and not (row.several and row.listed) then
-        -- During an unfinished multisell an error says nothing of the auctions still to come.
+        -- During an unfinished multisell an error says nothing of the auctions still to come. It names
+        -- no post, so one from the game's own window can raise it too: the late watch stays.
         outcome, reasonCode = "failed", "client_error"
+        row.errorFailed = steps.stackStayed(row)
     elseif (row.multisellFailed or (row.listRead and left == 0 and not row.showError))
         and not row.created and not row.listed then
         -- The client stopped the multisell before it said any auction was created,
@@ -8604,7 +8611,7 @@ function steps.reopenLate(self, row)
     errorTail = nil
     if attempt ~= nil and not attempt.done then return false end
     row.done, row.outcome, row.errorFailed = false, nil, nil
-    row.showError, row.errorCode, row.bagsBefore = nil, nil, nil
+    row.showError, row.postError, row.errorCode, row.bagsBefore = nil, nil, nil, nil
     row.refusal, row.blockReason, row.refusedWatch = nil, nil, nil
     attempt = row
     steps.trackPost(row)

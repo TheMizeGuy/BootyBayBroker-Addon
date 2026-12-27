@@ -577,12 +577,26 @@ local function admitRow(store, cap, row)
     return true
 end
 
+-- The account generation each list of this session came under, by device ref and sequence. An answer
+-- settles by the stamps of its press, and by then a live slot may have brought another generation,
+-- which must not get it. The ref alone does not tell: another choice of WoW accounts keeps it.
+local listGeneration = {}
+
+local function listKey(deviceRef, sequence) return ("%.0f:"):format(sequence) .. deviceRef end
+
+--- The account generation a list of this session came under, or nil. An attempt that is saved to be
+--- answered after a reload keeps it, and hands it back as `accountGeneration`.
+function BBB:WorkflowListGeneration(deviceRef, sequence)
+    if type(deviceRef) ~= "string" or not validSafeInteger(sequence) then return nil end
+    return listGeneration[listKey(deviceRef, sequence)]
+end
+
 -- ── Storing a receipt ───────────────────────────────────────────────────────
 --
 -- The only way in. Returns true, or false and the reason. `details` is `{ planSequence, deviceRef,
--- taskUid?, taskRevision?, reasonCode?, payload?, family? }`. `deviceRef` is the one the plan came
--- under, because it can change before the row is sent. A `family` stores the refusal once for all
--- its tasks.
+-- taskUid?, taskRevision?, reasonCode?, payload?, family?, accountGeneration? }`. `deviceRef` is the
+-- one the plan came under, because it can change before the row is sent. A `family` stores the
+-- refusal once for all its tasks.
 function BBB:StoreWorkflowReceipt(event, details)
     if not WORKFLOW_EMITTED_EVENTS[event] then return false, "unsupported_event" end
     if type(details) ~= "table" then return false, "invalid_details" end
@@ -614,6 +628,8 @@ function BBB:StoreWorkflowReceipt(event, details)
         or #deviceRef > MAX_WORKFLOW_DEVICE_REF_BYTES then
         return false, "invalid_device"
     end
+    local made = details.accountGeneration or self:WorkflowListGeneration(deviceRef, sequence)
+    if made ~= nil and made ~= self:CollectionGeneration() then return false, "generation" end
     local family = details.family
     if family ~= nil then
         if type(family) ~= "string" or #family == 0
@@ -685,6 +701,7 @@ local function onWorkflowPlanAccepted()
     if state.accountGeneration ~= self:CollectionGeneration() then return end
     local ref = state.deviceRef
     if type(ref) ~= "string" then return end
+    listGeneration[listKey(ref, sequence)] = state.accountGeneration
     if held and not pastWatermark(held.loadedRef, held.loadedSeq, ref, sequence) then
         return
     end

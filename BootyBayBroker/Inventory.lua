@@ -112,7 +112,9 @@ local function scanBankIntoCache(self, atClose)
     end
     local slotsSeen, kept, scrubbed, held = 0, 0, 0, nil
     for _, bag in ipairs(BBB.Containers.bankContainersToScan()) do
-        local slots = BBB.Containers.numSlots(bag)
+        local slots = BBB.Containers.sizeOf(bag)
+        -- A tab that has not loaded answers 0; one that answers nothing says nothing of the bank.
+        if slots == nil then return end
         slotsSeen = slotsSeen + slots
         for slot = 1, slots do
             local rawId, rawCount, bound, noValue, link = slotFacts(bag, slot)
@@ -421,7 +423,9 @@ function BBB:CaptureInventory()
     -- Not the keyring, the reagent bank or the Warband tabs: they belong to no single character and
     -- would count on every alt.
     for _, bag in ipairs(BBB.Containers.carriedBags()) do
-        local slots = BBB.Containers.numSlots(bag)
+        local slots = BBB.Containers.sizeOf(bag)
+        -- A bag that does not answer may hold anything: the rest is not all there is.
+        if slots == nil then return end
         slotsSeen = slotsSeen + slots
         for slot = 1, slots do
             local rawId, rawCount, bound = slotFacts(bag, slot)

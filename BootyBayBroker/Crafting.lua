@@ -289,8 +289,11 @@ function BBB:CraftCarried()
     local bags = callable(self.CraftCarriedBags) and self:CraftCarriedBags() or { 0 }
     local scratch = {}
     for _, bag in ipairs(bags) do
-        for slot = 1, BBB.Containers.slotCountOf(api, bag) do
-            local stack = BBB.Containers.readSlot(api, bag, slot, scratch)
+        local size = BBB.Containers.sizeOf(bag)
+        if size == nil then out.readable = false end
+        for slot = 1, size or 0 do
+            local stack, unread = BBB.Containers.readSlot(api, bag, slot, scratch, true)
+            if unread then out.readable = false end
             local id = stack and stack.itemId
             if id and stack.count > 0 then
                 local count, key, variant = stack.count, stack.key, stack.variant
@@ -303,6 +306,12 @@ function BBB:CraftCarried()
                 end
             end
         end
+    end
+    local last = view.carriedWhole
+    if out.readable then
+        view.carriedWhole = out
+    elseif last ~= nil then
+        out.byId, out.byKey, out.heldById, out.heldByKey = last.byId, last.byKey, last.heldById, last.heldByKey
     end
     return out
 end

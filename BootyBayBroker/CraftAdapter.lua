@@ -1395,20 +1395,16 @@ function BBB:CraftBatchOutcome(serial)
     return kept.result, kept.reasonCode, kept.crafts
 end
 
--- What the bags gained, at most what the casts could yield; where they show no gain, the declared
--- yield.
+-- What the bags gained: at least what the crafts yield, since the last lot can trail another bag change,
+-- and at most what the casts could.
 local function observedOutput(row, after, crafts)
-    local ceiling = row.casts * row.outputQtyPerCraft
+    local least, ceiling = crafts * row.outputQtyPerCraft, row.casts * row.outputQtyPerCraft
     if row.outputItemId ~= nil then
         local before = row.snapshot.byId[row.outputItemId] or 0
         local now = after.byId[row.outputItemId] or 0
-        local gained = now - before
-        if gained > 0 then
-            if gained > ceiling then return ceiling end
-            return gained
-        end
+        return math.max(least, math.min(now - before, ceiling))
     end
-    return crafts * row.outputQtyPerCraft
+    return least
 end
 
 -- Safe to call twice: the deadline and the completion event may both reach it.
@@ -1554,9 +1550,10 @@ local function materialCasts(row)
     return casts
 end
 
--- Whether a batch the client stopped may settle. Where materials and product both show more crafts
--- than were reported, another report is still to come.
+-- Whether a batch the client stopped may settle. Where a cast has begun and not ended, or materials and
+-- product both show more crafts than were reported, another report is still to come.
 local function stoppedLanded(row)
+    if row.castGUID ~= nil then return false end
     local made = materialCasts(row)
     local gained = made ~= nil and productGained(row) or nil
     if gained ~= nil then
@@ -1675,9 +1672,9 @@ local function onObserveEvent(_, event, a1, a2, a3)
     end
     if event == "UPDATE_TRADESKILL_CAST_STOPPED" then
         -- The client fires this at the end of every modern batch, before the last product reaches
-        -- the bags. After a reported cast it only marks the batch as ending; before any cast it
-        -- means a cancelled batch.
-        if pending.completed > 0 then
+        -- the bags. After a reported cast, or while one that began has not ended, it only marks the
+        -- batch as ending; before any cast it means a cancelled batch.
+        if pending.completed > 0 or pending.castGUID ~= nil then
             pending.stopped = true
             return
         end
@@ -1977,10 +1974,20 @@ function BBB:CraftObserve()
     return "pending"
 end
 
---- A /reload fires PLAYER_LOGOUT too. The crafts reported so far were made: unbooked, the next
---- session would ask for them again. Must run before the saved data is trimmed.
+--- A /reload fires PLAYER_LOGOUT too. The crafts reported so far were made, and so was one whose goods came
+--- before its report: unbooked, the next session would ask for them again. Must run before the saved data is
+--- trimmed.
 function BBB:OnCraftLogout()
-    if pending ~= nil and pending.completed > 0 then self:CraftSettle() end
+    if pending == nil then return end
+    -- Only a cast that began can be the unreported one: other goods may be an earlier batch's, still coming.
+    if pending.castGUID ~= nil then
+        local made, gained = materialCasts(pending), productGained(pending)
+        if made ~= nil and gained ~= nil and made > pending.completed
+            and gained >= made * (pending.outputQtyPerCraft or 1) then
+            pending.completed = pending.completed + 1
+        end
+    end
+    if pending.completed > 0 then self:CraftSettle() end
 end
 
 --- Whether a cast belongs to a batch of the plan lane, so CraftQueue.lua does not also count it

@@ -397,7 +397,12 @@ local function refreshMarket(self, store)
     if market.gameVersion == "forever" and not rulesetConfirms(self, market.region) then
         return
     end
-    if type(store.market) == "table" and sameMarket(store.market, market) then return end
+    held = store.market
+    if type(held) == "table" then
+        -- A faction the client does not name is not one given up: nobody goes back to having none.
+        if market.faction == nil then market.faction = held.faction end
+        if sameMarket(held, market) then return end
+    end
     store.market = market
 end
 
@@ -3451,17 +3456,22 @@ function IF.store(self)
     return store
 end
 
-function IF.peek(self)
+-- The store as it stands, also one of an earlier sign-in or with none in force.
+function IF.held()
     if not laneEnabled() then return nil end
-    local generation = self:CollectionGeneration()
-    if not generation then return nil end
     local db = characterDb()
     local store = db and db[IF.KEY]
-    if type(store) ~= "table" or store.generation ~= generation then return nil end
-    if type(store.rows) ~= "table" or type(store.chars) ~= "table"
+    if type(store) ~= "table" or type(store.rows) ~= "table" or type(store.chars) ~= "table"
         or type(store.names) ~= "table" then
         return nil
     end
+    return store
+end
+
+function IF.peek(self)
+    local store = IF.held()
+    local generation = store ~= nil and self:CollectionGeneration() or nil
+    if not generation or store.generation ~= generation then return nil end
     return store
 end
 
@@ -3862,8 +3872,9 @@ end
 
 -- This character's item-flow rows that say units left its bags with no money: salvaged, opened,
 -- handed in, destroyed, or given away by mail or trade; first those whose rows have left the
--- store, from the record kept of them, and there the letters the mail history let go.
-function IF.leaves(self, live)
+-- store, from the record kept of them, and there the letters the mail history let go. What left the
+-- bags counts whatever the sign-in: `IF.store` keeps an earlier one's rows only at the next event.
+function IF.leaves(live)
     local out = {}
     local held = IF.left(false)
     if held ~= nil and (live == nil or BBB.KeptStanding(held.owner, live) == "mine") then
@@ -3872,7 +3883,7 @@ function IF.leaves(self, live)
                 via = entry.via }
         end
     end
-    local store = IF.peek(self)
+    local store = IF.held()
     for i = 1, store and #store.rows or 0 do
         local record = IF.decode(store, store.rows[i])
         if record ~= nil and (record.kind == "item_removed_observed"
@@ -3924,9 +3935,9 @@ end
 -- changed, the way to keep more beside them, the clock, and whether a name is one a row can hold.
 BBB._ledgerShared = {
     presses = function() return PF.entries(PF.record(false)).map end,
-    leaves = function(live) return IF.leaves(BBB, live) end,
+    leaves = function(live) return IF.leaves(live) end,
     leavesMark = function()
-        local store, held = IF.peek(BBB), IF.left(false)
+        local store, held = IF.held(), IF.left(false)
         return tostring(store and store.nextOrdinal) .. "/" .. tostring(held and #held.rows) .. "/" .. IF.leftWrites
     end,
     keepLeft = function(gone) IF.keepLeft(gone) end,

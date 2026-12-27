@@ -207,6 +207,9 @@ function L.bound(store, market)
     end
 end
 
+-- Whether `at` is no newer than the item's last figure. One kept ahead of the clock holds back nothing.
+function L.known(state, at) return BBB:HasPassed(state.at) and at <= state.at end
+
 -- Whether an item's note came within the last day.
 function L.today(state, now)
     return state.told ~= nil and now >= state.told and now - state.told < A.DAY
@@ -246,7 +249,7 @@ function L.meet(pass, item, states, now)
     local met = state ~= nil and state.at ~= nil
     local under, _, lacks = A.own(BBB, item.id, item.variant)
     if under == nil and lacks ~= nil and (lacks.sure or not met) then under = lacks end
-    if under == nil or (met and under.at <= state.at) then return end
+    if under == nil or (met and L.known(state, under.at)) then return end
     if state == nil then
         state = {}
         states[item.key] = state
@@ -322,7 +325,7 @@ function L.saw(itemId, variant, copper, at)
     if market == nil or now == nil or at == nil then return end
     local states = L.states(market)
     local state = states[BBB:AlertItemKey(itemId, variant) or ""]
-    if state == nil or state.at == nil or at <= state.at then return end
+    if state == nil or state.at == nil or L.known(state, at) then return end
     state.copper, state.at = copper, at
     L.save(market, states, now)
 end

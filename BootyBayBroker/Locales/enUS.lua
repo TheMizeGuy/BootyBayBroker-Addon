@@ -7078,6 +7078,7 @@ L["CMD_HELP_MEANING_NEW"] = "what recent versions added"
 L["UI_SETTINGS_NEWS"] = "What's new"
 -- What recent versions added. Name every section, tab and press by the translation it has on the
 -- screen.
+L["WHATS_NEW_REGIONAL_DATA"] = "BootyBayBroker Data can show prices for Korea and Taiwan."
 -- WoW Forever. The prices are the auction house's; Korea and Taiwan are two regions of the game.
 L["WHATS_NEW_KOREA_TAIWAN"] = "The desktop app now brings prices to Korea and Taiwan too."
 -- The addon's own words can be Korean.

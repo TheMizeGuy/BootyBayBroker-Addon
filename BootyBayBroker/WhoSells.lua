@@ -380,7 +380,7 @@ function BBB:TrainerMet(npcId, read)
     if was ~= nil and was.line ~= line then was = nil end
     local x, y, name = read.x, read.y, read.name
     local newer, older = read, was ~= nil and { listed = was.order, ranks = was.ranks } or {}
-    if was ~= nil and was.at > at then
+    if was ~= nil and was.at > at and BBB:HasPassed(was.at) then
         at, map, x, y, name = was.at, was.uiMapID, place(was.x), place(was.y), was.name
         -- The older read takes no room from the newer, and handed over again it moves nothing.
         newer, older = older, newer

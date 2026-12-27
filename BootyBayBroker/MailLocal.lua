@@ -1145,6 +1145,7 @@ do
         if L.reading ~= nil and L.reading.priced then changed() end
     end
     ask("RegisterPriceSourcesListener", repriced)
+    ask("RegisterScanSnapshotListener", repriced)
     ask("OnPreferenceChanged", repriced)
     local handlers = {
         BAG_UPDATE_DELAYED = changed, ITEM_LOCK_CHANGED = changed,
