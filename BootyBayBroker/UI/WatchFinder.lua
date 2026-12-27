@@ -82,23 +82,13 @@ function X.now()
     return now
 end
 
--- Checks the cache first where the client can, because asking for the name of an uncached item
--- makes the client load it, with no limit on how many.
+-- Checks the cache first, because asking for the name of an uncached item makes the client load it,
+-- with no limit on how many.
 function X.cachedName(id)
-    local isCached, byId = itemApi("IsItemDataCachedByID"), itemApi("GetItemNameByID")
-    local name
-    if isCached ~= nil and byId ~= nil then
-        local ok, cached = pcall(isCached, id)
-        if not (ok and cached) then return nil end
-        local okName, got = pcall(byId, id)
-        name = okName and got or nil
-    else
-        local info = itemApi("GetItemInfo") or _G.GetItemInfo
-        if type(info) ~= "function" then return nil end
-        local ok, got = pcall(info, id)
-        name = ok and got or nil
-    end
-    if type(name) ~= "string" or name == "" then return nil end
+    local ok, cached = pcall(itemApi("IsItemDataCachedByID"), id)
+    if not (ok and cached) then return nil end
+    local okName, name = pcall(itemApi("GetItemNameByID"), id)
+    if not okName or type(name) ~= "string" or name == "" then return nil end
     return name
 end
 
@@ -127,13 +117,9 @@ local GOODS = { [3] = true, [5] = true, [7] = true }
 function X.goods(id)
     local held = X.shelf[id]
     if held == nil then
-        local read = itemApi("GetItemInfoInstant") or _G.GetItemInfoInstant
-        held = false
-        if type(read) == "function" then
-            local ok, _, _, _, _, _, class = pcall(read, id)
-            class = ok and BBB.PlainValue(class) or nil
-            held = class ~= nil and GOODS[class] == true
-        end
+        local ok, _, _, _, _, _, class = pcall(itemApi("GetItemInfoInstant"), id)
+        class = ok and BBB.PlainValue(class) or nil
+        held = class ~= nil and GOODS[class] == true
         X.shelf[id] = held
     end
     return held
@@ -164,21 +150,9 @@ end
 X.reset()
 X.finders = setmetatable({}, { __mode = "k" })
 
--- The game writes a curly apostrophe where players type a straight one.
-local CURLY_APOSTROPHE = "\226\128\153"
-
-function X.foldText(text)
-    if type(BBB.WatchPhraseFold) == "function" then
-        local ok, folded = pcall(BBB.WatchPhraseFold, BBB, text)
-        if ok and type(folded) == "string" then return folded end
-    end
-    local folded
-    if type(UI.SearchFold) == "function" then folded = UI.SearchFold(text) else folded = string.lower(text) end
-    if find(folded, CURLY_APOSTROPHE, 1, true) then
-        folded = folded:gsub(CURLY_APOSTROPHE, "'")
-    end
-    return folded
-end
+--- Words typed and names as the finder compares them, and Watch the listings of a phrase it was given here.
+BBB.WatchPhraseFold = UI.SearchFold
+X.foldText = UI.SearchFold
 
 -- Whether the variant's name comes before the base name in this language, and what joins the two.
 function X.suffixOrder()
@@ -212,6 +186,15 @@ function X.allSuffixes()
     table.sort(out)
     X.suffixList = out
     return out
+end
+
+--- A phrase as the game writes it where it is a variant's name, else as it was typed.
+function BBB.WatchPhraseWords(phrase)
+    local fold = X.foldText(phrase)
+    for _, s in ipairs(X.allSuffixes()) do
+        if X.suffixFold(s) == fold then return (suffixes("ItemSuffixName", s)) end
+    end
+    return phrase
 end
 
 function X.learn(id, name)
@@ -433,16 +416,11 @@ end
 -- Loads an item once; its answer or `X.expire` settles it.
 function X.ask(id, now)
     if X.asked[id] ~= nil then return false end
-    local loader = itemApi("RequestLoadItemDataByID")
-    if loader == nil then
-        X.failed[id] = true
-        return false
-    end
     X.asked[id] = now
     X.tries[id] = (X.tries[id] or 0) + 1
     X.inFlight = X.inFlight + 1
     X.listen(true)
-    pcall(loader, id)
+    pcall(itemApi("RequestLoadItemDataByID"), id)
     return true
 end
 
@@ -684,6 +662,13 @@ local function trim(text)
     return match(text, "^%s*(.-)%s*$") or ""
 end
 
+-- What is typed without the quotes round it, a language's own among them.
+local function unquoted(text)
+    local q = trim(text)
+    local inner = match(q, '^"(.*)"$') or match(q, "^\194\171(.*)\194\187$")
+    return inner ~= nil and trim(inner) or q
+end
+
 -- A word starts after a space, a hyphen, an apostrophe or a parenthesis.
 local function boundary(b) return b == 32 or b == 45 or b == 39 or b == 40 end
 
@@ -706,11 +691,9 @@ local function endsWith(text, tail)
 end
 
 -- Splits the query wherever a base name could join a variant's: at each space, or at each character
--- in languages that put nothing between them (Chinese). `Q.open` is the query without its closing
--- space.
+-- in languages that put nothing between them (Chinese).
 function F.prepare(q)
     local Q = { q = q, heads = {}, rests = {}, stamp = {}, splits = {} }
-    if byte(q, #q) == 32 then Q.open = q:sub(1, #q - 1) end
     local _, letters = q:gsub("[^\128-\191%s]", "")
     Q.letters = letters
     Q.first, Q.join = X.suffixOrder()
@@ -747,8 +730,6 @@ function F.inSuffix(Q, s)
             if find(sf, q, 1, true) then
                 tier = F.tier(sf, q)
                 if tier == 1 then tier = 2 end
-            elseif Q.open ~= nil and endsWith(sf, Q.open) then
-                tier = (#sf == #Q.open) and 2 or (boundary(byte(sf, #sf - #Q.open)) and 3 or 4)
             end
         else
             local at = find(sf, q, 1, true)
@@ -934,18 +915,9 @@ function F.runName(finder, q)
     for i = 1, #source do
         local id = source[i]
         local f = fold[id]
-        if f ~= nil and variants and X.kindOf(id) == "versions" then
-            local baseTier
-            if find(f, Q.q, 1, true) then
-                baseTier = F.tier(f, Q.q)
-            elseif Q.open ~= nil and not Q.first and endsWith(f, Q.open) then
-                baseTier = (#f == #Q.open) and 2
-                    or (boundary(byte(f, #f - #Q.open)) and 3 or 4)
-            end
-            if baseTier ~= nil then
-                groups[#groups + 1] = id
-                C.group[id] = baseTier
-            end
+        if f ~= nil and variants and X.kindOf(id) == "versions" and find(f, Q.q, 1, true) then
+            groups[#groups + 1] = id
+            C.group[id] = F.tier(f, Q.q)
         end
     end
     local single = #groups == 1 and groups[1] or nil
@@ -1067,9 +1039,7 @@ function F.run(finder)
     local raw = finder.box:GetContents()
     local entry = F.entry(finder, raw)
     if entry ~= nil then return F.runLine(finder, entry, raw) end
-    local q = trim(finder.box:Query())
-    local inner = match(q, '^"(.*)"$') or match(q, "^\194\171(.*)\194\187$")
-    if inner ~= nil then q = trim(inner) end
+    local q = unquoted(finder.box:Query())
     local id = F.queryId(q, raw)
     if id ~= nil then
         finder._lastQuery, finder._matches = nil, nil
@@ -1317,7 +1287,7 @@ function F.phraseOf(finder, state)
     end
     local raw = finder.box:GetContents()
     if find(raw, "[|%d]") then return nil end
-    local ok, phrase, word = pcall(verdict, raw, finder._rows.item)
+    local ok, phrase, word = pcall(verdict, unquoted(raw), finder._rows.item)
     if not ok or type(phrase) ~= "string" then return nil end
     return phrase, word
 end
@@ -1425,7 +1395,7 @@ function F.onEnter(finder)
     local at = finder._state ~= "idle" and finder._highlight or nil
     if entry ~= nil and (at == nil or entry.id ~= nil) and F.takeList(finder, raw) then return "keepFocus" end
     -- Nothing to pick yet, with names on their way: the keyboard stays for the Enter that does.
-    if at == nil then return entry ~= nil and finder._state == "loading" and "keepFocus" or nil end
+    if at == nil then return finder._state == "loading" and "keepFocus" or nil end
     local key = finder._rows.id[at]
     if key ~= nil then
         local _, _, group = F.parseKey(key)

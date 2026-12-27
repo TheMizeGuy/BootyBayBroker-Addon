@@ -1,12 +1,13 @@
 -- LedgerHoldings.lua — the Ledger's Bought view on Retail and WoW Forever: each item this
 -- character bought at the auction house and still carries or banks, what the units on record
--- cost on average (Ledger.lua's BBB:LedgerCostBasis), what one brings now and the gain
+-- cost on average (LedgerProfit.lua's BBB:LedgerCostBasis), what one brings now and the gain
 -- between the two. `_Mainline.toc` alone lists this file.
 --
 -- It moves nothing, saves nothing and decides nothing: UI/ViewHoldings.lua draws what it answers,
 -- and the tooltip's "You paid" reads the cost. It reads prices through StackSaleFigures and HeldCopyValue
 -- and asks none with the price lane switched off. The held counts are the
--- Dashboard's (BBB:DashboardHeldCounts): the carried bags and the last bank reading.
+-- Dashboard's (BBB:DashboardHeldCounts): the carried bags and the last bank reading. Before the first
+-- one the view says that the bank is not counted, and "You paid" goes by the client's own count.
 
 local _, BBB = ...
 
@@ -92,14 +93,16 @@ function H.standing(item, held, away)
     return costed, gap - explained, (gap - explained) * 3 > item.units
 end
 
---- Whether this character carries or banks any of `itemId`; true where the client will not say.
+--- Whether this character carries or banks any of `itemId`, then how many by the client's count; true
+--- alone where the client will not say.
 function BBB:LedgerHolds(itemId)
     local items = rawget(_G, "C_Item")
     local read = type(items) == "table" and items.GetItemCount or nil
     if not H.callable(read) then return true end
     local ok, held = pcall(read, itemId, true, false, true)
     held = ok and BBB.PlainValue(held) or nil
-    return type(held) ~= "number" or held > 0
+    if type(held) ~= "number" then return true end
+    return held > 0, held
 end
 
 --- What this character paid on average for one of `itemId`, in copper, where the record covers every
@@ -107,17 +110,20 @@ end
 --- item it holds alone, and once in a few seconds for every item together, since a tooltip asks it
 --- five times a second.
 function BBB:LedgerPaidEach(itemId)
-    if BBB.LEDGER_HOLDINGS_ENABLED == false or not self:LedgerHolds(itemId) then return nil end
+    if BBB.LEDGER_HOLDINGS_ENABLED == false then return nil end
+    local holds, all = self:LedgerHolds(itemId)
+    if not holds then return nil end
     local clock = rawget(_G, "GetTime")
     local now = H.callable(clock) and tonumber(clock()) or nil
     if H.paid == nil or now == nil or now < H.paidAt or now - H.paidAt >= 5 then
-        local counts, _, away, mailAt = H.read("DashboardHeldCounts")
+        local counts, bankRead, away, mailAt = H.read("DashboardHeldCounts")
         local basis = H.read("LedgerCostBasis", tonumber(mailAt) or 0)
-        H.paid = { counts = counts or {}, away = away or {},
+        H.paid = { counts = counts or {}, away = away or {}, bankUnread = bankRead == false,
             items = type(basis) == "table" and basis.items or {} }
         H.paidAt = now or 0
     end
     local item, held = H.paid.items[itemId], tonumber(H.paid.counts[itemId]) or 0
+    if H.paid.bankUnread then held = math.max(held, all or 0) end
     if item == nil or not item.auction or held <= 0 or item.units <= 0 then return nil end
     local costed, _, withheld = H.standing(item, held, tonumber(H.paid.away[itemId]) or 0)
     if costed < held or withheld then return nil end
@@ -141,7 +147,7 @@ function BBB:LedgerHoldings(list)
         or not H.callable(BBB.StackSaleFigures)
     local model = { rows = {}, invested = 0, worth = 0, counted = 0, leftOut = 0,
         leftOutGain = false, realised = basis.resold or 0, sales = basis.resales or 0,
-        uncosted = 0, bankRead = bankRead == true, pricesOff = pricesOff }
+        uncosted = 0, bankRead = bankRead == true }
     local memo, oldest = { figures = {}, why = {} }, nil
     if not pricesOff and bound and next(bound) then
         memo.knows = H.read("DisenchantKnownState") == "known"
@@ -151,8 +157,7 @@ function BBB:LedgerHoldings(list)
         if item.auction and held > 0 then
             local costed, unrecorded, withheld = H.standing(item, held, tonumber(away[id]) or 0)
             local row = { itemId = id, itemName = item.itemName, held = held, costed = costed,
-                uncosted = math.max(0, held - costed - item.made - item.looted), realised = item.resold,
-                units = item.units }
+                uncosted = math.max(0, held - costed - item.made - item.looted), realised = item.resold }
             if costed > 0 then
                 row.average = math.floor(item.cost / item.units + 0.5)
                 row.invested = item.cost

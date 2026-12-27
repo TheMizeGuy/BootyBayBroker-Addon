@@ -371,12 +371,17 @@ local function madeOf(self, item, memo)
     return part and part.made or nil
 end
 
--- The cheaper of bought and made, or the other one where the cheaper cannot be had now. Where
--- neither can, what the item would be worth, or false.
+-- The cheaper of bought and made, `quantity` of it in whole crafts (BBB:CraftMadePays), or the other
+-- one where the cheaper cannot be had now. Where neither can, what the item would be worth, or false.
 local function figureOf(self, item, quantity, memo, holds)
     local figure = self:CraftQuote(item, memo, true, true) or false
-    if not figure or quantity <= 0 or forSale(self, item, figure, quantity, holds) then return figure end
-    if figure.basis == "made" then return self:CraftQuote(item, memo, true) or false end
+    if not figure or quantity <= 0 then return figure end
+    local bought = figure.basis == "made" and self:CraftQuote(item, memo, true) or nil
+    if bought ~= nil and not self:CraftMadePays(figure, quantity, bought.copper * quantity, memo) then
+        figure = bought
+    end
+    if forSale(self, item, figure, quantity, holds) then return figure end
+    if figure.basis == "made" then return bought or false end
     local made = madeOf(self, item, memo)
     return made ~= nil and forSale(self, item, made, quantity, holds) and made or figure
 end
@@ -634,18 +639,15 @@ local function accepted(id)
     return writ ~= nil and asked(client("C_QuestLog", "IsOnQuest"), writ[3]) == true
 end
 
--- What this character holds outside its bags: banks and mailbox, or what it bought and has not
--- received where that is more. A writ whose quest is taken counts as held, whatever the client did
--- with the item.
+-- What this character holds outside its bags: banks and mailbox, what it bought and has not collected
+-- among it. A writ whose quest is taken counts as held, whatever the client did with the item.
 local function storedOf(self, wanted)
     local stored = callable(self.CraftStoredCounts) and self:CraftStoredCounts(wanted) or {}
-    local coming = callable(self.BoughtComingItems) and self:BoughtComingItems() or {}
     local out = {}
     for id in pairs(wanted) do
         local place = type(stored[id]) == "table" and stored[id] or {}
         local taken = accepted(id)
-        out[id] = { bank = math.max(tonumber(place.bank) or 0, tonumber(coming[id]) or 0) + (taken and 1 or 0),
-            alts = 0, accepted = taken }
+        out[id] = { bank = (tonumber(place.bank) or 0) + (taken and 1 or 0), accepted = taken }
     end
     return out
 end
@@ -979,16 +981,35 @@ local function keepingPrices(self, write)
     return prior, a, b, c, d
 end
 
+-- Adds to `rows` (BBB:CraftMakeRows) the stations and tools their making needs and nobody of the
+-- account holds, each once and none of `others` (a set of items), and answers which: one serves all.
+local function withTools(self, rows, memo, others)
+    local added = {}
+    memo.carried = memo.carried or self:CraftCarried()
+    for i = 2, #rows do
+        for _, need in ipairs((self:CraftLacks(rows[i].maker, memo.carried))) do
+            if not (added[need.itemId] or others[need.itemId]) and not need.bop
+                and not self:CraftNeedStored(need, memo.carried) then
+                added[need.itemId] = true
+                rows[#rows + 1] = { recipe = { reagents = { { itemId = need.itemId, qty = 1 } } }, crafts = 1 }
+            end
+        end
+    end
+    return added
+end
+
 -- What `times` of errand `e` (errands) take, drawn from `left` (item -> units held, less what was
 -- drawn before): `{ itemId, short, figure, goods, cost }` a line still lacking, the crate or writ
 -- first and then the goods (`goods` true), or what a made one is made from; `cost` is false for a
 -- line nobody lists and nil for one that cannot be had at its figure or that nothing prices, `few` of
--- it listed where that is why, `counted` then.
-local function drawn(self, id, e, times, left, memo)
+-- it listed where that is why, `counted` then. `others`: the stations and tools another errand asks for;
+-- the second answer is those this one does.
+local function drawn(self, id, e, times, left, memo, others)
     local recipe = { reagents = { { itemId = id, qty = 1 }, { itemId = e.item, qty = e.quantity } } }
     local sums = { parts = { { itemId = e.item, qty = e.quantity, figure = e.figure or nil } } }
     local stock = { byId = left }
     local rows, covered = self:CraftMakeRows(recipe, times, sums, stock)
+    local tools = withTools(self, rows, memo, others)
     local needs = self:CraftNeeds({ rows = rows, carried = stock, memo = memo })
     local lines = {}
     for _, line in ipairs(needs.lines) do
@@ -1009,7 +1030,7 @@ local function drawn(self, id, e, times, left, memo)
             lines[#lines + 1] = entry
         end
     end
-    return lines
+    return lines, tools
 end
 
 -- Marks in `into` what a filling with `item`, counted at `figure`, draws on: the thing and what a made one
@@ -1035,11 +1056,11 @@ end
 -- serving one of them, the lowest id first: `left`, item -> units none of them takes; `lacks`, what they lack
 -- of each item; `stands`, the goods beside that of a crate the player took off the list, none of which was
 -- held yet: they stay on it, take nothing held and are never added; `over`, the errands that are done with,
--- their crates used or their lines taken off; `draws`, the items they are for; and `unsure`, true where what
--- one is made from is not known.
+-- their crates used or their lines taken off; `draws`, the items they are for; `tools`, the stations and tools
+-- they ask for; and `unsure`, true where what one is made from is not known.
 local function claims(self, wanted, own, memo, carried)
     local on, ids = next(errands()) ~= nil and listed(self) or {}, {}
-    local out = { lacks = {}, stands = {}, over = {}, draws = {}, unsure = false }
+    local out = { lacks = {}, stands = {}, over = {}, draws = {}, tools = {}, unsure = false }
     for id, e in pairs(errands()) do
         if id ~= own then
             local figure = madeFrom(self, e, memo)
@@ -1052,20 +1073,27 @@ local function claims(self, wanted, own, memo, carried)
     table.sort(ids)
     local stored, left, taken = storedOf(self, wanted), {}, {}
     for id in pairs(wanted) do left[id] = inBags(carried, id) + stored[id].bank end
-    -- What errand `id` lacks for `times`, summed on `into` where a line of it is on the list still.
+    local function onList(item) return on[item] ~= nil and on[item].left > 0 end
+    -- What errand `id` lacks for `times`, summed on `into` where a line of it is on the list still. A station or
+    -- tool that is not there ends no errand whose goods are held, and is not asked for.
     local function draws(id, times, into, goodsOnly)
-        local rest, wanting = {}, false
+        local rest, lacking, wanting = {}, false, false
         for item, units in pairs(left) do rest[item] = units end
-        local lines = drawn(self, id, errands()[id], times, rest, memo)
+        local lines, tools = drawn(self, id, errands()[id], times, rest, memo, out.tools)
         for _, line in ipairs(lines) do
-            wanting = wanting or (on[line.itemId] ~= nil and on[line.itemId].left > 0)
+            lacking = lacking or not tools[line.itemId]
+            wanting = wanting or onList(line.itemId)
         end
-        if #lines > 0 and not wanting then
+        if lacking and not wanting then
             out.over[#out.over + 1] = id
             return left
         end
         for _, line in ipairs(lines) do
-            if line.goods or not goodsOnly then into[line.itemId] = (into[line.itemId] or 0) + line.short end
+            local tool = tools[line.itemId]
+            if tool and onList(line.itemId) then out.tools[line.itemId] = true end
+            if (line.goods or not goodsOnly) and (not tool or onList(line.itemId)) then
+                into[line.itemId] = (into[line.itemId] or 0) + line.short
+            end
         end
         return rest
     end
@@ -1132,12 +1160,13 @@ function BBB:FavorShopLines(row, times, pick, memo, carried)
     local cost = row.cost
     local item, quantity = cost.item[pick or row.pick], cost.quantity[pick or row.pick]
     if item == nil then return {} end
-    local own, left = stockFor(self, row, memo, carried).left, {}
+    local beside, left = stockFor(self, row, memo, carried), {}
+    local own = beside.left
     for id, units in pairs(own) do left[id] = units end
     local function holds(id) return own[id] or 0 end
     local figure = figureOf(self, item, quantity * times - holds(item), memo, holds)
     local errand = { item = item, quantity = quantity, figure = figure }
-    return drawn(self, row.id, errand, times, left, memo), figure, own
+    return (drawn(self, row.id, errand, times, left, memo, beside.tools)), figure, own
 end
 
 -- Whether another player's scan is behind a figure, or behind a material of it.

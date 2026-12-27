@@ -204,7 +204,6 @@ function Y.open(text)
     if #text > Y.MAX_BYTES then return nil, "size" end
     local lines, why = Y.lines(text)
     if lines == nil then return nil, why end
-    if #lines > Y.MAX_LINES then return nil, "lines" end
     if lines[1] ~= Y.MAGIC then return nil, "magic" end
     local header = {}
     for i, key in ipairs(Y.HEADER) do

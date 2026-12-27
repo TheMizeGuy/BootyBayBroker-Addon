@@ -860,6 +860,16 @@ local function treeOf(key)
     return (key:gsub("_HEAL$", ""):gsub("_TANK$", ""))
 end
 
+-- What the client calls the groups of talent tree `tree`, by group id, into `names`.
+local function namesIn(tree, names)
+    for _, shown in ipairs(tableOf((ask("C_Traits", "GetGroupDisplayInfoByTreeID", tree))) or {}) do
+        shown = tableOf(shown)
+        local id = shown and number(shown.groupID)
+        if id then names[id] = words(shown.displayName) end
+    end
+    return names
+end
+
 -- The active talents: points by tree, ranks by talent, and the trees' names in the client's
 -- language. Nil where the client does not say.
 local function talentsOf(class)
@@ -885,11 +895,7 @@ local function talentsOf(class)
     -- weapon.
     local each = DATA.roles[class] ~= nil or DATA.mastery[class] ~= nil
     for _, tree in ipairs(info and tableOf(info.treeIDs) or {}) do
-        for _, shown in ipairs(tableOf((ask("C_Traits", "GetGroupDisplayInfoByTreeID", tree))) or {}) do
-            shown = tableOf(shown)
-            local id = shown and number(shown.groupID)
-            if id then names[id] = words(shown.displayName) end
-        end
+        namesIn(tree, names)
         for _, node in ipairs(each and tableOf((ask("C_Traits", "GetTreeNodes", tree))) or {}) do
             local held = tableOf((ask("C_Traits", "GetNodeInfo", config, node)))
             local rank, active = held and number(held.activeRank), held and tableOf(held.activeEntry)
@@ -1098,8 +1104,8 @@ local FIGURES = { "health", "mana", "sta", "hit", "shot", "spell", "crit", "aim"
 -- What a build hits and crits with, where that is not the weapon in hand.
 local HITS, CRITS = { ranged = "shot", caster = "spell" }, { ranged = "aim" }
 
-local function figure(space, member, ...)
-    return number((ask(space, member, ...)))
+local function figure(member, ...)
+    return number((ask(nil, member, ...)))
 end
 
 local function total(call)
@@ -1109,7 +1115,7 @@ local function total(call)
 end
 
 local function chance(rating, modifier)
-    local a, b = figure(nil, "GetCombatRatingBonus", rating), figure(nil, modifier)
+    local a, b = figure("GetCombatRatingBonus", rating), figure(modifier)
     return a and b and a + b or nil
 end
 
@@ -1124,12 +1130,12 @@ end
 -- build needs does not read.
 local function sheetFor(me, talent)
     local _, agi = ask(nil, "UnitStat", "player", 2)
-    local sheet = { health = figure(nil, "UnitHealthMax", "player"), mana = figure(nil, "UnitPowerMax", "player", 0),
-        sta = figure(nil, "UnitHPPerStamina", "player"), hit = chance(6, "GetHitModifier"),
+    local sheet = { health = figure("UnitHealthMax", "player"), mana = figure("UnitPowerMax", "player", 0),
+        sta = figure("UnitHPPerStamina", "player"), hit = chance(6, "GetHitModifier"),
         shot = chance(7, "GetRangedHitModifier"), spell = chance(8, "GetSpellHitModifier"),
-        crit = figure(nil, "GetCritChance"), aim = figure(nil, "GetRangedCritChance"),
+        crit = figure("GetCritChance"), aim = figure("GetRangedCritChance"),
         -- The client answers a fraction, so 100 Agility's fraction is one point's percent.
-        each = figure(nil, "GetCritChanceFromStat", 2, 100), agi = number(agi), ap = total("UnitAttackPower"),
+        each = figure("GetCritChanceFromStat", 2, 100), agi = number(agi), ap = total("UnitAttackPower"),
         rap = total("UnitRangedAttackPower"), talent = talent }
     local missing = sheet.health == nil or sheet.mana == nil or sheet.ap == nil or sheet.rap == nil
         or sheet[HITS[me.kind] or "hit"] == nil
@@ -1137,7 +1143,7 @@ local function sheetFor(me, talent)
         missing = missing or sheet.each == nil or sheet[CRITS[me.kind] or "crit"] == nil
     end
     for school = 2, 7 do
-        local power = figure(nil, "GetSpellBonusDamage", school)
+        local power = figure("GetSpellBonusDamage", school)
         if power == nil then missing = true elseif sheet.sp == nil or power > sheet.sp then sheet.sp = power end
     end
     for _, tree in ipairs(DATA.trees[me.class]) do
@@ -1206,8 +1212,9 @@ local function trainedFor(me, item)
     local line = ARMOR_LINE[item.sub]
     if line == nil then return true end
     if me.can then return me.can[ARMOR_CLASS][item.sub] end
-    local rank = rankOf(line)
-    return rank and rank > 0
+    -- The client names no line the character lacks. Everybody wears cloth: without that line it said nothing.
+    if (rankOf(ARMOR_LINE[1]) or 0) == 0 then return nil end
+    return (rankOf(line) or 0) > 0
 end
 
 -- A "no" from the client is believed only where the same call also says yes: to some weapon skill
@@ -1252,7 +1259,7 @@ local function read(key)
     me.health, me.mana, me.perSta = sheet.health, sheet.mana, sheet.sta
     -- While logging in, the client answers a sheet it has not filled.
     if (me.health or 0) <= 1 or me.mana == nil or (me.mana <= 0 and not MANALESS[class]) then return nil, "sheet" end
-    me.dual = plain((ask(nil, "CanDualWield"))) == true
+    me.dual = plain((ask(nil, "CanDualWield")))
     me.hit = sheet[HITS[me.kind] or "hit"]
     if me.role ~= "heal" and me.kind ~= "caster" then
         me.crit, me.perAgi = sheet[CRITS[me.kind] or "crit"], sheet.each
@@ -1280,6 +1287,9 @@ end
 local R = { held = {} }
 R.CLASS = { WARRIOR = 1, PALADIN = 2, HUNTER = 3, ROGUE = 4, PRIEST = 5, SHAMAN = 7, MAGE = 8,
     WARLOCK = 9, DRUID = 11 }
+-- The client's id of each class's talent tree. It names the groups of any of them, whoever is playing.
+R.TREE = { [1] = 1117, [2] = 1100, [3] = 1091, [4] = 1111, [5] = 1114, [7] = 1082, [8] = 1112, [9] = 1116,
+    [11] = 1089 }
 
 function R.of(who)
     if type(BBB.GearRecordFor) ~= "function" then return nil end
@@ -1291,15 +1301,6 @@ function R.sheet(text)
     local out = {}
     for name, value in (text or ""):gmatch("(%a+)(%-?[%d.]+)") do out[name] = tonumber(value) end
     return out
-end
-
-function R.names(record, class)
-    local names = {}
-    for _, row in ipairs(record.build and DATA.trees[class] or {}) do
-        if row[2] == treeOf(record.build) then names[row[1]] = record.tree end
-    end
-    -- The rule's own name for a build already says the role where its tree has two.
-    return names
 end
 
 -- The character of `who`'s record for the build `key` (its own where nil), shaped as `read` answers; nil and why: its
@@ -1322,7 +1323,7 @@ function R.read(who, key)
     me.who, me.class, me.worn, me.left, me.sets, me.links = who, class, worn, left, sets, record.worn
     me.mastery, me.can, me.skills = sheet.talent or 0, record.can, record.skills or {}
     me.called = classCalled(record.class)
-    me.name = key == record.build and record.tree or nameOf(key, class, R.names(record, class), me.called)
+    me.name = key == record.build and record.tree or nameOf(key, class, namesIn(R.TREE[class], {}), me.called)
     me.armor = (ARMOR[class] or { 1, 1 })[level >= 40 and 2 or 1]
     me.sheet, me.health, me.mana, me.perSta = record.sheet, sheet.health, sheet.mana, sheet.sta
     if me.mana == nil then return nil, "record" end
@@ -1445,7 +1446,7 @@ local function fits(me, item)
         local worn = me.worn[item.slot]
         if item.sub > me.armor then return nil, "use" end
         if item.sub < (worn and worn.sub or me.armor) then return nil, "lighter" end
-    elseif item.weapon and unheld(me, item) then
+    elseif item.weapon and unheld(me, item) or item.hand == "off" and me.dual == false then
         return nil, "use"
     end
     return true
@@ -1639,7 +1640,7 @@ function BBB:UpgradeRoles(who)
     local class, level, own, names, sheet, called
     if record then
         class, level, own, sheet = R.CLASS[record.class or ""], record.level, record.build, R.sheet(record.sheet)
-        names, called = R.names(record, class), classCalled(record.class)
+        names, called = namesIn(R.TREE[class], {}), classCalled(record.class)
     else
         class = number((select(3, ask(nil, "UnitClass", "player"))))
         level = number((ask(nil, "UnitLevel", "player")))
@@ -2143,7 +2144,8 @@ function BBB:UpgradeList(options)
         list.why = why
         return list
     end
-    if type(BBB.IsNeutralAuctionHouse) == "function" and BBB:IsNeutralAuctionHouse() then
+    -- The prices held are those of the player's own house.
+    if type(BBB.AHPostAwayHouse) == "function" and BBB:AHPostAwayHouse() then
         list.why = "house"
         return list
     end

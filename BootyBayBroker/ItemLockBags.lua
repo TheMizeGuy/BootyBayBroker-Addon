@@ -54,7 +54,7 @@ local B = {
     MAX_DIALOGS = 16,
     -- While one of these is open a click on a bag item has a meaning of its own, so the mode stands
     -- down.
-    MUTING_FRAMES = { "AuctionHouseFrame", "AuctionFrame", "MailFrame", "TradeFrame" },
+    MUTING_FRAMES = { "AuctionHouseFrame", "MailFrame", "TradeFrame" },
     MUTING_EVENTS = { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "MAIL_SHOW", "MAIL_CLOSED",
         "TRADE_SHOW", "TRADE_CLOSED" },
     STYLE_EVENT = "INPUT_DEVICE_INTERFACE_TRANSITION",
@@ -115,6 +115,8 @@ local B = {
     noticed = false,
     heard = {},
     toggleShown = false,
+    -- Whether the cursor held something when last asked; nil until it is, and while the lock is off.
+    cursorWas = nil,
     -- The bag and slot the game last asked its sell cursor for.
     asked = nil,
     -- Why the guard stands or not, from `B.targetRead`, for the trace.
@@ -173,6 +175,27 @@ end
 
 -- A merchant window that cannot be read counts as open, so the covers stay up.
 function B.merchantShown() return B.frameShown("MerchantFrame") ~= false end
+
+-- Whether the game says that the player deals with a merchant, or nil where it cannot be read.
+-- Another addon may hide his window and keep the session, in which a right click and Sell All Junk
+-- still sell.
+function B.merchantSession()
+    local manager, enum = rawget(_G, "C_PlayerInteractionManager"), rawget(_G, "Enum")
+    local kinds = type(enum) == "table" and enum.PlayerInteractionType or nil
+    if type(manager) ~= "table" or not callable(manager.IsInteractingWithNpcOfType)
+        or type(kinds) ~= "table" or type(kinds.Merchant) == "nil" then
+        return false
+    end
+    local ok, dealing = pcall(manager.IsInteractingWithNpcOfType, kinds.Merchant)
+    local plain, value = false, nil
+    if ok then plain, value = B.plain(dealing) end
+    if not plain then return nil end
+    return value == true
+end
+
+-- Whether a click may sell. Behind a window plainly shut a session in doubt counts as none, or a
+-- locked item could be used nowhere.
+function B.merchantOpen() return B.merchantShown() or B.merchantSession() == true end
 
 function B.held(bag, slot)
     local containers = BBB.Containers
@@ -301,9 +324,9 @@ function B.offered()
     return B.on() and B.style == "mouse"
 end
 
--- The button is dimmed while this is false.
+-- The button is dimmed while this is false and the mode is off.
 function B.ready()
-    return not B.muted() and B.calm()
+    return not B.muted() and B.calm() and not B.cursorBusy()
 end
 
 -- A cursor that cannot be read counts as holding something.
@@ -370,6 +393,8 @@ function B.tip(button)
             why = B.label("ITEM_LOCK_MODE_COMBAT", "Not in combat.")
         elseif B.muted() then
             why = B.label("ITEM_LOCK_MODE_MUTED", "Not with an auction house, mailbox or trade open.")
+        elseif B.cursorBusy() then
+            why = B.label("ITEM_LOCK_MODE_CURSOR", "Not with something on the cursor.")
         else
             why = B.label("ITEM_LOCK_MODE_HINT", "They keep their slot after Clean Up. A mouse"
                 .. " click won't sell them, and the addon never sells, posts or mails them.")
@@ -605,7 +630,9 @@ function B.paintToggle(button)
         pcall(part.SetColorTexture, part, tone[1], tone[2], tone[3], 1)
         pcall(part.Show, part)
     end
-    if callable(button.SetAlpha) then pcall(button.SetAlpha, button, ready and 1 or B.TOGGLE.DIM) end
+    if callable(button.SetAlpha) then
+        pcall(button.SetAlpha, button, (ready or B.choosing) and 1 or B.TOGGLE.DIM)
+    end
     if art.glow then
         local pulse = B.pulsing()
         for _, side in ipairs(art.glow) do
@@ -681,9 +708,25 @@ function B.quit(why, keep)
 end
 
 -- Tells ItemLockReach.lua: "mode" when the mode turns on or off, "button" when the mode's button
--- appears or goes, "lock" when a lock changes.
+-- appears or goes, "lock" when a lock changes, "cursor" when the cursor fills or empties.
 function B.told(what)
     for _, fn in ipairs(B.heard) do pcall(fn, what) end
+end
+
+-- Whether the mode may start turns with the cursor filling or emptying. CURSOR_CHANGED also comes
+-- with every hover, and may not come when the cursor is cleared, so a full one is watched.
+function B.cursorTurned()
+    local busy = B.cursorBusy()
+    if busy == B.cursorWas then return end
+    B.cursorWas = busy
+    B.rewatch()
+    for _, button in pairs(B.toggles) do
+        if button and B.visible(button) then
+            pcall(B.paintToggle, button)
+            if B.tipOwner == button then pcall(B.tip, button) end
+        end
+    end
+    B.told("cursor")
 end
 
 function B.buttonShown()
@@ -699,8 +742,7 @@ function B.stop(why)
 end
 
 function B.may()
-    return B.on() and B.calm() and B.styleRead() == "mouse" and not B.muted()
-        and not B.cursorBusy()
+    return B.on() and B.styleRead() == "mouse" and B.ready()
 end
 
 -- `host` is the bag window whose button turned the mode on; with false, no window's close ends it.
@@ -839,29 +881,8 @@ function B.hidePick(button)
     if pick then pcall(pick.Hide, pick) end
 end
 
--- For Settings and the auction dock. `startMode` answers false where no bag window offers the
--- button.
-BBB.ItemLockBags = {
-    style = function() return B.styleRead() end,
-    startMode = function()
-        if B.choosing then return true end
-        local ok = pcall(function()
-            B.style = B.styleRead()
-            if not B.offered() then return end
-            for _, window in ipairs(B.frames()) do
-                if B.place(window) ~= nil then
-                    B.choose(window)
-                    return
-                end
-            end
-        end)
-        return ok and B.choosing == true
-    end,
-    stopMode = function()
-        if B.choosing then pcall(B.stop, "settings") end
-    end,
-    choosing = function() return B.choosing == true end,
-}
+-- For the auction dock (`UI/AHDock.lua`).
+BBB.ItemLockBags = { style = function() return B.styleRead() end }
 
 -- ── The padlock ────────────────────────────────────────────────────────────
 
@@ -1447,7 +1468,8 @@ function B.paintJunk(extra)
         return
     end
     local questions = B.junkQuestions(extra)
-    local session = B.junkSession()
+    -- This cover lies on the junk sale alone, so a session in doubt counts as open.
+    local session = B.merchantShown() or B.merchantSession() ~= false
     local held = (session or #questions > 0) and #B.heldJunk() > 0
     local want = held and session
     local button = rawget(_G, "MerchantSellAllJunkButton")
@@ -1473,22 +1495,6 @@ function B.paintJunk(extra)
             B.untip(over)
         end
     end
-end
-
--- A bag addon may hide the merchant window and keep the session, where Sell All Junk still sells. A
--- read that fails counts as open.
-function B.junkSession()
-    if B.merchantShown() then return true end
-    local manager, enum = rawget(_G, "C_PlayerInteractionManager"), rawget(_G, "Enum")
-    local kinds = type(enum) == "table" and enum.PlayerInteractionType or nil
-    if type(manager) ~= "table" or not callable(manager.IsInteractingWithNpcOfType)
-        or type(kinds) ~= "table" or type(kinds.Merchant) == "nil" then
-        return false
-    end
-    local ok, dealing = pcall(manager.IsInteractingWithNpcOfType, kinds.Merchant)
-    if not ok then return true end
-    local plain, value = B.plain(dealing)
-    return not plain or value == true
 end
 
 -- When painting fails while a lock may stand, the covers go up anyway.
@@ -1585,7 +1591,7 @@ end
 
 -- An input style that cannot be read keeps the covers.
 function B.covering()
-    return B.merchantShown() and B.style ~= "gamepad"
+    return B.merchantOpen() and B.style ~= "gamepad"
 end
 
 function B.hookHover(button)
@@ -1741,7 +1747,7 @@ end
 -- The lock was switched on in the middle of a visit: do what the merchant's opening, a waiting
 -- spell and the delete question would have done.
 function B.switchedOn()
-    if B.merchantShown() then
+    if B.merchantOpen() then
         B.merchantOpened()
     elseif B.targeting() then
         B.run()
@@ -1775,7 +1781,7 @@ end
 
 function B.recover()
     for button in pairs(B.lit) do B.hidePadlock(button) end
-    local merchant = B.merchantShown()
+    local merchant = B.merchantOpen()
     local targeting = B.targeting()
     B.coverNow, B.targeted = merchant, targeting
     if merchant or targeting then B.fallback(targeting) end
@@ -1862,10 +1868,12 @@ function B.repaint(frame)
     end
 end
 
--- Runs every frame while it matters, so a change of input style moves the covers and a guard ends
--- with its spell, each within a frame.
+-- Runs every frame while it matters, so a change of input style moves the covers, and a cover ends
+-- with its merchant and a guard with its spell, each within a frame.
 function B.watchStyle()
+    if B.cursorWas then B.cursorTurned() end
     if B.styleRead() ~= B.style or B.targeting() ~= B.targeted
+        or (B.coverNow and not B.merchantOpen())
         or (B.choosing and (B.muted() or (B.host ~= false and B.place(B.host) == nil))) then
         B.run()
     end
@@ -1877,7 +1885,7 @@ function B.watch(on)
 end
 
 function B.rewatch()
-    B.watch(B.on() and (B.choosing or B.targeted or B.merchantShown()))
+    B.watch(B.on() and (B.choosing or B.targeted or B.cursorWas or B.merchantOpen()))
 end
 
 function B.merchantGone()
@@ -1926,7 +1934,7 @@ end
 
 -- Puts a held stack on the cursor back: at a merchant, or anywhere for the delete question.
 function B.springBack(route, bag, slot)
-    if (route ~= "delete" and not B.merchantShown()) or B.returning() then return end
+    if (route ~= "delete" and not B.merchantOpen()) or B.returning() then return end
     local b, s = B.cursorSource(bag, slot)
     if b == nil or not B.held(b, s) then return end
     local clear = rawget(_G, "ClearCursor")
@@ -1949,7 +1957,7 @@ function B.springSoon(route)
         if route == "delete" then B.springRoute = "delete" end
         return
     end
-    if route ~= "delete" and not B.merchantShown() then return end
+    if route ~= "delete" and not B.merchantOpen() then return end
     B.springRoute = route
     B.springing = BBB.ClientAfter(0, function()
         local due = B.springRoute or "soon"
@@ -2152,10 +2160,14 @@ B.EVENTS = {
     BAG_UPDATE_DELAYED = function() B.bagsMoved() end,
     -- Also catches a spell's target that came without CURRENT_SPELL_CAST_CHANGED.
     CURSOR_CHANGED = function()
-        if not B.on() then return end
+        if not B.on() then
+            B.cursorWas = nil
+            return
+        end
+        B.cursorTurned()
         if B.cursorEmpty() then B.source = nil end
         B.springSoon("soon")
-        if B.targeting() ~= B.targeted and (B.merchantShown() or B.bagsShown()) then B.run() end
+        if B.targeting() ~= B.targeted and (B.merchantOpen() or B.bagsShown()) then B.run() end
     end,
     -- Each delete question hides itself once the cursor is empty.
     DELETE_ITEM_CONFIRM = function() B.springSoon("delete") end,
@@ -2173,7 +2185,7 @@ B.EVENTS = {
         B.fighting = false
         B.chance = B.chance + 1
         if not B.on() then return end
-        if B.merchantShown() then B.request() else B.requestShown() end
+        if B.merchantOpen() then B.request() else B.requestShown() end
     end,
     PLAYER_LEAVING_WORLD = function()
         if B.choosing then B.stop("world") end

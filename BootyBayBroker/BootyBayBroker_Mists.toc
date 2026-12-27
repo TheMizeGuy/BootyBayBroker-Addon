@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: on supported realms, scan the auction house for item prices in your tooltips; then shopping lists, posting, mail, a ledger and more. Type /bbb.
 ## Author: Meipath LLC
-## Version: 0.101.0
+## Version: 0.102.0
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen
@@ -26,15 +26,12 @@
 # A file that reads another while it loads has to stand after it. addon/tests/test_toc.lua checks the known pairs.
 # Never list Bindings.xml: the client finds it by itself, and an entry here would declare every binding twice.
 
-#@no-lib-strip@
 Libs\LibStub\LibStub.lua
 Libs\CallbackHandler-1.0\CallbackHandler-1.0.xml
 Libs\AceAddon-3.0\AceAddon-3.0.xml
 Libs\AceConsole-3.0\AceConsole-3.0.xml
 Libs\AceEvent-3.0\AceEvent-3.0.xml
 Libs\AceDB-3.0\AceDB-3.0.xml
-Libs\LibAHTab\LibAHTab.xml
-#@end-no-lib-strip@
 
 Constants.lua
 Pack.lua
@@ -96,6 +93,7 @@ Locales\esES.lua
 Locales\esMX.lua
 Locales\frFR.lua
 Locales\itIT.lua
+Locales\koKR.lua
 Locales\ptBR.lua
 Locales\ruRU.lua
 AHCoordinator.lua
@@ -124,7 +122,6 @@ Crafting.lua
 CraftQueue.lua
 CraftOverlay.lua
 CraftOverlayClassic.lua
-CraftOverlayModern.lua
 MoveAdapter.lua
 Warehouse.lua
 MailAdapter.lua

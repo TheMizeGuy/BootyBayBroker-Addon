@@ -30,21 +30,6 @@ S.CHAIN_WINDOWS = 6
 -- For a client that publishes no `Enum.ItemClass`.
 S.BAG_CLASSES = { Container = 1, Quiver = 11 }
 
-if not L.callable(L.trace) then
-    L.trace = function(kind, ...)
-        local t = BBB.ItemLockTrace
-        if type(t) == "table" and L.callable(t.note) then pcall(t.note, kind, ...) end
-    end
-end
-
-function S.short(guid)
-    if L.callable(L.short) then return L.short(guid) end
-    local t = BBB.ItemLockTrace
-    if type(t) ~= "table" or type(guid) ~= "string" or not L.callable(t.short) then return nil end
-    local ok, short = pcall(t.short, guid)
-    return ok and short or nil
-end
-
 function S.cursorKind()
     if not BBB.ItemLockTrace then return nil end
     local info = rawget(_G, "GetCursorInfo")
@@ -408,11 +393,15 @@ function S.arm()
     if S.window ~= nil then S.confirm(S.window, nil) end
     if not S.active() then return end
     if now == nil then return end
-    -- A lock that a merge made in the last window takes its home where that window left it, before
-    -- this sort moves it.
-    if not L.sortWindowOpen() and L.homeAll() then
-        L.settleHomes(L.records(), L.young, {}, {}, L.snapshot())
-        L.notify()
+    -- A lock that a merge made in the last window, or whose home a smaller bag took away in an
+    -- exchange that only a held look has seen, takes the slot its stack was last seen in for its
+    -- home, before this sort moves it.
+    if not L.sortWindowOpen() then
+        L.dropGoneHomes({})
+        if L.homeAll() then
+            L.settleHomes(L.records(), L.young, {}, {}, L.snapshot())
+            L.notify()
+        end
     end
     -- The player's own Clean Up click is never the re-sort the breaker is for.
     local clicked = S.clicked()
@@ -642,7 +631,7 @@ function S.pair(window, move, now, snap)
     local start, land = from, to
     if mover == to.guid then start, land = to, from end
     S.lastPairAt, S.pairCalls = now, S.calls
-    L.trace("pair", from.bag, from.slot, to.bag, to.slot, S.short(from.guid))
+    L.trace("pair", from.bag, from.slot, to.bag, to.slot, L.short(from.guid))
     pcall(pickup, from.bag, from.slot)
     local first = S.cursorKind()
     local ok, holds = pcall(Containers.holdsExactly, from)
@@ -763,7 +752,7 @@ function S.look(snap)
     if S.totalsMoved(window.totals, totals, busy) then
         -- After a loading screen the client gives the bags back a few slots at a time, so missing
         -- units may only be late.
-        if L.callable(L.worldGrace) and L.worldGrace(snap) then return end
+        if L.worldGrace(snap) then return end
         return S.close(window, "totals")
     end
     S.confirm(window, snap)
@@ -893,7 +882,7 @@ function S.unlocked(bag, slot)
     local key = L.slotKey(bag, slot)
     S.prior[key] = nil
     if S.window ~= nil then S.window.prior[key] = nil end
-    if L.sortWindowOpen() and L.callable(L.lookSoon) then L.lookSoon() end
+    if L.sortWindowOpen() then L.lookSoon() end
 end
 
 -- A bag report for the pair's bags means that the server did not quietly turn the swap down.

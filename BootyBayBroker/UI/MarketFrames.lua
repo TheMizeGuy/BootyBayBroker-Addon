@@ -839,22 +839,8 @@ function F.fits(view, name, width)
     return need == false or need <= width
 end
 
--- The width under which the plan set no longer fits: its compact need where a list that narrow
--- draws compact coins, else its spaced one.
-function F.leastWidth(view, name)
-    local need = F.need(view, name, true)
-    if not F.tightAt(view, name, need) then need = F.need(view, name, false) end
-    return need
-end
-
-function F.wideNeed(view)
-    view.wideNeed = F.leastWidth(view, "wideShort")
-    return view.wideNeed
-end
-
 function F.updatedFits(view, width)
     if type(width) ~= "number" then return true end
-    view.updatedNeed = F.leastWidth(view, "updatedShort")
     return F.fits(view, "updatedShort", width)
 end
 
@@ -957,7 +943,6 @@ function F.buildToolbar(view, root)
         F.call(stamp, "SetScript", "OnLeave", F.stampLeave)
     end
     root.stamp = stamp
-    view.stamp = stamp
     local search = UI.SearchBox(root, {
         width = UI.SECTION_SEARCH_WIDTH or 220, height = F.control(),
         onChange = function(query) F.onQuery(view, query) end,
@@ -1014,7 +999,7 @@ function F.buildBand(view, root)
     band.primary = UI.Button(band, { kind = "secondary", fit = true, height = F.control(),
         onClick = function() F.onPrimary(view) end })
     band.auctioning = UI.Button(band, { kind = "secondary", fit = true, height = F.control(),
-        onClick = function() F.showInAuctioning(view.selectedId) end })
+        onClick = function() F.showInAuctioning(view.selectedId or view.goneId) end })
     if band.auctioning then band.auctioning:SetWords(TEXT.showAuctioning) end
     band.presses = { band.primary, band.auctioning }
     -- `still`: the model's age tick repaints the band, so no chip runs a clock of its own.
@@ -1153,7 +1138,6 @@ function F.build(container, host)
     view.wantSort = F.storedSort()
     local sort = F.sortFor(view, view.wantSort)
     view.p = market.attach(list, F.columnsOf(view), {
-        mode = F.compactSet(view.set) and "compact" or "wide",
         working = F.workingModel(), reading = F.workingModel(), sort = sort,
         whole = F.picksTyped(),
     })
@@ -1329,7 +1313,6 @@ function F.size(view)
 end
 
 function F.kindFor(view, width)
-    F.wideNeed(view)
     if type(width) == "number" and not F.fits(view, "wideShort", width) then return "narrow" end
     return "wide"
 end
@@ -1414,7 +1397,7 @@ function F.applyColumns(view, width)
         view.updatedWanted, view.oneWanted = wants, one
         view.fillMarket, view.fillAuctions = F.fills(view)
     end
-    local set = F.columnSet(view.kind, wants, F.updatedFits(view, width or view.laidWidth), one)
+    local set = F.columnSet(view.kind, wants, F.updatedFits(view, width), one)
     view.oneSource = set == "compactOne"
     local p = view.p
     local columns = F.filledColumns(set, view.fillMarket ~= false, view.fillAuctions ~= false)
@@ -1517,13 +1500,11 @@ function F.layout(view)
     top = top + md
     if view.page ~= nil and view.itemPage then
         F.placePage(view, top, width, height)
-        view.laidKind, view.laidWidth = kind, width
         return true
     end
     F.call(view.itemPage, "Close")
     F.decideByDay(view, kind, width, height, top, paneNeed, wasByDay)
     F.placeTable(view, kind, width, height, top, paneW)
-    view.laidKind, view.laidWidth = kind, width
     return true
 end
 
@@ -1884,7 +1865,7 @@ function F.bandHeight(view, kind, width)
     geo.gridTop = pad + title + sm + (rows > 0 and (pressH + sm) or 0)
     F.placeGrids(view, width)
     local priced = view.band ~= nil and view.bandState ~= "idle" and view.bandState ~= "gone"
-    local figFold, cntFold = F.foldsPossible(view, width)
+    local figFold, cntFold = F.foldsPossible(view)
     local grids = F.gridsHeight(view, over, figFold, cntFold, false, priced)
     if view.bandWidth ~= width or view.bandKind ~= kind or view.bandOver ~= over then
         view.bandWidth, view.bandKind, view.bandOver, view.bandHeld = width, kind, over, 0
@@ -2141,18 +2122,13 @@ end
 -- Whether the figures' sources can fold onto a line of their own, and whether the counts' can. Told
 -- from the widest phrase the open sources can show, so the held height has that room before any
 -- pick.
-function F.foldsPossible(view, width)
+function F.foldsPossible(view)
     local U = F.UPD
     if #U.chips == 0 then return false, false end
     local md, sm = F.space("md", 8), F.space("sm", 4)
     local geo = view.geo
     local figW, cntW = geo.figW, geo.cntW
     local figLabel, cntLabel, controlW = geo.figLabel, geo.cntLabel, geo.controlW
-    if figW == nil or cntW == nil or figLabel == nil or cntLabel == nil or controlW == nil then
-        figW = width - 2 * md
-        cntW = figW
-        figLabel, cntLabel, controlW = F.stackedColumns(view)
-    end
     local money = F.moneyWidth()
     local figs = F.widestWidth(view, U.chips, "small") > figW - (figLabel + md) - money - sm - 0.5
     -- Without an auction count, the sales or change figure comes first and its source follows it.
@@ -2519,20 +2495,20 @@ function F.paintBand(view)
     -- any version is carried) stays out.
     local own = priced and variant ~= nil and q.variantExact == true
     local refusal = view.refusal
-    view.refused = priced and refusal ~= nil and refusal.id == id
+    view.refused = refusal ~= nil and refusal.id == id
     if view.refused then
         F.call(F.ensureRefusal(band), "SetUntrusted", refusal.text)
     else
         F.call(band.refusal, "Clear")
     end
-    if not priced then
+    if view.refused then
+        -- The refusal's sentence stands where the figures would, or the words that there are none.
+        F.clearBand(view)
+        view.bandState = "priced"
+    elseif not priced then
         F.clearBand(view)
         view.bandState = "gone"
         F.call(band.idle, "SetResolver", TEXT.gone)
-    elseif view.refused then
-        -- The refusal's sentence stands where the figures would.
-        F.clearBand(view)
-        view.bandState = "priced"
     else
         view.bandState = "priced"
         F.call(figures, "SetMoney", "buyout", q.buyout)
@@ -3067,7 +3043,7 @@ function F.onPrimary(view)
             and now - added < F.ADD_SETTLE_SECONDS then
             return
         end
-        F.showInShopping(view, held)
+        F.showInShopping(held)
         return
     end
     F.addToList(view, id)
@@ -3076,7 +3052,7 @@ end
 -- Shopping, open on the item's own line on the list that holds it, or with no line named on the
 -- list's first still to buy, of `lines` first, `said` over it (Shopping.lua's ShoppingShowList). A
 -- Shopping the player hid is neither opened nor has a line picked in it.
-function F.showInShopping(view, held)
+function F.showInShopping(held)
     if not F.canGo("shopping") then return end
     if held ~= nil and held.listId ~= nil and held.key == nil then
         F.ask("ShoppingShowList", held.listId, held.lines, held.said, held.short)
@@ -3084,7 +3060,7 @@ function F.showInShopping(view, held)
         F.ask("ShoppingPickList", "local:" .. tostring(held.listId))
         F.ask("ShoppingSelect", held.key)
     end
-    F.goTo("shopping")
+    UI.ShowSection("shopping")
 end
 
 -- The item onto the list an add fills, never the deals list, whose lines are Shop these'; a list
@@ -3110,7 +3086,7 @@ function F.shopThis(view, id)
     local key, code, sentence = F.askShopping("ShoppingShopItem", id, (select(2, F.versionFor(view, id))))
     if key ~= nil then
         view.refusal = nil
-        return F.goTo("shopping")
+        return UI.ShowSection("shopping")
     end
     F.refused(view, id, code, sentence)
 end
@@ -3127,7 +3103,7 @@ end
 function F.refused(view, id, code, sentence)
     view.refusal = nil
     if code == "needs_version" and F.canGo("shopping") and F.ask("ShoppingShowVersions", id) == true then
-        return F.goTo("shopping")
+        return UI.ShowSection("shopping")
     end
     if type(sentence) == "string" and sentence ~= "" then
         view.refusal = { id = id, text = sentence, code = code }
@@ -3155,17 +3131,8 @@ end
 
 function F.showInAuctioning(id)
     if not F.canGo("auctioning") then return end
-    F.goTo("auctioning")
+    UI.ShowSection("auctioning")
     F.ask("AuctioningShowItem", id)
-end
-
-function F.goTo(id)
-    if type(UI.ShowSection) == "function" then
-        UI.ShowSection(id)
-        return
-    end
-    local win = type(UI.WindowFrame) == "function" and UI.WindowFrame() or nil
-    if type(win) == "table" and type(win.Select) == "function" then pcall(win.Select, win, id, true) end
 end
 
 -- ── The toolbar's controls ──────────────────────────────────────────────────
@@ -3212,12 +3179,12 @@ function F.onQuery(view, query, link)
         if view.page ~= nil then F.closePage(view, true) end
     end
     view.query, view.raw = query, raw
-    local id, name = F.linkParts(view.linked or raw)
+    local id = F.linkParts(view.linked or raw)
     local wanted = id or false
     if wanted ~= view.linkId and view.p ~= nil then
         view.linkId = wanted
         view.selectedAt = nil
-        market.setLinkFilter(view.p, id, name)
+        market.setLinkFilter(view.p, id)
     end
     F.call(view.list, "SetFilter", query)
     F.call(view.starList, "SetFilter", query)
@@ -3280,11 +3247,17 @@ function F.onLink(view, link, name)
 end
 
 -- Enter: the only match is picked; on Retail and WoW Forever the top row of a search, but under
--- Deals, whose picks are several, and where a row was picked since the words changed.
+-- Deals, whose picks are several, and where a row was picked since the words changed. With no row yet
+-- the pick is owed while the prices or the names are still read.
 function F.onEnter(view)
     local p, list = F.activeList(view)
     if p == nil then return end
     local n = p:count()
+    local state = market.state()
+    if n == 0 and p == view.p and (state == "building" or state == "open") then
+        view.enterOwed = "top"
+        return F.settleEnter(view)
+    end
     local top = F.picksTyped() and view.mode ~= "deals" and view.unpicked == true
         and view.query ~= ""
     if n ~= 1 and not (top and n > 1) then return end
@@ -3318,8 +3291,7 @@ function F.step(view, delta)
     if not ok or type(first) ~= "number" or type(last) ~= "number" or first < 1
         or nextAt < first then
         F.call(list, "ScrollTo", nextAt)
-    elseif nextAt >= last then
-        -- The row after the last whole one is only partly visible.
+    elseif nextAt > last then
         local rows = math.max(1, tonumber(F.call(list, "VisibleRows")) or 1)
         F.call(list, "ScrollTo", math.max(1, nextAt - rows + 1))
     end
@@ -3376,6 +3348,7 @@ function F.onSelect(view, announced)
 end
 
 function F.showAll(view)
+    F.leaveLevels(view)
     F.call(view.search, "SetQuery", "", true)
     F.call(view.search, "ClearFocus")
     view.query, view.raw, view.selectedAt = "", "", nil
@@ -3886,7 +3859,16 @@ function F.setQuality(view, q, on)
     F.applyFilters(view)
 end
 
+-- Before the filters go: a level typed in the pane counts as the keyboard leaves its box, which a press does
+-- not bring about.
+function F.leaveLevels(view)
+    local range = view.block and view.block.range
+    F.call(range and range.min, "ClearFocus")
+    F.call(range and range.max, "ClearFocus")
+end
+
 function F.clearFilters(view)
+    F.leaveLevels(view)
     if not F.filtersOn(view) then return end
     F.defaultFilters(view.f)
     F.applyFilters(view)
@@ -4296,8 +4278,8 @@ function F.menuEntries(view, id)
     end
     for k = #entries, 1, -1 do entries[k] = nil end
     local held = F.listsHolding(id, (select(2, F.versionFor(view, id))))
-    local target = F.targetList()
-    local onTarget = held ~= nil and (target == nil or held.names[target] == true)
+    local target, fills = F.targetList(), F.ask("ShoppingTargetListName", true)
+    local onTarget = held ~= nil and fills ~= nil and held.names[fills] == true
     if not onTarget and view.mode ~= "deals" then
         view.menuAdd.text = target ~= nil and TEXT.menuAddTo(target) or TEXT.add
         entries[#entries + 1] = view.menuAdd
@@ -4334,7 +4316,7 @@ function F.menuPress(view, what)
         F.openPage(view, id)
         F.call(view.itemPage, "FocusAlert")
     elseif what == "shopping" then
-        F.showInShopping(view, F.listsHolding(id, (select(2, F.versionFor(view, id)))))
+        F.showInShopping(F.listsHolding(id, (select(2, F.versionFor(view, id)))))
     elseif what == "farms" then
         BBB:FarmsShowItem(id)
     else
@@ -4466,13 +4448,16 @@ function F.reloadAction(view)
     return action
 end
 
+-- Over the table, and over the list that stands in its place (Deals or Starred).
 function F.repaintPresses(view)
-    local ok, variant, held = pcall(view.list.HostState, view.list)
-    if not ok or held == nil or (held ~= view.appPress and held ~= view.appScanPress) then
-        return
+    local _, shown = F.activeList(view)
+    for _, list in ipairs({ view.list, shown ~= view.list and shown or nil }) do
+        local ok, variant, held = pcall(list.HostState, list)
+        if ok and held ~= nil and (held == view.appPress or held == view.appScanPress) then
+            F.appPressModel(view, held == view.appScanPress)
+            F.call(list, "SetState", variant, held)
+        end
     end
-    F.appPressModel(view, held == view.appScanPress)
-    F.call(view.list, "SetState", variant, held)
 end
 
 function F.watchFight()
@@ -4522,6 +4507,8 @@ function F.closedModel(view)
     end
     if not F.answers("IsStandalone") then
         if cause == "shut" then return "empty", F.SHUT end
+        -- On WoW Forever an app that is not signed in delivers nothing.
+        if cause == "scan" and sweep and not F.answers("MarketCollectionConsented") then return "empty", scanModel end
         if BBB.FIRST_OPEN == true then return "empty", F.appPressModel(view, sweep) end
         return "empty", sweep and F.APP_SCAN or F.APP
     end
@@ -4552,9 +4539,7 @@ function F.paintState(view)
         end
     end
     local ok, heldVariant, heldModel = pcall(view.list.HostState, view.list)
-    -- A no-match state is set again even when unchanged, because its words follow the search and
-    -- the category.
-    if ok and heldVariant == variant and heldModel == model and not F.saysFilters(view, model) then
+    if ok and heldVariant == variant and heldModel == model and not F.saidAnew(view, model) then
         return
     end
     -- Over an open model, only the model sets and clears the working state.
@@ -4567,8 +4552,11 @@ function F.filtering(view)
         or F.filtersOn(view)
 end
 
-function F.saysFilters(view, model)
-    return model ~= nil and (model == view.noMatch or model == view.noMatchFilters)
+-- Whether an unchanged state is set again all the same: a no-match one's words follow the search and
+-- the category, the Reload press follows the fight.
+function F.saidAnew(view, model)
+    return model ~= nil and (model == view.noMatch or model == view.noMatchFilters
+        or model == view.appPress or model == view.appScanPress)
 end
 
 -- ── The toolbar's stamp ─────────────────────────────────────────────────────
@@ -4613,10 +4601,6 @@ function F.metaForms(view)
     forms[#forms + 1] = both
     if phrase then forms[#forms + 1] = phrase end
     return forms
-end
-
-function F.metaText(view)
-    return F.metaForms(view)[1] or ""
 end
 
 -- Draws the longest form that fits `room` and answers its width.
@@ -4787,7 +4771,16 @@ function F.refresh(view)
     pcall(market.validate)
     F.call(view.list, "Refresh")
     F.starsMoved(view)
+    F.agesAnew(view)
     return F.paint(view)
+end
+
+-- The rows of Deals and Starred say their ages themselves.
+function F.agesAnew(view)
+    local p, list = F.activeList(view)
+    if p == nil or list == view.list then return end
+    p.cache:InvalidateAll()
+    F.call(list, "Refresh")
 end
 
 -- Repaints when the earliest open price window ends. Armed even with no rows, because an open
@@ -4875,14 +4868,7 @@ F.onModel = function(reason, provider, id)
             end
             if reason ~= "tick" then F.starsMoved(view) end
             if F.visible(view) then F.paint(view) else view.dirty = true end
-            -- The rows of Deals and Starred say their ages themselves.
-            if reason == "tick" and F.visible(view) then
-                local p, list = F.activeList(view)
-                if list ~= view.list then
-                    p.cache:InvalidateAll()
-                    F.call(list, "Refresh")
-                end
-            end
+            if reason == "tick" and F.visible(view) then F.agesAnew(view) end
             if reason == "swap" then
                 F.settleEnter(view)
                 if F.visible(view) then F.pickTyped(view) end
@@ -4975,8 +4961,6 @@ end
 TEXT.shop = function() return label("MARKET_SHOP_THESE", "Shop these") end
 TEXT.details = function() return label("MARKET_DETAILS", "Details") end
 TEXT.back = function() return label("MARKET_BACK", "Back") end
-TEXT.colProfit = function() return label("MARKET_COL_PROFIT", "Profit") end
-TEXT.colPercent = function() return label("MARKET_COL_PROFIT_PERCENT", "Profit %") end
 TEXT.colPercentHint = function()
     return label("MARKET_COL_PROFIT_PERCENT_HINT", "The profit as a percentage of the min buyout.")
 end
@@ -5208,7 +5192,7 @@ function F.dealList(view)
     })
     view.dealList, root.dealList = deals, deals
     if deals == nil then return nil end
-    view.dp = F.dealProvider(view)
+    view.dp = F.dealProvider()
     F.call(deals, "SetSubline", true)
     pcall(deals.SetProvider, deals, view.dp)
     F.shown(deals, false)
@@ -5234,16 +5218,15 @@ function F.rowName(id, suffix)
     return ""
 end
 
-function F.dealProvider(view)
+function F.dealProvider()
     local p = { columns = F.DEAL_COLUMNS, cache = UI.RowCache(F.DEAL_COLUMNS), rows = {},
         index = {}, sortKey = "profit", sortDir = "desc", filter = "", phase = "idle",
         stale = 0, old = false, defaultSort = { key = "profit", dir = "desc" },
         firstSort = { profit = "desc", percent = "desc" }, hoverHeadKeys = { item = true } }
-    local function field(i, key)
+    -- Its search reads the name alone (F.DEAL_FIELDS).
+    local function field(i)
         local row = p.rows[i]
-        if row == nil then return nil end
-        if key == "name" then return F.rowName(row.itemId, row.suffix) end
-        return row[key]
+        return row and F.rowName(row.itemId, row.suffix)
     end
     function p:count() return #self.index end
     function p:idFor(i)
@@ -5257,7 +5240,6 @@ function F.dealProvider(view)
         end
         return nil
     end
-    function p:idIsStable() return true end
     function p:sort(key, dir)
         local rule = BBB.MarketDeals
         if rule == nil or not rule.sortable(key) then return false end
@@ -5779,7 +5761,7 @@ function F.shopThese(view)
         F.paint(view)
         return
     end
-    F.showInShopping(view, { listId = listId, lines = wrote, said = said or "", short = said and TEXT.shopOldShort(went) })
+    F.showInShopping({ listId = listId, lines = wrote, said = said or "", short = said and TEXT.shopOldShort(went) })
 end
 
 -- ── Starred ─────────────────────────────────────────────────────────────────
@@ -5794,7 +5776,7 @@ F.STAR_COLUMNS = {
     { key = "alert", titleKey = "MARKET_COL_ALERT", titleFallback = "Alert",
         cell = "money", required = true, hint = TEXT.colAlertHint },
 }
-F.STAR_SORT = { item = "name", buyout = "buyout", market = "market", alert = "alert" }
+F.STAR_SORT = { item = "filed", buyout = "buyout", market = "market", alert = "alert" }
 
 -- Built the first time Starred is chosen, as the Deals list is.
 function F.starList(view)
@@ -5844,7 +5826,6 @@ function F.starProvider()
         end
         return nil
     end
-    function p:idIsStable() return true end
     function p:sort(key, dir)
         if F.STAR_SORT[key] == nil then return false end
         self.sortKey, self.sortDir = key, dir == "desc" and "desc" or "asc"
@@ -5894,8 +5875,9 @@ function F.fillStarred(view)
             local suffix = variant and F.ask("ItemSuffixOfBonus", variant) or nil
             local name = F.rowName(id, suffix)
             p.old = p.old or name == ""
+            -- `filed`: an accented name stands under its letter, as in Browse.
             rows[#rows + 1] = { itemId = id, place = place, q = q, name = name,
-                variant = variant, suffix = suffix,
+                filed = UI.SearchFold(name), variant = variant, suffix = suffix,
                 buyout = q and q.buyout, market = q and q.market, below = star.below,
                 above = star.above, reached = star.reached,
                 alert = star.reached == "above" and star.above or star.below or star.above }
@@ -5908,15 +5890,16 @@ function F.fillStarred(view)
     F.call(view.starList, "Refresh")
 end
 
--- Starred on screen: its rows, the state that stands where there are none, and with no search to hide
--- any the player has now seen what the alerts reached.
+-- Starred on screen: its rows, the state that stands where there are none, and where the rows show with
+-- no search to hide any the player has now seen what the alerts reached.
 function F.paintStarred(view)
     if view.starList == nil then return end
     if view.sp.old then F.fillStarred(view) end
     local variant, model = F.closedState(view)
+    local shows = variant == nil and view.page == nil
     if variant == nil and #view.sp.rows == 0 then variant, model = "empty", view.starredNone end
     F.call(view.starList, "SetState", variant, model)
-    if view.sp.filter == "" then F.ask("AlertsSeen") end
+    if shows and view.sp.filter == "" then F.ask("AlertsSeen") end
 end
 
 function F.bindStar(p, row, i)
@@ -5999,14 +5982,12 @@ function F.pageSeam(view)
         versionIds = market.versionIds, versionMeta = F.versionMeta, bindName = F.bindName,
         blackwater = market.blackwater,
         shareRow = function(...) return F.shareRow(view, ...) end,
-        starred = F.isStarred, setStar = F.setStar, alertsOn = F.alertsOn,
-        starOffered = F.starOffered,
+        alertsOn = F.alertsOn, starOffered = F.starOffered,
         trend = F.answers("TooltipTrendOffered")
             and { sold = TEXT.sold, change = TEXT.change, words = F.trendWords } or nil,
         shareAges = function(grid, q) F.shareRun(grid, F.PAGE_RUN, q, nil) end,
         hoverByDay = F.hoverByDay, sayEnds = function(...) F.sayEnds(view, ...) end,
         setWords = F.setWords,
-        close = function() F.closePage(view) end,
     }
 end
 
@@ -6021,6 +6002,7 @@ function F.openPage(view, id)
     if view.itemPage == nil then
         view.itemPage = kit.build(view.root, F.pageSeam(view)) or false
         view.root.itemPage = view.itemPage or nil
+        if view.itemPage and type(market.standIn) == "function" then market.standIn(view.itemPage) end
     end
     if not view.itemPage then return end
     F.closeMenu(view)
@@ -6147,8 +6129,6 @@ local entry = {
         local n = F.unseenAlerts()
         return n and TEXT.reached(n) or nil
     end,
-    tabKey = "UI_NAV_MARKET",
-    tabFallback = "Market",
 }
 
 if type(UI.RegisterSection) == "function" then pcall(UI.RegisterSection, SECTION_ID, entry) end
@@ -6206,11 +6186,12 @@ function UI.MarketShowStarred()
     return true
 end
 
--- The owed Enter is dropped when several items match, or none with every name known.
+-- The owed pick is dropped when several items match, but for the player's own Enter ("top"), and when
+-- none does with every name known.
 function F.settleEnter(view)
     if not view.enterOwed or market.state() ~= "open" or view.p == nil then return end
     local n = view.p:count()
-    if n == 1 then
+    if n == 1 or n > 1 and view.enterOwed == "top" then
         view.enterOwed = nil
         F.onEnter(view)
         return
@@ -6221,6 +6202,7 @@ end
 
 -- A level range or rarity left from browsing would hide the item the words name.
 function F.dropFilters(view)
+    F.leaveLevels(view)
     if view.node ~= nil then
         F.applyNode(view, nil)
         F.fillCategories(view)
@@ -6267,7 +6249,6 @@ function UI.MarketState()
         buildMs = buildMs, rowsHeld = held, ordersHeld = orders, namesHeld = names,
         filters = F.copyFilters(view.f, {}), filtersOn = F.filtersOn(view),
         filterHouse = view.fset and view.fset.house or nil, filterPlace = view.filterPlace,
-        factsPending = F.pending(view),
     }
 end
 

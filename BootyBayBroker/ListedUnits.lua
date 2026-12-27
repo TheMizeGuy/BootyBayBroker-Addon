@@ -65,6 +65,10 @@ local function onOffer(key, calls)
         if units ~= nil and (own or account) then
             units = whole((select(2, BBB:AHSearchModernRowShare(row, calls == COMMODITY))))
         end
+        -- An auction that takes bids alone is for sale at no price.
+        if units ~= nil and calls == ITEM and type(row.buyoutAmount) == "nil" then
+            units = (type(row.minBid) ~= "nil" or type(row.bidAmount) ~= "nil") and 0 or nil
+        end
         if units == nil then return nil end
         n = n + units
     end

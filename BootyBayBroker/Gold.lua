@@ -129,9 +129,10 @@ function BBB:CaptureGold(teardown)
     -- true: gold is the one field allowed while the player keeps data local.
     local entry = self:EnsureCharacterEntry(true)
     if not entry then
+        if BBB.FIRST_OPEN ~= true then return end
         -- Without a realm there is no roster record and the local half stands down for this one, so
-        -- the visit is filed in the history here.
-        if self.RecordUnkeyedGoldVisit then self:RecordUnkeyedGoldVisit(nil, true) end
+        -- the balance is filed in the history here.
+        if self.RecordGoldSample then self:RecordGoldSample(copper, at, nil, true) end
         return
     end
     entry.gold = copper
@@ -145,7 +146,7 @@ end
 
 -- ── The local gold history ──────────────────────────────────────────────────
 --
--- Kept in the per-character file, which the desktop app never reads, so it is recorded whatever the
+-- Kept in the per-character file. The desktop app reads none of it, so it is recorded whatever the
 -- player shares. Where both halves run they file the same reading.
 
 local localState = { owner = nil, pending = false }
@@ -234,7 +235,6 @@ do
                     pcall(onLocalGoldEvent, event)
                 end)
             end
-            BBB._localGoldFrame = frame
         end
     end
 end

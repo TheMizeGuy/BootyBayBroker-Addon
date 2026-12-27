@@ -330,6 +330,34 @@ local function listOf(c, now, over)
     return #list.rows > 0 and list or nil
 end
 
+-- What the player's other characters had up as each last read its list, those over since among them. Only
+-- the clock moves it while this one plays, so it stands as long as a count.
+local function theirs()
+    local at, kept = frameNow(), U.theirs
+    if kept ~= nil and at ~= nil and at - kept.at < U.STANDS_SECONDS then return kept.rows end
+    local rows, characters, now = {}, ask("OwnCharacters") or {}, ask("ServerNow")
+    if type(now) ~= "number" then return rows end
+    for _, c in ipairs(characters) do
+        local list = not c.self and listOf(c, now, rows) or nil
+        for _, row in ipairs(list ~= nil and list.up or {}) do rows[#rows + 1] = row end
+    end
+    U.theirs = at ~= nil and #characters > 0 and { at = at, rows = rows } or nil
+    return rows
+end
+
+--- The least any of them asked at `at` for the version that `row` is of, or nil for none. A price read
+--- then may be that one, and the player's own characters do not undercut each other.
+function BBB:OtherAuctionsAsked(row, at)
+    local least = nil
+    for _, other in ipairs(theirs()) do
+        if other.itemId == row.itemId and other.itemSuffix == (tonumber(row.itemSuffix) or 0)
+            and not other.neutral and other.unitCopper > 0 and not overBy(other, at) then
+            least = math.min(least or other.unitCopper, other.unitCopper)
+        end
+    end
+    return least
+end
+
 --- The lists the player's other characters of this side last read at the house, the character last
 --- seen first: `{ { key, name, at, partial, rows, undercut, ended } }`, `at` when it was read, `rows`
 --- as OwnAuctionRows answers them but never "sold", `undercut` and `ended` how many read so. `own`:
@@ -482,7 +510,7 @@ local function deposits()
         end
         paid[key] = deposit
     end
-    local player = BBB.ClientCall(rawget(_G, "UnitName"), "player")
+    local player = ask("GetPlayerName")
     local summary = type(player) == "string" and ask("LedgerSummary",
         { kind = "post_observed", character = player, since = now - U.POST_SECONDS }) or nil
     for _, row in ipairs(type(summary) == "table" and summary.rows or {}) do

@@ -79,7 +79,7 @@ function F.grouped(n) return BBB.GroupDigits(("%.0f"):format(n)) end
 
 -- "Copper Ore ×900": so many units of a good.
 function F.unitsText(name, count)
-    return BBB.FormatLabel("MAIL_HISTORY_ITEM_QTY", "%s ×%d", BBB.SafeEcho(name, 96), count or 0)
+    return BBB.FormatLabel("MAIL_HISTORY_ITEM_QTY", "%s ×%d", BBB.SafeEcho(name, 160), count or 0)
 end
 
 -- "Averys needs 40": whom a good goes to and how much of it that character lacks.
@@ -122,7 +122,7 @@ function F.notAttached(mail, keys)
     for _, stack in ipairs(mail.stacks) do
         if missing[stack.key] then
             missing[stack.key] = nil
-            names[#names + 1] = BBB.SafeEcho(stack.name, 96)
+            names[#names + 1] = BBB.SafeEcho(stack.name, 160)
         end
     end
     if #names == 0 then return nil end
@@ -311,8 +311,6 @@ function F.makeProvider(pane)
         local entry = self.rows[i]
         return entry and entry.id or nil
     end
-    function provider:idIsStable() return true end
-    function provider:sort() return false end
     function provider:Fill(rows)
         self.rows, self.byId = rows, {}
         self.cache:InvalidateAll()
@@ -485,7 +483,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
         { "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0 } } })
     if pane.stack == nil then return nil end
     local host = pane.stack
-    pane.open, pane.stamps, pane.reading = {}, {}, nil
+    pane.open, pane.reading = {}, nil
 
     pane.heading = UI.Label(host, { font = "head", color = "text.head" })
     pane.heading:SetResolver(F.TEXT.heading)
@@ -525,7 +523,7 @@ function BBB.MailLocalBuildPane(_, parent, opts)
     local bar = UI.ActionBar(host, { family = "mail" })
     if bar == nil then return nil end
     pane.bar = bar
-    host:Add(bar, { measure = true, pin = "bottom", gap = F.GAP })
+    host:Add(bar, { measure = true, gap = F.GAP })
     F.call(bar, "SetPrimaryFamily", { "SEND_NEXT" })
     F.call(bar, "OnHeight", function()
         if pane.flowing then return end

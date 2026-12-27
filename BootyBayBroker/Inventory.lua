@@ -32,11 +32,13 @@ end
 -- One character's state, replaced as a whole so that one bank cannot reach another's record.
 -- `bankCache.partial` marks a cache known to miss bank stock. `bankRescanArmed` means a sweep is
 -- owed. `bankSlotsSeen` is this visit's last accepted width and `bankSlotsSeenMax` the widest known
--- for the character. `bankFirstReadAt` starts the wait a narrower read must last, and `bankRecheck`
--- is that wait's one re-read.
+-- for the character. `bankHeld` is a slot that held something at the open bank's last change.
+-- `bankFirstReadAt` starts the wait a narrower read must last, and `bankRecheck` is that wait's one
+-- re-read. `signIn`: the generation of the last website sign-in there was.
 local function freshState(owner)
     return {
         owner = owner,
+        signIn = nil,
         pending = false,
         bankOpen = false,
         bankCache = nil,
@@ -44,6 +46,7 @@ local function freshState(owner)
         bankRescanArmed = false,
         bankSlotsSeen = nil,
         bankSlotsSeenMax = nil,
+        bankHeld = nil,
         bankFirstReadAt = nil,
         bankRecheck = nil,
         overflowWarned = false,
@@ -60,6 +63,15 @@ local function claimStateFor(key)
         return
     end
     state = freshState(key)
+end
+
+-- The desktop app can bring another sign-in into a running game, and what was read of the bank under
+-- one goes into no other's record. A read from before any sign-in is the player's own and stays.
+local function claimStateForSignIn(self)
+    local generation = self:CollectionGeneration()
+    if generation == nil or generation == state.signIn then return end
+    if state.signIn ~= nil then state.bankCache = nil end
+    state.signIn = generation
 end
 
 -- `BBB.Containers` is looked up at each call, never at load.
@@ -87,16 +99,18 @@ local function armBankRecheck(self, delay)
 end
 
 -- Replaces the bank cache only with a read that can be trusted: a container that cannot be read
--- answers 0 slots, which must not pass for an empty bank. `atClose` also refuses a read narrower
--- than this visit's last one, since the containers may already have stopped answering.
+-- answers 0 slots, which must not pass for an empty bank. As its frame shuts (`atClose`) the bank
+-- may answer in part, or for every slot with nothing in it: nothing narrower than this visit's last
+-- read is taken then, nor an empty one of a bank that held something at its last change.
 local function scanBankIntoCache(self, atClose)
+    claimStateForSignIn(self)
     local items, order = {}, {}
     local localRows, countSlot
     if type(self.DashboardBankCounter) == "function" and type(self.CharacterCollectionAllowed) == "function"
         and self:CharacterCollectionAllowed() then
         localRows, countSlot = self:DashboardBankCounter()
     end
-    local slotsSeen, kept, scrubbed = 0, 0, 0
+    local slotsSeen, kept, scrubbed, held = 0, 0, 0, nil
     for _, bag in ipairs(BBB.Containers.bankContainersToScan()) do
         local slots = BBB.Containers.numSlots(bag)
         slotsSeen = slotsSeen + slots
@@ -106,6 +120,7 @@ local function scanBankIntoCache(self, atClose)
             local count = tonumber(rawCount)
             if itemId and count and itemId > 0 and count > 0 then
                 kept = kept + 1
+                held = held or { bag = bag, slot = slot }
                 if countSlot then countSlot(itemId, count, bound, noValue, link) end
                 local b = items[itemId]
                 if not b then
@@ -125,7 +140,9 @@ local function scanBankIntoCache(self, atClose)
     if slotsSeen == 0 then return end
     -- Nothing in the bank could be read: the client's answer changed shape, the bank is not empty.
     if kept == 0 and scrubbed > 0 then return end
-    if atClose and state.bankSlotsSeen and slotsSeen < state.bankSlotsSeen then return end
+    if atClose and (slotsSeen < (state.bankSlotsSeen or 0) or (kept == 0 and state.bankHeld)) then
+        return
+    end
     -- Set once a visit even when the read is refused, so narrow reads cannot put off their own
     -- deadline.
     if not state.bankFirstReadAt then state.bankFirstReadAt = nowSeconds() end
@@ -142,7 +159,7 @@ local function scanBankIntoCache(self, atClose)
             return
         end
     end
-    state.bankSlotsSeen = slotsSeen
+    state.bankSlotsSeen, state.bankHeld = slotsSeen, held
     if not widest or slotsSeen > widest then state.bankSlotsSeenMax = slotsSeen end
     state.bankCache = { items = items, order = order, partial = partial,
         slots = slotsSeen, at = self:ServerNow() }
@@ -163,6 +180,8 @@ local function rescanBankThrottled(self)
         scanBankIntoCache(self)
         return
     end
+    state.bankHeld = BBB.Containers.occupiedSlot(BBB.Containers.bankContainersToScan(),
+        state.bankHeld)
     if state.bankRescanArmed then return end
     state.bankRescanArmed = true
     -- `state` is replaced when the character changes, so the timer checks the table it was set on.
@@ -278,7 +297,8 @@ end
 -- Only a pending capture: one on every logout could replace a snapshot that includes the bank with
 -- bags alone.
 function BBB:FlushInventoryOnLogout()
-    claimStateFor(self:GetCharacterKey())
+    -- A bank frame still up shuts with no event of its own.
+    self:OnBankClosed()
     if state.pending then self:CaptureInventory() end
 end
 
@@ -310,6 +330,7 @@ function BBB:OnBankOpened()
     state.bankOpen = true
     state.bankRescanAt = nil
     state.bankSlotsSeen = nil
+    state.bankHeld = nil
     state.bankFirstReadAt = nil
     state.bankRecheck = nil
     -- The widest known width belongs to the character, not to the visit.
@@ -369,6 +390,7 @@ end
 
 function BBB:CaptureInventory()
     claimStateFor(self:GetCharacterKey())
+    claimStateForSignIn(self)
 
     -- Memory only, so it needs no consent check.
     if state.bankOpen then scanBankIntoCache(self) end

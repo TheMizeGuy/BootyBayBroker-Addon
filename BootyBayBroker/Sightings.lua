@@ -59,9 +59,6 @@ local S = {
         freeforall = 1, roundrobin = 2, master = 3, group = 4, needbeforegreed = 5,
         personal = 6,
     },
-    -- The older `GetLootMethod`'s word for personal loot. In `LOOT_METHOD` it could become the word
-    -- the decoder gives for code 6.
-    LOOT_METHOD_ALIAS = { personalloot = "personal" },
     RANK = {
         normal = 1, elite = 2, rare = 3, rareelite = 4, worldboss = 5, trivial = 6,
         minus = 7,
@@ -422,17 +419,10 @@ end
 
 function S.vectorXY(vector)
     if type(vector) ~= "table" then return nil end
-    local x, y
     local ok, getXY = pcall(S.index, vector, "GetXY")
-    if ok and S.callable(getXY) then
-        local read = S.call(getXY, vector)
-        if read then x, y = read[1], read[2] end
-    else
-        local okX, vx = pcall(S.index, vector, "x")
-        local okY, vy = pcall(S.index, vector, "y")
-        if okX and okY then x, y = vx, vy end
-    end
-    x, y = S.finite(x), S.finite(y)
+    local read = ok and S.call(getXY, vector) or nil
+    if read == nil then return nil end
+    local x, y = S.finite(read[1]), S.finite(read[2])
     if x == nil or y == nil then return nil end
     return x, y
 end
@@ -497,29 +487,17 @@ function S.readPlace()
     return place
 end
 
--- From `Enum.LootMethod`'s number (0 to 5) or the older API's string.
+-- From `Enum.LootMethod`'s number, 0 to 5. The stored codes count from 1, and 0 is unread.
 function S.lootMethodCode(value)
-    value = S.plain(value)
-    if type(value) == "number" then
-        local n = S.int(value, 0, 5)
-        return n and n + 1 or 0
-    end
-    if type(value) == "string" then
-        local word = value:lower()
-        return S.LOOT_METHOD[S.LOOT_METHOD_ALIAS[word] or word] or 0
-    end
-    return 0
+    local n = S.int(value, 0, 5)
+    return n and n + 1 or 0
 end
 
 function S.readGroup()
     local members = S.int(S.first(rawget(_G, "GetNumGroupMembers")), 0, S.U32) or 0
     local size = 0
     if members >= 2 then size = math.min(members, S.MAX_GROUP) end
-    local method = 0
-    local modern = S.member("C_PartyInfo", "GetLootMethod")
-    if modern then method = S.lootMethodCode(S.first(modern)) end
-    if method == 0 then method = S.lootMethodCode(S.first(rawget(_G, "GetLootMethod"))) end
-    return { size = size, method = method }
+    return { size = size, method = S.lootMethodCode(S.first(S.member("C_PartyInfo", "GetLootMethod"))) }
 end
 
 -- ── The loot window ─────────────────────────────────────────────────────────

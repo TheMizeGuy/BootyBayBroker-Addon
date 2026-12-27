@@ -47,6 +47,9 @@ local BAGS, BANK = "bags", "bank"
 
 local function callable(value) return type(value) == "function" end
 
+-- As much of an item's name as is drawn, in bytes: a letter of another alphabet takes two or three.
+local NAME_BYTES = 160
+
 local function ask(self, name, ...)
     local fn = self[name]
     if not callable(fn) then return nil end
@@ -602,12 +605,13 @@ end
 --- Read from the live bags and bank on every call. A blocked row's `reason` is `adapter_disabled`
 --- while moves are switched off for this release, else `house_closed` while the bank is shut.
 --- `info.lockHidden` counts the rules whose move to the bank only locked stacks could make, which
---- no row offers. With `needs` true, what the character still needs out of the open bank follows
+--- no row offers, and `info.unmet` the others with nothing on offer for all they still want: no item key
+--- spells the version that lies there. With `needs` true, what the character still needs out of the open bank follows
 --- (needRoutes), `info.needs` rows with `needed` and no `ruleId`.
 function BBB:WarehouseLocalMoves(needs)
     local rows = {}
     local rules = governing(self)
-    local info = { bankOpen = false, rules = 0, pullsWaiting = 0, lockHidden = 0, needs = 0 }
+    local info = { bankOpen = false, rules = 0, pullsWaiting = 0, lockHidden = 0, unmet = 0, needs = 0 }
     if next(rules) == nil and not needs then return rows, info end
     local bags = stockOf(self, BAGS)
     local bank = stockOf(self, BANK)
@@ -645,12 +649,14 @@ function BBB:WarehouseLocalMoves(needs)
         if bank == nil and POLICY_PULLS[rule.pol] then info.pullsWaiting = info.pullsWaiting + 1 end
         local routes, bagsTotal, bankTotal = routesFor(rule, bags, bank)
         local base = bags and bags.byId[rule.item] or nil
-        if base ~= nil and (base.heldStacks or 0) > 0 then
-            local toBank, moved = wants(rule, bagsTotal, bankTotal), 0
-            for _, route in ipairs(routes) do
-                if route.from == BAGS then moved = moved + route.qty end
-            end
-            if toBank > moved then info.lockHidden = info.lockHidden + 1 end
+        local toBank, toBags = wants(rule, bagsTotal, bankTotal)
+        for _, route in ipairs(routes) do
+            if route.from == BAGS then toBank = toBank - route.qty else toBags = toBags - route.qty end
+        end
+        if toBank > 0 and base ~= nil and (base.heldStacks or 0) > 0 then
+            info.lockHidden = info.lockHidden + 1
+        elseif toBank + toBags > 0 then
+            info.unmet = info.unmet + 1
         end
         for _, route in ipairs(routes) do add(route, rule.item, rule.id) end
     end
@@ -693,17 +699,6 @@ function BBB:WarehouseLocalAction(key)
         end
     end
     return nil, "rule_satisfied"
-end
-
---- The bank's count is nil while it is shut, never a remembered one.
-function BBB:WarehouseHeld(itemId)
-    local id = tonumber(itemId)
-    if id == nil then return nil end
-    local bags = stockOf(self, BAGS)
-    local bank = stockOf(self, BANK)
-    local inBags = bags and bags.byId[id] and bags.byId[id].total or 0
-    local inBank = bank and (bank.byId[id] and bank.byId[id].total or 0) or nil
-    return inBags, inBank
 end
 
 -- ── Prices, only for what a rule governs ────────────────────────────────────
@@ -1009,7 +1004,6 @@ local function makeRulesProvider()
         rows = {}, index = {} }
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
     function provider:bind(row, i)
         local id = self.index[i]
         local cells = row.cells
@@ -1551,10 +1545,10 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             local heading = TEXT.newRule()
             if state.editing and state.item then
                 heading = BBB.FormatLabel("WAREHOUSE_EDIT_RULE_HEADING", "Edit rule: %s",
-                    BBB.SafeEcho(named(state.item), 64))
+                    BBB.SafeEcho(named(state.item), NAME_BYTES))
             elseif state.item and editor.finder ~= nil then
                 heading = BBB.FormatLabel("WAREHOUSE_NEW_RULE_HEADING", "New rule: %s",
-                    BBB.SafeEcho(named(state.item), 64))
+                    BBB.SafeEcho(named(state.item), NAME_BYTES))
             end
             editorPanel.heading:SetResolver(function() return heading end)
         end
@@ -1577,9 +1571,9 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             -- The box's own words say how an item goes in.
             say(pane.status, nil)
         else
-            local preview = { pol = f.pol, n = f.n, bankKeep = f.bankKeep }
-            local inBags, inBank = owner:WarehouseHeld(f.item)
-            local name = BBB.SafeEcho(named(f.item), 64)
+            local preview = { id = 0, item = f.item, pol = f.pol, n = f.n, bankKeep = f.bankKeep }
+            local bank = stockOf(owner, BANK)
+            local name = BBB.SafeEcho(named(f.item), NAME_BYTES)
             local sentence
             local whose = other and ruleCharacterName(selected()) or nil
             if whose ~= nil then
@@ -1592,15 +1586,19 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
                 sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW_OTHER",
                     "%s: %s. This rule is for another character, so nothing moves here.",
                     name, owner:WarehousePolicyText(preview) or "")
-            elseif inBank == nil and POLICY_PULLS[f.pol] then
+            elseif bank == nil and POLICY_PULLS[f.pol] then
                 sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW_BANK_SHUT",
                     "%s: %s. Open your bank to see what that would bring to your bags.",
                     name, owner:WarehousePolicyText(preview) or "")
             else
-                local toBank, toBags = wants(preview, inBags or 0, inBank)
+                -- The move list's own routes, which leave out what a locked stack holds.
+                local moves = { [BANK] = 0, [BAGS] = 0 }
+                for _, route in ipairs((routesFor(preview, stockOf(owner, BAGS), bank))) do
+                    moves[route.to] = moves[route.to] + route.qty
+                end
                 sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW",
                     "%s: %s. As your bags and bank are now, that moves %d to the bank and %d to your bags.",
-                    name, owner:WarehousePolicyText(preview) or "", toBank, toBags)
+                    name, owner:WarehousePolicyText(preview) or "", moves[BANK], moves[BAGS])
             end
             say(pane.status, sentence)
         end
@@ -1961,7 +1959,7 @@ local function runEndSentence(self, state)
         if field and field.key == "qty" and name ~= nil then
             return BBB.FormatLabel("WAREHOUSE_RUN_CHANGED_NAMED",
                 "the amount of %s to move changed from %s to %s. Press Move all to continue.",
-                BBB.SafeEcho(name, 64), tostring(field.was), tostring(field.now))
+                BBB.SafeEcho(name, NAME_BYTES), tostring(field.was), tostring(field.now))
         end
         if field and field.key == "qty" then
             return BBB.FormatLabel("WAREHOUSE_RUN_CHANGED",
@@ -2032,6 +2030,7 @@ function BBB.WarehouseRunPress(owner, bar, opts)
     local function currentSteps()
         if callable(opts.steps) then
             local ok, steps = pcall(opts.steps)
+            if not ok and callable(BBB.NoteFault) then BBB.NoteFault("event", steps, "press") end
             return (ok and type(steps) == "table") and steps or {}
         end
         return owner:WarehouseRunSteps()
@@ -2188,8 +2187,9 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         local handler = call(press.seam, "GetScript", "OnClick")
         if not callable(handler) then return false, "no_perform" end
         press.inClick = true
-        local ok = pcall(handler, press.seam, "LeftButton")
+        local ok, fault = pcall(handler, press.seam, "LeftButton")
         press.inClick = nil
+        if not ok and callable(BBB.NoteFault) then BBB.NoteFault("event", fault, "press") end
         local answer = press.answer
         if not ok or type(answer) ~= "table" then return false, "commit_failed" end
         if answer.ok ~= true then
@@ -2298,12 +2298,10 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         return true
     end
 
-    -- Whether moves wait on a shut bank. The window's list holds the task list's moves too; the
-    -- dock's holds only the rules'.
+    -- Whether moves wait on a shut bank, the rules' or the task list's.
     local function waitsOnBank()
         local rows, info = owner:WarehouseLocalMoves()
         if type(info) == "table" and not info.bankOpen and #rows > 0 then return true end
-        if callable(opts.steps) then return false end
         for _, row in ipairs(ask(owner, "LogisticsRows", "warehouse") or {}) do
             if type(row) == "table" and row.blocked and row.reason == "house_closed" then
                 return true
@@ -2312,9 +2310,8 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         return false
     end
 
-    --- Arms the press with exactly the steps shown. In `paintOpts`, `bannerSaysBank`,
-    --- `bannerSaysRelease` and `listSaysEmpty` mean the host already says it, so the bar stays
-    --- quiet.
+    --- Arms the press with exactly the steps shown. In `paintOpts`, `bannerSaysRelease` and
+    --- `listSaysEmpty` mean the host already says it, so the bar stays quiet.
     function press:Paint(steps, paintOpts)
         local button = self.button
         local state = owner:MoveRunState()
@@ -2368,21 +2365,10 @@ function BBB.WarehouseRunPress(owner, bar, opts)
             sayNote(nil)
             local said = self.said
             local because = said and said.because or nil
-            if because == nil and paintOpts.listSaysEmpty then
+            -- Moves waiting on a shut bank are not "nothing", and the section's banner says so.
+            if because == nil and (paintOpts.listSaysEmpty or waitsOnBank()) then
                 bar:SetState("idle")
                 return
-            end
-            if because == nil then
-                -- Moves waiting on a shut bank are not "nothing".
-                if waitsOnBank() then
-                    if paintOpts.bannerSaysBank then
-                        bar:SetState("idle")
-                        return
-                    end
-                    because = function()
-                        return ask(owner, "MoveRefusalText", "house_closed") or TEXT.nothingToMove()
-                    end
-                end
             end
             bar:SetState(said and said.kind or "disarmed", {
                 becauseResolver = because or TEXT.nothingToMove,
@@ -2412,13 +2398,13 @@ end
 
 -- The count comes last, so a left-aligned word never sits against a right-aligned number.
 local DOCK_COLUMNS = {
-    { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 100 },
+    { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 100, sortable = false },
     { key = "from", titleId = "FROM", width = 48, sample = function()
         return label("LOGISTICS_PLACE_BAGS", "bags") end, maxWidth = 80, cell = "text",
-        priority = 3, dropOrder = 1 },
+        priority = 3, dropOrder = 1, sortable = false },
     { key = "to", titleId = "TO", width = 48, sample = function()
-        return label("LOGISTICS_PLACE_BANK", "bank") end, maxWidth = 80, cell = "text" },
-    { key = "qty", titleId = "QTY", width = 44, cell = "num", justify = "RIGHT" },
+        return label("LOGISTICS_PLACE_BANK", "bank") end, maxWidth = 80, cell = "text", sortable = false },
+    { key = "qty", titleId = "QTY", width = 44, cell = "num", justify = "RIGHT", sortable = false },
 }
 
 local PLACE_WORD = {
@@ -2431,7 +2417,6 @@ local function makeDockProvider()
         rows = {}, index = {} }
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
     function provider:bind(row, i)
         local id = self.index[i]
         local cells = row.cells
@@ -2445,7 +2430,6 @@ local function makeDockProvider()
         if cells.from then cells.from:SetUntrusted(self.cache:Get(id, "from")) end
         if cells.to then cells.to:SetUntrusted(self.cache:Get(id, "to")) end
     end
-    function provider:sort() return false end
     function provider:setFilter() return true end
     -- What needs a good that no rule moves ("Craft queue needs 40").
     function provider:hoverLines(id, _, write)
@@ -2536,7 +2520,7 @@ local function buildDock(owner, container)
                 return ask(owner, "MoveRefusalText", "house_closed") or TEXT.dockNothing()
             end
             if (container.rules or 0) == 0 then return nil end
-            if (container.planWaiting or 0) > 0 then return TEXT.dockRulesMet() end
+            if (container.planWaiting or 0) > 0 or (container.unmet or 0) > 0 then return TEXT.dockRulesMet() end
             return TEXT.dockNothing()
         end },
     })
@@ -2546,12 +2530,11 @@ local function buildDock(owner, container)
     end
     -- Two lines of its own, because the bar's one-line note is too narrow for several translations.
     container.summary = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
-    stack:Add(container.summary, { measure = true, pin = "bottom" })
+    stack:Add(container.summary, { measure = true })
     container.bar = UI.ActionBar(host, { family = "move" })
-    -- Pinned as well, for a paint whose summary takes no room. A bar that changes height has this
-    -- stack laid out again in the same call.
+    -- A bar that changes height has this stack laid out again in the same call.
     if container.bar then
-        stack:Add(container.bar, { measure = true, pin = "bottom" })
+        stack:Add(container.bar, { measure = true })
         local bar = container.bar
         if type(bar.OnHeight) == "function" then
             pcall(bar.OnHeight, bar, function()
@@ -2591,7 +2574,7 @@ local function buildDock(owner, container)
         -- Moves waiting on a bank that cannot be read yet are not "already match".
         container.waitsOnBank = #steps == 0 and not info.bankOpen
             and ((type(rows) == "table" and #rows > 0) or (info.pullsWaiting or 0) > 0)
-        container.rules = info.rules
+        container.rules, container.unmet = info.rules, info.unmet
         if callable(UI.SectionPress) then UI.SectionPress(container.edit, "warehouse") end
         local planWaiting = ask(owner, "LogisticsTaskListWaiting", "warehouse") or 0
         container.planWaiting = planWaiting

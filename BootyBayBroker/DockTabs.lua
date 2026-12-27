@@ -233,7 +233,6 @@ if type(BBB.RegisterPreference) == "function" then
     BBB:RegisterPreference({
         id = "dock.order", page = "sections", group = "docktabs", kind = "order",
         label = DT.TEXT.order, offered = offered,
-        default = function() return DT.DefaultOrder(tabIds()) end,
         choices = function() return choices(false) end,
         read = function() return DT.Order(tabIds()) end,
         write = function(_, list) return DT.SetOrder(list, tabIds()) end,

@@ -151,11 +151,7 @@ local HOSTS = {
         return frameOrNil(_G.AuctionHouseFrame) or frameOrNil(_G.AuctionFrame)
     end,
     merchant = function() return frameOrNil(_G.MerchantFrame) end,
-    -- Not every client has both. The character bank comes first: it is the window a move task
-    -- needs.
-    bank = function()
-        return frameOrNil(_G.BankFrame) or frameOrNil(_G.AccountBankPanel)
-    end,
+    bank = function() return frameOrNil(_G.BankFrame) end,
 }
 
 -- ── The reserved region on the legacy panel ─────────────────────────────────
@@ -218,7 +214,7 @@ end
 PANE.PLACE_HOSTS = {
     auction = { AuctionHouseFrame = true, AuctionFrame = true },
     merchant = { MerchantFrame = true },
-    bank = { BankFrame = true, AccountBankPanel = true },
+    bank = { BankFrame = true },
 }
 
 function PANE.placeHost(dock, host)
@@ -530,13 +526,12 @@ local SCAN_TEXT = {
     -- title. No Reload press stands here, so it names `/reload`.
     kept = function()
         if ask("SweepKeptHere") ~= true then return nil end
+        if ask("RegionUnsettled") == true then
+            return label("IDENTITY_CHAT_UNCONFIRMED",
+                "Your realm cannot be confirmed, so sync is paused.")
+        end
         if ask("CollectionPolicyUnwritten") == true then
-            local text = ask("PolicyUnwrittenText")
-            if type(text) == "string" then return text .. "." end
-            return label("STATUS_POLICY_UNWRITTEN",
-                "The desktop app has not written its settings to this install yet (an addon manager"
-                .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
-                .. "."
+            return BBB:PolicyUnwrittenText() .. "."
         end
         return label("STATUS_SCAN_SHARING_OFF",
             "Auction scans are not collected; open the BootyBayBroker"
@@ -813,31 +808,25 @@ local function scanVerdict()
     local live = ask("ReplicateScanState")
     if type(live) == "table" then
         if live.read then
-            local total = BBB.ListingPhrase and BBB:ListingPhrase(live.listingsSeen)
+            local total = BBB:ListingPhrase(live.listingsSeen)
             -- A listing still waiting for its item's data is not counted as read yet.
             local answered = live.listingsRead
                 and math.max(0, live.listingsRead - (tonumber(live.pending) or 0)) or live.rows
             local read = BBB.GroupDigits(("%.0f"):format(tonumber(answered) or 0))
-            -- Between two parts of the list everything received is read, and the total is not known
-            -- yet.
-            if total and live.more == true then
+            -- While the list still comes in parts, what has come is no total.
+            if live.more == true or live.arriving == true then
                 return BBB.FormatLabel("UI_DOCK_SCAN_READING_MORE", "Read %s so far. Keep the"
                     .. " auction house open until the scan finishes.",
                     BBB:ListingPhrase(tonumber(answered) or 0)), "info", SCAN_STATE.running
             end
             -- Closing the house now would lose listings, and Retail keeps a scan only whole.
-            if total and (live.keepOpen == true
-                or ask("RetailOwnScanMarket", live.region) == true) then
+            if live.keepOpen == true or ask("RetailOwnScanMarket", live.region) == true then
                 return BBB.FormatLabel("UI_DOCK_SCAN_READING_KEEP_OPEN", "Read %s of %s. Keep"
                     .. " the auction house open until the scan finishes.",
                     read, total), "info", SCAN_STATE.running
             end
-            if total then
-                return BBB.FormatLabel("UI_DOCK_SCAN_READING", "Read %s of %s.",
-                    read, total), "info", SCAN_STATE.running
-            end
-            return label("UI_DOCK_SCAN_ASKED", "Waiting for the auction house to answer."),
-                "info", SCAN_STATE.running
+            return BBB.FormatLabel("UI_DOCK_SCAN_READING", "Read %s of %s.",
+                read, total), "info", SCAN_STATE.running
         end
         if live.waitingForThrottle then
             return label("UI_DOCK_SCAN_WAITING",
@@ -1135,11 +1124,9 @@ end
 -- `deferFirstRefit` measures again a frame later.
 local function lineFloor(token)
     local t = theme()
-    if t and type(t.font) == "function" then
-        local ok, descriptor = pcall(t.font, token or "body")
-        if ok and type(descriptor) == "table" and type(descriptor.size) == "number" then
-            return math.ceil(descriptor.size * 1.2)
-        end
+    if t and type(t.fontSize) == "function" then
+        local ok, size = pcall(t.fontSize, token or "body")
+        if ok and type(size) == "number" then return math.ceil(size * 1.2) end
     end
     return 12
 end
@@ -1384,22 +1371,28 @@ local function showCell(cell, resolver, shown)
     return shown and true or false
 end
 
--- THE WINDOW'S ONE REPAINT: the allowance window closes on the server's clock with no event,
--- so one timer, armed by the paint inside it, fires when the countdown's minute changes (or
--- the window ends) and re-arms while the window is shut and the section on screen: the
--- countdown and the last scan's age both move by it.
+-- THE SECTION'S ONE TIMED REPAINT: no event says that the allowance refilled or that an age on
+-- screen now reads differently. So a paint in sight arms one timer for the first of these, and the
+-- repaint it causes arms the next.
 local WAIT_TICK_SLACK = 0.5
 local waitTick = nil
 
-local function armWaitTick(view, wait)
-    if waitTick ~= nil then return false end
+-- The sooner of `seconds` and the time until the age of `stamp` reads differently.
+function SCAN_ROWS.sooner(seconds, stamp)
+    local at, now = ask("ScanAgeChangesAt", stamp), ask("ServerNow")
+    if type(at) ~= "number" or type(now) ~= "number" or at <= now then return seconds end
+    return math.min(seconds or math.huge, at - now)
+end
+
+local function armWaitTick(view, delay)
+    local now = tonumber(ask("ServerNow"))
+    local due = now and now + delay or nil
+    if waitTick ~= nil and not (due and waitTick.due and due < waitTick.due) then return false end
     if call(view.container, "IsVisible") ~= true then return false end
     local timer = _G.C_Timer
     if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
+    local token = { due = due }
     -- The server clock counts whole seconds, so the timer waits half a second more.
-    local delay = wait - (waitMinutes(wait) - 1) * 60
-    local now = tonumber(ask("ServerNow"))
-    local token = { due = now and (now + delay) or nil }
     local armed = pcall(timer.After, delay + WAIT_TICK_SLACK, function()
         if waitTick ~= token then return end
         waitTick = nil
@@ -1454,9 +1447,7 @@ local function paintScan(view)
         local hovers = SCAN_TEXT.kept() ~= nil
         if state._hovers ~= hovers then
             state._hovers = hovers
-            if not call(state, "SetMouseMotionEnabled", hovers) then
-                call(state, "EnableMouse", hovers)
-            end
+            call(state, "SetMouseMotionEnabled", hovers)
         end
     end
     showCell(view.phase, view.phaseResolver, detail ~= nil)
@@ -1567,7 +1558,12 @@ local function paintScan(view)
             pcall(button.SetReason, button, nil)
         end
     end
-    if window then armWaitTick(view, window) end
+    local turn = window and window - (waitMinutes(window) - 1) * 60 or nil
+    if finished and not keyed and not standDown then
+        turn = SCAN_ROWS.sooner(turn, ask("GetLastScanAt"))
+    end
+    if delivered then turn = SCAN_ROWS.sooner(turn, ask("DeliveredObservedAt")) end
+    if turn ~= nil then armWaitTick(view, turn) end
     return true
 end
 
@@ -1585,6 +1581,14 @@ function UI.ScanSurfaceRefresh()
     local dock = type(UI.DockById) == "function" and UI.DockById("auction") or nil
     if dock ~= nil and type(dock.Refit) == "function" then pcall(dock.Refit, dock) end
     return #scanViews
+end
+
+-- For what moves without the scan: newer prices, and the settings the section speaks of. Out of
+-- sight it waits for its tab, whose show edge repaints it.
+function SCAN_ROWS.moved()
+    for _, view in ipairs(scanViews) do
+        if call(view.container, "IsVisible") == true then return UI.ScanSurfaceRefresh() end
+    end
 end
 
 -- `Scanner.lua` calls the one `BBB.OnScanStateChanged`, which `AuctionTab.lua` may own already.
@@ -1626,17 +1630,17 @@ local function installScanHook()
         UI.ScanSurfaceRefresh()
         return true
     end
+    ask("RegisterPriceSourcesListener", SCAN_ROWS.moved)
+    ask("OnPreferenceChanged", SCAN_ROWS.moved)
     return true
 end
 
 local SCAN_SURFACE = {
     tabKey = "UI_DOCK_TAB_SCAN",
     tabFallback = "Scan",
+    -- The dock asks for both in its separate window alone, which is always compact.
     contentHeight = function(container) return stackScan(container, false) end,
-    contentWidth = function(_, mode)
-        if mode == "wide" then return SCAN_ROWS.WIDE_MEASURE end
-        return scanCellWidth()
-    end,
+    contentWidth = scanCellWidth,
     -- Called after the build and on every refit; only a change of mode restyles the cells.
     layout = function(container, mode)
         local view = nil
@@ -1722,17 +1726,9 @@ local SCAN_SURFACE = {
         -- A first anchor only: the stack places every cell after the build.
         local anchorTop = { { "TOPLEFT", container, "TOPLEFT", 0, 0 } }
 
-        if type(UI.SectionHeader) == "function" then
-            view.title = UI.SectionHeader(container, {
-                width = width, point = anchorTop, titleResolver = SCAN_TEXT.title,
-                titleFont = "head",
-            })
-        else
-            view.title = UI.Label(container, {
-                font = "head", width = width, point = anchorTop,
-            })
-            if view.title then pcall(view.title.SetResolver, view.title, SCAN_TEXT.title) end
-        end
+        view.title = UI.SectionHeader(container, {
+            width = width, point = anchorTop, titleResolver = SCAN_TEXT.title, titleFont = "head",
+        })
 
         local row = themeRow("regular", 20)
         view.state = UI.Frame(container, { width = width, height = row, point = anchorTop })
@@ -1774,15 +1770,6 @@ local SCAN_SURFACE = {
             view.bar = UI.ProgressBar(container, {
                 width = width - indent, height = 6, point = anchorTop,
             })
-            -- A `StatusBar` draws its fill from a texture, so a colour alone paints nothing.
-            if view.bar and view.bar._statusBar then
-                call(view.bar, "SetStatusBarTexture", "Interface\\Buttons\\WHITE8X8")
-                local t = theme()
-                if t and type(t.color) == "function" then
-                    local ok, r, g, b, a = pcall(t.color, "accent")
-                    if ok and r ~= nil then call(view.bar, "SetStatusBarColor", r, g, b, a) end
-                end
-            end
             if view.bar then call(view.bar, "Hide") end
         end
 
@@ -2100,11 +2087,7 @@ local function relayoutTabs(bar, hidden)
     for i = 1, #bar.order do
         local id = bar.order[i]
         local visible = not (hidden and hidden[id])
-        if type(bar.SetTabShown) == "function" then
-            pcall(bar.SetTabShown, bar, id, visible)
-        else
-            call(bar.tabs[id], visible and "Show" or "Hide")
-        end
+        pcall(bar.SetTabShown, bar, id, visible)
         if visible then shown = shown + 1 end
     end
     fitTabs(bar)
@@ -2113,8 +2096,7 @@ end
 
 local paintPanelTitle
 
--- Which ground stands under the tabs and the panes. A panel template with an inset, and the theme's
--- own panel, already are one.
+-- Which ground stands under the tabs and the panes. The theme's own panel already is one.
 local function groundsFor(dock)
     if dock.mode == "embedded" then return "well" end
     -- The pane stands on the well `UI/AHPane.lua` lays inside the house.
@@ -2124,9 +2106,7 @@ local function groundsFor(dock)
     if type(UI.NativeTemplate) ~= "function" or UI.NativeTemplate(panel) == nil then
         return nil
     end
-    if dock.skinned then return "skin" end
-    if frameOrNil(field(panel, "Inset")) ~= nil then return nil end
-    return "template"
+    return dock.skinned and "skin" or "template"
 end
 
 -- The ground our content stands on inside a client's window, made to look like part of that
@@ -2549,7 +2529,7 @@ local function buildContent(dock, parent)
         return content
     end
     content.tabBar = UI.TabBar(content, {
-        tabs = tabs, fit = true, wrap = true,
+        tabs = tabs, wrap = true,
         -- The companion's compact column: a row wider than it takes the bar's tight pass
         -- and then folds into a second row, so the companion keeps its width. The pane's row
         -- is the house's own, which every language fits by the tight pass.
@@ -2650,23 +2630,8 @@ end
 
 -- ── The companion mount's chrome ────────────────────────────────────────────
 -- A frame of its own with the content moved into it: a template on the content frame would follow
--- it into the legacy panel and draw a second window there. The first template the client has is
--- used; `BasicFrameTemplateWithInset` has no `SetTitle`, only a `TitleText` region.
-local PANEL_TEMPLATES = {
-    { name = "DefaultPanelTemplate", needs = { "SetTitle" } },
-    { name = "PortraitFrameFlatTemplate", needs = { "SetTitle" } },
-    { name = "BasicFrameTemplateWithInset", keys = { "TitleText" } },
-}
-
-local function panelBody(panel)
-    return frameOrNil(field(panel, "Inset")) or panel
-end
-
--- An inset already starts under the title bar.
-local function panelTopInset(panel)
-    if frameOrNil(field(panel, "Inset")) ~= nil then return UI.DOCK_BODY_PAD end
-    return UI.DOCK_TITLE_BAR + UI.DOCK_BODY_PAD
-end
+-- it into the legacy panel and draw a second window there.
+local PANEL_TEMPLATES = { { name = "DefaultPanelTemplate", needs = { "SetTitle" } } }
 
 -- The template's ground starts further in on the left than on the right, so the padding is shifted
 -- to keep the content centred on it.
@@ -2682,11 +2647,11 @@ end
 local function placeContent(dock)
     local panel, content = dock.panel, dock.content
     if panel == nil or content == nil or dock.mode ~= "companion" then return false end
-    local body = panelBody(panel)
     local left, right = bodySides(dock)
     call(content, "ClearAllPoints")
-    call(content, "SetPoint", "TOPLEFT", body, "TOPLEFT", left, -panelTopInset(panel))
-    call(content, "SetPoint", "BOTTOMRIGHT", body, "BOTTOMRIGHT", -right, UI.DOCK_BODY_PAD)
+    call(content, "SetPoint", "TOPLEFT", panel, "TOPLEFT", left,
+        -(UI.DOCK_TITLE_BAR + UI.DOCK_BODY_PAD))
+    call(content, "SetPoint", "BOTTOMRIGHT", panel, "BOTTOMRIGHT", -right, UI.DOCK_BODY_PAD)
     return true
 end
 
@@ -2706,16 +2671,6 @@ end
 local function ensureClose(dock)
     local panel = dock.panel
     if panel == nil or dock.closeButton ~= nil then return dock.closeButton end
-    local own = frameOrNil(field(panel, "CloseButton"))
-    if own ~= nil then
-        -- Closed alone it needs its own sound; closed with the host, the host's is heard.
-        call(own, "SetScript", "OnClick", function()
-            if type(UI.Sound) == "function" then pcall(UI.Sound, "windowClose") end
-            dock:Toggle()
-        end)
-        dock.closeButton = own
-        return own
-    end
     if type(UI.Button) ~= "function" then return nil end
     dock.closeButton = UI.Button(panel, {
         kind = "ghost", native = true, templates = { "UIPanelCloseButton" },
@@ -2764,28 +2719,24 @@ local function ensurePanel(dock)
     -- The player can drag it, since on a narrow screen it covers part of the house. The drop is
     -- kept as an offset from the host's top right corner.
     if call(panel, "SetMovable", true) and type(panel.RegisterForDrag) == "function" then
-        -- Called directly because the client rejects a nil mouse button.
-        pcall(panel.RegisterForDrag, panel, "LeftButton")
-        call(panel, "SetScript", "OnDragStart", function(self)
-            pcall(self.StartMoving, self)
-        end)
-        call(panel, "SetScript", "OnDragStop", function(self)
-            pcall(self.StopMovingOrSizing, self)
+        UI.DragBy(panel, panel, function()
             -- Else the client may save the frame's place in its layout cache and restore it over
             -- our anchor at the next load.
-            if type(self.SetUserPlaced) == "function" then
-                pcall(self.SetUserPlaced, self, false)
+            if type(panel.SetUserPlaced) == "function" then
+                pcall(panel.SetUserPlaced, panel, false)
             end
             local _, right, _, top = hostEdges(dock.host)
-            local left, panelTop = call(self, "GetLeft"), call(self, "GetTop")
-            -- A host kept off the screen has no corner to keep an offset from.
-            local beside = dock.side ~= "edge" and not PANE.parked(dock.host)
+            local left, panelTop = call(panel, "GetLeft"), call(panel, "GetTop")
+            -- A host kept off the screen has no corner to keep an offset from. With the whole interface hidden the
+            -- drag ends too, and the host is where it was.
+            local hidden = PANE.parking() and PANE.screenHidden()
+            local beside = dock.side ~= "edge" and (hidden or not PANE.parked(dock.host))
             if beside and type(right) == "number" and type(top) == "number"
                 and type(left) == "number" and type(panelTop) == "number" then
                 dock.moved = { x = left - right, y = panelTop - top }
                 PANE.keepPlace(dock, dock.host, dock.moved)
             end
-            pcall(dock.Refit, dock)
+            if not hidden then pcall(dock.Refit, dock) end
         end)
     end
     dock.panel = panel
@@ -2852,7 +2803,7 @@ end
 local function measureContent(dock)
     local id = dock.selected or PANE.opening(dock)
     local height, declared = sectionHeight(dock, id)
-    local top = dock.panel ~= nil and panelTopInset(dock.panel) or 0
+    local top = dock.panel ~= nil and UI.DOCK_TITLE_BAR + UI.DOCK_BODY_PAD or 0
     local bar = dock.content ~= nil and dock.content.tabBar or nil
     local nav = (dock.content ~= nil and dock.content.bare) and 0
         or tabHeight(bar) + UI.DOCK_NAV_GAP
@@ -3161,7 +3112,7 @@ function PANE.placeAtEdge(dock, frame, width, height)
         gridOffset(frame, screenWidth, aside), gridOffset(frame, screenHeight, -top))
     call(frame, "SetWidth", width)
     call(frame, "SetHeight", height)
-    dock.height, dock.width, dock.side = height, width, "edge"
+    dock.width, dock.side = width, "edge"
     return "edge"
 end
 
@@ -3204,7 +3155,7 @@ local function anchorCompanion(dock, host)
             gridOffset(frame, right, moved.x), gridOffset(frame, top, moved.y))
         call(frame, "SetWidth", width)
         call(frame, "SetHeight", height)
-        dock.height, dock.width, dock.side = height, width, "moved"
+        dock.width, dock.side = width, "moved"
         return "moved"
     end
     -- A band must hold a hard minimum, not merely the floor.
@@ -3251,7 +3202,7 @@ local function anchorCompanion(dock, host)
     width, height = gridSize(frame, width), gridSize(frame, height)
     call(frame, "SetWidth", width)
     call(frame, "SetHeight", height)
-    dock.height, dock.width, dock.side = height, width, side
+    dock.width, dock.side = width, side
     return side
 end
 
@@ -3597,8 +3548,8 @@ local function skinDock(dock, host)
         skinCall(facade, "FadeRegions", panel)
     end
     local close = dock.closeButton
-    if close ~= nil and (close == field(panel, "CloseButton")
-        or (type(UI.NativeTemplate) == "function" and UI.NativeTemplate(close) ~= nil)) then
+    if close ~= nil and type(UI.NativeTemplate) == "function"
+        and UI.NativeTemplate(close) ~= nil then
         skinCall(facade, "CloseButton", close)
     end
     dock.skinned = true
@@ -3652,7 +3603,7 @@ local function hostGone(dock)
 end
 
 -- A text the client has never drawn may measure 0 high, so the first show can cut a wrapped
--- sentence. Measure again one frame later, once a dock.
+-- sentence. Repaint the scan section and measure the auction dock again one frame later, once a dock.
 local function deferFirstRefit(dock)
     if dock.refitArmed then return false end
     local timer = _G.C_Timer
@@ -3717,6 +3668,7 @@ function PANE.mountsClosed(dock)
     local state, key = windowState(), openField(dock)
     if state == nil or key == nil or state[key] ~= false then return false end
     if dock.id ~= "auction" or not PANE.gamepad() then return true end
+    if state.future then return false end
     local ok, section = pcall(BBB.ProfileTable, BBB, "ui")
     return ok and type(section) == "table" and section[key] == false
 end
@@ -3737,7 +3689,8 @@ function PANE.store(onPane)
     local state = windowState()
     if state == nil or state.dockPaneOpen == onPane then return false end
     if type(UI.SaveWindowState) ~= "function" then return false end
-    return (pcall(UI.SaveWindowState, { dockPaneOpen = onPane }, true))
+    -- A visit opens on our page by itself, so only leaving it is a change the player made.
+    return (pcall(UI.SaveWindowState, { dockPaneOpen = onPane }, not onPane))
 end
 
 function PANE.shown(dock)
@@ -3980,8 +3933,7 @@ local function mount(dock, host)
         -- First, because everything below is measured against it. A client that builds none gets
         -- the bare content.
         local panel = ensurePanel(dock)
-        local body = panel ~= nil and panelBody(panel) or _G.UIParent
-        call(content, "SetParent", body)
+        call(content, "SetParent", panel or _G.UIParent)
         call(content, "ClearAllPoints")
         if panel ~= nil then
             placeContent(dock)
@@ -4022,6 +3974,17 @@ local function mount(dock, host)
     return dock.mode
 end
 
+-- Shows the separate window that the player keeps closed, for this visit alone.
+function PANE.openShut(dock)
+    if dock.open == true then return false end
+    showSurface(dock, true)
+    flushSelected(dock)
+    dock.open = true
+    handOff(dock, true)
+    PANE.settle(dock)
+    return true
+end
+
 -- A pane that could not mount or come up: open the separate window in the same visit.
 function PANE.fallback(dock, host, reason)
     PANE.refuse(dock, reason)
@@ -4030,12 +3993,7 @@ function PANE.fallback(dock, host, reason)
     dock.open, dock.quiet = false, nil
     if dock.mode == "pane" then dock.mode, dock.leftPane = nil, true end
     local mode = mount(dock, host)
-    if mode == "companion" and dock.open ~= true then
-        showSurface(dock, true)
-        dock.open = true
-        handOff(dock, true)
-        PANE.settle(dock)
-    end
+    if mode == "companion" then PANE.openShut(dock) end
     PANE.fault(dock)
     return mode ~= nil
 end
@@ -4065,17 +4023,13 @@ end
 local function hookHost(dock, host)
     if dock.hooked == host then return true end
     local wire = host.HookScript
-    if type(wire) ~= "function" then
-        dock.hookRefused = true
-        return false
-    end
+    if type(wire) ~= "function" then return false end
     -- A host hidden through its parent keeps its own shown flag: it is off the screen, not closed.
     if not pcall(wire, host, "OnHide", function()
         if PANE.parking() and PANE.screenHidden() then return end
         if PANE.parked(host) then return PANE.left(dock) end
         hostGone(dock)
     end) then
-        dock.hookRefused = true
         return false
     end
     dock.hooked = host
@@ -4107,39 +4061,11 @@ function Dock:ResetPosition()
     pcall(self.Refit, self)
     return changed
 end
-function Dock:Height() return self.height end
 function Dock:Width() return self.width end
--- What a folded tab bar takes beyond one row.
-function Dock:NavExtra()
-    local bar = self.content ~= nil and self.content.tabBar or nil
-    return math.max(0, tabHeight(bar) - tabHeight())
-end
--- The height the overlap position has free under the corner's controls, in `UIParent`'s units and
--- with our frame included; nil where it cannot be measured.
-function Dock:CornerRoom(width)
-    if self.host == nil then return nil end
-    local w = tonumber(width) or tonumber(self.width) or UI.DOCK_COMPANION_WIDTH
-    local read = overlapReadings(self, self.host, w)
-    if read == nil then return nil end
-    local room = read.floor - read.clear
-    if room < 0 then room = 0 end
-    return room
-end
--- "compact" or "wide", or nil before the section is built.
-function Dock:LayoutMode(id) return self.modes[id] end
-function Dock:CloseButton() return self.closeButton end
--- Lets a surface leave out a title the window already shows.
-function Dock:HasTitleBar()
-    if self.panel == nil or type(UI.NativeTitleRegion) ~= "function" then return false end
-    return UI.NativeTitleRegion(self.panel) ~= nil
-end
-function Dock:ToggleFollowsTabRow() return self.toggleAfterTab == true end
 function Dock:IsOpen() return self.open == true end
 function Dock:Selected() return self.selected end
 -- Between visits, the tab the last visit ended on.
 function Dock:LeftOn() return self.selected or self.leftOn end
-function Dock:Retries() return self.retries or 0 end
-function Dock:HookRefused() return self.hookRefused == true end
 -- Why the pane did not mount this session, or nil.
 function Dock:PaneRefused() return self.paneRefused end
 function Dock:Pane() return self.pane end
@@ -4158,8 +4084,6 @@ function Dock:AddSurface(id, entry)
     if self.frames and self.frames[id] then paintSurface(self, id) end
     return true
 end
-
-function Dock:Surface(id) return surfaceEntry(self, id) end
 
 function Dock:Select(id)
     if self.content == nil then return false end
@@ -4187,7 +4111,9 @@ function Dock:Show(section)
     if not ok or host == nil then return false end
     -- Opened by hand, so a visit that mounted closed opens all the same.
     self.quiet = nil
-    local mounted = mount(self, host) ~= nil
+    local mode = mount(self, host)
+    local mounted = mode ~= nil
+    if mode == "companion" then PANE.openShut(self) end
     if mounted and self.mode == "pane" then mounted = PANE.select(self, section) end
     if mounted then UI.ScanSurfaceRefresh() end
     return mounted
@@ -4237,10 +4163,7 @@ function Dock:Open(deferred, remount)
         local armed = pcall(timer.After, 0, function()
             pcall(self.Open, self, true)
         end)
-        if armed then
-            self.retryArmed = true
-            self.retries = (self.retries or 0) + 1
-        end
+        if armed then self.retryArmed = true end
         return nil
     end
     hookHost(self, host)
@@ -4461,8 +4384,8 @@ function UI.Dock(id, spec)
             settings = type(spec.settings) == "table" and spec.settings or nil,
         },
         surfaces = {},
+        -- The layout each built section last took: "compact" or "wide".
         modes = {},
-        retries = 0,
     }, Dock)
     docks[id] = dock
     return dock

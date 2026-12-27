@@ -19,7 +19,7 @@ local P = {
     TILE_PAD = 8,
     TILE_MIN = 120,
     LIST_MIN = 22 + 3 * 20,
-    NAME_BYTES = 96,
+    NAME_BYTES = 160,
     text = {},
 }
 local T = P.text
@@ -205,12 +205,11 @@ function P.percent(ratio)
     return ("%d%%"):format(whole)
 end
 
--- The return on what the goods sold cost: of the whole profit where every one of them cost all it is, else of
--- what those that did earned. Nil where none did.
-function P.returnOf(model)
-    local cost = type(model) == "table" and model.paid or 0
-    if cost <= 0 then return nil end
-    return P.percent((model.free == 0 and model.profit or model.earned) / cost)
+-- `gain` on what the goods sold cost that cost all they are; nil where none did. Without one, what they earned,
+-- which the deposits lost and the looted goods beside them do not change.
+function P.returnOf(sums, gain)
+    if sums.paid <= 0 then return nil end
+    return P.percent((gain or sums.earned) / sums.paid)
 end
 
 -- ── Dates ───────────────────────────────────────────────────────────────────
@@ -236,14 +235,15 @@ local function dayWords(date)
     return render(tostring(date.day))
 end
 
--- "Nov 25 – Dec 1", or "Nov 1 – 30" inside one month.
+-- The days the figures run over: "Nov 25 – Dec 1", "Nov 1 – 30" inside one month, "Nov 1" for one day.
 function P.spanText(model)
     local period = type(model) == "table" and model.period or nil
-    if type(period) ~= "table" then return nil end
-    local first = dayWords(period.first)
-    if first == nil or type(period.last) ~= "table" then return nil end
+    if type(period) ~= "table" or type(period.last) ~= "table" then return nil end
+    local from = period.heldFrom or period.first
+    local first = dayWords(from)
+    if first == nil or from.dayIndex == period.last.dayIndex then return first end
     local last
-    if period.last.month == period.first.month and period.last.year == period.first.year then
+    if period.last.month == from.month and period.last.year == from.year then
         last = tostring(period.last.day)
     else
         last = dayWords(period.last)
@@ -253,12 +253,13 @@ function P.spanText(model)
 end
 
 --- The line the Share press puts in the chat box, or nil where no unit sold has a known cost (a profit of
---- nothing is no line to send). It gives no return where looted goods, or any made of them, are in the sum.
+--- nothing is no line to send). Its return is of the profit it names, so it gives none where looted goods, or any
+--- made of them, are in the sum.
 function P.shareLine(model)
     if type(model) ~= "table" or (model.known or 0) <= 0 then return nil end
     local span, figure = P.spanText(model), chatMoney(model.profit)
     if span == nil or figure == nil then return nil end
-    local percent = model.free == 0 and P.returnOf(model) or nil
+    local percent = model.free == 0 and P.returnOf(model, model.profit) or nil
     if percent ~= nil then return T.shareLine(span, figure, percent) end
     return T.shareLinePlain(span, figure)
 end
@@ -348,7 +349,6 @@ function P.makeProvider(kit)
 
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
 
     function provider:Fill(rows)
         self.rows = rows or {}
@@ -426,7 +426,7 @@ function P.makeProvider(kit)
         dropped("back", T.cameBack(), record.cameBack > 0 and tostring(record.cameBack) or nil)
         if record.cancelled > 0 then write:Pair(T.cancelled(), tostring(record.cancelled)) end
         if record.lost > 0 then write:Pair(T.lost(), money(record.lost)) end
-        local percent = record.paid > 0 and P.percent(record.earned / record.paid) or nil
+        local percent = P.returnOf(record)
         if percent ~= nil then write:Pair(T.colReturn(), percent) end
         for _, entry in ipairs(P.origins(record.from)) do
             write:Pair(P.FROM[entry.origin](), tostring(entry.units))
@@ -778,11 +778,4 @@ function P.pressShare()
     return false
 end
 
-BBB.UI.Profit = {
-    chipText = T.chip,
-    shareLine = P.shareLine,
-    toChat = P.toChat,
-    spanText = P.spanText,
-    figures = P.figures,
-    money = money,
-}
+BBB.UI.Profit = { chipText = T.chip, shareLine = P.shareLine, figures = P.figures }

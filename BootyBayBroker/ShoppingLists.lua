@@ -221,8 +221,8 @@ end
 -- "<lineId>:<itemId>:<qty>:<cap>:<basis>:<setAt>:<bought>:<rev>". `basis` is manual,
 -- market, buyout or synced; `bought` counts confirmed purchases; `rev` moves on every
 -- player edit, so an armed purchase of an edited line stops. A line of gear carries a ninth
--- cell, the auction house's suffix of the item (0 for plain gear); no write sets or clears it
--- after the add. A phrase on Watch's list, which names no item and is never bought out, is
+-- cell, the auction house's suffix of the item (0 for plain gear, which our presses leave out); no write
+-- sets or clears it after the add. A phrase on Watch's list, which names no item and is never bought out, is
 -- "<lineId>:p:<cap>:<setAt>:<rev>:<phrase>": an older build reads no line there and keeps it.
 local PHRASE_PATTERN = "^(%d+):p:(%d+):(%d+):(%d+):(.+)$"
 -- The longest a phrase may be, in bytes.
@@ -489,6 +489,15 @@ end
 --- or goes by whether the player typed it.
 function BBB:ShoppingCapFrom(line) return capFrom(line, line.origin) end
 function BBB:ShoppingCapIsTyped(line) return capFrom(line, line.origin) == "manual" end
+
+--- The version an item is searched and bought by at the auction house where a line or a task names `suffix` of it:
+--- that one, else 0 for WoW Forever's gear with a single version, which our presses, the website and older builds
+--- name by its item alone. nil: by the item alone.
+function BBB:ShoppingHouseSuffix(itemId, suffix)
+    if suffix ~= nil or type(self.ItemVersionKind) ~= "function" then return suffix end
+    local ok, kind = pcall(self.ItemVersionKind, self, itemId)
+    return ok and kind == "plain" and 0 or nil
+end
 
 -- ── Whose list it is ────────────────────────────────────────────────────────
 --
@@ -1206,10 +1215,16 @@ end
 -- Whether a deals line's max price is one a press of Deals wrote, or none.
 local function dealsOwnCap(line) return (capFrom(line, "deals") or "deal") == "deal" end
 
--- Where the deals list's lines bought in full stand, first to last, less any whose purchase
--- still waits for its mail; none where those cannot be read.
+-- Where the deals list's lines stand of which nothing is left to buy, bought or taken off as held, first to
+-- last, less any whose purchase still waits for its mail; none where those cannot be read.
 local function finishedDeals(self, listId, record)
     local waits, out = {}, {}
+    local function left(line)
+        local units = line.qty - line.bought
+        if units <= 0 or type(self.ShoppingStockOffset) ~= "function" then return units end
+        local ok, held = pcall(self.ShoppingStockOffset, self, lineKey(listId, line.id))
+        return units - (ok and tonumber(held) or 0)
+    end
     if type(self.AHBuyPending) == "function" then
         local ok, rows = pcall(self.AHBuyPending, self)
         if not ok or type(rows) ~= "table" then return out end
@@ -1218,7 +1233,7 @@ local function finishedDeals(self, listId, record)
         end
     end
     for _, line in ipairs(readableLines(record)) do
-        if line.bought >= line.qty and not waits[lineKey(listId, line.id)] then
+        if left(line) <= 0 and not waits[lineKey(listId, line.id)] then
             out[#out + 1] = line.index
         end
     end
@@ -1228,9 +1243,9 @@ end
 --- Puts the Market's picked deals on this auction house's deals list, or makes one. A max price the
 --- player set is only ever lowered; one a press wrote also rises, but not on a line that buys fewer
 --- units than the row, since a stack's price leaves each unit only its share of the minimum profit.
---- A single unit a press wrote becomes the row's quantity; any other quantity stands. A line bought
---- in full leaves first, or gets the row's quantity to buy again while its purchase waits for its
---- mail. All or nothing. Answers the list id, how many rows were handled and their lines' keys.
+--- A single unit a press wrote becomes the row's quantity; any other quantity stands. A line with nothing
+--- left to buy leaves first, or, bought in full, gets the row's quantity to buy again while its purchase
+--- waits for its mail. All or nothing. Answers the list id, how many rows were handled and their lines' keys.
 function BBB:ShoppingLocalAddDeals(rows)
     return guarded(function()
         if type(rows) ~= "table" or #rows == 0 then return refuse("item_invalid") end
@@ -1378,9 +1393,8 @@ local function cleanPhrase(text)
     return text
 end
 
-local function foldPhrase(text)
-    return type(BBB.FoldCase) == "function" and BBB.FoldCase(text) or text:lower()
-end
+-- As Watch compares them, where it is loaded (UI/WatchFinder.lua).
+local function foldPhrase(text) return (BBB.WatchPhraseFold or BBB.FoldCase)(text) end
 
 --- The phrase `text` is kept as on Watch's list, and the key of the line that holds it there already;
 --- nil where it is none.

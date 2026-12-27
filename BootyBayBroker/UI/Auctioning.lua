@@ -21,10 +21,6 @@ UI.AUCTIONING_MY_HEIGHT = 142
 -- Pane 2 before the section's height is known: its header and four rows.
 UI.AUCTIONING_QUEUE_HEIGHT = 102
 
--- The focused row's editor and detail line, and the action bar's two rows, each with a small gap
--- above.
-UI.AUCTIONING_CONFIRM_HEIGHT = 104
-
 UI.AUCTIONING_DETAIL_HEIGHT = 20
 
 -- Centres the detail line's first line in its band, level with the deposit beside it.
@@ -34,14 +30,6 @@ UI.AUCTIONING_EDITOR_LINE = 24
 
 -- Used where the dock has not set `UI.DOCK_COMPACT_CONTENT_WIDTH`.
 UI.AUCTIONING_COMPACT_WIDTH = 356
-
--- Every state pane 2 can be in. Each but `ready` needs its sentence in `STATE_TEXT`, or the panel
--- stays blank.
-UI.AUCTIONING_STATES = {
-    "ah_closed", "bags_empty", "wrong_scope", "adapter_disabled", "adapter_unsupported",
-    "in_combat", "sweep_in_flight", "waiting_coordinator", "budget_spent",
-    "throttled", "building", "choose", "ready", "armed_stale", "diff", "blocked",
-}
 
 -- The two states with no rows, whose sentence stands in the empty list. Every other state shows the
 -- list and says its sentence on the bar.
@@ -164,10 +152,6 @@ end
 function TEXT.belowVendorSilver()
     return label("AUC_SOURCE_BELOW_VENDOR_SILVER", "under the vendor price in whole silver")
 end
-
--- Unfolds and folds the player's own listings above a bag row being edited in the dock.
-function TEXT.myShow() return label("AUC_MY_SHOW", "Show") end
-function TEXT.myHide() return label("AUC_MY_HIDE", "Hide") end
 
 function TEXT.hideTip()
     return label("AUC_EDIT_HIDE_TIP", "Hides it from this list. Show it again in Settings.")
@@ -312,6 +296,7 @@ function TEXT.combat()
     return label("AUC_COMBAT_BECAUSE", "Post works again when the fight ends.")
 end
 
+-- Every state `BBB:AuctioningState` answers but `ready` needs its sentence here, or the page stays silent.
 local STATE_TEXT = {
     ah_closed = function()
         return label("AUC_STATE_AH_CLOSED", "open the auction house to work this list.")
@@ -609,20 +594,10 @@ local TIME_LEFT_TEXT = {
     end,
 }
 
--- The buttons resolve these keys by themselves; `test_locales.lua` finds only literal `label`
--- calls, so they are repeated here.
 local CAPTION = {
     -- Say "all": the press prices every row, not the focused one.
     BUILD = function() return label("AUC_CHECK_PRICES", "Price all items") end,
-    CONFIRM_ITEM = function()
-        return label("AUC_CONFIRM_CLIENT", "Confirm the post")
-    end,
-    ACCEPT_DIFF = function()
-        return label("AUC_ACCEPT_DIFF", "Post the difference")
-    end,
-    RESET = function() return label("AUC_EDIT_RESET", "Use suggested") end,
-    ACCEPT = function() return label("AUC_EDIT_ACCEPT", "Use this price") end,
-    -- Over a row under the min price, the same press takes the min price.
+    -- "Use this price" over a row under the min price, which it then takes.
     ACCEPT_FLOOR = function() return label("AUC_EDIT_ACCEPT_FLOOR", "Use min price") end,
 }
 
@@ -928,7 +903,7 @@ local function figureSource(model, wide)
             local why = TEXT.vendorMore(skip.lowestCopper, skip.vendorCopper, skip.moreCopper)
             return why, step, TEXT.vendorShort(why)
         end
-        under, silver = true, skip ~= nil and skip.vendorSilver and true or false
+        under = true
     elseif model.state == "deferred" and type(model.held) == "table" then
         step = select(2, quoteAge(model.held.quote))
         if tonumber(model.held.vendorCopper) ~= nil then
@@ -955,11 +930,9 @@ local function figureSource(model, wide)
         if kind == "buyout" then
             return metaText(BBB.FormatLabel("AUC_SOURCE_BUYOUT_MATCH", "min buyout · %s",
                 (quoteAge(from, nil, wide))), why), step, short, nil, shortest
-        elseif tonumber(from.ageSeconds) ~= nil then
-            return metaText(BBB.FormatLabel("AUC_SOURCE_LIVE", "lowest listing · %s",
-                (ageWords(from.ageSeconds, wide))), why), step, short, nil, shortest
         end
-        return short, step, short, nil, shortest
+        return metaText(BBB.FormatLabel("AUC_SOURCE_LIVE", "lowest listing · %s",
+            (ageWords(from.ageSeconds, wide))), why), step, short, nil, shortest
     end
     local live = type(model.live) == "table" and model.live or nil
     if live ~= nil and live.unitCopper ~= nil then
@@ -1100,9 +1073,8 @@ function surface.coins(copper)
     if not ok or type(text) ~= "string" then return nil end
     if type(UI.CompactMoney) == "function" then
         local theme = UI.Theme
-        local fine, face = pcall(function() return theme.font("small") end)
-        local size = fine and type(face) == "table" and tonumber(face.size) or nil
-        text = UI.CompactMoney(text, size, nil, surface.tightMoney) or text
+        local fine, size = pcall(function() return theme.fontSize("small") end)
+        text = UI.CompactMoney(text, fine and tonumber(size) or nil, nil, surface.tightMoney) or text
     end
     return text
 end
@@ -1197,7 +1169,8 @@ function surface.shownDeposit(copper)
 end
 
 -- Rows whose press has ended, by task. The lane has used up their permission to post
--- (`needs_focus`), so no press is armed again until the player focuses the row afresh.
+-- (`needs_focus`), so no press is armed again until the player focuses the row afresh or changes its
+-- terms.
 local spent = {}
 local lastSettle = nil
 
@@ -1277,22 +1250,8 @@ end
 -- Counted by the lane, because every row model prices itself again when read. `unread` keeps a
 -- failed read from looking like an empty queue.
 local function queueState()
-    local out = { rows = 0, ready = 0, deferred = 0, blocked = 0, skipped = 0,
-        stale = 0, pricing = 0, throttled = 0, localRows = 0 }
     local state = ask("AHPostQueueState")
-    if type(state) ~= "table" then
-        out.unread = true
-        return out
-    end
-    for _, key in ipairs({ "rows", "ready", "deferred", "blocked", "skipped", "stale",
-        "pricing", "throttled", "localRows" }) do
-        out[key] = tonumber(state[key]) or 0
-    end
-    for _, key in ipairs({ "building", "reason", "searched", "ceiling", "toSearch",
-        "budgetCeiling", "budgetRemaining", "focusUid", "observing", "pending" }) do
-        out[key] = state[key]
-    end
-    return out
+    return type(state) == "table" and state or { unread = true }
 end
 
 -- The verdicts of the current cancel check, by list index and by auction id. The owned list can
@@ -1309,7 +1268,7 @@ local function scanVerdicts()
         if row.index ~= nil and type(row.verdict) == "string" and not other then
             local entry = { verdict = row.verdict, ruleKind = row.ruleKind,
                 itemId = row.itemId, count = row.count, unitCopper = row.ownUnitCopper,
-                timeLeftBand = row.timeLeftBand, checkedAt = row.checkedAt }
+                timeLeftBand = row.timeLeftBand, checkedAt = row.checkedAt, passed = row.passed }
             out[row.index] = entry
             if row.auctionId ~= nil then
                 out.byAuction = out.byAuction or {}
@@ -1333,7 +1292,7 @@ local function scanVerdicts()
         if out.byAuction[id] == nil
             and not (seen.rule == "undercut" and seen.bait ~= nil and seen.bait ~= setting) then
             out.byAuction[id] = { verdict = seen.verdict, ruleKind = seen.rule,
-                checkedAt = seen.checkedAt }
+                checkedAt = seen.checkedAt, passed = seen.passed }
         end
     end
     return out
@@ -1450,13 +1409,10 @@ surface.READING_LEAD = 60
 
 -- Judged by the rules of `PriceQuoteHeldVerdict`. The reading leaves out the player's own listings,
 -- so no listing at all means theirs is the lowest.
-function surface.liveWord(unitCopper, lowestCopper, margin)
+function surface.liveWord(unitCopper, lowestCopper)
     local unit, lowest = tonumber(unitCopper), tonumber(lowestCopper)
     if unit == nil or unit <= 0 then return nil end
-    if lowest == nil then return "lowest" end
-    if lowest + (tonumber(margin) or 0) < unit then return "undercut" end
-    if lowest < unit then return "near" end
-    return "lowest"
+    return lowest ~= nil and lowest < unit and "undercut" or "lowest"
 end
 
 -- Whether the held price could be a bait under this listing. One price cannot tell a bait from a
@@ -1485,8 +1441,8 @@ function surface.underVendor(figure, row)
 end
 
 -- What held prices say of each listing, before any check. The cancel check reads the listings in
--- this order, but cancels none on it alone. `undercut` or `lowest`: the min buyout counts the
--- player's own listings, so it is compared with their cheapest (`own` is a dearer one). `stale`:
+-- this order, but cancels none on it alone. `undercut` or `lowest`: the min buyout counts what the
+-- player's characters list, so it is compared with their cheapest (`own` is a dearer one). `stale`:
 -- too old to judge by. `none`: nothing prices exactly this item or version. A newer reading by the
 -- post lane judges instead (`live`). Held prices describe the faction's house alone, so on WoW
 -- Forever nothing is judged at a goblin house, nor an auction up at another house (`row.neutral`,
@@ -1527,7 +1483,10 @@ function surface.heldVerdicts(rows)
         local base = lowest[key]
         local verdict, figure, at = "none", nil, nil
         if type(quote) == "table" and (group.variant == nil or quote.variantExact == true) then
-            verdict, figure, at = ask("PriceQuoteHeldVerdict", quote, base, 0)
+            verdict, figure, at = ask("PriceQuoteHeldVerdict", quote, base)
+            -- Another of the player's characters may ask that min buyout, and undercuts none of these.
+            local theirs = verdict == "undercut" and ask("OtherAuctionsAsked", group.rows[1], at) or nil
+            if theirs ~= nil and theirs <= figure then verdict = "lowest" end
         end
         local suffix = 0
         if group.variant == false then
@@ -1551,7 +1510,7 @@ function surface.heldVerdicts(rows)
         for _, row in ipairs(group.rows) do
             local said = verdict
             if read ~= nil then
-                said = surface.liveWord(row.unitCopper, read.lowestCopper, 0)
+                said = surface.liveWord(row.unitCopper, read.lowestCopper)
                 if said == "undercut" and surface.underVendor(read.lowestCopper, row) then
                     said = nil
                 end
@@ -1560,7 +1519,7 @@ function surface.heldVerdicts(rows)
                         live = true, bait = read.bait }
                 end
             elseif verdict == "lowest" then
-                said = ask("PriceQuoteHeldVerdict", quote, row.unitCopper, 0)
+                said = ask("PriceQuoteHeldVerdict", quote, row.unitCopper)
                 if said == "undercut" then said = "own" end
             elseif verdict == "undercut"
                 and (surface.heldMayBeBait(figure, row.unitCopper, quote)
@@ -1592,8 +1551,8 @@ function BBB:HeldAuctionVerdicts(rows)
 end
 
 --- Only the check's `undercut` rule reads the market, so only its verdicts say "Undercut", "Lowest"
---- or "Near lowest". Answers the word, whether the listing was compared with the market, when, and
---- whether that rule tried it at all.
+--- or "Near lowest". Answers the word, whether the listing was compared with the market, when,
+--- whether that rule tried it at all, and the bait listing passed under a "Lowest".
 local function ownStatus(row, verdicts)
     -- Sold; the money is still on its way by mail.
     if tonumber(row.saleStatus) == 1 then return "sold", true end
@@ -1620,7 +1579,7 @@ local function ownStatus(row, verdicts)
         if scanned.ruleKind == "undercut" then return "undercut", true, scanned.checkedAt end
         if scanned.ruleKind == "expiring" then return "expiring", false end
     end
-    if verdict == "top_listed" then return "lowest", true, scanned.checkedAt end
+    if verdict == "top_listed" then return "lowest", true, scanned.checkedAt, nil, scanned.passed end
     local judged = scanned ~= nil and scanned.ruleKind == "undercut"
     if (tonumber(row.timeLeftBand) or 99) <= 1 then return "expiring", checked, nil, judged end
     if verdict == "within_threshold" then return "near", true, scanned.checkedAt end
@@ -1671,7 +1630,7 @@ function BBB:MyAuctionRowModels()
     local verdicts = scanVerdicts()
     local out, held = {}, nil
     for index, row in ipairs(snapshot.rows) do
-        local status, checked, checkedAt, judged = ownStatus(row, verdicts)
+        local status, checked, checkedAt, judged, passed = ownStatus(row, verdicts)
         -- A held price only judges what no check has read. An expiring listing keeps its word
         -- unless Cancel next would take it.
         local heldFor = nil
@@ -1704,6 +1663,7 @@ function BBB:MyAuctionRowModels()
             checked = checked == true,
             -- In `ServerNow` seconds.
             checkedAt = checked == true and surface.filterOffered() and checkedAt or nil,
+            passed = passed,
             -- For display only; no press acts on it.
             held = heldFor,
         }
@@ -1848,7 +1808,8 @@ local function moveFocus(taskUid, fromList, reread, picked)
     for _, view in ipairs(views) do view.mirror = not fromList end
 end
 
--- `handedOn`: the bar's own "Search again" moved the focus, not the player's pick.
+-- `handedOn`: the bar's own "Search again", which reads the row anew whatever its reading's age; not the
+-- player's pick.
 local function focusRow(taskUid, fromList, handedOn)
     if taskUid ~= nil and type(taskUid) ~= "string" then return false end
     -- The player has moved on, so the bar may stop saying what the last post did.
@@ -1866,7 +1827,7 @@ local function focusRow(taskUid, fromList, handedOn)
         surface.handOn, surface.buildPick, surface.openPick, surface.ownPick = nil, nil, nil, nil
         surface.letRunGo()
     end
-    moveFocus(taskUid, fromList, nil, not handedOn)
+    moveFocus(taskUid, fromList, handedOn, not handedOn)
     if fromList then
         for _, view in ipairs(views) do view.keepPick = true end
     end
@@ -2121,7 +2082,7 @@ function BBB:AuctioningBuild()
     surface.letRunGo()
     standDownPresses()
     surface.buildPick = ask("AHPostRetailOrForever") == true or nil
-    local started, reason = ask("AHPostQueueBuild", {})
+    local started, reason = ask("AHPostQueueBuild")
     if started ~= true then surface.buildPick = nil end
     BBB:AuctioningRefresh()
     if started ~= true then return false, reason end
@@ -2141,7 +2102,7 @@ function BBB:AuctioningConfirmClient(post)
         shown = { quantity = shownHeld.quantity, unitCopper = shownHeld.unitCopper }
     end
     surface.notePostSent(selected, { opts = shown })
-    local ok, reason = ask("AHPostConfirmPostItem", selected, shown)
+    local ok, reason = Surface.send(surface.postCalls, "AHPostConfirmPostItem", selected, shown)
     if ok == true and call(post, "Await", { taskUid = selected }) == true then
         surface.lastPosted, surface.notPosted, surface.lateFailed = nil, nil, nil
         postWatch = { taskUid = selected, press = post }
@@ -2424,8 +2385,8 @@ function myProvider:bind(row, index)
 end
 
 -- A listing the held prices judged names the figure, its source and its age; a checked
--- Lowest says how old its check is, for a Status column too narrow for the age. On Retail and
--- WoW Forever the time left comes before them where its column is away, and an Undercut one says last
+-- Lowest says how old its check is, for a Status column too narrow for the age, and which bait it passed. On
+-- Retail and WoW Forever the time left comes before them where its column is away, and an Undercut one says last
 -- what a click does.
 function myProvider:hoverLines(_, index, write)
     local model = self.rows[index]
@@ -2446,8 +2407,8 @@ function surface.judgedLines(model, write)
         local at = model.status == "lowest" and model.checkedAt or nil
         local now = type(at) == "number" and ask("ServerNow") or nil
         if type(now) == "number" and now >= at then
-            write:Text(BBB.FormatLabel("AUC_OWNED_LOWEST_UPDATED", "Lowest · updated %s",
-                (ageWords(now - at))))
+            write:Text(surface.passed(BBB.FormatLabel("AUC_OWNED_LOWEST_UPDATED", "Lowest · updated %s",
+                (ageWords(now - at))), model.passed))
         end
         return
     end
@@ -2473,7 +2434,7 @@ function surface.judgedLines(model, write)
     write:Age(age)
 end
 
-surface.HELD_WORDS = { undercut = true, near = true, lowest = true }
+surface.HELD_WORDS = { undercut = true, lowest = true }
 
 -- Always with "ago": a bare "18 m" beside the time left reads as a second time left. Nil under a
 -- minute.
@@ -2831,27 +2792,18 @@ end
 surface.sortableHeads(QUEUE_COLUMNS)
 
 -- The width a list needs with every column shown and the item at its least.
-local function declaredListWidth(columns, skip)
+local function declaredListWidth(columns)
     local gutter = tonumber(UI.LIST_LEFT_GUTTER) or 8
     local gap = tonumber(UI.LIST_COLUMN_GAP) or 4
     local width = gutter
-    local counted = 0
     local previous = nil
     for _, column in ipairs(columns) do
-        if not (skip and skip[column.key]) then
-            local w = column.width
-            if w == nil and column.flex then w = column.min end
-            if w == nil and column.cell == "money" and type(UI.MoneyColumnWidth) == "function" then
-                w = UI.MoneyColumnWidth()
-            end
-            if counted > 0 then width = width + gap end
-            counted = counted + 1
-            if type(UI.ListColumnLead) == "function" then
-                width = width + UI.ListColumnLead(column, previous)
-            end
-            previous = column
-            width = width + (tonumber(w) or 0)
+        if previous ~= nil then width = width + gap end
+        if type(UI.ListColumnLead) == "function" then
+            width = width + UI.ListColumnLead(column, previous)
         end
+        previous = column
+        width = width + (tonumber(column.width or column.min) or 0)
     end
     return width + (tonumber(UI.LIST_RIGHT_GUTTER) or 8)
         + (tonumber(UI.SCROLLBAR_WIDTH) or 12)
@@ -2932,7 +2884,7 @@ local QUEUE_COMPACT_COLUMNS = {
     { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 96,
       sortable = false },
     { key = "unit", cell = "money", titleKey = "AUC_COL_UNIT", titleFallback = "Unit",
-      priority = 5, sortable = false },
+      priority = 5, sortable = false, required = true },
     { key = "state", cell = "badge", titleId = "STATE", width = 96, sortable = false,
       lead = true },
 }
@@ -3001,7 +2953,12 @@ local function sizeCountColumns()
             if column.key == pair[2] then
                 column._floor = column._floor or column.width
                 probe:SetResolver(COLUMN_TEXT[pair[2]])
-                local need = math.ceil(UI.TextWidth(probe, 0) + 2 * themeSpace("sm", 4))
+                local words = UI.TextWidth(probe, 0)
+                if pair[2] == "duration" then
+                    probe:SetUntrusted(durationText(48))
+                    words = math.max(words, UI.TextWidth(probe, 0))
+                end
+                local need = math.ceil(words + 2 * themeSpace("sm", 4))
                 column.width = math.max(column._floor, need)
                 if pair[1] == QUEUE_COLUMNS then surface.pane.head[pair[2]] = need end
             end
@@ -3048,6 +3005,23 @@ local function sizeCountColumns()
         end
     end
     return true
+end
+
+-- The labels stand in the mount being laid (UI.MeasureUnder), and the widths every mount shares are measured
+-- again where its text has another size.
+function surface.measureIn(view)
+    local probe = columnProbe()
+    if not probe then return end
+    if probes.under ~= view.container then
+        probes.under = view.container
+        UI.MeasureUnder(view.container, probe, probes.badge, probes.count, probes.head)
+    end
+    local ok, _, size = pcall(probe.GetFont, probe)
+    size = ok and size or false
+    if probes.size == size then return end
+    probes.size = size
+    sizeTimeLeftColumn()
+    sizeCountColumns()
 end
 
 -- The row cache accepts only declared keys.
@@ -3342,13 +3316,12 @@ function surface.soldState()
 end
 
 -- Whether this visit's lists may lay the column: on Retail or WoW Forever, the kill switch and
--- the Sold per day switch on, not at a WoW Forever goblin house, where no row has an estimate
--- (AHPost.lua steps.salesQuoteFor), and the market's held prices carrying the estimate at all,
--- asked of the price source once a visit and never read off a row.
+-- the Sold per day switch on, not away from the player's own house on WoW Forever, where no row has
+-- an estimate (AHPost.lua steps.salesQuoteFor), and the market's held prices carrying the estimate
+-- at all, asked of the price source once a visit and never read off a row.
 function surface.soldShown()
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED or ask("AHPostRetailOrForever") ~= true
-        or ask("Preference", "tooltip.sold") ~= true
-        or (ask("GetGameVersion") == "forever" and ask("IsNeutralAuctionHouse") == true) then
+        or ask("Preference", "tooltip.sold") ~= true or ask("AHPostAwayHouse") == true then
         return false
     end
     local state = surface.soldState()
@@ -3376,11 +3349,11 @@ function surface.soldWidth()
     return wide
 end
 
--- Whether the item column still gets `need` once the column is added. `floor` is the item's least
--- width in the set.
-function surface.soldFits(base, columns, width, need, floor)
-    local okBase, without = pcall(UI.ListMoneyNeeds, base)
-    local okSold, with = pcall(UI.ListMoneyNeeds, columns)
+-- Whether the item column of `list` still gets `need` once the column is added. `floor` is the item's
+-- least width in the set.
+function surface.soldFits(list, base, columns, width, need, floor)
+    local okBase, without = pcall(UI.ListMoneyNeeds, base, list)
+    local okSold, with = pcall(UI.ListMoneyNeeds, columns, list)
     if not (okBase and okSold) or type(without) ~= "table" or type(with) ~= "table"
         or type(without.at) ~= "table" or type(with.at) ~= "table" then
         return false
@@ -3485,7 +3458,7 @@ function surface.windowFor(view)
     if surface.soldShown() and (says or base == surface.bare.window) then
         local stands = surface.soldDecided("window", width, function()
             return surface.soldFitsWhole(base, function()
-                return surface.soldFits(base, sold, width, surface.nameNeed(queueProvider.rows),
+                return surface.soldFits(list, base, sold, width, surface.nameNeed(queueProvider.rows),
                     tonumber(base[1].min) or 0)
             end)
         end, surface.soldReady(queueProvider.rows))
@@ -3525,7 +3498,7 @@ end
 -- What the item column gets with the others at their least width and the first `k` columns dropped,
 -- in the money form that needs less.
 function surface.paneRoom(width, k)
-    local ok, needs = pcall(UI.ListMoneyNeeds, surface.pane.columns)
+    local ok, needs = pcall(UI.ListMoneyNeeds, surface.pane.columns, surface.pane.list)
     local at = ok and type(needs) == "table" and needs.at or nil
     if type(at) ~= "table" then return nil end
     local least = math.min(tonumber(at[2 * k + 1]) or math.huge,
@@ -3559,6 +3532,7 @@ end
 function surface.paneBaseFor(view)
     local list = view.queuePane and view.queuePane.list
     local width = tonumber(call(list, "LaidWidth")) or widthOf(list)
+    surface.pane.list = list
     local hold = surface.paneHoldFor(width)
     local names = surface.paneSet(width, hold)
     if hold == nil then return surface.pane.provider, names end
@@ -3778,7 +3752,7 @@ function surface.paneQueueFor(view)
     if surface.soldShown() then
         local stands = surface.soldDecided("pane", width, function()
             return whole and surface.soldFitsWhole(pane.columns, function()
-                return surface.soldFits(pane.columns, sold, width, 0, pane.item.min)
+                return surface.soldFits(list, pane.columns, sold, width, 0, pane.item.min)
             end)
         end, surface.soldReady(queueProvider.rows))
         if stands then columns = sold end
@@ -3993,52 +3967,33 @@ local function rowStateText(model, full)
             end
             local vendor = tonumber(skip.vendorCopper) ~= nil and surface.coins(skip.vendorCopper)
                 or nil
-            if low == nil and vendor ~= nil and tonumber(skip.ageSeconds) ~= nil then
+            if low == nil and vendor ~= nil then
                 return BBB.FormatLabel("AUC_SOURCE_LIVE_EMPTY", "nobody else is selling it · %s",
                     (ageWords(skip.ageSeconds)))
-            end
-            if low ~= nil and vendor ~= nil then
-                if tonumber(skip.ageSeconds) ~= nil then
-                    return BBB.FormatLabel("AUC_SKIP_VENDOR_AGED",
-                        "lowest listing %s · %s · vendor price %s", low,
-                        (ageWords(skip.ageSeconds)), vendor)
-                end
-                return BBB.FormatLabel("AUC_SKIP_VENDOR",
-                    "lowest listing %s · vendor price %s", low, vendor)
+            elseif vendor ~= nil then
+                return BBB.FormatLabel("AUC_SKIP_VENDOR_AGED",
+                    "lowest listing %s · %s · vendor price %s", low,
+                    (ageWords(skip.ageSeconds)), vendor)
             end
             -- The listing above the min price that the offered price undercuts.
             local nextOver = tonumber(skip.offerCopper) ~= nil and tonumber(skip.nextCopper) ~= nil
                 and surface.coins(skip.nextCopper) or nil
-            local silver = skip.vendorSilver == true
             -- A min price that comes from the rules' share of the min buyout says so, or it would
             -- look like a figure the player typed.
             local share = tonumber(skip.minPercent)
-            if min ~= nil and share ~= nil and not silver then
+            if min ~= nil and share ~= nil then
                 min = BBB.FormatLabel("AUC_MIN_OF_BUYOUT", "%s (%d%% of min buyout)", min, share)
             end
             if low ~= nil and min ~= nil and nextOver ~= nil then
-                if silver then
-                    return BBB.FormatLabel("AUC_SKIP_VENDOR_SILVER_NEXT",
-                        "lowest listing %s · vendor price rounded up to %s · next listing %s",
-                        low, min, nextOver)
-                end
                 return BBB.FormatLabel("AUC_SKIP_NEXT",
                     "lowest listing %s · your min price %s · next listing %s", low, min, nextOver)
             end
             if low ~= nil and min ~= nil then
+                -- The Classic clients give no age.
                 if tonumber(skip.ageSeconds) ~= nil then
-                    if silver then
-                        return BBB.FormatLabel("AUC_SKIP_VENDOR_SILVER_AGED",
-                            "lowest listing %s · %s · vendor price rounded up to %s", low,
-                            (ageWords(skip.ageSeconds)), min)
-                    end
                     return BBB.FormatLabel("AUC_SKIP_FIGURES_AGED",
                         "lowest listing %s · %s · your min price %s", low,
                         (ageWords(skip.ageSeconds)), min)
-                end
-                if silver then
-                    return BBB.FormatLabel("AUC_SKIP_VENDOR_SILVER",
-                        "lowest listing %s · vendor price rounded up to %s", low, min)
                 end
                 return BBB.FormatLabel("AUC_SKIP_FIGURES",
                     "lowest listing %s · your min price %s", low, min)
@@ -4260,23 +4215,21 @@ local function refillQueue()
             hours, have, sold)
         local wide = table.concat({ wideLine, wideTag, wideBare, wideShort, wideShortest,
             shortest }, "\1")
+        -- A task refused before its stack shape was read shows the count it asks for. A
+        -- commodity is one post of every unit, so it shows no stacks.
+        local asked = model.source == "plan" and tonumber(model.qty) or nil
+        local qty = (stackSize > 0 and (model.commodity == true
+                and quantityText(stackSize * numStacks, 1)
+                or quantityText(stackSize, numStacks)))
+            or (asked ~= nil and asked > 0 and tostring(math.floor(asked))) or ""
+        local share = surface.haveText(model, have)
         local held = queueProvider.memo[index]
-        if held == nil or held.stackSize ~= stackSize or held.numStacks ~= numStacks
-            or held.have ~= have or held.hours ~= hours or held.source ~= source
-            or held.sub ~= sub or held.commodity ~= model.commodity or held.wide ~= wide
-            or held.sold ~= sold then
-            queueProvider.memo[index] = { stackSize = stackSize, numStacks = numStacks,
-                have = have, hours = hours, source = source, sub = sub,
-                commodity = model.commodity, wide = wide, sold = sold }
-            -- A task refused before its stack shape was read shows the count it asks for. A
-            -- commodity is one post of every unit, so it shows no stacks.
-            local asked = model.source == "plan" and tonumber(model.qty) or nil
-            queueProvider.cache:Set(index, "qty",
-                (stackSize > 0 and (model.commodity == true
-                    and quantityText(stackSize * numStacks, 1)
-                    or quantityText(stackSize, numStacks)))
-                or (asked ~= nil and asked > 0 and tostring(math.floor(asked))) or "")
-            queueProvider.cache:Set(index, "have", surface.haveText(model, have))
+        if held == nil or held.qty ~= qty or held.share ~= share or held.hours ~= hours
+            or held.source ~= source or held.sub ~= sub or held.wide ~= wide or held.sold ~= sold then
+            queueProvider.memo[index] = { qty = qty, share = share, hours = hours, source = source,
+                sub = sub, wide = wide, sold = sold }
+            queueProvider.cache:Set(index, "qty", qty)
+            queueProvider.cache:Set(index, "have", share)
             queueProvider.cache:Set(index, "duration",
                 hours ~= nil and durationText(hours) or "")
             queueProvider.cache:Set(index, "source", source)
@@ -4371,8 +4324,12 @@ function surface.sortRows(key, dir)
     for place, model in ipairs(rows) do uids[place] = model.taskUid end
     if ask("AHPostSeatRows", uids) ~= true then return end
     surface.order = { key = key, dir = dir }
+    surface.orderMoved()
+end
+
+-- The page's own first pick is the first of the order it stands in; the player's stays.
+function surface.orderMoved()
     refillQueue()
-    -- The page's own first pick is the first of the order it stands in; the player's stays.
     if surface.ownFirst and surface.ownPick ~= nil and surface.ownPick == selected then
         local first = surface.firstToPick()
         if first ~= nil and first ~= selected then
@@ -4385,13 +4342,28 @@ end
 
 queueProvider.firstSort = { total = "desc" }
 
--- The list asks at a click (`surface.sortClick`), and again at every refill for the order it
--- marks: the rows hold the places that click gave them, and an order the visit's end dropped is
--- marked no more.
+-- An order goes with its column, which the player hides on every mount at once.
+function surface.orderHidden()
+    local order = surface.order
+    for _, view in ipairs(order ~= nil and views or {}) do
+        local list = type(view.queuePane) == "table" and view.queuePane.list or nil
+        if list ~= nil and UI.ListColumnHidden(list, order.key) then return true end
+    end
+    return false
+end
+
+-- The list asks at a click (`surface.sortClick`), at every refill for the order it marks, and as that order's column is
+-- hidden, then for the first column's. The rows hold the places the click gave them, and an order that the visit's end or
+-- its column dropped is marked no more.
 function queueProvider:sort(key, dir)
     if surface.sortClick then
         surface.sortRows(key, dir)
         return true
+    end
+    if surface.orderHidden() then
+        surface.order = nil
+        ask("AHPostSeatRows")
+        surface.orderMoved()
     end
     local order = surface.order
     return order ~= nil and order.key == key and order.dir == dir and ask("AHPostRowsSeated") == true
@@ -4664,7 +4636,8 @@ local DIFF_REASON_FOR = {
     price_moved = "price_changed",
     -- The price grew too old between the paint and the click.
     not_priced = "price_changed",
-    cap_exceeded = "cap_exceeded",
+    -- A task's posting limit counts units; the panel's own `cap_exceeded` is a max price.
+    cap_exceeded = "qty_changed",
     qty_short = "qty_changed",
     -- Another row took the stock this one counted on.
     reserved = "qty_changed",
@@ -4672,14 +4645,14 @@ local DIFF_REASON_FOR = {
     revalidation_diff = "quote_changed",
     -- The player can accept these two, so they need a reason.
     shortfall = "qty_changed",
-    cap_reduced = "cap_exceeded",
+    cap_reduced = "qty_changed",
 }
 
 -- Shortfalls and caps are counts, never money.
 local DIFF_FIELD_FOR = {
     shortfall = { key = "qty", kind = "count" },
     price_moved = { key = "unitPrice", kind = "money" },
-    cap_reduced = { key = "cap", kind = "count" },
+    cap_reduced = { key = "qty", kind = "count" },
 }
 
 local function diffFor(latched)
@@ -4944,6 +4917,10 @@ local function commitTerms(terms, uid, typed)
         return false
     end
     local ok, _, sentence = ask("AHPostSetTerms", uid, terms)
+    -- Other terms are another post, so a failed one's ending goes, as when the row is picked afresh.
+    if ok == true and lastSettle ~= nil and lastSettle.taskUid == uid and lastSettle.result == "failed" then
+        spent[uid], warnings[uid], lastSettle = nil, nil, nil
+    end
     if ok == true or typed then
         editNote = nil
     else
@@ -4961,7 +4938,16 @@ local function commitPrice(box, editor, fromEnter)
     local copper, valid = box:Reparse()
     if not valid then return end
     if copper == nil then
-        surface.emptyLetGo(editor, box, commitTerms({ unitCopper = false }, editor._uid))
+        local row = ask("AHPostRow", editor._uid)
+        -- Found empty and left so, it takes back no price: one typed at the other house would go with it.
+        local taken = box._painted == nil and not (type(row) == "table" and row.fixedCopper ~= nil)
+            or commitTerms({ unitCopper = false }, editor._uid)
+        if taken then
+            -- So that the repaint writes the suggested price into it.
+            box._painted = nil
+            scheduleRefresh()
+        end
+        surface.emptyLetGo(editor, box, taken)
         return
     end
     -- Enter over the offered price takes it. Leaving the box does not, because the player may only
@@ -5327,6 +5313,16 @@ function surface.countLetGo(editor, handle)
     scheduleRefresh()
 end
 
+-- Escape puts back the price the keyboard found in the box. Where that was the suggested one or one on offer, the row has
+-- no price of the player's own again (Retail and WoW Forever).
+function surface.priceEscaped(editor)
+    if ask("AHPostRetailOrForever") ~= true or editor.price._own ~= false then return end
+    local row = ask("AHPostRow", editor._uid)
+    if type(row) == "table" and row.fixedCopper ~= nil then
+        commitTerms({ unitCopper = false }, editor._uid)
+    end
+end
+
 -- Escape goes back to the number from before the typing (Retail and WoW Forever).
 function surface.countEscaped(editor, handle, key)
     if ask("AHPostRetailOrForever") ~= true then return end
@@ -5499,6 +5495,7 @@ buildEditorControls = function(editor)
         call(editor.price, "HookScript", "OnEditFocusLost", function(box)
             commitPrice(box, editor)
         end)
+        call(editor.price, "HookScript", "OnEscapePressed", function() surface.priceEscaped(editor) end)
     end
     editor.reset = UI.Button(editor, {
         kind = "ghost", fit = true, minWidth = 96, height = editor._press,
@@ -5770,7 +5767,7 @@ function surface.noValueSource()
     return ask("HasPricePool") == false and ask("LocalSweepOnlyMarket") ~= true
 end
 
--- Why the last rule edit was refused; shown until one succeeds.
+-- Why the last rule edit was refused; shown until one succeeds or the panel opens again.
 local rulesNote = nil
 
 local function commitRule(field, value)
@@ -5780,6 +5777,8 @@ local function commitRule(field, value)
         rulesNote = nil
     else
         rulesNote = type(sentence) == "string" and sentence or defaultEditRefusal()
+        -- The control can still have the keyboard, which keeps the repaint below from writing the stored rule into it.
+        scheduleRefresh()
     end
     BBB:AuctioningRefresh()
     return ok == true
@@ -5831,12 +5830,17 @@ function surface.fitRuleBoxes(rules)
     if moved and type(grid.Layout) == "function" then pcall(grid.Layout, grid) end
 end
 
--- An empty or unreadable box changes nothing.
+-- An empty box, an unreadable amount and a refused one change nothing, so the box shows the stored rule again once the
+-- keyboard has left it. So does one hidden under the caret on Retail and WoW Forever: a half-typed amount is not kept.
 local function commitMoneyRule(field, box)
     if painting or type(box) ~= "table" then return end
-    local copper, valid = box:Reparse()
-    if not valid or copper == nil or copper == box._painted then return end
-    commitRule(field, copper)
+    if BBB.FIRST_OPEN ~= true or call(box, "IsVisible") ~= false then
+        local copper, valid = box:Reparse()
+        if copper ~= nil and (copper == box._painted or commitRule(field, copper)) then return end
+        if not valid then rulesNote = call(box, "InvalidReason") or defaultEditRefusal() end
+    end
+    box._painted = nil
+    scheduleRefresh()
 end
 
 -- Echoes only an amount being typed, never the stored one the box already shows.
@@ -6130,6 +6134,7 @@ end
 function BBB:AuctioningToggleRules(open)
     if open == nil then open = not rulesOpen end
     if rulesOpen and not open and not surface.finishRuleEdit() then return true end
+    if not rulesOpen then rulesNote = nil end
     rulesOpen = open and true or false
     releaseEditorFocus()
     if rulesOpen then
@@ -6296,8 +6301,7 @@ local function buildDetail(view, host)
         mode = "table", justify = "LEFT",
         point = { "LEFT", detail.depositLabel or detail, "RIGHT", themeSpace("sm", 4), 0 },
     })
-    -- Long for translations and for a blocked row's reason; a row that cannot post has no editor,
-    -- which leaves the room.
+    -- Long for translations and for a blocked row's reason; under an editor `placeNote` allows it four.
     detail.note = UI.TextBlock(detail, {
         maxLines = 5, font = "small", color = "text.mid",
     })
@@ -6690,50 +6694,15 @@ end
 
 -- Searches the focused row again when its price is too old to post at.
 local function repriceFocused(uid)
-    if uid == nil or uid ~= selected or not visitOpen then return false end
-    local _, _, refused = ask("AHPostFocus", uid, { reread = true })
+    if uid == nil or uid ~= selected or not visitOpen then return end
+    ask("AHPostFocus", uid, { reread = true })
     scheduleRefresh()
-    -- A reason here means no new search went out and the old reading stands.
-    return true, refused
 end
 
 -- The stop a press over a reading grown too old leaves on the bar: `low`, whether the bar called
 -- the price a low one at that very click. Asked before the row is read again.
 function surface.staleStop(uid)
     return { taskUid = uid, kind = "stale", low = surface.lowText(ask("AHPostRow", uid)) ~= nil }
-end
-
--- Says why a Refresh read nothing, so the bar does not claim a new price check.
-function surface.refreshRefused(uid, refused)
-    if uid == nil or refused == nil then return false end
-    surface.notPosted = { taskUid = uid, kind = "searches",
-        sentence = refused == "scan_running" and STATE_TEXT.sweep_in_flight()
-            or STATE_TEXT.budget_spent() }
-    if refused == "scan_running" then surface.oweReread(uid) end
-    return true
-end
-
--- On Retail and WoW Forever, a read that the market scan turned back is made once the scan ends.
-function surface.oweReread(uid)
-    if uid == nil or surface.rereadOwed == uid or ask("AHPostRetailOrForever") ~= true then
-        return
-    end
-    surface.rereadWatch = surface.rereadWatch or {}
-    UI.SweepHold.watch(surface.rereadWatch, surface.rereadAfterScan, surface.visitOpen)
-    if surface.rereadWatch.shown ~= nil then surface.rereadOwed = uid end
-end
-
-function surface.rereadAfterScan()
-    local uid = surface.rereadOwed
-    if uid == nil then return end
-    if UI.SweepHold.which() ~= nil then
-        UI.SweepHold.watch(surface.rereadWatch, surface.rereadAfterScan, surface.visitOpen)
-        return
-    end
-    surface.rereadOwed = nil
-    if uid ~= selected or not visitOpen then return end
-    if surface.notPosted ~= nil and surface.notPosted.taskUid == uid then surface.notPosted = nil end
-    repriceFocused(uid)
 end
 
 -- How long a reading may stand under a press on Retail and WoW Forever; nil elsewhere, for the
@@ -6969,6 +6938,11 @@ function surface.widestAcceptCount()
     return TEXT.acceptCount(9999)
 end
 
+function surface.postCalls()
+    local state = ask("AHPostQueueState")
+    return type(state) == "table" and state.postCalls or nil
+end
+
 -- Both posting presses are built again whenever the "post" mechanism changes, and always together.
 -- The old ones are hidden, since frames cannot be destroyed. They run `AHPostConfirm`, never a bare
 -- binder, which would skip the lane's checks, its receipt and its watch for the outcome.
@@ -7021,8 +6995,7 @@ local function mountPostConfirms(view)
             local drawnArmed = view.armedPress == post
             surface.noteHandOn(view, true)
             local stopped = surface.staleStop(uid)
-            local _, refused = repriceFocused(uid)
-            if surface.refreshRefused(uid, refused) then return end
+            repriceFocused(uid)
             if uid ~= nil and drawnArmed and ask("AHPostRetailOrForever") == true then
                 surface.notPosted = stopped
             end
@@ -7054,7 +7027,8 @@ local function mountPostConfirms(view)
         end,
         perform = function(ctx)
             local uid = ctx and ctx.taskUid
-            local ok, reason, detail = ask("AHPostConfirm", uid, ctx and ctx.opts or nil)
+            local ok, reason, detail = Surface.send(surface.postCalls, "AHPostConfirm", uid,
+                ctx and ctx.opts or nil)
             -- On the next frame, so the repaint cannot arm again the press this click made.
             scheduleRefresh()
             if ok == true then return true end
@@ -7096,8 +7070,7 @@ local function mountPostConfirms(view)
             surface.noteActive()
             surface.takeOver(ctx and ctx.taskUid)
             surface.noteHandOn(view, true)
-            local _, refused = repriceFocused(ctx and ctx.taskUid)
-            surface.refreshRefused(ctx and ctx.taskUid, refused)
+            repriceFocused(ctx and ctx.taskUid)
         end,
         revalidate = function(ctx)
             surface.noteActive()
@@ -7122,7 +7095,8 @@ local function mountPostConfirms(view)
         end,
         perform = function(ctx)
             local uid = ctx and ctx.taskUid
-            local ok, reason, detail = ask("AHPostConfirm", uid, ctx and ctx.opts or nil)
+            local ok, reason, detail = Surface.send(surface.postCalls, "AHPostConfirm", uid,
+                ctx and ctx.opts or nil)
             scheduleRefresh()
             if ok == true then return true end
             if uid ~= nil and type(detail) == "table" and detail.warning == true then
@@ -7359,8 +7333,8 @@ local function buildBar(view, host)
         surface.noteHandOn(view, true)
         return true
     end, scheduleRefresh)
-    -- On Retail and WoW Forever these two stand in the bag list's head, so Post's place is only
-    -- ever Post's. The dock's head has no room for them.
+    -- On Retail and WoW Forever the price check stands in the bag list's head, so Post's place is only
+    -- ever Post's. The dock's head has no room for it.
     if ask("AHPostRetailOrForever") == true then
         local pane = view.queuePane
         local head = UI.Frame(pane, {})
@@ -7381,15 +7355,8 @@ local function buildBar(view, host)
                 UI.AttachTooltip(priceAll, { captionFn = CAPTION.BUILD,
                     bodyFn = TEXT.buildTip, reasonFn = function() return priceAll:Reason() end })
             end
-            pane.headPause = UI.SweepHold.press(head, function()
-                surface.noteHandOn(view, true)
-                return true
-            end, scheduleRefresh)
-            for _, press in ipairs({ pane.priceAll, pane.headPause }) do
-                call(press, "Hide")
-                call(press, "ClearAllPoints")
-                call(press, "SetPoint", "RIGHT", head, "RIGHT", 0, 0)
-            end
+            call(pane.priceAll, "ClearAllPoints")
+            call(pane.priceAll, "SetPoint", "RIGHT", head, "RIGHT", 0, 0)
         end
     end
     mountPostConfirms(view)
@@ -7927,6 +7894,7 @@ end
 local function relayout(view)
     local stack = view.stack
     if type(stack) ~= "table" then return false end
+    surface.measureIn(view)
     local pane = view.myPane
     local rowHeight = themeRow("nav", 24)
     local height
@@ -8128,8 +8096,8 @@ local function buildView(container, host, kind)
     local view = { container = container, host = host, mode = nil, dirty = true,
         kind = kind }
     surface.hearPrices()
-    sizeTimeLeftColumn()
-    sizeCountColumns()
+    probes.size = nil
+    surface.measureIn(view)
     local stack = UI.Stack(container, {
         gap = 0,
         point = {
@@ -8810,10 +8778,14 @@ local function paintEditor(view, row)
             UI.MoneyInputGrain(box, ask("AHPostPriceGrain"))
         end
         local ok, focused = pcall(function() return box:HasFocus() end)
-        if not (ok and focused) and (moved or box._painted ~= shown) then
-            pcall(box.SetCopper, box, shown)
-            box._painted = shown
-            surface.showEcho(editor, nil)
+        if not (ok and focused) then
+            -- Whose price the box shows, as the keyboard will find it (surface.priceEscaped).
+            box._own = row.fixedCopper ~= nil
+            if moved or box._painted ~= shown then
+                pcall(box.SetCopper, box, shown)
+                box._painted = shown
+                surface.showEcho(editor, nil)
+            end
         end
     end
     editor._offered = offered
@@ -8899,21 +8871,20 @@ function surface.besideText(beside)
         surface.coins(beside.copper), age), step
 end
 
--- Why a price is only offered, and where it came from. `beside` is what else is known of the item's
--- price.
+-- Why a price is only offered, and where it came from: a sighting, else the listing it goes by. `beside`
+-- is what else is known of the item's price.
 local function offerText(offer, beside)
     local age = (ageWords(offer.ageSeconds))
     if tonumber(offer.seenCopper) ~= nil then
         return surface.seenText(offer.seenCopper, offer.ageSeconds, offer.ownScan)
     end
-    local lowest, unit = tonumber(offer.lowestCopper), tonumber(offer.unitCopper)
-    local listing = lowest ~= nil and surface.coins(lowest) or nil
-    local named = (listing ~= nil and unit ~= nil and not offer.own)
-        and surface.undercutNamed(offer.undercutCopper, lowest, unit) or nil
+    local listing = surface.coins(offer.lowestCopper) or ""
+    local named = not offer.own
+        and surface.undercutNamed(offer.undercutCopper, offer.lowestCopper, offer.unitCopper) or nil
     -- Past a bait listing the one named is not the lowest; where it is matched, it is the player's
     -- own.
     local passed = surface.baitPassed(offer.bait)
-    local against = listing ~= nil and surface.besideText(beside) or nil
+    local against = surface.besideText(beside)
     if against ~= nil then
         return metaText(surface.passed(surface.listingAt(listing, offer.ageSeconds, offer.own,
             passed), offer.bait), against)
@@ -8926,18 +8897,16 @@ local function offerText(offer, beside)
         return BBB.FormatLabel("AUC_OFFER_LINE",
             "no market value to compare with · lowest listing %s, less your %s undercut · %s",
             listing, surface.coins(named) or "", age)
-    elseif listing ~= nil and offer.own then
+    elseif offer.own then
         return surface.passed(BBB.FormatLabel("AUC_SOURCE_OFFER_OWN_AT",
             "no market value to compare with · your listing %s · %s", listing, age),
             offer.bait)
-    elseif listing ~= nil and passed then
+    elseif passed then
         return surface.passed(BBB.FormatLabel("AUC_SOURCE_OFFER_LISTING_AT",
             "no market value to compare with · next listing %s · %s", listing, age), offer.bait)
-    elseif listing ~= nil then
-        return BBB.FormatLabel("AUC_OFFER_LINE_AT",
-            "no market value to compare with · lowest listing %s · %s", listing, age)
     end
-    return BBB.FormatLabel("AUC_OFFER_LINE_AGE", "no market value to compare with · listings read %s", age)
+    return BBB.FormatLabel("AUC_OFFER_LINE_AT",
+        "no market value to compare with · lowest listing %s · %s", listing, age)
 end
 
 -- Nothing prices the item, or the client did not answer the search.
@@ -9287,7 +9256,9 @@ function surface.youGet(view, row, quantity, unit, total)
 end
 
 -- Set off from the price before it, whose "each" would else run into it.
-function TEXT.youGet() return "· " .. label("AUC_BAR_YOU_GET", "you get") end
+function TEXT.youGet()
+    return (BBB.JoinSeparator():gsub("^%s+", "")) .. label("AUC_BAR_YOU_GET", "you get")
+end
 
 -- True when the player's last post on this row already went out at a price this low.
 function surface.tookFall(bar, row)
@@ -9341,13 +9312,13 @@ function surface.joinSeparator()
 end
 
 -- Drops the period of a sentence that another fact follows, but not of an abbreviation ("24 Std.",
--- "24 ч."). Lengths are in bytes, so a Cyrillic letter counts as two.
+-- "24 ч."), which Korean writes none of. Lengths are in bytes, so a Cyrillic letter counts as two.
 function surface.joinFacts(parts)
     local text = nil
     for index, part in ipairs(parts) do
         local word = index < #parts and part:find(" ", 1, true) and part:match("(%S+)%.$")
             or nil
-        if word and not word:find("%.$") and (#word >= 4 or word:find("^%l")) then
+        if word and not word:find("%.$") and (#word >= 4 or word:find("^[%l\227-\237]")) then
             part = part:sub(1, -2)
         end
         text = text ~= nil and metaText(text, part) or part
@@ -9528,14 +9499,6 @@ local WAIT_STATES = {
 local function sectionLine(bar, state, row)
     local primary = bar:Primary()
     local phase = primary ~= nil and call(primary, "Phase") or nil
-    local refused = surface.notPosted
-    if row ~= nil and type(refused) == "table" and refused.kind == "searches"
-        and refused.taskUid == row.taskUid and (phase == "stale" or phase == "armed") then
-        local said = refused.sentence
-        bar:SetState("disarmed", { titleResolver = TEXT.notPostedTitle,
-            becauseResolver = function() return said end, tone = "warn" })
-        return true
-    end
     -- The client's second press listed all of this row, but the game may still refuse it for a
     -- moment.
     if row ~= nil and (tonumber(row.leftQty) or 0) <= 0 and ask("AHPostConfirmWaits", row.taskUid) == true then
@@ -9880,6 +9843,8 @@ local function reconcilePost()
         scheduleRefresh()
     elseif outcome.outcome == "failed" then
         if clear ~= nil then pcall(clear, pending.taskUid) end
+        -- The press's ending is a refusal now, which other terms take away (commitTerms).
+        if lastSettle ~= nil and lastSettle.taskUid == pending.taskUid then lastSettle.result = "failed" end
         if bar ~= nil then
             bar:SetState("disarmed", { becauseResolver = postOutcomeSentence("failed", outcome),
                 failed = true })
@@ -10154,10 +10119,8 @@ function surface.paintRulesBack(view)
     call(back, "Show")
 end
 
--- The head's one slot, for the price check or the sweep's pause. It is as wide as the wider of
--- them, so the counts beside it never move. While the price check cannot run it stands greyed, and
--- its hover says why.
-function surface.headPress(view, press, shown, ready, why)
+-- The price check in the head. While it cannot run it stands greyed, and its hover says why.
+function surface.headPress(view, shown, ready, why)
     local pane = view.queuePane
     local toggle = type(pane) == "table" and pane.rulesToggle or nil
     local slot = type(pane) == "table" and pane.headSlot or nil
@@ -10166,32 +10129,22 @@ function surface.headPress(view, press, shown, ready, why)
         call(slot, "Hide")
         return false
     end
+    local press = pane.priceAll
     local height = tonumber(call(toggle, "GetHeight")) or surface.pressHeight(pane._kind)
-    local width = 0
-    for _, each in pairs({ pane.priceAll, pane.headPause }) do
-        call(each, "Refresh")
-        local fit = tonumber(call(each, "FitWidth")) or 0
-        if each._headWidth ~= fit or each._headHeight ~= height then
-            each._headWidth, each._headHeight = fit, height
-            call(each, "SetSize", fit, height)
-        end
-        if fit > width then width = fit end
-        if each ~= press then call(each, "Hide") end
-    end
+    call(press, "Refresh")
+    local width = tonumber(call(press, "FitWidth")) or 0
     if slot._width ~= width or slot._height ~= height then
         slot._width, slot._height = width, height
+        call(press, "SetSize", width, height)
         call(slot, "SetSize", width > 0 and width or 1, height)
     end
     call(slot, rulesOpen and "Hide" or "Show")
-    if press == pane.priceAll then
-        if ready == true then
-            call(press, "SetReason", nil)
-        else
-            local reason = why or surface.headReason("building")
-            call(press, "SetReason", reason[1], reason[2])
-        end
+    if ready == true then
+        call(press, "SetReason", nil)
+    else
+        local reason = why or surface.headReason("building")
+        call(press, "SetReason", reason[1], reason[2])
     end
-    if press ~= nil and not rulesOpen then call(press, "Show") end
     return true
 end
 
@@ -10246,14 +10199,10 @@ local function paintPresses(bar, state, row, primary)
     -- armed.
     call(bar, "HoldPrimaryPlace", type(view) == "table" and view.mode == "compact"
         and ask("AHPostRetailOrForever") == true)
-    local pause = state == "sweep_in_flight" and not rulesOpen
-        and UI.SweepHold.offer(head and pane.headPause or bar.pause) or nil
-    local offered = nil
+    local pause = state == "sweep_in_flight" and not rulesOpen and UI.SweepHold.offer(bar.pause) or nil
     if head then
-        -- The price check and the pause go to the list's head, so a click aimed at Post never lands
-        -- on them.
+        -- The price check stands in the list's head, so a click aimed at Post never lands on it.
         if awaiting then secondary = bar.clientConfirm end
-        offered = (not awaiting and pause) or pane.priceAll
     elseif awaiting then
         secondary = bar.clientConfirm
         if buildable and not stopped then tertiary = bar.rebuild end
@@ -10268,7 +10217,7 @@ local function paintPresses(bar, state, row, primary)
     end
     if pane ~= nil then
         local shown = head and not ROWLESS_STATES[state] and not DISARMED_STATES[state]
-        surface.headPress(view, offered, shown, buildable and not stopped,
+        surface.headPress(view, shown, buildable and not stopped,
             shown and surface.headReason(state, stopped, row) or nil)
     end
     -- This press completes a post, so it never leaves the first row.
@@ -10301,7 +10250,6 @@ local function paintBar(view, state)
         row = ask("AHPostRow", uid)
         if type(row) ~= "table" then row = nil end
     end
-    if row ~= nil and row.quoted and row.waits == "scan_running" then surface.oweReread(uid) end
 
     -- In the dock a message goes above the presses, so they never move.
     call(bar, "SetStateOnTop", view.mode == "compact")
@@ -10395,7 +10343,6 @@ local function paintBar(view, state)
 
     -- Armed against the age of the reading the bar shows, not the moment of arming.
     local armedPress, armedKey = nil, nil
-    view.shownKey = nil
     -- On Retail and WoW Forever nothing arms while the row's own search is about to replace the
     -- reading, unless the price was typed.
     local replaced = row ~= nil and row.pricing and ask("AHPostRetailOrForever") == true
@@ -10405,7 +10352,6 @@ local function paintBar(view, state)
         and not surface.draftHeld(row, primary) then
         local readAt = surface.crossedAt(row, noteReading(uid, row, name, asOf))
         local key = type(reading) == "table" and reading.key or nil
-        view.shownKey = key
         -- A typed price depends on no reading, so its press has no age; the click reads its inputs
         -- again.
         local typed = row.source == "local" and type(row.live) == "table"
@@ -10581,8 +10527,6 @@ function surface.revealRow(list, uid)
     end
     local ok, first, last = pcall(list.VisibleRange, list)
     if index == nil or not ok or first == nil or last == nil then return false end
-    local whole = tonumber(call(list, "VisibleRows"))
-    if whole ~= nil and whole >= 1 then last = first + whole - 1 end
     if index < first then
         list:ScrollTo(index)
     elseif index > last then
@@ -10600,20 +10544,15 @@ local function mirrorSelection(view)
     if ids[1] ~= selected or #ids > (selected ~= nil and 1 or 0) then
         list:SetSelection(selected ~= nil and { selected } or {})
     end
-    -- On Retail and WoW Forever a row the player clicked is scrolled only when it is fully out of
-    -- view, so a second click lands on it again.
+    -- On Retail and WoW Forever a row the player clicked is scrolled only when it is out of view, so
+    -- a second click lands on it again.
     local picked = view.keepPick and selected ~= nil and ask("AHPostRetailOrForever") == true
     if (view.mirror or picked) and selected ~= nil then
         local index = nil
         for i, model in ipairs(queueProvider.rows) do
             if model.taskUid == selected then index = i break end
         end
-        -- `VisibleRange` counts a row that is only partly in view, so use the whole rows.
         local first, last = list:VisibleRange()
-        local whole = tonumber(call(list, "VisibleRows"))
-        if view.mirror and first ~= nil and whole ~= nil and whole >= 1 then
-            last = first + whole - 1
-        end
         if index ~= nil and (first == nil or index < first or index > last) then
             list:ScrollToId(selected)
         end
@@ -10663,6 +10602,7 @@ local function paintView(view)
     if type(pane) ~= "table" then return false end
     local state = BBB:AuctioningState()
     local status = queueState()
+    surface.measureIn(view)
     surface.fitMoney(view)
     paintMyPane(view)
     paintQueueHead(pane, state, status, view.mode == "compact")
@@ -10766,13 +10706,6 @@ local function viewFor(container)
     return nil
 end
 
--- The mode the dock passes, else the one last laid out.
-local function modeFor(container, mode)
-    if mode == "compact" or mode == "wide" then return mode end
-    local view = viewFor(container)
-    return view ~= nil and view.mode or nil
-end
-
 -- Must add up the same parts as `relayout`.
 local function compactNeed(container)
     local listFloor = themeRow("nav", 24) + themeRow("header", 22) + 2 * themeRow(nil, 20)
@@ -10794,31 +10727,13 @@ local function compactNeed(container)
         + themeSpace("sm", 4) + barHeight
 end
 
-local WIDE_OPTIONAL_COLUMNS = { source = true, duration = true }
-
 local entry = {
-    contentWidth = function(container, mode)
-        if modeFor(container, mode) == "compact" then
-            return tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or UI.AUCTIONING_COMPACT_WIDTH
-        end
-        -- The two widest columns are left out: they drop first when room is short, so the host need
-        -- not widen for them.
-        return math.max(declaredListWidth(MY_COLUMNS),
-            declaredListWidth(QUEUE_COLUMNS, WIDE_OPTIONAL_COLUMNS))
+    -- The dock asks for both in its separate window alone, which is always compact.
+    contentWidth = function()
+        return tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or UI.AUCTIONING_COMPACT_WIDTH
     end,
-    contentHeight = function(container, mode)
-        if modeFor(container, mode) == "compact" then return compactNeed(container) end
-        local rowHeight = themeRow("nav", 24)
-        return UI.AUCTIONING_MY_HEIGHT + rowHeight + themeSpace("md", 8)
-            + rowHeight + UI.AUCTIONING_QUEUE_HEIGHT + UI.AUCTIONING_CONFIRM_HEIGHT
-    end,
+    contentHeight = compactNeed,
     contentMinimum = true,
-    build = function(container, host)
-        local view = buildView(container, host, nil)
-        if view == nil then return false end
-        BBB:AuctioningRefresh()
-        return true
-    end,
     -- The dock calls this after the build and on every refit.
     layout = function(container, mode)
         local view = viewFor(container)
@@ -10883,6 +10798,8 @@ local DATA_EVENTS = {
     "AUCTION_ITEM_LIST_UPDATE", "ITEM_SEARCH_RESULTS_UPDATED",
     "COMMODITY_SEARCH_RESULTS_UPDATED",
     "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_HOUSE_POST_ERROR",
+    -- A repaint in a fight takes the presses away, and only its end can bring them back.
+    "PLAYER_REGEN_ENABLED",
 }
 
 local listener = nil
@@ -11015,7 +10932,6 @@ local function ensureListener()
             surface.handOn, surface.buildPick = nil, nil
             surface.openPick, surface.ownPick, surface.run, surface.runOver = nil, nil, nil, nil
             surface.sweepWatch.shown = nil
-            surface.rereadOwed = nil
             surface.gateRelease()
             surface.lockRelease()
             -- The game's refusal of Post counted for this visit only, so the next one offers the

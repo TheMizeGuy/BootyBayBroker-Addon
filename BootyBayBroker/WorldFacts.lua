@@ -92,7 +92,7 @@ local S = {
         "CreateFrame", "GetBuildInfo", "UnitGUID", "UnitPlayerControlled", "UnitFactionGroup",
         "UnitPosition", "UnitOnTaxi", "UnitInVehicle", "IsInInstance",
         "IsTradeskillTrainer", "GetNumTrainerServices", "GetTrainerServiceSkillLine",
-        "CanMerchantRepair", "GetMerchantNumItems", "GetMerchantItemID", "GetMerchantItemInfo",
+        "CanMerchantRepair", "GetMerchantNumItems", "GetMerchantItemID",
         "C_Map.GetBestMapForUnit", "C_Map.GetPlayerMapPosition", "C_Trainer.GetTrainerType",
         "C_TradeSkillUI.GetTradeSkillDisplayName", "C_MerchantFrame.GetItemInfo",
         "C_GossipInfo.GetOptions", "Enum.PlayerInteractionType", "Enum.TrainerType",
@@ -523,20 +523,10 @@ end
 function S.stockItem(i)
     local id = S.int(S.first("GetMerchantItemID", i), 1, S.I32_MAX)
     if id == nil then return nil end
-    local units, available, other
     local info = S.first("C_MerchantFrame.GetItemInfo", i)
-    if type(info) == "table" then
-        units = S.field(info, "stackCount")
-        available = S.field(info, "numAvailable")
-        other = S.field(info, "hasExtendedCost")
-    else
-        local rest = S.tail("GetMerchantItemInfo", 4, i)
-        if rest then
-            units, available, other = S.plain(rest[1]), S.plain(rest[2]), S.plain(rest[5])
-        end
-    end
-    units = S.int(units, 1, S.MAX_UNITS)
-    available = S.int(available, -1, S.I32_MAX)
+    local units = S.int(S.field(info, "stackCount"), 1, S.MAX_UNITS)
+    local available = S.int(S.field(info, "numAvailable"), -1, S.I32_MAX)
+    local other = S.field(info, "hasExtendedCost")
     if units == nil or available == nil or type(other) ~= "boolean" then return nil end
     local flags = 0
     if available >= 0 then flags = flags + S.ITEM_FLAG.limited end
@@ -928,6 +918,24 @@ function S.dayKey(d)
         math.floor(p.posX / S.CELL_YARDS), math.floor(p.posY / S.CELL_YARDS))
 end
 
+-- Whether a merchant's reading lists more goods than the day's row of him, which it then takes out: that
+-- one came before his goods had loaded, or under a filter. Never a row the saved file holds, since the
+-- desktop app may have sent it.
+function S.outdone(store, d)
+    local from = d.kind == "stock" and S.written and S.written.from or nil
+    for i = #store.rows, 1, -1 do
+        local row = store.rows[i]
+        if from == nil or row[1] < from then return false end
+        local c = S.split(row[3])
+        if c ~= nil and c[1] == S.KIND.stock and c[6] == d.id and row[2] == d.day then
+            if #d.items <= c[20] then return false end
+            table.remove(store.rows, i)
+            return true
+        end
+    end
+    return false
+end
+
 -- ── The row ─────────────────────────────────────────────────────────────────
 
 -- `%d` wraps past 32 bits on Windows, and `%.0f` can print "-0".
@@ -1234,8 +1242,9 @@ function S.write(self, details)
     if details.day < store.seenDay then return S.refuse("stale_day") end
     local keys = S.dayMemory(store, details.day)
     local key = S.dayKey(details)
-    if keys[key] then return S.refuse("duplicate") end
-    if store.seenRows >= S.MAX_DAY_ROWS then
+    local again = keys[key]
+    if again and not S.outdone(store, details) then return S.refuse("duplicate") end
+    if not again and store.seenRows >= S.MAX_DAY_ROWS then
         S.bump(store, "dayLost")
         return S.refuse("day_full")
     end
@@ -1244,9 +1253,11 @@ function S.write(self, details)
         return S.refuse("overflow")
     end
     store.nextOrdinal = ordinal + 1
-    keys[key] = true
-    store.seenRows = store.seenRows + 1
-    store.seenKeys = store.seenKeys == "" and key or (store.seenKeys .. ";" .. key)
+    if not again then
+        keys[key] = true
+        store.seenRows = store.seenRows + 1
+        store.seenKeys = store.seenKeys == "" and key or (store.seenKeys .. ";" .. key)
+    end
     S.noteWritten(store, ordinal)
     return true
 end
@@ -1380,7 +1391,7 @@ BBB._seams.WorldFactState = function()
     return {
         armed = S.armed(), listening = S.listening, registered = registered,
         events = events, reads = reads,
-        rows = store and #store.rows or 0, capacity = S.cap(), dayRowCap = S.MAX_DAY_ROWS,
+        rows = store and #store.rows or 0, capacity = S.cap(),
         nextOrdinal = store and store.nextOrdinal or nil,
         uploadedThru = store and tonumber(store.uploadedThru) or 0,
         overflowLost = store and tonumber(store.overflowLost) or 0,

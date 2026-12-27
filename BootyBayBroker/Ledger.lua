@@ -34,7 +34,7 @@ local LOCAL_WARN_SHARE = 0.8
 BBB.LEDGER_SEEN_OBSERVATIONS_MAX = BBB.LEDGER_SEEN_OBSERVATIONS_MAX or 600
 
 -- A row not yet uploaded is never dropped for its age, because it is the only copy. The local
--- store, which uploads nothing, drops every row past this age.
+-- store drops every row past this age.
 BBB.LEDGER_RETAIN_DAYS = BBB.LEDGER_RETAIN_DAYS or 90
 
 -- ── Structural ceilings ─────────────────────────────────────────────────────
@@ -56,7 +56,7 @@ local MAX_LEDGER_KEYED_ROWS = 512
 -- The desktop app reads at most 512 entries of either table, so stay below that. `chars` holds one
 -- character, plus any a copied file brought.
 local MAX_LEDGER_ITEM_NAMES = 400
--- The local store's own, which no reader bounds: a mailbox sale whose name finds no room names nothing.
+-- The local store's own: a mailbox sale whose name finds no room names nothing.
 local MAX_LEDGER_LOCAL_NAMES = 800
 local MAX_LEDGER_CHARACTERS = 64
 
@@ -280,9 +280,9 @@ end
 -- page stays stale (`BBB:LedgerRevision`).
 local views = { n = 0, records = setmetatable({}, { __mode = "k" }) }
 
--- The press record (filled under its own heading, below), declared here so the admission
--- chokepoint can name a purchase's press.
-local PF = {}
+-- The press record and what left for room (each filled under its own heading, below), declared here so
+-- the admission chokepoint can name a purchase's press and a new sign-in can count what made room before it.
+local PF, GONE = {}, {}
 
 -- The desktop app drops a row that names no character, so without a name nothing is recorded.
 local function playerName()
@@ -326,10 +326,12 @@ function BBB:UploadFlavorAndRegion()
 
     local flavor = WIRE_FLAVOR_BY_GAME_VERSION[guardedSelf(self, "GetGameVersion")]
     if not flavor then return nil end
-    -- Must run before the prefix is dropped: WoW Forever uploads are US and EU only, and a Hardcore
-    -- character (`HC-US`) would otherwise pass as a normal one.
+    -- Must run before the prefix is dropped: WoW Forever uploads only where its lanes are open, and a
+    -- Hardcore character (`HC-US`) would otherwise pass as a normal one. A region only supposed
+    -- places nobody.
     if flavor == "forever"
-        and guardedSelf(self, "IsCharacterUploadSupported", regionKey) ~= true then
+        and (guardedSelf(self, "IsCharacterUploadSupported", regionKey) ~= true
+            or guardedSelf(self, "RegionUnsettled") == true) then
         return nil
     end
     if flavor == "classic_era" then
@@ -361,6 +363,7 @@ local function marketFor(self)
     return {
         gameVersion = flavor,
         region = region,
+        regionCertain = flavor == "forever" and guardedSelf(self, "RegionCertain") or nil,
         realm = realm,
         faction = faction,
     }
@@ -368,7 +371,7 @@ end
 
 local function sameMarket(a, b)
     return a.gameVersion == b.gameVersion and a.region == b.region
-        and a.realm == b.realm and a.faction == b.faction
+        and a.regionCertain == b.regionCertain and a.realm == b.realm and a.faction == b.faction
 end
 
 -- True where Bridge.lua has no such check; false where the check fails.
@@ -404,6 +407,7 @@ local function copyMarket(market)
     return {
         gameVersion = market.gameVersion,
         region = market.region,
+        regionCertain = market.regionCertain,
         realm = market.realm,
         faction = market.faction,
     }
@@ -426,8 +430,9 @@ BBB.CharacterDb = characterDb
 -- ── The local store ─────────────────────────────────────────────────────────
 --
 -- While no account is signed in through the desktop app, rows go to `localLedger`, which is never
--- uploaded or merged. The desktop app reads other keys only. Rows leave by age or by the player's
--- own clear; once an account is in force the store stays as history.
+-- merged into another store. The desktop app sends its rows once the player shares sales and
+-- purchases. Rows leave by age or by the player's own clear; once an account is in force the store
+-- stays as history.
 local LOCAL_LEDGER_KEY = "localLedger"
 
 -- A store with another number was written by a newer build and is never written over.
@@ -650,6 +655,7 @@ local function ledgerStore(self)
     if store.generation ~= generation then
         local carried = outgoingRows(store)
         local seen = store.seen
+        GONE.signIn(store, carried)
         store.generation = generation
         store.nextOrdinal = 1
         store.uploadedThru = 0
@@ -694,6 +700,10 @@ local function ledgerStore(self)
         RC.loseAll(self)
         store.prior = nil
     end
+    -- An older version did not say how many of those rows had been uploaded: all or none, as the player shares.
+    if store.prior ~= nil and (type(store.gone) ~= "table" or store.gone.carried == nil) then
+        GONE.of(store).carried = guardedSelf(self, "LedgerSyncAllowed") == true and #store.prior.rows or 0
+    end
     healCounter(store, "uploadedThru")
     healCounter(store, "overflowSent")
     healCounter(store, "overflowLost")
@@ -704,7 +714,8 @@ end
 -- ── The clocks ──────────────────────────────────────────────────────────────
 
 -- Never `BBB:ServerNow()`, which can fall back to the PC's clock: an unread invoice would get
--- another identity next session and be booked twice.
+-- another identity next session and be booked twice, and rows would leave by age too early, for
+-- good.
 local function serverClock()
     local seconds = BBB.ClientCall(_G.GetServerTime)
     if type(seconds) ~= "number" or seconds <= 0 or seconds ~= math.floor(seconds) then
@@ -1295,12 +1306,34 @@ local function retiredIn(store, preImage)
         and store.seen[preImage] ~= nil
 end
 
+-- Under an account the local store's answer counts too: an identity spent before the sign-in belongs to a row
+-- that goes to the website as well.
 function BBB:LedgerObservationRetired(preImage)
     if type(preImage) ~= "string" then return false end
-    local store, isLocal = peekStore(self)
-    if retiredIn(store, preImage) then return true end
-    if store and not isLocal then return false end
+    if retiredIn(peekStore(self), preImage) then return true end
+    if self:CollectionGeneration() then return retiredIn(peekLocal(true), preImage) end
     return retiredIn(bookedHistory(self), preImage)
+end
+
+--- Whether an account is in force and this sale was booked before its sign-in, its letter still in the mailbox when
+--- that was last read.
+function BBB:LedgerObservationBefore(preImage)
+    if type(preImage) ~= "string" or not self:CollectionGeneration() then return false end
+    local held = peekLocal(true)
+    return held ~= nil and held.seen[preImage] ~= nil and not retiredIn(held, preImage)
+end
+
+--- Whether this sale, or one alike, is booked and has been forgotten since: a row still held, or the sums of those a
+--- full store gave up, know its letter. Until its first row under a new sign-in the store is the last one's.
+function BBB:LedgerObservationForgotten(preImage)
+    local family, store = observationFamily(preImage), peekStore(self)
+    local seen = store ~= nil and store.seen or {}
+    store = store or readableStore(self)
+    for occurrence = 1, family ~= nil and MAX_INVOICE_OCCURRENCE or 0 do
+        local member = family .. occurrence
+        if seen[member] == nil and (RC.holds(store, member) or GONE.find(store, member) ~= nil) then return true end
+    end
+    return false
 end
 
 -- ── Maintenance ─────────────────────────────────────────────────────────────
@@ -1397,7 +1430,7 @@ local function maintain(self, store)
     local floor = reconcileCaptureFloor(self, store)
 
     -- Only uploaded rows leave by age; any other is the only copy of that sale.
-    local now = addonClock(self)
+    local now = serverClock()
     if not now then return end
     if retentionAt and now - retentionAt < LEDGER_RETENTION_INTERVAL then return end
     retentionAt = now
@@ -1425,6 +1458,225 @@ local function maintain(self, store)
     store.rows = kept
 end
 
+-- ── What left for room ──────────────────────────────────────────────────────
+--
+-- The Dashboard counts a month, and a busy trader's rows in a full signed-in store reach back a week. So
+-- `store.gone.sums` adds up what each row given up for room came to, by the hour and by the player's own day, each
+-- way of trading (GONE.WAYS) for itself: `<h or d><bucket>:<how many>,<copper>,<fees>/...;...`. The desktop app
+-- reads nothing of `gone`. The bound holds every hour and day of someone who trades around the clock.
+local MAX_LEDGER_GONE_BYTES = 16000
+
+GONE.HOUR = 3600
+-- How far back any page counts by the hour, and by the day (GoldSources.lua).
+GONE.HOURS, GONE.DAYS = 194, 31
+-- The kind that stands for each way. A cancel counts with the posts, and a letter with no invoice booked as the
+-- sale or the purchase it was.
+GONE.WAYS = { "sale_invoice_observed", "purchase_observed", "vendor_sale_observed", "vendor_purchase_observed",
+    "post_observed" }
+
+function GONE.of(store)
+    if type(store.gone) ~= "table" then store.gone = {} end
+    return store.gone
+end
+
+-- A stored count, 0 for one that is none.
+function GONE.count(value)
+    local n = tonumber(value)
+    if n == nil or n ~= n or n < 0 or n >= 2 ^ 53 then return 0 end
+    return math.floor(n)
+end
+
+function GONE.later(a, b)
+    if not validSafeInteger(a) then return validSafeInteger(b) and b or nil end
+    return validSafeInteger(b) and b > a and b or a
+end
+
+-- The store's own two counters are of this sign-in, since the desktop app judges by them what the website lacks.
+-- Those of earlier ones stand in `gone`: `sent` rows given up that had been uploaded and `lost` that never were, `at`
+-- when the newest is from, and `carried`, how many of `store.prior` had been uploaded. Here are some more.
+function GONE.tell(store, sent, lost, at)
+    if sent + lost == 0 then return end
+    local gone = GONE.of(store)
+    gone.sent, gone.lost = GONE.count(gone.sent) + sent, GONE.count(gone.lost) + lost
+    gone.at = GONE.later(gone.at, at)
+end
+
+-- The store starts under a new sign-in with `rows` carried over: first those it had carried before, then its own.
+function GONE.signIn(store, rows)
+    if type(store.gone) == "table" then store.gone.before, store.gone.told = GONE.unsummed(store), 0 end
+    GONE.tell(store, GONE.count(store.overflowSent), GONE.count(store.overflowLost), store.overflowAt)
+    if #rows == 0 then return end
+    local gone, own = GONE.of(store), type(store.rows) == "table" and #store.rows or 0
+    local carried, thru = GONE.count(gone.carried), math.max(tonumber(store.uploadedThru) or 0, legacyWatermark(store))
+    for i = math.max(1, #rows - own + 1), #rows do
+        if rows[i][1] <= thru then carried = carried + 1 end
+    end
+    gone.carried = carried
+end
+
+--- How many rows ever made room in the store, uploaded and never, and when the newest of them is from.
+function GONE.all(store)
+    local gone = type(store.gone) == "table" and store.gone or {}
+    return GONE.count(store.overflowSent) + GONE.count(gone.sent), GONE.count(store.overflowLost) + GONE.count(gone.lost),
+        GONE.later(store.overflowAt, gone.at)
+end
+
+-- When the newest row is from that a full store gave up under a version which added none of it up: `before`, once the
+-- sums have begun, and the store's own date where its counters moved on from `told` under an older version since.
+function GONE.unsummed(store)
+    local gone = type(store.gone) == "table" and store.gone or {}
+    if type(gone.sums) ~= "string" then return (select(3, GONE.all(store))) end
+    local moved = GONE.count(store.overflowSent) + GONE.count(store.overflowLost) ~= GONE.count(gone.told)
+    return GONE.later(gone.before, moved and store.overflowAt or nil)
+end
+
+function GONE.wayOf(row)
+    if row.kind == RC.KIND or row.kind == "sale_invoice_observed" then return row.buyer and 2 or 1 end
+    if row.kind == "cancel_observed" then return 5 end
+    for way, kind in ipairs(GONE.WAYS) do
+        if kind == row.kind then return way end
+    end
+    return nil
+end
+
+-- The sums as cells, `{ key, scale, index, text, [way] = { count, copper, cost } }` each, read once per string.
+function GONE.cells(store)
+    local text = type(store.gone) == "table" and store.gone.sums or nil
+    if type(text) ~= "string" then text = "" end
+    local memo = GONE.memo
+    if memo ~= nil and memo.text == text then return memo end
+    memo = { text = text, list = {}, by = {}, rows = {} }
+    for key, parts in text:gmatch("([hd]%d+):([^;]*)") do
+        local cell, way = { key = key, scale = key:sub(1, 1), index = tonumber(key:sub(2)),
+            text = key .. ":" .. parts }, 0
+        for part in (parts .. "/"):gmatch("([^/]*)/") do
+            local count, copper, cost = part:match("^(%d+),(%-?%d+),(%-?%d+)$")
+            way = way + 1
+            if count ~= nil and GONE.WAYS[way] ~= nil then
+                cell[way] = { tonumber(count), tonumber(copper), tonumber(cost) }
+            end
+        end
+        memo.list[#memo.list + 1], memo.by[key] = cell, cell
+    end
+    GONE.memo = memo
+    return memo
+end
+
+-- A row that a full store gives up, into its hour and its day; with `back`, when it was first booked, out of them.
+-- Answers its record where it counts.
+function GONE.add(store, row, back)
+    local gone = GONE.of(store)
+    gone.before = GONE.unsummed(store)
+    if type(gone.sums) ~= "string" then gone.sums = "" end
+    local record = views.recordOf(store, row)
+    local way = record ~= nil and GONE.wayOf(record) or nil
+    local now, dayOf = addonClock(BBB), BBB.LocalDayIndex
+    if way == nil or now == nil or type(dayOf) ~= "function" then return end
+    local memo, list, size = GONE.cells(store), {}, 0
+    local oldest = { h = math.floor(now / GONE.HOUR) - GONE.HOURS, d = dayOf(now) - GONE.DAYS }
+    local at, n = back or record.at, back and -1 or 1
+    for scale, index in pairs({ h = math.floor(at / GONE.HOUR), d = dayOf(at) }) do
+        local key = ("%s%.0f"):format(scale, index)
+        local cell = memo.by[key]
+        if cell == nil and not back then
+            cell = { key = key, scale = scale, index = index }
+            memo.list[#memo.list + 1], memo.by[key] = cell, cell
+        end
+        local part = cell ~= nil and cell[way] or { 0, 0, 0 }
+        if part[1] + n >= 0 then
+            cell[way] = part[1] + n > 0
+                and { part[1] + n, part[2] + n * (record.sale + record.purchase), part[3] + n * record.cost } or nil
+            local parts = {}
+            for i = 1, #GONE.WAYS do
+                local each = cell[i]
+                parts[i] = each and token(each[1]) .. "," .. token(each[2]) .. "," .. token(each[3]) or ""
+            end
+            cell.text = key .. ":" .. table.concat(parts, "/")
+        end
+    end
+    for _, cell in ipairs(memo.list) do
+        if cell.index > oldest[cell.scale] then
+            list[#list + 1], size = cell, size + #cell.text + 1
+        end
+    end
+    -- Past the bound the oldest hour goes first, whose day still has its figures.
+    while size > MAX_LEDGER_GONE_BYTES do
+        local first = 1
+        for i = #list, 1, -1 do first = list[i].scale == "h" and i or first end
+        size = size - #table.remove(list, first).text - 1
+    end
+    local texts, by = {}, {}
+    for i, cell in ipairs(list) do texts[i], by[cell.key] = cell.text, cell end
+    gone.sums = table.concat(texts, ";")
+    GONE.memo = { text = gone.sums, list = list, by = by, rows = {} }
+    return record
+end
+
+-- A letter still in the mailbox is booked again once its seen entry is forgotten, and must not count twice then. So
+-- `again` says of each letter whose row went into the sums when that was booked: a hash of the letter's identity in
+-- eight digits and the time in ten, the newest last.
+GONE.AGAIN = 18
+
+function GONE.mark(preImage)
+    local n = 0
+    for i = 1, #preImage do n = (n * 31 + preImage:byte(i)) % 2147483647 end
+    return ("%08x"):format(n)
+end
+
+-- A full store gives up `row`, the letter's whose identity `preImage` is, if any.
+function GONE.give(store, row, preImage)
+    local record = GONE.add(store, row)
+    if record == nil or record.kind ~= "sale_invoice_observed" or type(preImage) ~= "string"
+        or record.at < 0 or record.at >= 1e10 then
+        return
+    end
+    local again = type(store.gone.again) == "string" and store.gone.again or ""
+    again = again .. GONE.mark(preImage) .. ("%010.0f"):format(record.at)
+    store.gone.again = again:sub(-GONE.AGAIN * MAX_LEDGER_SEEN_OBSERVATIONS)
+end
+
+-- Where `again` names the letter, and `again` itself; nil where its row is in no sum.
+function GONE.find(store, preImage)
+    local again = type(store) == "table" and type(store.gone) == "table" and store.gone.again
+    if type(again) ~= "string" then return nil end
+    local mark, at = GONE.mark(preImage), 0
+    repeat at = again:find(mark, at + 1, true) until at == nil or at % GONE.AGAIN == 1
+    return at, again
+end
+
+-- The letter was booked again as `row`, so its first row leaves the sums.
+function GONE.takeBack(store, preImage, row)
+    local i, again = GONE.find(store, preImage)
+    if i == nil then return end
+    store.gone.again = again:sub(1, i - 1) .. again:sub(i + GONE.AGAIN)
+    GONE.add(store, row, tonumber(again:sub(i + 8, i + 17)))
+end
+
+--- What the rows came to that the signed-in store gave up for room, by `scale`, "hour" or "day": `{ index, at,
+--- kind, count, sale, purchase, cost }` each, `count` rows of one bucket and one way of trading. They name no
+--- item. Shared: read only.
+function BBB:LedgerGone(scale)
+    local store = readableStore(self)
+    if store == nil then return {} end
+    local memo, wanted = GONE.cells(store), scale == "day" and "d" or "h"
+    local out = memo.rows[wanted]
+    if out ~= nil then return out end
+    out = {}
+    for _, cell in ipairs(memo.list) do
+        for way, kind in ipairs(cell.scale == wanted and GONE.WAYS or {}) do
+            local part = cell[way]
+            if part ~= nil then
+                local bought = way == 2 or way == 4
+                out[#out + 1] = { index = cell.index, at = cell.index * (wanted == "d" and DAY_SECONDS or GONE.HOUR),
+                    kind = kind, count = part[1], sale = bought and 0 or part[2], purchase = bought and part[2] or 0,
+                    cost = part[3] }
+            end
+        end
+    end
+    memo.rows[wanted] = out
+    return out
+end
+
 -- ── Overflow ────────────────────────────────────────────────────────────────
 
 local function queueCap()
@@ -1448,13 +1700,14 @@ local function uploadedForOverflow(store, ordinal, at, floor)
     return ordinal <= legacyWatermark(store) and at > (floor or 0)
 end
 
--- Rows leave in booking order, and a row booked late can be older than rows already gone, so the
--- newest time taken is kept.
-local function noteOverflow(store, row)
-    local at = type(row) == "table" and row[2] or nil
-    if not validSafeInteger(at) then return end
-    local held = store.overflowAt
-    if not validSafeInteger(held) or at > held then store.overflowAt = at end
+-- `counter`: which of the two counters it moves, after the sums have read them. Rows leave in booking order, and a row
+-- booked late can be older than rows already gone, so the newest time taken is kept.
+local function noteOverflow(store, row, key, counter)
+    local at = type(row) == "table" and validSafeInteger(row[2]) and row[2] or nil
+    if at ~= nil then GONE.give(store, row, key) end
+    bumpCounter(store, counter)
+    GONE.of(store).told = GONE.count(store.overflowSent) + GONE.count(store.overflowLost)
+    store.overflowAt = GONE.later(store.overflowAt, at)
 end
 
 local function evictOldest(store, keyedOnly, floor)
@@ -1467,11 +1720,11 @@ local function evictOldest(store, keyedOnly, floor)
         if eligible then
             if uploadedForOverflow(store, ordinal, row[2], floor) then
                 table.remove(store.rows, i)
-                RC.removed(store, row, store.keys[ordinal])
+                local key = store.keys[ordinal]
+                RC.removed(store, row, key)
                 store.keys[ordinal] = nil
                 rowsRemoved = rowsRemoved + 1
-                bumpCounter(store, "overflowSent")
-                noteOverflow(store, row)
+                noteOverflow(store, row, key, "overflowSent")
                 return true
             end
             fallback = fallback or i
@@ -1479,14 +1732,14 @@ local function evictOldest(store, keyedOnly, floor)
     end
     if not fallback then return false end
     local row = table.remove(store.rows, fallback)
-    local ordinal = type(row) == "table" and row[1] or nil
+    local ordinal, key = type(row) == "table" and row[1] or nil, nil
     if ordinal ~= nil then
-        RC.removed(store, row, store.keys[ordinal])
+        key = store.keys[ordinal]
+        RC.removed(store, row, key)
         store.keys[ordinal] = nil
     end
     rowsRemoved = rowsRemoved + 1
-    bumpCounter(store, "overflowLost")
-    noteOverflow(store, row)
+    noteOverflow(store, row, key, "overflowLost")
     return true
 end
 
@@ -1530,12 +1783,18 @@ local function heldRows(store)
 end
 
 -- The previous era's rows go first because they can never be sent, and neither overflow counter
--- includes them.
+-- includes them. The uploaded ones are the oldest.
 local function evictPrior(store)
     local prior = priorList(store)
     if prior == nil or #prior == 0 then return false end
     local row = table.remove(prior, 1)
-    if type(row) == "table" then RC.removed(store, row, row[4]) end
+    if type(row) == "table" then
+        RC.removed(store, row, row[4])
+        GONE.give(store, row, row[4])
+    end
+    local carried = GONE.count(GONE.of(store).carried)
+    GONE.tell(store, carried > 0 and 1 or 0, carried > 0 and 0 or 1, type(row) == "table" and row[2] or nil)
+    store.gone.carried = math.max(0, carried - 1)
     rowsRemoved = rowsRemoved + 1
     if #prior == 0 then store.prior = nil end
     return true
@@ -1619,9 +1878,9 @@ local function pruneRefusedInvoices(store, cutoff)
     if next(held) == nil then store.refusedInvoices = nil end
 end
 
--- The oldest time kept, and now; nil while the clock is unreadable.
-local function localCutoff(self)
-    local now = addonClock(self)
+-- The oldest time kept, and now; nil while the server's clock is unreadable.
+local function localCutoff()
+    local now = serverClock()
     if not now then return nil end
     local retain = BBB.StoredBound(BBB.LEDGER_RETAIN_DAYS, 90)
     if retain < 1 then retain = 1 end
@@ -1766,7 +2025,7 @@ local function maintainLocal(self, store)
         store.refused = 0
         views.n = views.n + 1
     end
-    local cutoff, now = localCutoff(self)
+    local cutoff, now = localCutoff()
     if not cutoff then return end
     if localRetentionAt and now - localRetentionAt < LEDGER_RETENTION_INTERVAL then return end
     localRetentionAt = now
@@ -1796,8 +2055,8 @@ end
 
 -- For reads: rows past the age limit leave first, so no total includes a row the next read would
 -- drop.
-local function readLocal(self, bookkeeping)
-    local held = peekLocal(bookkeeping)
+local function readLocal(self)
+    local held = peekLocal(false)
     if held then maintainLocal(self, held) end
     return held
 end
@@ -1896,9 +2155,8 @@ function BBB:RecordLedgerObservation(kind, details)
         store = ledgerStore(self)
     elseif laneEnabled() then
         -- The signed-in store already booked this sale.
-        if keyed and not recovered and RC.holds(bookedHistory(self), preImage) then
-            return true, "held"
-        end
+        local history = keyed and not recovered and bookedHistory(self) or nil
+        if RC.holds(history, preImage) or GONE.find(history, preImage) ~= nil then return true, "held" end
         store, isLocal = localStore(), true
     end
     if not store or (recovered and isLocal) then return false, "store_unreadable" end
@@ -1952,6 +2210,7 @@ function BBB:RecordLedgerObservation(kind, details)
         elseif keyed then
             -- Only after the row is in, so a refused one never costs the copy it would replace.
             retireDuplicates(store, preImage)
+            GONE.takeBack(store, preImage, row)
             store.keys[ordinal] = preImage
             rememberObservation(store, preImage, at)
             if isLocal then
@@ -1994,7 +2253,7 @@ function BBB:LedgerObservationSeen(preImage)
     local history = bookedHistory(self)
     if history == nil then return false end
     return (type(history.seen) == "table" and history.seen[preImage] ~= nil)
-        or RC.holds(history, preImage)
+        or RC.holds(history, preImage) or GONE.find(history, preImage) ~= nil
 end
 
 -- For tests: this era's rows with every cell, oldest first. It removes nothing by age.
@@ -2043,6 +2302,9 @@ function BBB:LedgerHoldsBuyerInvoice(invoice)
     end
     local store, isLocal = peekStore(self)
     if store and type(store.rows) == "table" and holds(store, store.rows) then return true end
+    -- One booked before the sign-in is the same letter.
+    local before = not isLocal and peekLocal(false) or nil
+    if before ~= nil and holds(before, before.rows) then return true end
     if store and not isLocal then return holds(store, priorList(store)) end
     -- Also look where another account booked it, including one the store has not moved on from yet.
     local history = readableStore(self)
@@ -2222,7 +2484,7 @@ function RC.tombNative(tomb)
     if type(tomb) ~= "table" or not validSafeInteger(tomb.a) then return nil end
     if tomb.s ~= nil and type(tomb.s) ~= "string" then return nil end
     return { at = tomb.a, subject = tomb.s, money = tomb.m, buyer = tomb.b, itemId = tomb.i,
-        itemName = tomb.n, qty = tomb.q, tomb = true }
+        itemName = tomb.n, qty = tomb.q }
 end
 
 -- A row is leaving for good, and with it the proof that its mail was booked. Unless the mail
@@ -2475,7 +2737,7 @@ end
 
 --- What the ledger knows about auction mail, for MailHistory.lua; empty if any store cannot be
 --- read. `natives` are the mails already accounted for: invoice rows, seen sales with no row,
---- purchases by the addon's button and notes of removed rows (`tomb`). `horizon` is when the record
+--- purchases by the addon's button and notes of removed rows. `horizon` is when the record
 --- starts, and `lostThrough` the time up to which a removed row may have booked any mail.
 function BBB:LedgerInvoiceEvidence()
     local out = { natives = {}, keys = {}, characters = {}, realms = {}, senders = {} }
@@ -2541,11 +2803,6 @@ end
 -- Dashboard's Spent and Profit. `classes` ("has this client ever recorded a purchase") ignores the
 -- filter: it is a claim about the client, not about a range. Its `trades` leaves out what a merchant
 -- sold, as the Dashboard's cards do.
-
--- The daily net series' window, in days; file-local like every surface-bounding cap.
-local LEDGER_DAILY_SERIES_DAYS = 30
-
-local LEDGER_ITEM_ROLLUP_MAX = 200
 
 local function summableCopper(value)
     if not validCopper(value) then return 0 end
@@ -2674,62 +2931,26 @@ local function summaryRowOf(store, held)
 end
 views.recordOf = summaryRowOf
 
---- The last thirty days' net, or nil when no row falls in them. A day without trades is 0, unlike a
---- gap in the gold history. Days are the player's own; `labelUtc` is false where only UTC days
---- could be read. The offset from UTC is read once for each UTC hour that rows fall in, not once a
---- row: it changes only at a daylight change, which falls on a UTC hour, or in a half-hour zone
---- hours from midnight.
-local function dailyNetSeries(rows, anchor)
-    if type(anchor) ~= "number" or anchor ~= anchor or anchor <= 0 then return nil end
-    local localDayOf, blockOf = BBB.LocalDayIndex, BBB.LocalBlockIndex
-    local labelUtc = type(localDayOf) == "function"
-    local offsets = {}
-    local function dayOf(at)
-        if labelUtc then
-            if type(blockOf) == "function" then
-                local whole = math.floor(at)
-                local hour = math.floor(whole / 3600)
-                local offset = offsets[hour]
-                if offset == nil then
-                    local ok, shifted = pcall(blockOf, whole, 1)
-                    offset = ok and type(shifted) == "number" and shifted - whole or false
-                    offsets[hour] = offset
-                end
-                if offset then return math.floor((at + offset) / DAY_SECONDS) end
-            end
-            local ok, index = pcall(localDayOf, at)
-            if ok and type(index) == "number" then return index end
-        end
-        return math.floor(at / DAY_SECONDS)
+-- A craft is stored under its recipe's name ("Smelt Bronze"), and the pages count it for what it made: its row
+-- goes by the name that another row (`names`, by item id) or the client gives that item, else by the id alone.
+-- Kept beside the row's own record until the name moves.
+views.crafts = setmetatable({}, { __mode = "k" })
+local function byProduct(row, names)
+    if row.kind ~= "craft_observed" or row.itemId == nil then return row end
+    local name = names[row.itemId]
+    if not name then
+        local items = rawget(_G, "C_Item")
+        name = BBB.PlainValue(BBB.ClientCall(type(items) == "table" and items.GetItemNameByID or nil, row.itemId))
+        if type(name) ~= "string" or name == "" then name = guardedSelf(BBB, "SavedItemName", row.itemId) end
     end
-    local last = dayOf(anchor)
-    local first = last - (LEDGER_DAILY_SERIES_DAYS - 1)
-    local byDay = {}
-    for i = 1, #rows do
-        local row = rows[i]
-        local utcDay = math.floor(row.at / DAY_SECONDS)
-        if utcDay >= first - 1 and utcDay <= last + 1 then
-            local day = dayOf(row.at)
-            if day >= first and day <= last then
-                byDay[day] = (byDay[day] or 0) + row.signedNet
-            end
-        end
+    local made = views.crafts[row]
+    if made == nil or made.itemName ~= name then
+        made = {}
+        for key, value in pairs(row) do made[key] = value end
+        made.itemName, made.itemKey = name, itemKeyOf(name, row.itemId)
+        views.crafts[row] = made
     end
-    local values, occupied = {}, false
-    for i = 1, LEDGER_DAILY_SERIES_DAYS do
-        local net = byDay[first + i - 1]
-        values[i] = net or 0
-        if net ~= nil then occupied = true end
-    end
-    if not occupied then return nil end
-    return {
-        values = values, firstBucket = first, lastBucket = last,
-        seconds = DAY_SECONDS, labelUtc = labelUtc,
-    }
-end
-
-local function dailyAnchor(self, newestAt)
-    return addonClock(self) or newestAt
+    return made
 end
 
 --- Totals over the rows `filter` admits (`kind`, `character`, `since`). A `limit` is ignored,
@@ -2744,112 +2965,109 @@ function BBB:LedgerSummary(filter)
     local out = {
         rows = {}, storedRows = 0,
         sales = 0, purchases = 0, fees = 0, mailed = 0, net = 0, depositsBack = 0,
-        classes = {}, items = {}, itemsByKey = {}, characters = {},
+        classes = {}, itemsByKey = {}, characters = {},
     }
-    local itemOrder, charNet, charOrder = {}, {}, {}
-    local newestAt = nil
+    local charNet, charOrder = {}, {}
 
-    local function take(from, held)
-        local row = summaryRowOf(from, held)
-        if row then
-            out.storedRows = out.storedRows + 1
-            if row.sale > 0 then out.classes.sales = true end
-            local bought = row.purchase > 0 or (row.kind == RC.KIND and row.buyer)
-            if bought then out.classes.purchases = true end
-            if row.sale > 0 or bought and row.kind ~= "vendor_purchase_observed" then out.classes.trades = true end
-            if row.fee > 0 or row.returned > 0 then out.classes.fees = true end
-            if row.mailed > 0 then out.classes.mailed = true end
-            if (kind == nil or row.kind == kind)
-                and (character == nil or row.character == character)
-                and (since == nil or row.at >= since) then
-                out.rows[#out.rows + 1] = row
-                out.sales = out.sales + row.sale
-                out.purchases = out.purchases + row.purchase
-                -- `fees` is net of returned deposits; `depositsBack` lets a page say why it differs
-                -- from the rows.
-                out.fees = out.fees + row.cost
-                out.depositsBack = out.depositsBack + row.returned
-                out.mailed = out.mailed + row.mailed
-                if newestAt == nil or row.at > newestAt then newestAt = row.at end
-                local key = row.itemKey
-                if key ~= nil then
-                    local item = out.itemsByKey[key]
-                    if item == nil then
-                        item = {
-                            key = key, itemId = row.itemId, itemName = row.itemName,
-                            inQty = 0, outQty = 0, grossIn = 0, grossOut = 0,
-                            net = 0, saleQty = 0, saleGross = 0,
-                        }
-                        out.itemsByKey[key] = item
-                        itemOrder[#itemOrder + 1] = item
-                    end
-                    local qty = row.qty or 0
-                    if row.sale > 0 then
-                        item.outQty = item.outQty + qty
-                        item.grossIn = item.grossIn + row.sale
-                        -- Auction sales only: a vendor's price would lower the average.
-                        if row.kind == "sale_invoice_observed" then
-                            item.saleQty = item.saleQty + qty
-                            item.saleGross = item.saleGross + row.sale
-                        elseif row.kind ~= RC.KIND then
-                            item.vendorSold = true
-                        end
-                    end
-                    if row.purchase > 0 then
-                        item.inQty = item.inQty + qty
-                        item.grossOut = item.grossOut + row.purchase
-                    end
-                    item.net = item.net + row.signedNet
+    -- Every row on record, and the name each item has on them; none for an item with two, whose versions they are.
+    local read, names = {}, {}
+    local function gather(from, list)
+        for i = 1, #list do
+            local row = summaryRowOf(from, list[i])
+            read[#read + 1] = row
+            if row and row.itemId and row.itemName and row.kind ~= "craft_observed" then
+                local held = names[row.itemId]
+                names[row.itemId] = (held == nil or held == row.itemName) and row.itemName or false
+            end
+        end
+    end
+
+    local function take(row)
+        out.storedRows = out.storedRows + 1
+        if row.sale > 0 then out.classes.sales = true end
+        local bought = row.purchase > 0 or (row.kind == RC.KIND and row.buyer)
+        if bought then out.classes.purchases = true end
+        if row.sale > 0 or bought and row.kind ~= "vendor_purchase_observed" then out.classes.trades = true end
+        if row.fee > 0 or row.returned > 0 then out.classes.fees = true end
+        if row.mailed > 0 then out.classes.mailed = true end
+        if (kind == nil or row.kind == kind)
+            and (character == nil or row.character == character)
+            and (since == nil or row.at >= since) then
+            out.rows[#out.rows + 1] = row
+            out.sales = out.sales + row.sale
+            out.purchases = out.purchases + row.purchase
+            -- `fees` is net of returned deposits; `depositsBack` lets a page say why it differs
+            -- from the rows.
+            out.fees = out.fees + row.cost
+            out.depositsBack = out.depositsBack + row.returned
+            out.mailed = out.mailed + row.mailed
+            local key = row.itemKey
+            if key ~= nil then
+                local item = out.itemsByKey[key]
+                if item == nil then
+                    item = {
+                        key = key, itemName = row.itemName,
+                        inQty = 0, outQty = 0, grossIn = 0, grossOut = 0, net = 0, saleQty = 0, saleGross = 0,
+                    }
+                    out.itemsByKey[key] = item
                 end
-                local who = row.character
-                if type(who) == "string" then
-                    if charNet[who] == nil then
-                        charNet[who] = 0
-                        charOrder[#charOrder + 1] = who
+                local qty = row.qty or 0
+                if row.sale > 0 then
+                    item.outQty, item.grossIn = item.outQty + qty, item.grossIn + row.sale
+                    -- Auction sales only: a vendor's price would lower the average.
+                    if row.kind == "sale_invoice_observed" then
+                        item.saleQty = item.saleQty + qty
+                        item.saleGross = item.saleGross + row.sale
+                    elseif row.kind ~= RC.KIND then
+                        item.vendorSold = true
+                    else
+                        -- Sold at auction at a price the rebuilt row does not have.
+                        item.unpricedSale = true
                     end
-                    charNet[who] = charNet[who] + row.signedNet
                 end
+                if bought then
+                    item.inQty, item.grossOut = item.inQty + qty, item.grossOut + row.purchase
+                end
+                -- The id its rows agree on; two under one name (quality tiers) are neither.
+                if item.itemId == nil then
+                    item.itemId = row.itemId
+                elseif row.itemId ~= nil and item.itemId ~= row.itemId then
+                    item.itemId = false
+                end
+                item.net = item.net + row.signedNet
+            end
+            local who = row.character
+            if type(who) == "string" then
+                if charNet[who] == nil then
+                    charNet[who] = 0
+                    charOrder[#charOrder + 1] = who
+                end
+                charNet[who] = charNet[who] + row.signedNet
             end
         end
     end
 
     -- Each row is read through the store that holds its names.
-    local localHeld = readLocal(self, false)
-    if localHeld then
-        for i = 1, #localHeld.rows do take(localHeld, localHeld.rows[i]) end
-    end
+    local localHeld = readLocal(self)
+    if localHeld then gather(localHeld, localHeld.rows) end
     local store = readableStore(self)
     if store then
-        local prior = priorList(store)
-        if prior then
-            for i = 1, #prior do take(store, prior[i]) end
-        end
-        for i = 1, #store.rows do take(store, store.rows[i]) end
+        gather(store, priorList(store) or {})
+        gather(store, store.rows)
     end
     local waiting = RC.peek()
-    if waiting then
-        for i = 1, #waiting.rows do take(waiting, waiting.rows[i]) end
-    end
+    if waiting then gather(waiting, waiting.rows) end
+    for i = 1, #read do take(byProduct(read[i], names)) end
     if out.storedRows == 0 then return out end
     out.net = out.sales - out.purchases - out.fees - out.mailed
 
-    for i = 1, #itemOrder do
-        local item = itemOrder[i]
+    for _, item in pairs(out.itemsByKey) do
         -- The player's own average, never a market price; nil where nothing sold at auction.
         if item.saleQty > 0 then
             item.average = math.floor(item.saleGross / item.saleQty)
         end
         item.saleQty, item.saleGross = nil, nil
     end
-    -- Equal nets are ordered by key, so two paints agree.
-    table.sort(itemOrder, function(a, b)
-        if a.net ~= b.net then return a.net > b.net end
-        return a.key < b.key
-    end)
-    local kept = #itemOrder
-    if kept > LEDGER_ITEM_ROLLUP_MAX then kept = LEDGER_ITEM_ROLLUP_MAX end
-    for i = 1, kept do out.items[i] = itemOrder[i] end
-
     for i = 1, #charOrder do
         out.characters[i] = { character = charOrder[i], net = charNet[charOrder[i]] }
     end
@@ -2863,7 +3081,6 @@ function BBB:LedgerSummary(filter)
         return av > bv
     end)
 
-    out.daily = dailyNetSeries(out.rows, dailyAnchor(self, newestAt))
     return out
 end
 
@@ -2942,7 +3159,7 @@ BBB._seams.LedgerDrainSet = function()
     local out = {}
     if not syncAllowed(BBB) then return out end
     local store, isLocal = peekStore(BBB)
-    -- The local store is never uploaded.
+    -- The app sends the local store by rules of its own (`sync/older_ledger.rs`).
     if not store or isLocal then return out end
     local watermark = tonumber(store.uploadedThru) or 0
     local floor = captureFloor(BBB)
@@ -2963,7 +3180,7 @@ function BBB:LedgerState()
     if store and not isLocal then maintain(self, store) end
     local isStandalone = standalone(self)
     local localOnly = isStandalone or not self:CollectionGeneration()
-    local localHeld = readLocal(self, false)
+    local localHeld = readLocal(self)
     local localRows, localRefused = 0, 0
     if localHeld then
         localRows = #localHeld.rows
@@ -2979,37 +3196,25 @@ function BBB:LedgerState()
         if not current then prior = prior + #readable.rows end
     end
     -- The local store counts against its own cap, so other rows are left out here.
-    local rows, keyed, seen = localOnly and localRows or prior, 0, 0
-    local uploadedThru, overflowSent, overflowLost, overflowAt = 0, 0, 0, nil
-    if store and isLocal then
-        rows = #store.rows
-        keyed = keyedRowCount(store)
-        seen = #store.seenOrder
-    elseif store then
-        rows = rows + #store.rows
-        keyed = keyedRowCount(store)
-        seen = #store.seenOrder
-        uploadedThru = tonumber(store.uploadedThru) or 0
-        overflowSent = tonumber(store.overflowSent) or 0
-        overflowLost = tonumber(store.overflowLost) or 0
-        if validSafeInteger(store.overflowAt) then overflowAt = store.overflowAt end
+    local rows = localOnly and localRows or prior
+    if store and not isLocal then rows = rows + #store.rows end
+    local overflowSent, overflowLost, overflowAt, unsummedAt = 0, 0, nil, nil
+    -- A store still scoped to another account is read as it stands.
+    if readable and not localOnly then
+        overflowSent, overflowLost, overflowAt = GONE.all(readable)
+        unsummedAt = GONE.unsummed(readable)
     end
     return {
         rows = rows,
         priorRows = prior,
-        keyed = keyed,
-        seen = seen,
-        uploadedThru = uploadedThru,
         overflowSent = overflowSent,
         overflowLost = overflowLost,
         overflowAt = overflowAt,
+        unsummedAt = unsummedAt,
         unkeyable = tonumber(self.ledgerUnkeyableObservations) or 0,
         capacity = localOnly and localCap() or queueCap(),
-        seenCapacity = seenCap(),
         retainDays = BBB.StoredBound(BBB.LEDGER_RETAIN_DAYS, 90),
         enabled = laneEnabled(),
-        consent = syncAllowed(self),
-        captureFloor = captureFloor(self),
         standalone = isStandalone,
         localOnly = localOnly,
         localRows = localRows,
@@ -3017,31 +3222,26 @@ function BBB:LedgerState()
         localRefused = localRefused,
         localNearFull = localOnly
             and localRows >= math.ceil(localCap() * LOCAL_WARN_SHARE) or false,
-        -- Rebuilt rows waiting for a newer desktop app.
-        recoveredWaiting = RC.peek() and #RC.peek().rows or 0,
     }
 end
 
 --- A number that moves whenever `BBB:LedgerSummary` or `BBB:LedgerState` may answer differently, so
---- an open page repaints only then. A new switch, cap or consent that those two read must be
---- compared here too.
+--- an open page repaints only then. A new switch or cap that those two read must be compared here too,
+--- as the sharing switch is, which the pages speak of.
 function BBB:LedgerRevision()
     local store, isLocal = peekStore(self)
     if store and not isLocal then maintain(self, store) end
-    local held = readLocal(self, false)
+    local held = readLocal(self)
     local readable, current = readableStore(self)
     local prior = readable and priorList(readable) or nil
     local lane, generation, alone = laneEnabled(), self:CollectionGeneration(), standalone(self)
     local localRows = held and held.rows or nil
     local rows = readable and readable.rows or nil
     local mark = views
-    local consent, floor = syncAllowed(self), captureFloor(self)
-    local queue, kept, seen = queueCap(), localCap(), seenCap()
+    local consent, queue, kept = syncAllowed(self), queueCap(), localCap()
     local retain = BBB.StoredBound(BBB.LEDGER_RETAIN_DAYS, 90)
-    if mark.consent ~= consent or mark.floor ~= floor or mark.queue ~= queue
-        or mark.kept ~= kept or mark.seen ~= seen or mark.retain ~= retain then
-        mark.consent, mark.floor, mark.queue = consent, floor, queue
-        mark.kept, mark.seen, mark.retain = kept, seen, retain
+    if mark.consent ~= consent or mark.queue ~= queue or mark.kept ~= kept or mark.retain ~= retain then
+        mark.consent, mark.queue, mark.kept, mark.retain = consent, queue, kept, retain
         mark.n = mark.n + 1
     end
     if mark.lane ~= lane or mark.generation ~= generation or mark.alone ~= alone
@@ -3061,13 +3261,6 @@ function BBB:LedgerRevision()
     return mark.n
 end
 
---- Where a new row goes: "generation" (can be uploaded), "local", or nil while recording is off.
-function BBB:LedgerDestination()
-    if not laneEnabled() then return nil end
-    if self:CollectionGeneration() then return "generation" end
-    return "local"
-end
-
 -- ── The local store's clear ─────────────────────────────────────────────────
 --
 -- Only the player's own confirmed press may call this.
@@ -3075,7 +3268,7 @@ end
 --- How many rows `BBB:LedgerLocalClear(before)` would remove. A row with no readable date counts
 --- only when everything is cleared (`before` nil).
 function BBB:LedgerLocalClearCount(before)
-    local store = readLocal(self, false)
+    local store = readLocal(self)
     if store == nil then return 0 end
     if before == nil then return #store.rows end
     local cutoff = tonumber(before)

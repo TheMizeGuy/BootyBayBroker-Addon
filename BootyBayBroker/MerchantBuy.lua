@@ -218,8 +218,7 @@ function M.lots(row, want, bags, hand)
     local function hold(most, why)
         if most < lots then lots, bound = max(0, floor(most)), why end
     end
-    -- Fewer left than one lot holds is a count of lots, not of units.
-    if row.stock then hold(row.stock < row.lot and row.stock or row.stock / row.lot, "stock") end
+    if row.stock then hold(BBB.MerchantStockUnits(row.stock, row.lot) / row.lot, "stock") end
     hold(hand.gold / row.price, "funds")
     local stack = M.stackOf(row.itemId, M.perCall(row.index))
     local units, slots = M.roomFor(bags, row.itemId, stack)
@@ -737,7 +736,7 @@ function M.bar(container)
     press:SetCaptionWords(function() return M.words(container) end)
     bar:SetPrimaryFamily({ "BUY_NEXT" })
     bar:SetPrimary(press)
-    stack:Add(bar, { measure = true, pin = "bottom" })
+    stack:Add(bar, { measure = true })
     call(bar, "OnHeight", function()
         if container.buyFlowing then return end
         container.buyFlowing = true
@@ -798,10 +797,6 @@ function M.standDown(container, why)
     local press = container.buyPress
     call(press, "Disarm")
     call(press, "SetUIEnabled", false)
-    -- The kit writes a press's words as it arms or stops, not as it lets go.
-    if call(press, "GetText") ~= M.words(container) then
-        call(press, "SetCaptionWords", function() return M.words(container) end)
-    end
     if why == nil then
         container.buyBar:SetState("idle")
         return

@@ -807,10 +807,9 @@ end
 
 -- Places the holder at the first free spot: under Retail's quality panel, below the materials,
 -- beside them, down the form's right side, else on the shelf outside the window. Answers the spot's
--- name. `reach` "named" stops after the first three and "inside" before the shelf, both answering
--- nil. `beside` holds the material cells' rectangles, to keep clear of. A form that cannot be
+-- name. `beside` holds the material cells' rectangles, to keep clear of. A form that cannot be
 -- measured gets a place below the materials.
-local function placeHolder(form, held, height, reach, beside)
+local function placeHolder(form, held, height, beside)
     local width = BLOCK_WIDTH + 2 * PAD
     local tall = height + 2 * PAD
     padHolder(held, height, PAD)
@@ -848,7 +847,7 @@ local function placeHolder(form, held, height, reach, beside)
         if spot == nil and extent then
             spot, where = try(extent.right + MARGIN, extent.top + PAD), "beside"
         end
-        if spot == nil and reach ~= "named" then
+        if spot == nil then
             local x = bounds.right - width
             local y = extent and (extent.top + PAD) or bounds.top
             if y > bounds.top then y = bounds.top end
@@ -862,7 +861,6 @@ local function placeHolder(form, held, height, reach, beside)
             showShelf(held, false)
             return where
         end
-        if reach ~= nil then return nil end
         padHolder(held, height, held.shelf.art and SHELF_ART_PAD or PAD)
         anchorHolder(held, form, outsideLeft(formRect) - formRect.left, 0)
         showShelf(held, true)
@@ -892,7 +890,7 @@ end
 -- shrinks. Answers the height and the place.
 local function fitBlock(form, held, detail, beside)
     local height = held.block:SetDetail(detail)
-    return height, placeHolder(form, held, height, nil, beside)
+    return height, placeHolder(form, held, height, beside)
 end
 
 -- ── The selected recipe's materials ─────────────────────────────────────────
@@ -1086,7 +1084,7 @@ end
 -- a paint prices only the KEEP best again, so the strip's figures match the rows'. FOOT is the
 -- space kept clear under the last line.
 
-local BEST = { LINES = 3, KEEP = 6, PER_TURN = 25, MOST = 600, REFRESH = 60, NARROW = 180, FOOT = 6,
+local BEST = { LINES = 3, KEEP = 6, PER_TURN = 25, REFRESH = 60, NARROW = 180, FOOT = 6,
     INSIDE = { details = true, below = true, beside = true, right = true } }
 
 local function clockNow()
@@ -1099,7 +1097,7 @@ local function clockNow()
 end
 
 -- The recipe ids in the window's list, with its search and filters applied, and a signature that
--- changes when they do.
+-- changes when they do. Retail lists every expansion's.
 local function bestCandidates()
     local api = rawget(_G, "C_TradeSkillUI")
     if type(api) ~= "table" then return {}, "" end
@@ -1109,9 +1107,9 @@ local function bestCandidates()
     local ok, ids = pcall(list)
     ids = ok and BBB.PlainValue(ids) or nil
     if type(ids) ~= "table" then return {}, "" end
-    local out, sum = {}, 0
+    local out, sum, most = {}, 0, BBB.StoredBound(BBB.PROFESSIONS_MAX_IDS_SCANNED_PER_LINE, 4000)
     for _, value in ipairs(ids) do
-        if #out >= BEST.MOST then break end
+        if #out >= most then break end
         local id = tonumber(BBB.PlainValue(value))
         if id ~= nil and id == id then
             out[#out + 1] = id
@@ -1405,25 +1403,14 @@ local function settleForm(form)
     end
 end
 
--- The game's Init decides this from more than its arguments and stores it as `isRecraft`. A client
--- without that field answers through the transaction.
-local function formRecrafting(form)
-    local stored = form.isRecraft
-    if stored ~= nil then return stored == true end
-    local ok, transaction = call(form, "GetTransaction")
-    if not ok or type(transaction) ~= "table" then return false end
-    local okRecraft, recraft = call(transaction, "IsRecraft")
-    return okRecraft and recraft == true
-end
-
 local function onFormInit(form, info, isRecraftOverride)
     local state = formState(form)
     state.recipeID = nil
     state.dirty = true
     -- A recraft remakes a crafted item, not a craft from the listed materials, so nothing is drawn
-    -- over it.
+    -- over it. The game's Init decides it from more than its arguments and stores it as `isRecraft`.
     if type(info) == "table" and info.isRecraft ~= true and isRecraftOverride ~= true
-        and not formRecrafting(form) then
+        and form.isRecraft ~= true then
         state.recipeID = shownRecipeID(info)
     end
     paintForm(form)
@@ -1434,12 +1421,6 @@ local function onFormResized(form)
     local state = forms[form]
     local held = holders[form]
     if not state or not held or state.height <= 0 then return end
-    -- No material figures are drawn on this client, so the block only needs placing again.
-    if BBB.FIRST_OPEN ~= true then
-        state.height, state.where = fitBlock(form, held, held.block.detail)
-        state.dirty = false
-        return
-    end
     state.dirty = true
     paintForm(form)
 end
@@ -1486,7 +1467,7 @@ local function hookForm(form)
     -- one and draw on the rows, so the form is painted again on the next frame.
     local ok = pcall(hook, form, "Init", function(self, info, isRecraftOverride)
         pcall(onFormInit, self, info, isRecraftOverride)
-        if BBB.FIRST_OPEN == true and type(info) == "table" then
+        if type(info) == "table" then
             pcall(scheduleForm, self)
             pcall(settleForm, self)
         end
@@ -1496,14 +1477,7 @@ local function hookForm(form)
     local event = eventName("ProfessionsRecipeSchematicFormMixin", form,
         "AllocationsModified")
     if event ~= nil and callable(form.RegisterCallback) then
-        pcall(form.RegisterCallback, form, event, function()
-            if BBB.FIRST_OPEN == true then
-                pcall(scheduleForm, form)
-            else
-                formState(form).dirty = true
-                pcall(paintForm, form)
-            end
-        end, {})
+        pcall(form.RegisterCallback, form, event, function() pcall(scheduleForm, form) end, {})
     end
     if callable(form.HookScript) then
         pcall(form.HookScript, form, "OnSizeChanged", function(self)
@@ -1514,7 +1488,7 @@ local function hookForm(form)
     local okInfo, info = call(form, "GetRecipeInfo")
     if okInfo and type(info) == "table" then
         pcall(onFormInit, form, info, nil)
-        if BBB.FIRST_OPEN == true then pcall(scheduleForm, form) end
+        pcall(scheduleForm, form)
     end
     return true
 end
@@ -1532,7 +1506,7 @@ local function hookPage(page, box, form)
             pcall(paintForm, form)
             -- Again once the page's layout has settled: figures that found no room now would stay
             -- out.
-            if BBB.FIRST_OPEN == true then pcall(scheduleForm, form) end
+            pcall(scheduleForm, form)
         end
     end)
     if not ok then return false end

@@ -247,9 +247,6 @@ end
 -- none, because the website never learns of it.
 local MAX_ACK_MARKS = 200
 
--- For display only.
-BBB.MAX_WORKFLOW_ACK_MARKS = MAX_ACK_MARKS
-
 local function residentTaskUids(self)
     if type(self.WorkflowTasks) ~= "function" then return nil end
     local ok, tasks = pcall(self.WorkflowTasks, self)
@@ -302,7 +299,7 @@ end
 -- nothing: a row is easier to send twice than to restore.
 local function uploadedStamp(self, store)
     if type(self.UploadedThrough) ~= "function" then return nil end
-    local ok, stamp = pcall(self.UploadedThrough, self, "receipts")
+    local ok, stamp = pcall(self.UploadedThrough, self)
     if not ok or type(stamp) ~= "table" then return nil end
     if stamp.generation ~= store.generation then return nil end
     return stamp
@@ -312,7 +309,7 @@ end
 -- queued for good.
 local function priorStamps(self, store)
     if type(self.UploadedThroughPriorRefs) ~= "function" then return nil end
-    local ok, stamps = pcall(self.UploadedThroughPriorRefs, self, "receipts")
+    local ok, stamps = pcall(self.UploadedThroughPriorRefs, self)
     if not ok or type(stamps) ~= "table" then return nil end
     local kept = {}
     for _, stamp in ipairs(stamps) do
@@ -905,26 +902,21 @@ end
 local function revokedCapacity(self)
     local held = peekStore(self)
     local rows = held and type(held.rows) == "table" and #held.rows or 0
-    return { rows = rows, cap = queueCap(self), ceiling = MAX_WORKFLOW_RECEIPT_ROWS,
-        droppable = false, full = false }
+    return { rows = rows, cap = queueCap(self), full = false }
 end
 
 local function unreadableCapacity()
-    return { rows = 0, cap = 0, ceiling = MAX_WORKFLOW_RECEIPT_ROWS,
-        droppable = false, full = false }
+    return { rows = 0, cap = 0, full = false }
 end
 
 local function capacityOver(self, rows)
     local cap = queueCap(self)
     local held = #rows
-    local droppable = ladderVictim(rows) ~= nil
     return {
         rows = held,
         cap = cap,
-        ceiling = MAX_WORKFLOW_RECEIPT_ROWS,
-        droppable = droppable,
         -- A protected row would still fit, but a surface about to handle gold stops here.
-        full = held >= cap and not droppable,
+        full = held >= cap and ladderVictim(rows) == nil,
     }
 end
 

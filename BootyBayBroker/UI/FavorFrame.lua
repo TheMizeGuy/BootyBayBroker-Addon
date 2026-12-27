@@ -165,8 +165,6 @@ local function newProvider(kind)
         return row and row.id or nil
     end
 
-    function provider:idIsStable() return true end
-
     function provider:indexOfId(id)
         for i = 1, #self.index do
             if self:idFor(i) == id then return i end
@@ -311,7 +309,6 @@ local function newFills()
     local provider = { columns = FILL_ALONE, cache = UI.RowCache(FILL_COLUMNS), items = {}, costs = {} }
     function provider:count() return #self.items end
     function provider:idFor(i) return self.items[i] end
-    function provider:idIsStable() return true end
     function provider:indexOfId(id)
         for i, item in ipairs(self.items) do
             if item == id then return i end
@@ -700,7 +697,7 @@ function F.build(pane, kit)
     call(F.stepper.box, "HookScript", "OnTextChanged", typedNumber)
     call(F.stepper.box, "HookScript", "OnEditFocusLost", settleNumber)
     bar:SetSecondary(F.shopPress)
-    pane:Add(bar, { measure = true, pin = "bottom" })
+    pane:Add(bar, { measure = true })
     kit.followBar(bar, pane)
     kit.holdPaneForm(pane, F.moneyForm)
     return pane.list

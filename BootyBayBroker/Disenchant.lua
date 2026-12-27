@@ -7,8 +7,7 @@ local DISENCHANT = 13262
 local function itemAPI(name)
     local items = _G.C_Item
     local fn = type(items) == "table" and items[name] or nil
-    if type(fn) == "function" then return fn end
-    if type(_G[name]) == "function" then return _G[name] end
+    return type(fn) == "function" and fn or nil
 end
 
 -- Whether the item's own tooltip says it cannot be disenchanted, which covers items newer than the
@@ -95,10 +94,10 @@ function BBB:DisenchantAverage(row, read)
 end
 
 --- What disenchanting this piece brings at the player's own price sources. `net` is after the
---- auction house's cut. Where a material has no price, `floor` replaces `net` and `gross`: it is
---- only enough to choose the word on a stack, never a figure to show. `parts` runs from the most
---- valuable down, `chance` in percent. False for a refused piece; nil where that is unknown, with
---- true beside it while the item loads.
+--- auction house's cut. Where a material has no price, `floor` replaces it: it is only enough to
+--- choose the word on a stack, never a figure to show. `parts` runs from the most valuable down,
+--- `chance` in percent. False for a refused piece; nil where that is unknown, with true beside it
+--- while the item loads.
 function BBB:DisenchantFigures(itemId, link)
     local id = tonumber((BBB.PlainValue(itemId)))
     if id == nil then return nil end
@@ -124,13 +123,13 @@ function BBB:DisenchantFigures(itemId, link)
     end
     local net = gross - math.floor(gross * self:AHPostVendorCutBps() / 10000)
     if not whole then return { floor = gross > 0 and net or nil, at = at, parts = parts } end
-    return { net = net, gross = gross, at = at, parts = parts }
+    return { net = net, at = at, parts = parts }
 end
 
 --- Whether this character can disenchant, by the spell alone: the client's table asks no Enchanting
 --- skill for any piece. One yes from any of the game's readings is enough; false only where every
 --- reading the client has is a plain no, else nil.
-function BBB:CanDisenchant(itemId, link)
+function BBB:CanDisenchant()
     local book, banks = rawget(_G, "C_SpellBook"), rawget(_G, "Enum")
     if type(book) ~= "table" then book = {} end
     banks = type(banks) == "table" and banks.SpellBookSpellBank or nil

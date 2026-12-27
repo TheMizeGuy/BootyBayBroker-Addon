@@ -181,7 +181,26 @@ function S.moved()
         return S.add("mail", by)
     end
     if visit == nil then return end
-    if visit.closed == nil or visit.seen[by] and S.lately(visit.closed) then S.add("mail", by) end
+    if visit.closed == nil then return S.add("mail", by) end
+    if visit.seen[by] and S.lately(visit.closed) then
+        S.add("mail", by)
+        S.settleSoon()
+    end
+end
+
+-- No list shows that the gold of a letter taken as the mailbox closed is gone from it. Mail.lua takes it off the
+-- stored reading, which the tile counts, once the purse has it; so does the book.
+function S.settle()
+    local held, mail, partial = S.book(), ask("DashboardMailGold")
+    mail = S.whole(mail)
+    if held == nil or held.mail == nil or partial or mail == nil or mail >= held.mail then return end
+    S.add("mail", mail - held.mail)
+    held.mail = mail
+end
+
+-- On the next frame, once Mail.lua has heard the same event.
+function S.settleSoon()
+    if not BBB.ClientAfter(0, S.settle) then S.settle() end
 end
 
 -- What the trade moves is what stood as either side last accepted: any change to the window clears both,
@@ -192,13 +211,17 @@ function S.accepted(player, target)
     S.trade.due = mine ~= nil and theirs ~= nil and theirs - mine or nil
 end
 
--- What a letter of the auction house is about: "sale", or "returned" for one that brings a bid back.
+-- What a letter with gold from the auction house is about: "sale", or "returned" for one that brings a bid back.
 -- Nil for anybody else's.
 local function houseKind(letter)
-    for _, kind in ipairs(not letter.canReply and { "sale", "returned" } or {}) do
+    if letter.canReply then return nil end
+    for _, kind in ipairs({ "sale", "returned" }) do
         if ask("MailHistoryAuctionItem", letter.subject, kind) ~= nil then return kind end
     end
-    return nil
+    -- The client's words for an item it has not loaded stand where the subject names one: a sale has an invoice.
+    local subject = BBB.PlainValue(letter.subject)
+    if subject == nil or subject ~= BBB.PlainValue(rawget(_G, "RETRIEVING_DATA")) then return nil end
+    return callable(BBB.ReadInboxInvoice) and BBB.ReadInboxInvoice(letter.index) ~= nil and "sale" or "returned"
 end
 
 -- The mailbox holds `letters`, of `total` the character has.
@@ -246,17 +269,10 @@ function S.account(letters, total)
     held.mail = gold
 end
 
---- The letters the open mailbox holds, as Mail.lua's sweep reads them, and how many the character has. An
---- empty list before the visit's first letter is also what the client answers until the list is there:
---- it counts once the visit ends on it.
+--- The letters the open mailbox holds, as Mail.lua's sweep reads them and the stored mail gold follows them, and
+--- how many the character has.
 function BBB:GoldSourcesObserveInbox(letters, total)
-    if type(letters) ~= "table" then return end
-    local visit = S.visit
-    if visit ~= nil and not visit.listed then
-        visit.listed, visit.empty = #letters > 0, #letters == 0
-        if visit.empty then return end
-    end
-    S.account(letters, S.whole(total))
+    if type(letters) == "table" then S.account(letters, S.whole(total)) end
 end
 
 local HANDLERS = {
@@ -273,7 +289,7 @@ local HANDLERS = {
         local visit = S.visit
         if visit == nil or visit.closed ~= nil then return end
         visit.closed = S.client("GetTime") or 0
-        if visit.empty then S.account({}) end
+        if next(visit.seen) ~= nil then S.settleSoon() end
     end,
     TRADE_SHOW = function() S.trade = {} end,
     TRADE_ACCEPT_UPDATE = function(player, target) S.accepted(player, target) end,
@@ -321,6 +337,12 @@ function BBB:GoldSourcesNote()
         for scale, oldest in pairs(at ~= nil and first or {}) do
             local index = S.bucket(scale, at)
             if index >= oldest then S.enter(S.cell(held, scale, index), row, held.since) end
+        end
+    end
+    -- And what a full Ledger gave up of them.
+    for scale, oldest in pairs(first) do
+        for _, row in ipairs(ask("LedgerGone", scale == "d" and "day" or "hour") or {}) do
+            if row.index >= oldest then S.enter(S.cell(held, scale, row.index), row, held.since) end
         end
     end
     return S.pack(held)

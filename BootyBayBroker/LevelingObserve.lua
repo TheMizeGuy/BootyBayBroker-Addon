@@ -16,7 +16,6 @@
 
 local _, BBB = ...
 
-local SV_GLOBAL = "BootyBayBrokerCharDB"
 local STORE_VERSION = 1
 
 -- File locals: `AppData.lua` can lower a published cap but never pass these, which the
@@ -188,19 +187,7 @@ local function bookRecipe(spellId)
 end
 
 local function spellName(spellId)
-    local modern = api("C_Spell", "GetSpellName")
-    if modern then
-        local ok, name = pcall(modern, spellId)
-        name = ok and text(name) or nil
-        if name ~= nil then return name end
-    end
-    local legacy = global("GetSpellInfo")
-    if legacy then
-        local ok, name = pcall(legacy, spellId)
-        name = ok and text(name) or nil
-        if name ~= nil then return name end
-    end
-    return nil
+    return text(ask(api("C_Spell", "GetSpellName"), spellId))
 end
 
 local function lineName(lineId)
@@ -220,30 +207,12 @@ end
 
 -- ── The store ───────────────────────────────────────────────────────────────
 
-local function charDb(create)
-    local accessor = BBB.CharacterDb
-    if callable(accessor) then
-        local ok, db = pcall(accessor, create)
-        if ok then
-            if type(db) == "table" then return db end
-            return nil
-        end
-    end
-    local db = rawget(_G, SV_GLOBAL)
-    if type(db) ~= "table" then
-        if not create then return nil end
-        db = {}
-        _G[SV_GLOBAL] = db
-    end
-    return db
-end
-
 --- Nil for a shape this file did not write, which is never replaced. `create` also makes the
 --- missing sub-tables.
 function BBB.LevelingStore(create)
     create = create == true
-    local db = charDb(create)
-    if db == nil then return nil end
+    local db = ask(BBB.CharacterDb, create)
+    if type(db) ~= "table" then return nil end
     local store = db.leveling
     if store == nil then
         if not create then return nil end
@@ -306,18 +275,14 @@ local function parseTrainer(value)
     return parsed
 end
 
--- `<at>:<skill>`, and `:f` where the window listed every service.
+-- `<at>:`, and `:f` where the window listed every service. Older builds wrote the character's skill after
+-- the first colon.
 local function parseVisit(value)
     if type(value) ~= "string" then return nil end
-    local at, skill, full = value:match("^(%d+):(%d*)(.*)$")
-    if full ~= "" and full ~= ":f" then return nil end
+    local at, full = value:match("^(%d+):%d*(.*)$")
     at = whole(tonumber(at), 1, EPOCH_MAX)
-    if at == nil then return nil end
-    full = full == ":f"
-    if skill == "" then return { at = at, full = full } end
-    skill = whole(tonumber(skill), 0, SKILL_MAX)
-    if skill == nil then return nil end
-    return { at = at, skill = skill, full = full }
+    if at == nil or (full ~= "" and full ~= ":f") then return nil end
+    return { at = at, full = full == ":f" }
 end
 
 -- `<lineId>:<Working Overtime rank>`, with `u` where the game did not say the rank.
@@ -569,10 +534,6 @@ local function recipeNames(lineId)
     end
     if complete then nameIndexes[lineId] = index end
     return index, complete
-end
-
-local function trainerRankNow()
-    return whole(ask(global("GetTrainerTradeskillRankValues")), 0, SKILL_MAX)
 end
 
 -- Whether the player's filter shows both available and unavailable services. An answer that cannot
@@ -1158,7 +1119,7 @@ function BBB:LevelingTrainerDenies(lineId, npcId, spellId, rankAt)
     local parsed = places ~= nil and PLACE.parse(places[id]) or nil
     if parsed == nil or parsed.line ~= line then return false end
     if spell ~= nil and parsed.gated[spell] then return true end
-    local at, _, full = self:LevelingTrainerVisit(line)
+    local at, full = self:LevelingTrainerVisit(line)
     return full == true and at == parsed.at
         and (spell ~= nil and not parsed.listed[spell] or not PLACE.trains(parsed, line, rank))
 end
@@ -1205,7 +1166,7 @@ function OPEN.take(services, marks, kind)
     end
 end
 
-local function readTrainer(self)
+local function readTrainer()
     trainerUnnamed = false
     OPEN.rows, OPEN.line, OPEN.told = nil, nil, false
     local function tell(lineId)
@@ -1264,10 +1225,7 @@ local function readTrainer(self)
         local previous = stored ~= nil and parseTrainer(stored) or nil
         if stored == nil or previous ~= nil then
             trainer[lineId] = mergedTrainer(previous, byLine[lineId])
-            local rank = self:LevelingSkill(lineId)
-            if rank == nil then rank = trainerRankNow() end
-            visit[lineId] = cell(now) .. ":" .. (rank ~= nil and cell(rank) or "")
-                .. (full and ":f" or "")
+            visit[lineId] = cell(now) .. ":" .. (full and ":f" or "")
             evictLines(store, trainer, parseTrainer, lineId)
             evictLines(store, visit, parseVisit, lineId)
             written = written + 1
@@ -1284,7 +1242,7 @@ end
 -- Announces at least once, even when the window lists only ranks or nothing any more.
 function OPEN.moved()
     local was = OPEN.line
-    readTrainer(BBB)
+    readTrainer()
     ask(BBB.TrainerOpened, BBB)
     if not OPEN.told and (OPEN.line or was) ~= nil then announce("trainer", OPEN.line or was) end
 end
@@ -1329,8 +1287,9 @@ function BBB:LevelingTrainerService(index)
     return OPEN.at[index]
 end
 
---- `skill, fee, at, fresh`, or nil, also for a gated recipe. `at` is the last visit to that
---- profession's trainer; where `fresh` is false, only an earlier visit listed the recipe.
+--- `skill, fee, at`, or nil, also for a gated recipe. `at` is when a trainer last listed it: where the
+--- last visit to one of that profession did not, the newest read of a trainer who did, or that visit
+--- where none is kept.
 function BBB:LevelingTrainerFact(spellId)
     local spell = whole(tonumber(spellId), 1, SPELL_MAX)
     local store = BBB.LevelingStore(false)
@@ -1347,16 +1306,21 @@ function BBB:LevelingTrainerFact(spellId)
         local entry = parsed and parsed.bySpell[spell] or nil
         if entry ~= nil and entry.gated then return nil end
         if entry ~= nil then
-            local visit = parseVisit((part(store, "visit") or {})[lineId])
-            return entry.skill, entry.fee, visit and visit.at or nil, entry.fresh
+            local visit, at = parseVisit((part(store, "visit") or {})[lineId]), nil
+            if not entry.fresh then
+                PLACE.each(store, function(_, who)
+                    if who.listed[spell] and who.at > (at or 0) then at = who.at end
+                end)
+            end
+            return entry.skill, entry.fee, at or visit and visit.at or nil
         end
     end
     return nil
 end
 
---- `at, skillThen, full, top`, or nil. `full` says whether the window listed every service, `top`
---- is the highest skill it listed a recipe at. A recipe missing from the list proves nothing
---- without `full`, or above `top`.
+--- `at, full, top`, or nil. `full` says whether the window listed every service, `top` is the
+--- highest skill it listed a recipe at. A recipe missing from the list proves nothing without `full`, or
+--- above `top`.
 function BBB:LevelingTrainerVisit(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local store = id and BBB.LevelingStore(false) or nil
@@ -1364,7 +1328,7 @@ function BBB:LevelingTrainerVisit(lineId)
     local parsed = visit and parseVisit(visit[id]) or nil
     if parsed == nil then return nil end
     local list = parseTrainer((part(store, "trainer") or {})[id])
-    return parsed.at, parsed.skill, parsed.full, list and list.top or nil
+    return parsed.at, parsed.full, list and list.top or nil
 end
 
 -- ── The rank a trainer trains ───────────────────────────────────────────────
@@ -1540,22 +1504,10 @@ end
 -- row. A price the client does not answer plainly is no free row, and an offer it does not answer
 -- plainly is none.
 function FAVOR.costAt(index, costsOf, costOf)
-    local price, extended, sold, left
-    local info = api("C_MerchantFrame", "GetItemInfo")
-    if info then
-        local ok, row = pcall(info, index)
-        row = ok and readable(row) or nil
-        if type(row) ~= "table" then return nil end
-        price, extended, sold = finite(row.price), readable(row.hasExtendedCost), readable(row.isPurchasable)
-        left = row.numAvailable
-    else
-        local read = global("GetMerchantItemInfo")
-        if read == nil then return nil end
-        local ok, _, _, gold, _, available, purchasable, _, cost = pcall(read, index)
-        if not ok then return nil end
-        price, extended, sold, left = finite(gold), readable(cost), readable(purchasable), available
+    local row = readable(ask(api("C_MerchantFrame", "GetItemInfo"), index))
+    if type(row) ~= "table" or readable(row.hasExtendedCost) ~= true or finite(row.price) ~= 0 then
+        return nil
     end
-    if extended ~= true or price ~= 0 then return nil end
     local okCount, kinds = pcall(costsOf, index)
     if not okCount or whole(kinds, 0, 100) ~= 1 then return nil end
     local okCost, _, value, link, name = pcall(costOf, index, 1)
@@ -1566,7 +1518,7 @@ function FAVOR.costAt(index, costsOf, costOf)
     local favor = currency == FAVOR.CURRENCY
         or (currency == nil and name ~= nil and name == FAVOR.name())
     if value == nil or not favor then return nil end
-    return value, sold == true, ask(BBB.HeldByMerchant, left)
+    return value, readable(row.isPurchasable) == true, ask(BBB.HeldByMerchant, row.numAvailable)
 end
 
 -- Returns how many items were read.
@@ -1792,16 +1744,12 @@ local function tidyBasis(store)
     if value.all == nil and value.items == nil then store.basis = nil end
 end
 
---- The setting for all items, how many items differ from it, and a copy of the single items' own
---- settings.
+--- The setting for all items, and a copy of the single items' own settings.
 function BBB:LevelingBasis()
     local all, items = basisOf(BBB.LevelingStore(false))
-    local out, count = {}, 0
-    for id, word in pairs(items) do
-        out[id] = word
-        if word ~= all then count = count + 1 end
-    end
-    return all, count, out
+    local out = {}
+    for id, word in pairs(items) do out[id] = word end
+    return all, out
 end
 
 --- Set all items to `all` and drop single items' settings: every one, or only those in the set
@@ -1825,12 +1773,6 @@ function BBB:LevelingSetBasis(all, only)
     value.all = all ~= "market" and all or nil
     tidyBasis(store)
     return true
-end
-
-function BBB:LevelingItemBasis(itemId)
-    local all, items = basisOf(BBB.LevelingStore(false))
-    local id = whole(tonumber(itemId), 1, ITEM_MAX)
-    return id ~= nil and items[id] or all
 end
 
 --- Choosing what all items use drops the item's own setting. Returns true, false, or `nil, "cap",
@@ -2286,18 +2228,13 @@ local function onCastStopped(spellId, guid)
     if spell ~= nil and sameCast(spell, text(guid)) then cast = nil end
 end
 
---- At the character's current Working Overtime rank when `rank` is nil. `expected` is the sum of
---- the predicted chances, `variance` the sum of p(1-p).
-function BBB:LevelingTally(lineId, rank)
+--- At the character's current Working Overtime rank. `expected` is the sum of the predicted chances,
+--- `variance` the sum of p(1-p).
+function BBB:LevelingTally(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local tally = id and part(BBB.LevelingStore(false), "tally") or nil
     if tally == nil then return nil end
-    if rank == nil then
-        rank = self:LevelingBoostRank()
-    else
-        rank = whole(rank, 0, BOOST_MAX)
-        if rank == nil then return nil end
-    end
+    local rank = self:LevelingBoostRank()
     local t = parseTally(tally[tallyKey(id, rank)])
     if t == nil then return nil end
     return { crafts = t.crafts, points = t.points, expected = t.expected / 1000,
@@ -2306,8 +2243,8 @@ end
 
 -- ── The colour check ────────────────────────────────────────────────────────
 
-local colours = {}     -- [lineId] = this session's last check, with every mismatch still standing
-local coloursAt = {}   -- [lineId] = the window state it was made at
+local colours = {}     -- [lineId] = the recipes whose mismatch stands this session, as a set
+local coloursAt = {}   -- [lineId] = the window state of the last check
 
 -- The first green skill, halfway from yellow to grey. The colour check and the route must share
 -- this rule.
@@ -2374,7 +2311,6 @@ local function checkColours(self)
     if not ok or type(ids) ~= "table" then return end
     local state = cell(skill) .. ":" .. cell(#ids)
     if coloursAt[lineId] == state then return end
-    local result = { checked = 0, agree = 0, greyAgree = 0, greyChecked = 0, at = serverNow() }
     local verdicts = {}   -- [spell] = whether every comparison of it agreed
     for i = 1, math.min(#ids, MAX_RECIPE_IDS) do
         local spell = whole(ids[i], 1, SPELL_MAX)
@@ -2385,46 +2321,32 @@ local function checkColours(self)
             local okInfo, info = pcall(infoOf, spell)
             if okInfo and type(info) == "table" and readable(info.learned) == true then
                 local difficulty = whole(info.relativeDifficulty, 0, 3)
-                if difficulty ~= nil then
-                    result.checked = result.checked + 1
-                    local agrees = bandAgrees(skill, yellow, grey, difficulty)
-                    if agrees then result.agree = result.agree + 1 end
-                    verdicts[spell] = agrees
-                end
+                if difficulty ~= nil then verdicts[spell] = bandAgrees(skill, yellow, grey, difficulty) end
                 local trivial = finite(info.maxTrivialLevel)
                 if trivial ~= nil and trivial > 0 then
-                    result.greyChecked = result.greyChecked + 1
-                    local agrees = trivial == grey
-                    if agrees then result.greyAgree = result.greyAgree + 1 end
-                    verdicts[spell] = agrees and verdicts[spell] ~= false
+                    verdicts[spell] = trivial == grey and verdicts[spell] ~= false
                 end
             end
         end
     end
     -- The same window may give its colours later.
-    if result.checked == 0 and result.greyChecked == 0 then return end
+    if next(verdicts) == nil then return end
     coloursAt[lineId] = state
     -- A mismatch stands for the session, until a later check of that recipe agrees.
-    local mismatched = {}
-    for spell in pairs(colours[lineId] and colours[lineId].mismatched or {}) do
-        mismatched[spell] = true
-    end
+    local mismatched = colours[lineId] or {}
     for spell, agrees in pairs(verdicts) do mismatched[spell] = (not agrees) or nil end
-    result.mismatched = mismatched
-    colours[lineId] = result
+    colours[lineId] = mismatched
     announce("colour", lineId)
 end
 
---- The last check of this session, or nil. The counts are that check's alone; `mismatched` holds
---- every recipe whose latest check disagreed.
+--- `{ mismatched }`, the set of recipes whose latest check of this session disagreed; nil before a check.
 function BBB:LevelingColourCheck(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
-    local result = id and colours[id] or nil
-    if result == nil then return nil end
+    local held = id and colours[id] or nil
+    if held == nil then return nil end
     local mismatched = {}
-    for spell in pairs(result.mismatched) do mismatched[spell] = true end
-    return { checked = result.checked, agree = result.agree, mismatched = mismatched,
-        greyAgree = result.greyAgree, greyChecked = result.greyChecked, at = result.at }
+    for spell in pairs(held) do mismatched[spell] = true end
+    return { mismatched = mismatched }
 end
 
 -- ── The stop at the step's end ──────────────────────────────────────────────
@@ -2471,11 +2393,11 @@ function BBB:LevelingNoteStopRefused()
     return true
 end
 
---- Whether the game refused the stop on this client build, and the build that was stored.
+--- Whether the game refused the stop on this client build.
 function BBB:LevelingStopRefused()
     local store = BBB.LevelingStore(false)
     local kept = store ~= nil and whole(store.stopRefused, 0, LEVELING_BUILD_MAX) or nil
-    return kept ~= nil and kept == STOP.build(), kept
+    return kept ~= nil and kept == STOP.build()
 end
 
 local function checkStop(self)
@@ -2569,15 +2491,6 @@ function BBB:LevelingMarkQueued(lineId, key, to, added, after)
     return true
 end
 
---- `line, to, added, after`, or nil.
-function BBB:LevelingQueued(key)
-    for _, value in ipairs(QUEUED.list(false) or {}) do
-        local m = QUEUED.parse(value)
-        if m ~= nil and m.key == key then return m.line, m.to, m.added, m.after end
-    end
-    return nil
-end
-
 --- Take the Craft press's leftover crafts off the queue: those of finished steps and, for `lineId`,
 --- those whose key is not in the set `keep`. Does nothing while a batch runs. Returns how many
 --- crafts went.
@@ -2620,8 +2533,8 @@ function RUN.output(recipe)
 end
 
 -- The recipes that make this step's materials, by the item made. A step the page has painted lists
--- its own; otherwise use the recipes of this profession the character knows, without those the
--- player left out or buys ready-made.
+-- its own; otherwise use the recipes of this profession the character knows, without those that cool
+-- down and those the player left out or buys ready-made.
 function RUN.makers(self, lineId, book, r, step, painted)
     local out = {}
     if painted then
@@ -2648,7 +2561,7 @@ function RUN.makers(self, lineId, book, r, step, painted)
         local item = RUN.output(made)
         local spell = type(made) == "table" and whole(made.spell, 1, SPELL_MAX) or nil
         if item ~= nil and spell ~= nil and wanted[item] and out[item] == nil and not ready[item]
-            and not struck[spell] and known["s:" .. cell(spell)] then
+            and made.cooldown == nil and not struck[spell] and known["s:" .. cell(spell)] then
             out[item] = { spell = spell, recipe = made }
         end
     end
@@ -2762,24 +2675,12 @@ function RUN.itemName(itemId)
     local byId = api("C_Item", "GetItemNameByID")
     local name = byId and RUN.name(ask(byId, itemId)) or nil
     if name ~= nil then return name end
-    local info = api("C_Item", "GetItemInfo") or global("GetItemInfo")
-    return info and RUN.name(ask(info, itemId)) or nil
+    return RUN.name(ask(api("C_Item", "GetItemInfo"), itemId))
 end
 
-function RUN.chars(s)
-    local _, count = s:gsub("[^\128-\191]", "")
-    return count
-end
-
--- Cut to `n` characters, the last an ellipsis.
-function RUN.cut(s, n)
-    if RUN.chars(s) <= n then return s end
-    local out = {}
-    for ch in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
-        if #out >= n - 1 then break end
-        out[#out + 1] = ch
-    end
-    return table.concat(out) .. "…"
+-- `name` cut by the letters `over` its line's room, but never under NAME_CHARS.
+function RUN.cut(name, over)
+    return BBB.ClipLetters(name, math.max(RUN.NAME_CHARS, BBB.LettersWide(name) - over))
 end
 
 -- Cuts the recipe's name first, then the material's, to keep the chat line short; nil where a name
@@ -2791,17 +2692,17 @@ function RUN.text(itemId, recipe)
         return BBB.FormatLabel("CRAFT_LEVEL_RAN_OUT_CHAT", "Not enough %s for %s.", item, name)
     end
     local line = build()
-    local over = RUN.chars(line) - RUN.LINE_CHARS
+    local over = BBB.LettersWide(line) - RUN.LINE_CHARS
     if over > 0 then
-        name = RUN.cut(name, math.max(RUN.NAME_CHARS, RUN.chars(name) - over))
+        name = RUN.cut(name, over)
         line = build()
-        over = RUN.chars(line) - RUN.LINE_CHARS
+        over = BBB.LettersWide(line) - RUN.LINE_CHARS
     end
     if over > 0 then
-        item = RUN.cut(item, math.max(RUN.NAME_CHARS, RUN.chars(item) - over))
+        item = RUN.cut(item, over)
         line = build()
     end
-    if RUN.chars(line) > RUN.LINE_CHARS then return nil end
+    if BBB.LettersWide(line) > RUN.LINE_CHARS then return nil end
     return line
 end
 
@@ -2931,9 +2832,9 @@ function CEILING.text(self, lineId, ceiling)
     local function line(title)
         return BBB.FormatLabel("CRAFT_LEVEL_CHAT_BOOK", "%s stops at %d until you read \"%s\".", name, ceiling, title)
     end
-    local over = RUN.chars(line(book)) - RUN.LINE_CHARS
+    local over = BBB.LettersWide(line(book)) - RUN.LINE_CHARS
     if over <= 0 then return line(book) end
-    return line(RUN.cut(book, math.max(RUN.NAME_CHARS, RUN.chars(book) - over)))
+    return line(RUN.cut(book, over))
 end
 
 -- The page shows this profession, or the banner says that the next rank is needed. A banner on a

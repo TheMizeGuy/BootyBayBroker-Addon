@@ -191,8 +191,7 @@ function S.Refresh()
     if type(live) == "table" then
         if not visit.live then visit = { live = true } end
         visit.manual = live.manual == true
-        -- The record opens once the visit has met the house; another addon's scan has none until it
-        -- settles.
+        -- Another addon's scan has no record until it settles.
         if visit.startedAt == nil and live.foreign ~= true then
             local last = ask("ReplicateLastVisit")
             if type(last) == "table" and last.stopReason == nil then

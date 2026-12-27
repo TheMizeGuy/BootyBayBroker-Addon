@@ -1,7 +1,5 @@
--- Watches where the character's items come from and where they go. It only reads, and never keeps
--- another character's name. Rows are recorded only where the player agreed to `item_history`.
--- Without that, only this session's loot is noted, in memory alone, for the Ledger's profit (end of
--- this file).
+-- Watches where the character's items come from and where they go, and only where the player agreed to
+-- `item_history`. It only reads, and never keeps another character's name.
 
 local _, BBB = ...
 
@@ -92,6 +90,8 @@ function IF.linkId(link)
     return IF.count(id, 2147483647)
 end
 
+-- Units in the bags of each id asked for, or nil where a slot would not answer: its item would
+-- count as gone.
 function IF.carried(ids)
     local counts = {}
     for id in pairs(ids) do counts[id] = 0 end
@@ -105,7 +105,8 @@ function IF.carried(ids)
         for slot = 1, slots do
             walked = walked + 1
             if walked > IF.MAX_SLOTS then return counts end
-            local held = containers.readSlot(api, bag, slot, record)
+            local held, unreadable = containers.readSlot(api, bag, slot, record)
+            if unreadable then return nil end
             if held and held.itemId and counts[held.itemId] ~= nil then
                 counts[held.itemId] = counts[held.itemId] + held.count
             end
@@ -445,6 +446,7 @@ function IF.onCastStopped(unit, castGUID)
     IF.cast = cast.prior
 end
 
+-- The same for every item in the bags.
 function IF.carriedAll()
     local containers = BBB.Containers
     if type(containers) ~= "table" then return nil end
@@ -455,7 +457,8 @@ function IF.carriedAll()
         for slot = 1, containers.slotCountOf(api, bag, IF.MAX_SLOTS) do
             walked = walked + 1
             if walked > IF.MAX_SLOTS then return counts end
-            local held = containers.readSlot(api, bag, slot, record)
+            local held, unreadable = containers.readSlot(api, bag, slot, record)
+            if unreadable then return nil end
             if held and held.itemId then
                 counts[held.itemId] = (counts[held.itemId] or 0) + held.count
             end
@@ -574,21 +577,6 @@ function IF.onQuestComplete()
     quest.before = IF.carried(ids)
     quest.booked = {}
     IF.quest = quest
-    IF.hookQuestButton()
-end
-
--- Only the player's choice; `QUEST_TURNED_IN` confirms the turn-in.
-function IF.hookQuestButton()
-    local button = rawget(_G, "QuestFrameCompleteQuestButton")
-    if type(button) ~= "table" or not callable(button.HookScript) or IF.hooked.quest == button then
-        return
-    end
-    local ok = pcall(button.HookScript, button, "OnClick", function()
-        local quest = IF.quest
-        local frame = rawget(_G, "QuestInfoFrame")
-        if quest and type(frame) == "table" then quest.choice = tonumber(frame.itemChoice) end
-    end)
-    if ok then IF.hooked.quest = button end
 end
 
 function IF.onQuestTurnedIn(questId)
@@ -807,12 +795,15 @@ function IF.onSendSuccess()
     end
 end
 
--- Auction mail is recorded elsewhere, so it is not an item received here.
-function IF.auctionMail(index, subject)
+-- Auction mail is recorded elsewhere, so it is not an item received here. A return has no invoice, and while the
+-- client has not loaded its item the subject is the client's words for that, which none but the game's own
+-- letters have.
+function IF.auctionMail(index, subject, canReply)
     local invoice = IF.first(rawget(_G, "GetInboxInvoiceInfo"), index)
     if IF.plain(invoice) ~= nil then return true end
     subject = IF.plain(subject)
     if type(subject) ~= "string" then return false end
+    if canReply == false and subject == IF.plain(rawget(_G, "RETRIEVING_DATA")) then return true end
     for _, global in ipairs({ "AUCTION_EXPIRED_MAIL_SUBJECT", "AUCTION_REMOVED_MAIL_SUBJECT",
         "AUCTION_WON_MAIL_SUBJECT", "AUCTION_SOLD_MAIL_SUBJECT", "AUCTION_OUTBID_MAIL_SUBJECT" }) do
         local pattern = IF.pattern(global)
@@ -828,7 +819,7 @@ function IF.onTake(index, attachment)
     if header == nil then return end
     local sender, subject, cod = header[3], header[4], tonumber(IF.plain(header[6])) or 0
     local wasReturned, canReply = IF.plain(header[10]), IF.plain(header[12])
-    if IF.auctionMail(index, subject) then return end
+    if IF.auctionMail(index, subject, canReply) then return end
     local items = {}
     local first, last = 1, IF.MAX_RECEIVE_ATTACHMENTS
     if attachment ~= nil then first, last = attachment, attachment end
@@ -1001,10 +992,14 @@ IF.HANDLERS = {
     GUILDBANKFRAME_OPENED = function() IF.away.guildBank = true end,
     GUILDBANKFRAME_CLOSED = function() IF.away.guildBank = nil end,
     MAIL_SEND_SUCCESS = function() IF.onSendSuccess() end,
-    MAIL_FAILED = function() IF.sending = nil end,
+    -- One that names an item is a refused take of it, and says nothing of a letter still waiting.
+    MAIL_FAILED = function(itemID)
+        if IF.count(IF.plain(itemID), 2147483647) == nil then IF.sending = nil end
+    end,
     MAIL_SUCCESS = function() IF.onMailSuccess() end,
     DELETE_ITEM_CONFIRM = function(...) IF.onDeleteConfirm(...) end,
-    PLAYER_ENTERING_WORLD = function() IF.deleting = nil end,
+    -- No window outlives a loading screen, and its own event may never say that it shut.
+    PLAYER_ENTERING_WORLD = function() IF.deleting, IF.away = nil, {} end,
     UNIT_SPELLCAST_SENT = function(...) IF.onCastSent(...) end,
     UNIT_SPELLCAST_SUCCEEDED = function(...) IF.onCastSucceeded(...) end,
     UNIT_SPELLCAST_INTERRUPTED = function(unit, castGUID) IF.onCastStopped(unit, castGUID) end,

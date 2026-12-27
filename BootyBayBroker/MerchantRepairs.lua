@@ -12,7 +12,7 @@ local function clock()
 end
 
 -- `paid`: { copper, at } per repair since the merchant opened. `cost`: the price of repairing all
--- when the durability last changed. `moved`: the durability changed since the last repair.
+-- when last read. `moved`: the last Repair All has been answered.
 local R = { paid = {}, cost = 0, moved = true }
 
 function R.price()
@@ -25,13 +25,26 @@ end
 -- Runs after the game's `RepairAllItems`. The cost keeps its old value until the server answers, so
 -- a second press before that answer is the same repair.
 function R.repaired(guild)
-    if BBB.PlainValue(guild) == true then return end
     local copper = R.price()
     if copper == 0 then copper = R.cost end
     if copper == 0 then return end
     if not R.moved then R.paid[#R.paid] = nil end
-    R.paid[#R.paid + 1] = { copper = copper, at = clock() }
+    R.paid[#R.paid + 1] = { copper = BBB.PlainValue(guild) == true and 0 or copper, at = clock() }
     R.moved = false
+end
+
+-- No call names a piece repaired with the repair cursor, but the price of repairing all falls by
+-- what it cost. A Repair All still unanswered while something is left to repair was refused.
+function R.look()
+    local copper = R.price()
+    local ok, cursor = false, nil
+    if callable(_G.InRepairMode) then ok, cursor = pcall(_G.InRepairMode) end
+    if ok and BBB.PlainValue(cursor) == true and copper < R.cost and (R.moved or copper > 0) then
+        if not R.moved then R.paid[#R.paid] = nil end
+        R.paid[#R.paid + 1] = { copper = R.cost - copper, at = clock() }
+        R.moved = true
+    end
+    if R.moved then R.cost = copper end
 end
 
 -- Another addon may repair on this same event before this file hears it, so a repair paid in this
@@ -44,10 +57,15 @@ function R.opened()
     R.paid, R.cost, R.moved = kept, R.price(), #kept == 0
 end
 
-function R.durability() R.cost, R.moved = R.price(), true end
+function R.durability()
+    R.look()
+    R.cost, R.moved = R.price(), true
+end
 
---- In copper, for the merchant open now or the last one.
+--- In copper, for the merchant open now or the last one. The visit asks at every change of the bags
+--- or the purse, because for a piece in the bags the client may name no change of durability.
 function BBB:MerchantRepairSpent()
+    R.look()
     local copper = 0
     for _, repair in ipairs(R.paid) do copper = copper + repair.copper end
     return copper

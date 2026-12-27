@@ -20,8 +20,8 @@ local R = {
     KINDS = { "pick", "guard", "merchant" },
     -- The Done frame. `DONE_TOP` keeps it under the widgets at the screen's top centre.
     DONE_TOP = 80, DONE_HEIGHT = 22, DONE_PAD = 6, DONE_GAP = 4,
-    -- What changes whether the mode may start. Those in `REPAINT` also change what lies over the
-    -- hovered button.
+    -- Those in `REPAINT` change what lies over the hovered button, the others whether the mode may
+    -- start. The cursor does both; ItemLockBags.lua tells when it fills or empties.
     EVENTS = { "BAG_UPDATE", "BAG_UPDATE_DELAYED",
         "MERCHANT_SHOW", "MERCHANT_CLOSED", "CURRENT_SPELL_CAST_CHANGED", "CURSOR_CHANGED",
         "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "AUCTION_HOUSE_SHOW",
@@ -295,13 +295,8 @@ end
 -- Asks for the game's coin cursor again when a cover comes or goes, so that ItemLockBags.lua's hook
 -- on that call corrects the cursor now and not at the tooltip's next refresh.
 function R.sellCursor(bag, slot)
-    if not B.merchantShown() then return end
-    -- Not where the game would show no coin. A read that fails counts as such a case.
-    if not callable(B.coinCursorShows) or not B.coinCursorShows() or B.cursorBusy() then return end
-    if callable(rawget(_G, "InRepairMode")) then
-        local ok, repairing = B.ask("InRepairMode")
-        if not ok or repairing ~= false then return end
-    end
+    -- Not where the game would show no coin, as with the merchant's window hidden.
+    if not B.merchantShown() or not B.coinCursorShows() then return end
     local ns = rawget(_G, "C_Container")
     if type(ns) == "table" and callable(ns.ShowContainerSellCursor) then
         pcall(ns.ShowContainerSellCursor, bag, slot)

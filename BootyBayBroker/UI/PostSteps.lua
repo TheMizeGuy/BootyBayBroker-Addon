@@ -136,7 +136,7 @@ function PostSteps.clear(editor)
         call(chip.units, "Clear")
         call(chip, "Hide")
     end
-    strip.shown, strip.floor = 0, nil
+    strip.shown = 0
 end
 
 -- Answers the chip's width. `form` is "counts" (the count, or Yours), "yours" (Yours where only the
@@ -238,7 +238,7 @@ function PostSteps.paint(editor, row, lines, width, take, priceLine, floor)
         call(chip.units, "Clear")
         call(chip, "Hide")
     end
-    strip.shown, strip.floor = #placed, tonumber(floor)
+    strip.shown = #placed
     return #placed
 end
 

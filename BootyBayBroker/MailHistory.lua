@@ -17,6 +17,8 @@ local ROWS_CEILING = 500
 
 local SV_GLOBAL = "BootyBayBrokerCharDB"
 local PARTY_BYTES = 64
+-- As CHARACTER_NAME_MAX_BYTES in Constants.lua.
+local OWNER_BYTES = 96
 local SUBJECT_BYTES = 128
 local MAX_COPPER = 2 ^ 53
 local MAX_COUNT = 2147483647
@@ -41,8 +43,6 @@ local SUBJECT_KINDS = {
     { "AUCTION_REMOVED_MAIL_SUBJECT", "returned", "cancelled" },
     { "AUCTION_OUTBID_MAIL_SUBJECT", "returned" },
 }
-
-local TAKE_CALLS = { "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem" }
 
 local function callable(value) return type(value) == "function" end
 
@@ -120,7 +120,7 @@ end
 local function liveName()
     if not callable(BBB.GetPlayerName) then return nil end
     local ok, name = pcall(BBB.GetPlayerName, BBB)
-    if not (ok and type(name) == "string" and name ~= "" and #name <= PARTY_BYTES) then
+    if not (ok and type(name) == "string" and name ~= "" and #name <= OWNER_BYTES) then
         return nil
     end
     return name
@@ -136,7 +136,7 @@ local function historyStore(create)
     local store = db.mailHistory
     if store == nil then
         if not create then return nil end
-        store = { v = 1, refused = 0, rows = {} }
+        store = { v = 1, rows = {} }
         if BBB.FIRST_OPEN == true then store.owner = liveName() end
         db.mailHistory = store
     end
@@ -150,7 +150,7 @@ local function rowCap()
 end
 
 -- This session's rows are never dropped at the cap. `sessionRefused` counts the letters refused for
--- that reason.
+-- that reason, which the page's note says.
 local sessionRows, sessionRefused = 0, 0
 -- Moves as a row is added or a take fills one (BBB:MailHistorySerial).
 local moves = 0
@@ -235,7 +235,6 @@ local function append(row)
     local limit = rowCap()
     while #rows >= limit do
         if #rows - sessionRows <= 0 then
-            store.refused = (whole(store.refused, 0, MAX_COUNT - 1) or 0) + 1
             sessionRefused = math.min(sessionRefused + 1, MAX_COUNT)
             announce()
             return nil
@@ -431,24 +430,16 @@ local function snapshotLetter(letter, index)
     return same or shrunk
 end
 
--- Take calls we hook. With one hooked, a letter that left without a take was returned, deleted or
--- expired.
+-- The calls hooked, by name, and the Send button heard.
 local hooked = {}
 -- Calls made this session by anyone.
 local takesMade, sendsMade = 0, 0
-
-local function takesHooked()
-    for _, name in ipairs(TAKE_CALLS) do
-        if hooked[name] then return true end
-    end
-    return false
-end
 
 local function newStage(letter, kind, content, link)
     local stage = {
         identity = letter.identity, family = letter.family, sender = letter.sender,
         subject = letter.subject, kind = kind, content = content, letter = link,
-        confirmed = false, walkSeen = false, settleSeen = false,
+        confirmed = false, walkSeen = false,
         -- Made since the last walk.
         recent = true,
     }
@@ -458,34 +449,26 @@ local function newStage(letter, kind, content, link)
     return stage
 end
 
--- The oldest take on such a letter that `seen` has not answered, unconfirmed ones first.
-local function stageFor(identity, seen)
-    for _, unconfirmedOnly in ipairs({ true, false }) do
-        for _, stage in ipairs(visit.stages) do
-            if stage.identity == identity and not stage[seen]
-                and (not unconfirmedOnly or not stage.confirmed) then
-                return stage
-            end
-        end
+-- The oldest take on such a letter that no walk has answered.
+local function stageFor(identity)
+    for _, stage in ipairs(visit.stages) do
+        if stage.identity == identity and not stage.walkSeen then return stage end
     end
     return nil
 end
 
--- Books what a take handed over. `held` is the row of the letter it was on: a second take on one
--- letter joins its row, while one on an identical letter gets its own, and a second report of one
--- take replaces the first. Answers whether the letter is on record.
+-- Books what a take handed over, once a take. `held` is the row of the letter it was on: a second
+-- take on one letter joins its row, while one on an identical letter gets its own.
 local function confirm(self, stage, content, held)
-    if not stage.confirmed then
-        local gold = content.money - content.cod
-        if gold > 0 then
-            visit.claimed[gold] = (visit.claimed[gold] or 0) + 1
-            visit.claimedGold = visit.claimedGold + gold
-        end
+    local gold = content.money - content.cod
+    if gold > 0 then
+        visit.claimed[gold] = (visit.claimed[gold] or 0) + 1
+        visit.claimedGold = visit.claimedGold + gold
     end
     stage.confirmed = true
-    local state = stage.state or held
+    local state = held
     if state == nil then
-        if emptyContent(content) then return false end
+        if emptyContent(content) then return end
         state = { parts = {}, kind = stage.kind, row = append({ k = "o", at = serverNow(self) or 1,
             who = stage.sender, sub = stage.subject, t = stage.kind, c = 0, cod = 0 }) }
         visit.opened[#visit.opened + 1] = state
@@ -498,7 +481,6 @@ local function confirm(self, stage, content, held)
         paint(state)
         announce()
     end
-    return state.row ~= nil
 end
 
 -- A post-hook runs before the server's answer reaches the inbox, so the letter still shows what the
@@ -745,7 +727,6 @@ function BBB:MailHistoryObserveInbox(letters, total)
         end
         list[#list + 1] = letter
     end
-    local hookedNow = takesHooked()
     local kept, fresh, listed = {}, {}, {}
     for _, letter in ipairs(now) do listed[letter.identity] = true end
     for _, family in ipairs(order) do
@@ -781,10 +762,8 @@ function BBB:MailHistoryObserveInbox(letters, total)
             if c == nil then visit.owed = visit.owed - 1 end
             local content = leftBetween(p, c)
             if not emptyContent(content) then
-                local stage = stageFor(p.identity, "walkSeen")
-                if stage == nil and not hookedNow then
-                    stage = newStage(p, kindOfHeader(p), content, p)
-                end
+                -- A letter that left without a take was returned, deleted or expired.
+                local stage = stageFor(p.identity)
                 if stage ~= nil then
                     stage.walkSeen = true
                     -- The changed letter's own row, not the one read at the take's index: the list
@@ -804,18 +783,10 @@ function BBB:MailHistoryObserveInbox(letters, total)
             if not claimed[j] then file(fresh, c) end
         end
     end
-    if hookedNow then answerMasked(self, kept, fresh, listed) end
+    answerMasked(self, kept, fresh, listed)
     for _, stage in ipairs(visit.stages) do stage.recent = nil end
     -- A departure no waiting take explains must not answer a later one.
     if visit.owed > 0 then visit.owed = 0 end
-end
-
--- Answers a reported take with what its hook read, and keeps the row for the next walk.
-local function settle(self, stage)
-    local letter = stage.letter
-    local recorded = confirm(self, stage, stage.content, letter and letter.state or nil)
-    if letter ~= nil then letter.state = letter.state or stage.state end
-    return recorded
 end
 
 -- ── Takes still waiting when the mailbox closes ────────────────────────────
@@ -915,47 +886,6 @@ function BBB:MailHistoryClosed()
     noteRise()
     visit.lateUntil = visit.lateUntil or now + LATE_SECONDS
     settleLate(self)
-end
-
---- Records an opened letter another file reports, as the letter stood before the take. A take a
---- walk already recorded stays one row. `items` and `letterKind` describe a letter no hook read.
---- Answers whether it is on record.
-function BBB:RecordMailOpened(entry)
-    if type(entry) ~= "table" then return false end
-    if entry.outcome ~= nil and entry.outcome ~= "taken" and entry.outcome ~= "partial" then
-        return false
-    end
-    local letter = normalize({ sender = entry.sender, subject = entry.subject,
-        money = entry.moneyCopper, cod = entry.codCopper, count = entry.attachments })
-    if letter == nil then return false end
-    local stage = stageFor(letter.identity, "settleSeen")
-    if stage ~= nil then
-        stage.settleSeen = true
-        if stage.confirmed then return true end
-        return settle(self, stage)
-    end
-    -- Its take is already on record, so this letter was reported before.
-    if takesHooked() then
-        for _, held in ipairs(visit.stages) do
-            if held.identity == letter.identity and held.confirmed then return true end
-        end
-    end
-    local items = nil
-    if type(entry.items) == "table" then
-        items = {}
-        for _, item in ipairs(entry.items) do
-            local id = type(item) == "table" and whole(item.itemId, 1, MAX_COUNT) or nil
-            local n = type(item) == "table" and whole(item.qty or item.count, 1, MAX_COUNT)
-                or nil
-            if id and n then items[id] = (items[id] or 0) + n end
-        end
-    end
-    local content = { money = letter.money, cod = letter.cod,
-        count = items and 0 or letter.count, items = items }
-    local kind = KINDS[entry.letterKind] and entry.letterKind or kindOfHeader(letter)
-    stage = newStage(letter, kind, content, snapshotLetter(letter))
-    stage.settleSeen = true
-    return settle(self, stage)
 end
 
 --- What this visit's answered takes brought in, past the first `after` letters. Answers `{ sold,
@@ -1097,13 +1027,14 @@ local function dropUnsent()
     if outgoing ~= nil and outgoing.written == nil then outgoing = nil end
 end
 
--- With no send waiting, a failure naming an item is a refused take of it: it handed nothing over,
--- so the take is dropped. One naming no item is counted for `mayBeRefused`.
+-- A failure naming an item is a refused take of it: it handed nothing over, so the take is dropped.
+-- One naming no item may be a waiting send's, and is counted for `mayBeRefused`.
 local function onMailFailed(itemID)
     local id = whole(itemID, 1, MAX_COUNT)
-    if id == nil then visit.failures = visit.failures + 1 end
-    if outgoing ~= nil and outgoing.written == nil then return dropUnsent() end
-    if id == nil then return end
+    if id == nil then
+        visit.failures = visit.failures + 1
+        return dropUnsent()
+    end
     local stages = visit.stages
     for i = #stages, 1, -1 do
         local stage = stages[i]
@@ -1378,30 +1309,17 @@ function R.details(self, mail, character, occurrence)
     }
 end
 
-function R.sameName(name, live)
-    if callable(BBB.KeptSameName) then
-        local ok, same = pcall(BBB.KeptSameName, name, live)
-        return ok and same == true
-    end
-    return name == live
-end
-
 -- A character file copied to another character brings this history along. It counts as ours when
 -- stamped with this character's name; an unstamped one, from an older build, only when nothing in
 -- the file names another character or realm, and it is stamped then.
 function R.owned(self, store, evidence)
     local live = liveName()
     if live == nil then return false end
-    local standing
-    if callable(BBB.KeptStanding) then
-        standing = BBB.KeptStanding(store.owner, live)
-    else
-        standing = store.owner == nil and "none" or (store.owner == live and "mine" or "foreign")
-    end
+    local standing = BBB.KeptStanding(store.owner, live)
     if standing == "mine" then return true end
     if standing ~= "none" then return false end
     for name in pairs(type(evidence.characters) == "table" and evidence.characters or {}) do
-        if not R.sameName(name, live) then return false end
+        if not BBB.KeptSameName(name, live) then return false end
     end
     local realm = R.answer(self, "GetKnownRealmName")
     for named in pairs(type(evidence.realms) == "table" and evidence.realms or {}) do
@@ -1491,7 +1409,7 @@ end
 --- and nothing is rebuilt while an invoice is still held, because its mail has no row yet.
 function BBB:RecoverKeptObservations()
     if BBB.FIRST_OPEN ~= true or BBB.LEDGER_ENABLED == false then return end
-    if select(3, R.answer(self, "HeldInvoiceCount")) then
+    if select(2, R.answer(self, "HeldInvoiceCount")) then
         R.answer(self, "RepairIdentityStores")
     end
     R.answer(self, "BookHeldInvoices")
@@ -1624,17 +1542,12 @@ end
 --- reader that holds what it made of them (LedgerProfit.lua).
 function BBB:MailHistorySerial() return moves end
 
---- `refused` counts this session alone.
+--- How many letters it can read, and the most it keeps.
 function BBB:MailHistorySummary()
-    local summary = { held = 0, opened = 0, sent = 0, refused = sessionRefused, cap = rowCap() }
+    local summary = { held = 0, cap = rowCap() }
     local store = historyStore(false)
-    if store == nil then return summary end
-    for index = 1, #store.rows do
-        local row = readRow(store.rows[index], index)
-        if row ~= nil then
-            summary.held = summary.held + 1
-            summary[row.kind] = summary[row.kind] + 1
-        end
+    for index = 1, store and #store.rows or 0 do
+        if readRow(store.rows[index], index) ~= nil then summary.held = summary.held + 1 end
     end
     return summary
 end
@@ -1664,7 +1577,6 @@ local TEXT = {
         return label("MAIL_HISTORY_EMPTY_OPENED_TITLE", "No opened mail yet")
     end,
     emptySentTitle = function() return label("MAIL_HISTORY_EMPTY_SENT_TITLE", "No sent mail yet") end,
-    colItems = function() return label("MAIL_HISTORY_COL_ITEMS", "Items") end,
     colGold = function() return label("LOGISTICS_COLLECT_COL_GOLD", "Gold") end,
     kindSale = function() return label("MAIL_HISTORY_KIND_SALE", "Auction sale") end,
     kindWon = function() return label("MAIL_HISTORY_KIND_WON", "Auction won") end,
@@ -1680,11 +1592,6 @@ local TEXT = {
 
 local KIND_WORD = { sale = TEXT.kindSale, won = TEXT.kindWon, returned = TEXT.kindReturned,
     player = TEXT.kindPlayer, system = TEXT.kindSystem }
-
-function BBB:MailHistoryText(id)
-    local entry = TEXT[id]
-    return entry and entry() or nil
-end
 
 local function keepsText(count)
     return BBB.FormatLabel("MAIL_HISTORY_KEEPS",
@@ -1702,15 +1609,7 @@ local function refusedText(count)
 end
 
 local function itemName(itemId, onArrive)
-    if callable(UI.ItemName) then
-        local ok, name = pcall(UI.ItemName, itemId, onArrive)
-        return ok and readable(name) or nil
-    end
-    local ns = rawget(_G, "C_Item")
-    local getter = (type(ns) == "table" and callable(ns.GetItemInfo)) and ns.GetItemInfo
-        or rawget(_G, "GetItemInfo")
-    if not callable(getter) then return nil end
-    local ok, name = pcall(getter, itemId)
+    local ok, name = pcall(UI.ItemName, itemId, onArrive)
     return ok and readable(name) or nil
 end
 
@@ -1787,12 +1686,12 @@ local OPENED_COLUMNS = {
         priority = 3 },
     { key = "subject", titleId = "WHAT", cell = "text", flex = 2, sample = subjectSample,
         sortable = true },
-    { key = "items", titleKey = "MAIL_HISTORY_COL_ITEMS", titleFallback = "Items",
+    { key = "items", titleKey = "MAIL_HISTORY_COL_ITEMS", titleFallback = "Items", sortable = false,
         cell = "text", flex = 1, min = 110, maxWidth = 220, priority = 4, dropOrder = 2 },
     { key = "gold", titleKey = "LOGISTICS_COLLECT_COL_GOLD", titleFallback = "Gold",
         cell = "money", sortable = true },
     { key = "note", titleId = "KIND", width = 72, sample = widestKind, maxWidth = 140,
-        cell = "text", priority = 5, dropOrder = 1 },
+        cell = "text", sortable = true, priority = 5, dropOrder = 1 },
 }
 
 -- A sent subject is the player's own and short, so the note keeps more room here.
@@ -1804,7 +1703,7 @@ local SENT_COLUMNS = {
     OPENED_COLUMNS[4],
     OPENED_COLUMNS[5],
     { key = "note", titleKey = "MAIL_HISTORY_COL_NOTE", titleFallback = "Note", width = 72,
-        sample = codWord, maxWidth = 140, cell = "text", priority = 5, dropOrder = 1 },
+        sample = codWord, maxWidth = 140, cell = "text", sortable = true, priority = 5, dropOrder = 1 },
 }
 
 local function memo(cache, index, key, value)
@@ -1944,7 +1843,6 @@ local function makeProvider(owner, columns)
     end
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
     function provider:bind(row, i)
         local id = self.index[i]
         local cells = row.cells
@@ -1987,6 +1885,7 @@ local function makeProvider(owner, columns)
             local figure, charge = goldOf(provider.rows[i])
             return figure and (charge and -figure or figure) or 0
         end
+        if key == "note" then return provider.cache:Get(i, "note") end
         return rowField(i, sortField[key] or key)
     end
     function provider:sort(key, dir)
@@ -2011,7 +1910,6 @@ local function makeProvider(owner, columns)
         for i = 1, #self.rows do self.index[i] = i end
         return #self.rows
     end
-    function provider:RowAtOrdinal(ordinal) return self.rows[tonumber(ordinal) or 0] end
     function provider:hoverHead(id)
         local row = self.rows[id]
         return row and BBB.SafeEcho(row.subject, SUBJECT_BYTES) or nil

@@ -113,7 +113,6 @@ function F.makeProvider()
     local provider = { columns = F.COLUMNS, cache = UI.RowCache(F.COLUMNS) }
     function provider:count() return #F.rows end
     function provider:idFor(i) return F.rows[i] and F.rows[i].id or nil end
-    function provider:idIsStable() return true end
     function provider:indexOfId(id)
         for i, row in ipairs(F.rows) do
             if row.id == id then return i end
@@ -240,6 +239,37 @@ function F.offered()
     return stands
 end
 
+-- When a time on the rows next reads differently, and the time now: a time left goes by the hour from a day
+-- up and by the minute under one (F.when), how long ago a character was played by the day.
+function F.turn(rows)
+    local now, soonest = BBB:ServerNow(), nil
+    if type(now) ~= "number" then return nil end
+    local function by(at)
+        if at ~= nil and (soonest == nil or at < soonest) then soonest = at end
+    end
+    for _, row in ipairs(rows) do
+        local left = row.ready and 0 or row.readyAt - now
+        -- The last two minutes read "1 m" until the end, which Cooldowns.lua tells of.
+        if left >= 120 then by(now + left % (left >= 86400 and 3600 or 60) + 1) end
+        if F.ago(row) ~= nil then by(BBB:ScanAgeChangesAt(row.seen)) end
+    end
+    return soonest, now
+end
+
+-- Nothing announces that time passes, so a paint in sight times one repaint for that moment, and the
+-- repaint the next.
+function F.follow(rows)
+    local at, now = F.turn(rows)
+    if at == nil or (F.wait ~= nil and F.wait.at > now and F.wait.at <= at) then return end
+    local wait = { at = at }
+    -- The server's clock counts whole seconds, hence half a one more.
+    F.wait = BBB.ClientAfter(at - now + 0.5, function()
+        if F.wait ~= wait then return end
+        F.wait = nil
+        if F.call(F.pane, "IsVisible") == true then F.moved() end
+    end) and wait or nil
+end
+
 -- Crafting.lua's paint of its tabs: `shown` where this one is on screen, `carried` its reading of the
 -- bags. Answers the banner, the title row's counts (none) and whether a figure was drawn.
 function F.paint(self, shown, carried)
@@ -259,6 +289,7 @@ function F.paint(self, shown, carried)
     F.rows = rows
     F.provider:Fill()
     F.list:SetProvider(F.provider)
+    F.follow(rows)
     -- Another character's goods are read a moment after the login: asked again once, not waited on.
     if waits and not F.asked then
         F.asked = BBB.ClientAfter(1, function()

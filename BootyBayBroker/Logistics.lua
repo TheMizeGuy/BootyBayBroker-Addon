@@ -40,16 +40,8 @@ BBB.LOGISTICS_SECTIONS = SECTIONS
 
 -- ── The states ──────────────────────────────────────────────────────────────
 --
--- `LogisticsState` also answers "ready", which this list leaves out.
-local STATES = {
-    "loading", "empty", "no-plan", "no-sync-lane", "adapter-off",
-    "not-verified", "frame-not-open", "blocked", "in-flight",
-}
-BBB.LOGISTICS_STATES = STATES
-
--- The states that replace the list. The others keep it and speak through the banner.
+-- Those of `LogisticsState` that replace the list. The others keep it and speak through the banner.
 local STATE_VARIANT = {
-    loading = "loading",
     empty = "empty",
     ["no-plan"] = "empty",
     ["no-sync-lane"] = "unsupported",
@@ -117,7 +109,6 @@ local BLOCKED_TEXT = {
         return label("LOGISTICS_BLOCKED_ACTION_BLOCKED",
             "the game blocked this; do it yourself and this list updates.")
     end,
-    player_locked = function() return label("ITEM_LOCK_REASON", "Locked") end,
 }
 
 --- Nil for a code this build has no sentence for: never show a player the raw code. `family` lets a
@@ -213,8 +204,9 @@ end
 -- ── The player's "skip always" list ─────────────────────────────────────────
 --
 -- Kept per market in `db.profile`, outside the AceDB defaults, because the logout sweep strips a
--- value equal to its default. The entries are the player's own choices, so a full list refuses a
--- new one and never drops an old one. Each stores the sequence number it was written at.
+-- value equal to its default. The markets of one side read as one list (`BBB:SideMarkets`). The
+-- entries are the player's own choices, so a full list refuses a new one and never drops an old one.
+-- Each stores the sequence number it was written at.
 BBB.LOGISTICS_MAX_IGNORED = BBB.LOGISTICS_MAX_IGNORED or 200
 BBB.LOGISTICS_MAX_IGNORED_MARKETS = BBB.LOGISTICS_MAX_IGNORED_MARKETS or 16
 
@@ -277,16 +269,20 @@ local function ignoredSectionForWrite(self)
     return section, section.ignored
 end
 
--- Anything unreadable on the path answers nil, so the player sees the rows instead of losing them
--- silently.
+-- The rows of every market on the player's side, this one first, and the store with the markets'
+-- keys. Anything unreadable on the path is left out, so the player sees the rows instead of losing
+-- them silently.
 local function ignoredRows(self)
     local section = ignoredSection(self)
     local store = section and section.ignored
-    if type(store) ~= "table" then return nil end
-    local scope = ignoredScope(self)
-    if scope == nil then return nil end
-    local rows = store[scope]
-    return type(rows) == "table" and rows or nil
+    local out, markets = {}, {}
+    if type(store) ~= "table" then return out, markets end
+    for _, market in ipairs(self:SideMarkets(store)) do
+        if type(store[market]) == "table" then
+            out[#out + 1], markets[#markets + 1] = store[market], market
+        end
+    end
+    return out, markets, store
 end
 
 local function ignoredKey(value)
@@ -321,9 +317,25 @@ local function entryCount(map)
     return count
 end
 
+-- How many items the player's side skips, and those items as a set.
+local function storedSkips(self)
+    local count, set = 0, {}
+    for _, rows in ipairs((ignoredRows(self))) do
+        for key, value in pairs(rows) do
+            if type(key) == "string" and stampOf(value) ~= nil and not set[key] then
+                count, set[key] = count + 1, true
+            end
+        end
+    end
+    return count, set
+end
+
 function ignoredHeld.add(self, scope, key)
     local section, store = ignoredSectionForWrite(self)
     if store == nil then return false, "store_unreadable" end
+    local skips, skipped = storedSkips(self)
+    -- A key already skipped keeps its stamp.
+    if skipped[key] then return true end
     local rows = store[scope]
     if type(rows) ~= "table" then
         local markets = math.max(1,
@@ -331,12 +343,6 @@ function ignoredHeld.add(self, scope, key)
         if entryCount(store) >= markets then return false, "markets_full" end
         rows = {}
         store[scope] = rows
-    end
-    -- A key already skipped keeps its stamp.
-    if stampOf(rows[key]) ~= nil then return true end
-    local skips = 0
-    for _, value in pairs(rows) do
-        if stampOf(value) ~= nil then skips = skips + 1 end
     end
     local cap = math.max(1, math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED) or 200))
     if skips >= cap then return false, "full" end
@@ -369,23 +375,19 @@ function BBB:LogisticsIgnored(itemKey)
     if key == nil then return false end
     ignoredHeld.land(self)
     if ignoredHeld.keys[key] then return true end
-    local rows = ignoredRows(self)
-    return rows ~= nil and stampOf(rows[key]) ~= nil
+    for _, rows in ipairs((ignoredRows(self))) do
+        if stampOf(rows[key]) ~= nil then return true end
+    end
+    return false
 end
 
 function BBB:LogisticsIgnoredList()
     local out = {}
     ignoredHeld.land(self)
     for _, key in ipairs(ignoredHeld.order) do out[#out + 1] = key end
-    local rows = ignoredRows(self)
-    if rows == nil then
-        table.sort(out)
-        return out
-    end
-    for key, value in pairs(rows) do
-        if type(key) == "string" and stampOf(value) ~= nil and not ignoredHeld.keys[key] then
-            out[#out + 1] = key
-        end
+    local _, skipped = storedSkips(self)
+    for key in pairs(skipped) do
+        if not ignoredHeld.keys[key] then out[#out + 1] = key end
     end
     table.sort(out)
     return out
@@ -404,31 +406,35 @@ function ignoredHeld.set(self, itemKey, on)
     end
     ignoredHeld.land(self)
     if not on then
-        if ignoredHeld.keys[key] then
-            ignoredHeld.put(key, false)
-            return true
+        local gone = ignoredHeld.keys[key] == true
+        ignoredHeld.put(key, false)
+        local all, markets, store = ignoredRows(self)
+        for index, rows in ipairs(all) do
+            if rows[key] ~= nil then
+                rows[key], gone = nil, true
+                -- An emptied market is removed, so it takes no room in the saved file.
+                if next(rows) == nil then store[markets[index]] = nil end
+            end
         end
-        local rows = ignoredRows(self)
-        if rows == nil or rows[key] == nil then return false, "not_ignored" end
-        rows[key] = nil
-        -- An emptied market is removed, so it takes no room in the saved file.
-        local section = ignoredSection(self)
-        if next(rows) == nil and section ~= nil and type(section.ignored) == "table" then
-            section.ignored[scope] = nil
-        end
+        if not gone then return false, "not_ignored" end
         return true
     end
     return ignoredHeld.add(self, scope, key)
+end
+
+-- No bag event follows a skip, so the bag marks, the To send list and the task pages are told here.
+function ignoredHeld.changed(self)
+    for _, name in ipairs({ "RequestBagMarks", "MailLocalChanged" }) do
+        if type(self[name]) == "function" then pcall(self[name], self) end
+    end
+    for _, sectionId in ipairs(SECTIONS) do pcall(self.LogisticsSectionChanged, self, sectionId) end
 end
 
 --- Returns true, or false plus `invalid_key`, `no_scope`, `store_unreadable`, `not_ignored`, `full`
 --- or `markets_full`. A skip held only for the session returns true and `session`.
 function BBB:SetLogisticsIgnored(itemKey, on)
     local done, word = ignoredHeld.set(self, itemKey, on)
-    -- The bag marks and the To send list depend on the skip list, and no bag event follows a skip.
-    for _, name in ipairs(done and { "RequestBagMarks", "MailLocalChanged" } or {}) do
-        if type(self[name]) == "function" then pcall(self[name], self) end
-    end
+    if done then ignoredHeld.changed(self) end
     return done, word
 end
 
@@ -477,18 +483,13 @@ end
 function BBB:UnskipLogistics(word)
     if type(word) ~= "string" then return false, "invalid_key" end
     if word == "all" then
-        local scope = ignoredScope(self)
-        if scope == nil and not ignoredHeld.on(self) then return false, "no_scope" end
+        if ignoredScope(self) == nil and not ignoredHeld.on(self) then return false, "no_scope" end
         local count = #self:LogisticsIgnoredList()
-        local held = #ignoredHeld.order
-        ignoredHeld.keys, ignoredHeld.order = {}, {}
-        local section = ignoredSection(self)
-        if scope == nil or section == nil or type(section.ignored) ~= "table" then
-            if held == 0 then return false, "not_ignored" end
-            return held
-        end
         if count == 0 then return false, "not_ignored" end
-        section.ignored[scope] = nil
+        ignoredHeld.keys, ignoredHeld.order = {}, {}
+        local _, markets, store = ignoredRows(self)
+        for _, market in ipairs(markets) do store[market] = nil end
+        ignoredHeld.changed(self)
         return count
     end
     local key = word
@@ -579,7 +580,7 @@ local function admitLocationList(raw)
     return out
 end
 
--- The field names must match what `render_workflow_logistics` in savedvars.rs writes.
+-- The field names must match what `render_workflow_logistics` in the desktop app writes.
 local function admitCoverage(raw)
     if type(raw) ~= "table" then return nil end
     if not LOCATION_KINDS[raw.location] then return nil end
@@ -753,6 +754,47 @@ local function handOnlyWord(self, family, action)
     return nil
 end
 
+-- The refusal word where the task is another realm's or character's, else nil. A shut window, a
+-- fight or a switched-off family is refused before that is looked at, and another character's task
+-- must not read as waiting for a window this one could open.
+local function elsewhereWord(self, task)
+    if type(self.MatchesWorkflowScope) ~= "function" then return nil end
+    local ok, inScope, axis = pcall(self.MatchesWorkflowScope, self, task.scopeKind,
+        task.scopeValue, task.scopeGameVersion)
+    if not ok then return nil end
+    if inScope ~= true then return axis == "character" and "wrong_character" or "wrong_realm" end
+    if task.assignedCharacter == nil then return nil end
+    local named, name = pcall(self.GetPlayerName, self)
+    return (not named or name ~= task.assignedCharacter) and "wrong_character" or nil
+end
+
+-- The adapters' own counts, kept over a reload.
+local PROGRESS_METHOD = { move = "MoveProgress", mail = "MailSendProgress",
+    vendor = "VendorBuyProgress", destroy = "DestroyProgress" }
+
+-- How far the task is, and whether that is all of it. The list's figure stands still until the next
+-- list, so this character's own count wins where it is larger.
+local function progressOf(self, task, row)
+    local plan, own = type(task.progress) == "table" and task.progress or {}, nil
+    if row.direction == "sell" then
+        -- VendorAdapter.lua keeps the sales, `{ revision, qty }` a task, and has no reader for them.
+        local store = BBB.ActionKit.progressStore("vendorSellProgress", false)
+        local held = store and store[task.taskUid]
+        if type(held) == "table" and held.revision == task.revision then own = held end
+    elseif type(self[PROGRESS_METHOD[task.kind]]) == "function" then
+        local ok, count = pcall(self[PROGRESS_METHOD[task.kind]], self, task.taskUid)
+        if ok and type(count) == "table" then own = count end
+    end
+    own = own or {}
+    local done = math.max(tonumber(plan.qty) or 0, tonumber(own.qty) or 0)
+    local want = tonumber(own.requestedQty) or 0
+    if want <= 0 then want = tonumber(plan.requestedQty) or 0 end
+    -- The list has no progress to show before the website has some on record.
+    if want <= 0 then want = tonumber(row.qty) or 0 end
+    return { qty = done, requestedQty = want, interrupted = plan.interrupted == true },
+        want > 0 and done >= want
+end
+
 --- A row carries no money, so no list can show a price by accident.
 local function rowRecord(self, task)
     local action, reason, family = nil, nil, nil
@@ -760,6 +802,7 @@ local function rowRecord(self, task)
         local ok, a, r, f = pcall(self.WorkflowActionTask, self, task.taskUid)
         if ok then action, reason, family = a, r, f end
     end
+    if action == nil then reason = elsewhereWord(self, task) or reason end
     local row = {
         taskUid = task.taskUid,
         revision = task.revision,
@@ -768,7 +811,6 @@ local function rowRecord(self, task)
         displayOrder = task.displayOrder,
         family = family,
         reason = reason,
-        progress = task.progress,
         blocked = action == nil,
         assigned = type(task.assignedCharacter) == "string" and task.assignedCharacter or nil,
     }
@@ -805,12 +847,26 @@ local function rowRecord(self, task)
             row.itemKey = row.itemKey or keys[1]
         end
     end
+    row.progress, row.done = progressOf(self, task, row)
     row.key = row.moveUid or row.taskUid
     return row
 end
 
 -- One table for the view's helpers: the main chunk is near Lua 5.1's limit of 200 locals.
 local S = {}
+
+-- "done" or "skipped" where nothing is left to do on the row, else nil. Skips are about the task
+-- list: a rule the player wrote still moves its item.
+function S.over(self, row, sequence)
+    if row.origin ~= "local" then
+        if self:LogisticsTaskSkipped(row.key, sequence) then return "skipped" end
+        for _, key in ipairs(row.itemKeys or { row.itemKey }) do
+            if self:LogisticsIgnored(key) then return "skipped" end
+        end
+    end
+    if row.done or self:LogisticsTicked(row.key, sequence) then return "done" end
+    return nil
+end
 
 -- ── The Warehouse's own source: the player's rules (Warehouse.lua) ──────────
 --
@@ -901,18 +957,8 @@ function S.leaveLockedOut(self, sectionId, rows)
     return kept
 end
 
---- As a set. The Tasks section leaves out the same ones.
-function BBB:LogisticsLockHiddenUids(sectionId)
-    local out = {}
-    if KIND_OF_SECTION[sectionId] == nil then return out end
-    self:LogisticsRows(sectionId)
-    for _, row in ipairs(S.lockHidden[sectionId] or {}) do
-        if type(row.taskUid) == "string" then out[row.taskUid] = true end
-    end
-    return out
-end
-
---- On the Warehouse this includes the rules' moves.
+--- How many rows the last read of the section left out. On the Warehouse this includes the rules'
+--- moves.
 function BBB:LogisticsLockHidden(sectionId)
     local hidden = S.lockHidden[sectionId]
     local n = type(hidden) == "table" and #hidden or 0
@@ -965,7 +1011,7 @@ function BBB:LogisticsRows(sectionId)
                     or tonumber(row.itemKey:match("^i:(%d+)")) or false
             else
                 row.origin = "plan"
-                if not row.blocked and bankLegShut(self, row, shut) then
+                if not row.blocked and not row.done and bankLegShut(self, row, shut) then
                     row.blocked, row.reason = true, "house_closed"
                 end
                 merged[#merged + 1] = row
@@ -1035,33 +1081,29 @@ function BBB:LogisticsState(sectionId, rows)
     if rows == nil then rows = self:LogisticsRows(sectionId) end
     if rows == nil or #rows == 0 then return "empty" end
 
-    -- In progress comes before blocked. An interrupted task counts even with nothing done yet.
-    local blocked, closed, fight, theirs = 0, 0, 0, 0
+    -- Only what this character still has to do counts (`S.due`), as in the sidebar's badge.
+    local sequence = snapshot and snapshot.planSequence or nil
+    local due, closed, begun = 0, 0, nil
     for i = 1, #rows do
         local row = rows[i]
-        local progress = row.progress
-        if type(progress) == "table"
-            and (progress.interrupted == true
-                or (progress.qty > 0 and progress.qty < progress.requestedQty)) then
-            return "in-flight", row
-        end
-        if row.blocked then
-            blocked = blocked + 1
-            if row.reason == "house_closed" then closed = closed + 1 end
-            if row.reason == "in_combat" then fight = fight + 1 end
-            -- Same rule as `S.elsewhere`.
-            if row.reason == "wrong_realm" or row.reason == "wrong_character" then
-                theirs = theirs + 1
+        if S.due(self, row, sequence) then
+            due = due + 1
+            if row.blocked and row.reason == "house_closed" then closed = closed + 1 end
+            local progress = row.progress
+            if begun == nil and type(progress) == "table"
+                and (progress.interrupted == true
+                    or (progress.qty > 0 and progress.qty < progress.requestedQty)) then
+                begun = row
             end
         end
     end
-    -- "Open your mailbox" helps the player; "blocked" does not.
-    if closed == #rows then return "frame-not-open" end
+    -- "Open your mailbox" helps the player; "in progress" and "blocked" do not.
+    if closed > 0 and closed == due then return "frame-not-open", closed end
+    -- In progress comes before blocked. An interrupted task counts even with nothing done yet.
+    if begun ~= nil then return "in-flight", begun end
     if not anyVerified then return "not-verified" end
-    -- Waiting on a window or a fight is not a fault, and another character's task is not this
-    -- one's. The sidebar's badge counts the same way.
-    local refused = blocked - closed - fight - theirs
-    if refused > 0 then return "blocked", refused, #rows - theirs end
+    local refused = S.refusedRows(self, rows, sequence)
+    if refused > 0 then return "blocked", refused, due end
     return "ready"
 end
 
@@ -1133,11 +1175,6 @@ function S.standalone(self)
 end
 
 local STATE_TEXT = {
-    -- Shown under the title "Reading", so it does not repeat that verb.
-    loading = function()
-        return label("LOGISTICS_STATE_LOADING",
-            "Your task list's rows for this section are still coming in.")
-    end,
     empty = function()
         return label("LOGISTICS_STATE_EMPTY", "Your task list has nothing for this section.")
     end,
@@ -1176,10 +1213,6 @@ function S.noPlanText(self, sectionId, status)
         return label("LOGISTICS_STATE_PLAN_EXPIRED",
             "Your task list has expired.")
     end
-    if destroy and status == "none" then
-        return BBB.FormatLabel("LOGISTICS_DESTROY_NO_PLAN_RELOAD",
-            "A task list from the desktop app fills this.")
-    end
     if destroy then
         return BBB.FormatLabel("LOGISTICS_DESTROY_NO_PLAN",
             "A task list from the desktop app fills this.")
@@ -1188,8 +1221,8 @@ function S.noPlanText(self, sectionId, status)
         "Rows from a task list appear here once the desktop app delivers one.")
 end
 
---- `detail` is the state's second value: the blocked count, the row in progress or the plan's
---- status.
+--- `detail` is the state's second value: the count of blocked rows or of those that wait for the
+--- window, the row in progress or the plan's status.
 function BBB:LogisticsStateText(sectionId, state, detail, total)
     if state == "no-plan" then return S.noPlanText(self, sectionId, detail) end
     if state == "no-sync-lane" and sectionId == "destroy" then
@@ -1401,7 +1434,7 @@ end
 -- Refusals that only wait for a window to open.
 S.waiting = { house_closed = true, mailbox_closed = true }
 
--- A word from a newer wire that is not listed here is shown as it came.
+-- The places a move can name (`WORKFLOW_MOVE_ENDPOINTS`).
 local PLACE_TEXT = {
     bags = function() return label("LOGISTICS_PLACE_BAGS", "bags") end,
     bank = function() return label("LOGISTICS_PLACE_BANK", "bank") end,
@@ -1412,10 +1445,6 @@ local PLACE_TEXT = {
         return label("LOGISTICS_PLACE_WARBAND_BANK", "warband bank")
     end,
     guild_bank = function() return label("LOGISTICS_PLACE_GUILD_BANK", "guild bank") end,
-    mail = function() return label("LOGISTICS_PLACE_MAIL", "mailbox") end,
-    auctions = function() return label("LOGISTICS_PLACE_AUCTIONS", "auctions") end,
-    equipped = function() return label("LOGISTICS_PLACE_EQUIPPED", "equipped") end,
-    unknown = function() return label("LOGISTICS_PLACE_UNKNOWN", "unknown place") end,
 }
 
 local DIRECTION_TEXT = {
@@ -1431,8 +1460,7 @@ local METHOD_TEXT = {
 
 local function wordFor(map, token)
     local entry = type(token) == "string" and map[token] or nil
-    if entry ~= nil then return entry() end
-    return token
+    return entry and entry() or nil
 end
 
 local COVERAGE_TEXT = {
@@ -1460,9 +1488,6 @@ local BAR_TEXT = {
             "pick a row in the task list above to send it.")
     end,
     moved = function() return label("LOGISTICS_OUTCOME_MOVED", "the stack landed.") end,
-    notMoved = function()
-        return label("LOGISTICS_OUTCOME_NOT_MOVED", "the stack did not move.")
-    end,
     bought = function()
         return label("LOGISTICS_OUTCOME_BOUGHT", "bought; it is in your bags.")
     end,
@@ -1533,9 +1558,9 @@ local REFUSAL_KIND = {
     -- `mechanic_unavailable` is left out: it is refused before anything is armed, so the row reads
     -- as blocked.
     in_combat = "combat",
-    mail_cut = "guided",
+    mail_cut = "guided", letter_unfinished = "guided",
     slot_locked = "pending", destroy_in_flight = "pending", send_in_flight = "pending",
-    throttled = "pending", take_in_flight = "pending",
+    throttled = "pending",
     plan_stale = "stale",
     action_blocked = "refused", action_forbidden = "refused", client_refused = "refused",
 }
@@ -1544,7 +1569,7 @@ local REFUSAL_KIND = {
 -- fields. Every other refusal stands the press down until the next paint finds it gone.
 local DIFF_WORDS = {
     item_absent = "item_changed", variant_mismatch = "item_changed",
-    variant_unresolved = "item_changed", qty_short = "qty_changed",
+    variant_unresolved = "item_changed", qty_short = "qty_changed", reserve_short = "qty_changed",
     stack_unsplit = "qty_changed", min_stack_short = "qty_changed",
     destination_full = "qty_changed", vendor_value_changed = "price_changed",
     cap_exceeded = "cap_exceeded", insufficient_funds = "funds_short",
@@ -1656,11 +1681,9 @@ function S.lineHeight(region, token)
     if type(height) == "number" and height > 0 then return height end
     local size = 12
     local theme = UI.Theme
-    if type(theme) == "table" and type(theme.font) == "function" then
-        local ok, descriptor = pcall(theme.font, token)
-        if ok and type(descriptor) == "table" and type(descriptor.size) == "number" then
-            size = descriptor.size
-        end
+    if type(theme) == "table" and type(theme.fontSize) == "function" then
+        local ok, answer = pcall(theme.fontSize, token)
+        if ok and type(answer) == "number" then size = answer end
     end
     return size * 1.2
 end
@@ -1762,7 +1785,6 @@ local PRESS_WIDTH = { skip = 164, undo = 172 }
 -- One tab for the task list, and a local tab built by another file because it shows prices and this
 -- file must not. A tabbed section never uses the shell's state view, which would hide the tab bar.
 local TAB_ROW_HEIGHT = 22
-local TABBED_TAB_WIDTH = 96
 local TABBED = {
     warehouse = {
         order = { "moves", "rules" }, plan = "moves", localTab = "rules",
@@ -1915,7 +1937,7 @@ function S.noPlanModel(self, sectionId, state, detail, total)
         end
         return said
     end }
-    if sectionId == "destroy" and state ~= "loading" then
+    if sectionId == "destroy" then
         model.titleResolver = S.destroyNone
     end
     if reloads then
@@ -1931,15 +1953,15 @@ function S.noPlanModel(self, sectionId, state, detail, total)
     return model, reloads
 end
 
--- Nil keeps the state's own sentence; false says nothing.
-local function warehouseBanner(self, state, rows, runSteps)
+-- `waiting` is how many moves wait for the bank. Nil keeps the state's own sentence; false says
+-- nothing.
+local function warehouseBanner(self, state, waiting, runSteps)
     if state == "frame-not-open" then
-        local count = type(rows) == "table" and #rows or 0
-        if count == 1 then
+        if waiting == 1 then
             return label("LOGISTICS_WAREHOUSE_OPEN_BANK_ONE", "Open your bank to make this move.")
         end
         return BBB.FormatLabel("LOGISTICS_WAREHOUSE_OPEN_BANK_MOVES",
-            "Open your bank to make these %d moves.", count)
+            "Open your bank to make these %d moves.", waiting)
     end
     do
         if (state == "ready" or state == "not-verified") and runMode() then
@@ -1960,7 +1982,6 @@ end
 
 -- ── The task list pane's own state view ─────────────────────────────────────
 S.PLAN_STATE_TITLE = {
-    loading = function() return label("UI_STATE_LOADING_TITLE", "Reading") end,
     empty = function() return label("UI_TASKS_TITLE_EMPTY", "Your task list is empty") end,
     ["no-plan"] = function() return label("UI_TASKS_TITLE_NONE", "No task list yet") end,
     ["no-sync-lane"] = function()
@@ -1969,7 +1990,7 @@ S.PLAN_STATE_TITLE = {
 }
 
 function S.planStateModel(self, sectionId, state, detail, total)
-    if sectionId == "warehouse" and state ~= "loading" then
+    if sectionId == "warehouse" then
         local editRules = {
             captionResolver = function() return ask(self, "WarehouseText", "editRules") end,
             onClick = function() self:SelectLogisticsTab("warehouse", "rules") end,
@@ -2002,12 +2023,15 @@ function S.planStateModel(self, sectionId, state, detail, total)
             titleResolver = function()
                 return label("UI_SECTION_EMPTY_TITLE_WAREHOUSE", "Nothing to move")
             end,
-            becauseResolver = function() return ask(self, "WarehouseText", "dockNothing") end,
+            becauseResolver = function()
+                return ask(self, "WarehouseText", (tonumber(info and info.unmet) or 0) > 0 and "dockRulesMet"
+                    or "dockNothing")
+            end,
             action = editRules,
         }
     end
     if sectionId == "destroy" and state == "no-plan" then
-        return STATE_VARIANT[state], (S.noPlanModel(self, sectionId, state, detail, total))
+        return STATE_VARIANT[state], S.noPlanModel(self, sectionId, state, detail, total)
     end
     local titleResolver = S.PLAN_STATE_TITLE[state]
     if state == "no-plan" and S.standalone(self) then
@@ -2075,10 +2099,8 @@ function S.paintPlanState(self, view, state, detail, total)
         call(pane, "Hide")
         return
     end
-    local variant, model = S.planStateModel(self, view.sectionId, state, detail, total)
-    if type(model) == "table" and model.action ~= nil then
-        view.planReloadPin = { variant = variant, model = model }
-    end
+    local variant, model, reloads = S.planStateModel(self, view.sectionId, state, detail, total)
+    if reloads then view.planReloadPin = { variant = variant, model = model } end
     if pane:Set(variant, model) then call(pane, "Show") end
 end
 
@@ -2130,12 +2152,13 @@ local COLUMNS = {
 -- The State column fits its longest word and reason in the language on screen. List every pair
 -- `rowStateOf` can return.
 S.stateReasons = {
-    waiting = { "bank", "mailbox", "merchant", "mail_window" },
+    waiting = { "bank", "mailbox", "merchant", "mail_window", "in_combat" },
     blocked = { "wrong_realm", "wrong_character", "plan_stale", "adapter_disabled",
         "in_combat", "player_locked" },
     ready = { "task_list" },
+    handOnly = { "combine" },
 }
-S.STATE_ORDER = { "waiting", "blocked", "ready" }
+S.STATE_ORDER = { "waiting", "blocked", "ready", "handOnly" }
 S.probe = { text = "" }
 function S.probe.read() return S.probe.text end
 
@@ -2175,13 +2198,9 @@ function S.stateSample()
         local width = S.textWidth(text)
         if width > widest then best, widest = text, width end
     end
-    for _, status in ipairs(S.STATE_ORDER) do
-        local word = type(UI.StatusWord) == "function" and UI.StatusWord(status) or status
-        for _, id in ipairs(S.stateReasons[status]) do
-            if id ~= "mail_window" or S.mailWindowMeasured() then
-                consider(BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", word or "",
-                    S.rowReason[id]()))
-            end
+    for _, state in ipairs(S.STATE_ORDER) do
+        for _, id in ipairs(S.stateReasons[state]) do
+            if id ~= "mail_window" or S.mailWindowMeasured() then consider(S.stateText(state, id)) end
         end
     end
     consider(ROW_WORD.working())
@@ -2189,7 +2208,7 @@ function S.stateSample()
     consider(ROW_WORD.paused())
     return best
 end
--- Must spell the words as `S.stateSample` does.
+
 function S.stateText(state, why)
     local entry = ROW_STATE[state]
     if entry == nil then return nil end
@@ -2336,7 +2355,6 @@ local function makeProvider(sectionId)
 
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
 
     function provider:bind(row, i)
         local id = self.index[i]
@@ -2413,13 +2431,7 @@ local function makeProvider(sectionId)
                 memo(cache, i, "action", wordFor(DIRECTION_TEXT, row.direction))
             elseif sectionId == "destroy" then
                 memo(cache, i, "kind", wordFor(METHOD_TEXT, row.method))
-                -- The plan's own figure stands still until the next sync, so the adapter's running
-                -- total comes first.
-                local progress = row.taskUid ~= nil and ask(BBB, "DestroyProgress", row.taskUid)
-                    or nil
-                if type(progress) ~= "table" or progress.requestedQty <= 0 then
-                    progress = row.progress
-                end
+                local progress = row.progress
                 if type(progress) == "table" then
                     memo(cache, i, "progress", tostring(progress.qty) .. "/"
                         .. tostring(progress.requestedQty))
@@ -2895,8 +2907,9 @@ end
 -- ── Receipts ────────────────────────────────────────────────────────────────
 --
 -- `task_shown` goes out once per task and plan. A fact about a whole family carries `family`, so
--- the collector keeps one row for it; a refusal of one task leaves it out.
-local shownReceipts = { sequence = nil, seen = {} }
+-- the collector keeps one row for it; a refusal of one task leaves it out. A new sign-in is a new device
+-- and numbers its lists from 1 again, so the number alone does not name a list.
+local shownReceipts = { sequence = nil, device = nil, seen = {} }
 
 local function emitReceipt(self, event, details)
     if type(self.StoreWorkflowReceipt) ~= "function" then return false end
@@ -2906,8 +2919,8 @@ end
 
 local function recordShown(self, snapshot, rows)
     if type(snapshot) ~= "table" then return 0 end
-    if shownReceipts.sequence ~= snapshot.planSequence then
-        shownReceipts.sequence = snapshot.planSequence
+    if shownReceipts.sequence ~= snapshot.planSequence or shownReceipts.device ~= snapshot.deviceRef then
+        shownReceipts.sequence, shownReceipts.device = snapshot.planSequence, snapshot.deviceRef
         shownReceipts.seen = {}
     end
     local emitted = 0
@@ -2986,21 +2999,11 @@ end
 -- Returns the state word and a reason (a key of `S.rowReason`, or nil). Pass `view` to include what
 -- the bar's own check and a running Move all say.
 local function rowStateOf(self, row, sequence, view)
-    -- Skips are about the task list: a rule the player wrote still moves its item.
-    if row.origin ~= "local" then
-        local item = soleItem(row)
-        local skipped = self:LogisticsTaskSkipped(row.key, sequence)
-        if not skipped and type(row.itemKeys) == "table" then
-            for i = 1, #row.itemKeys do
-                if self:LogisticsIgnored(row.itemKeys[i]) then skipped = true break end
-            end
-        elseif not skipped and item ~= nil then
-            skipped = self:LogisticsIgnored(item)
-        end
-        if skipped then return "skipped" end
-    end
-    if self:LogisticsTicked(row.key, sequence) then return "done" end
-    if view ~= nil and view.runKey ~= nil and row.key == view.runKey then return "working" end
+    local over = S.over(self, row, sequence)
+    -- The adapter counts a stack still on its way as moved.
+    local running = view ~= nil and view.runKey ~= nil and row.key == view.runKey
+    if over ~= nil and not (running and over == "done") then return over end
+    if running then return "working" end
     if row.blocked then
         if S.waiting[row.reason] then
             return "waiting", view and S.waitReasonFor(view.sectionId) or nil
@@ -3040,19 +3043,20 @@ function S.toneFor(kind)
     return nil
 end
 
--- How many rows are refused, and out of how many, for the "blocked" banner. Counts as
--- `LogisticsState` does.
-function S.refusedRows(rows)
-    local refused, theirs = 0, 0
+-- How many rows are refused, and out of how many, for the "blocked" banner. Waiting on a window or
+-- a fight is not a fault.
+function S.refusedRows(self, rows, sequence)
+    local refused, due = 0, 0
     for i = 1, #(rows or {}) do
         local row = rows[i]
-        if S.elsewhere(row) then
-            theirs = theirs + 1
-        elseif row.blocked and not S.waiting[row.reason] and row.reason ~= "in_combat" then
-            refused = refused + 1
+        if S.due(self, row, sequence) then
+            due = due + 1
+            if row.blocked and not S.waiting[row.reason] and row.reason ~= "in_combat" then
+                refused = refused + 1
+            end
         end
     end
-    return refused, #(rows or {}) - theirs
+    return refused, due
 end
 
 -- Another character's or realm's task. No badge counts it, here or on Tasks.
@@ -3061,7 +3065,12 @@ function S.elsewhere(row)
         and (row.reason == "wrong_realm" or row.reason == "wrong_character")
 end
 
--- Returns the state, the blocked rows, the rows a press can work and this character's rows, each
+-- What this character still has to do.
+function S.due(self, row, sequence)
+    return not S.elsewhere(row) and S.over(self, row, sequence) == nil
+end
+
+-- Returns the state, the blocked rows, the rows a press can work and the rows still to do, each
 -- read as the list reads it. Nil in a state with nothing to work, such as a shut window. A
 -- switched-off family's rows count as blocked and none as ready; a paused row counts in neither.
 function S.badgeReading(self, sectionId)
@@ -3074,12 +3083,12 @@ function S.badgeReading(self, sectionId)
     end
     local sequence = self:LogisticsPlanSequence()
     local view = views[sectionId]
-    local blocked, ready, theirs = 0, 0, 0
+    local blocked, ready, due = 0, 0, 0
     for i = 1, #rows do
         local word = rowStateOf(self, rows[i], sequence, view)
-        if word == "blocked" and S.elsewhere(rows[i]) then
-            theirs = theirs + 1
-        elseif word == "blocked" then
+        local mine = S.due(self, rows[i], sequence)
+        if mine then due = due + 1 end
+        if word == "blocked" and mine then
             blocked = blocked + 1
         elseif not off and (word == "ready" or word == "working" or word == "stopped"
             or (word == "handOnly" and rows[i].handOnly == nil)) then
@@ -3087,7 +3096,7 @@ function S.badgeReading(self, sectionId)
             ready = ready + 1
         end
     end
-    return state, blocked, ready, #rows - theirs
+    return state, blocked, ready, due
 end
 
 function S.workableNow(self, rows)
@@ -3145,12 +3154,18 @@ local REFUSAL_TEXT_METHOD = {
 
 local function refusalSentence(self, family, word, diff)
     if type(word) ~= "string" then return nil end
+    -- A mail's refusal is a record with its own sentence. In a mail of several goods "that item"
+    -- names none, so the one it is about goes first.
+    if family == "mail" and type(diff) == "table" and type(diff.sentence) == "string" then
+        local name = (tonumber(diff.goods) or 1) > 1 and S.itemNameOf(itemIdOf(diff.itemKey)) or nil
+        return name ~= nil
+            and BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", BBB.SafeEcho(name, 160), diff.sentence)
+            or diff.sentence
+    end
     local text = ask(self, REFUSAL_TEXT_METHOD[family] or "", word, diff, family)
     if type(text) == "string" and text ~= "" then return text end
-    -- The mail arm answers with the registry's own refusal words.
-    text = ask(self, "ActionArmRefusalText", word)
-    if type(text) == "string" and text ~= "" then return text end
-    return ask(self, "LogisticsBlockedText", word, family)
+    -- The mail arm answers with the registry's own refusal words, and that has a sentence for any.
+    return ask(self, "ActionArmRefusalText", word)
 end
 
 -- A purchase says how many are still to buy here, because the bar never drops the state line for
@@ -3334,9 +3349,7 @@ local function bindSeam(self, view, family, prepared, token)
     local function heard(answer, armRefusal)
         view.answer, view.armRefusal = answer, armRefusal
     end
-    if family == "move" then
-        return ask(self, "MoveBindCommit", seam, { prepared = prepared, onResult = heard }) == true
-    elseif family == "vendor_buy" then
+    if family == "vendor_buy" then
         return ask(self, "VendorBuyBindCommit", seam,
             { prepared = prepared, onResult = heard }) == true
     elseif family == "destroy" then
@@ -3414,11 +3427,6 @@ local function factsDiff(family, was, now)
         elseif family == "destroy" then
             moved("qty", was.remainingQty, now.remainingQty, "count", "qty_changed")
             if was.mechanic ~= now.mechanic then reason = reason or "revalidation_raised" end
-        else
-            moved("qty", was.qty, now.qty, "count", "qty_changed")
-            if was.from ~= now.from or was.to ~= now.to then
-                reason = reason or "plan_stale"
-            end
         end
     end
     if reason == nil and #fields == 0 then return nil end
@@ -3439,8 +3447,8 @@ local function uiFields(diff)
     return out
 end
 
--- Returns the prepared record, or nil, a refusal word and a diff. Mail answers a refusal record,
--- read down to its word here.
+-- Returns the prepared record, or nil, a refusal word and a diff, which for mail is the whole
+-- refusal record.
 local PREPARE_METHOD = {
     move = "MovePrepare", mail = "MailSendPrepare", vendor_buy = "VendorBuyPrepare",
     vendor_sell = "VendorSellPrepare", destroy = "DestroyPrepare",
@@ -3456,7 +3464,7 @@ local function prepareFor(self, family, taskUid, localKey)
         and { localKey = localKey } or { taskUid = taskUid }
     local ok, prepared, reason, diff = pcall(self[method], self, request)
     if not ok then return nil, "adapter_unsupported" end
-    if type(reason) == "table" then reason = reason.reason end
+    if type(reason) == "table" then reason, diff = reason.reason, reason end
     return prepared, reason, diff
 end
 
@@ -3517,13 +3525,24 @@ function S.mailStopped(self, view, fresh, reason)
     call(view.stack, "Reflow")
 end
 
+-- How many of each of a press's goods the bags hold, or nil where they cannot be read.
+function S.goodsIn(self, prepared)
+    local carried = ask(self, "CraftCarried")
+    if type(carried) ~= "table" or carried.readable ~= true then return nil end
+    local out = {}
+    for _, item in ipairs(prepared.items or { prepared.source or prepared }) do
+        if item.itemId == nil then return nil end
+        out[item.itemId] = carried.byId[item.itemId] or 0
+    end
+    return out
+end
+
 -- Runs inside the click: prepares again, stops if anything the player read has changed, and binds
 -- the fresh record. It reads only what the client already holds and sends no query.
 local function revalidateFor(self, view, family, ctx)
     local uid = type(ctx) == "table" and ctx.taskUid or nil
-    local localKey = type(ctx) == "table" and ctx.localKey or nil
     if family == "mail" then ask(self, "DescribeAction", "mail") end
-    local fresh, word, diff = prepareFor(self, family, uid, localKey)
+    local fresh, word, diff = prepareFor(self, family, uid)
     if fresh == nil then
         view.stop = { family = family, word = word, diff = diff }
         local fields = uiFields(diff)
@@ -3548,8 +3567,7 @@ local function revalidateFor(self, view, family, ctx)
             if moved.reason == "item_changed" then moved.hold = S.MAIL_HOLD end
             S.mailStopped(self, view, fresh, moved.reason)
         end
-        moved.context = { taskUid = uid, localKey = localKey, prepared = fresh,
-            asOf = frameNow() }
+        moved.context = { taskUid = uid, prepared = fresh, asOf = frameNow() }
         return false, moved
     end
     local token = nil
@@ -3571,15 +3589,15 @@ local function revalidateFor(self, view, family, ctx)
         return false, { reason = "revalidation_raised", fields = {}, context = ctx }
     end
     view.stop = nil
-    view.pressed = { family = family, taskUid = uid or localKey, prepared = fresh,
-        rowKey = view.armedKey }
+    view.pressed = { family = family, taskUid = uid, prepared = fresh,
+        rowKey = view.armedKey, primary = view.primary, goods = S.goodsIn(self, fresh), heard = view.heard }
     return true
 end
 
 -- Runs the adapter's commit inside the player's click. True means the call is with the game and its
 -- outcome is still to be observed; false comes with the word for the stop.
 local function performFor(view, family, ctx)
-    view.failWord = nil
+    view.failWord, view.failDiff = nil, nil
     local seam = view.seam
     local handler = seam and call(seam, "GetScript", "OnClick") or nil
     if type(handler) ~= "function" then return false, "no_perform" end
@@ -3593,13 +3611,13 @@ local function performFor(view, family, ctx)
     if type(answer) ~= "table" then return false, "commit_failed" end
     if answer.ok ~= true then
         local word = type(answer.refusal) == "table" and answer.refusal.reason or nil
-        view.failWord = word
+        view.failWord, view.failDiff = word, family == "mail" and answer.refusal or nil
         if word == "action_blocked" or word == "action_forbidden" then
             return false, "refused_by_client"
         end
         return false, word or "commit_failed"
     end
-    view.failWord = nil
+    view.failWord, view.pressed = nil, nil
     -- A late answer to an earlier purchase would claim this one's goods.
     view.late = nil
     view.flight = {
@@ -3608,6 +3626,8 @@ local function performFor(view, family, ctx)
         taskUid = pressed and pressed.taskUid or (ctx and ctx.taskUid),
         prepared = pressed and pressed.prepared or nil,
         rowKey = pressed and pressed.rowKey or nil,
+        goods = pressed and pressed.goods or nil,
+        heard = pressed and pressed.heard or nil,
         -- The attachments are staged and the player presses the game's own Send, so the addon's
         -- part is over.
         handoff = family == "mail" and answer.mode == "guided_manual" or nil,
@@ -3637,7 +3657,7 @@ function S.mountMarkDone(self, view, row, sequence)
             key = "LOGISTICS_MARK_DONE", fallback = "Mark as done",
             onClick = function()
                 local key = view.markDoneKey
-                if key == nil then return end
+                if key == nil or S.shownAt(view, { key = key }) ~= nil then return end
                 self:SetLogisticsTick(key, true, view.markDoneSequence)
                 view.advanceFrom = key
                 remember(view, view.markDoneUid, "done", BAR_TEXT.markedDone)
@@ -3648,6 +3668,7 @@ function S.mountMarkDone(self, view, row, sequence)
     if view.markDone == nil then return nil end
     view.markDoneKey, view.markDoneUid = row.key, row.taskUid
     view.markDoneSequence = sequence
+    S.shownAt(view, row)
     if bar:Primary() ~= nil then
         if view.primary ~= nil then call(view.primary, "Disarm") end
         bar:SetPrimary(nil)
@@ -3699,38 +3720,84 @@ local function onOutcome(self, view, family, ctx, result, code)
         return
     end
     if result == "failed" then
-        local word = view.failWord
-        view.failWord = nil
-        local sentence = refusalSentence(self, family, word)
+        local word, diff = view.failWord, view.failDiff
+        view.failWord, view.failDiff = nil, nil
+        local sentence = refusalSentence(self, family, word, diff)
         if sentence ~= nil then
             remember(view, uid, code == "refused_by_client" and "refused"
                 or (REFUSAL_KIND[word] or "disarmed"), function() return sentence end)
         end
+        -- A mail stopped at its click spent nothing, and what stopped it (a letter, another item on
+        -- the Send tab) goes without an event, so the press stands ready again.
+        if family == "mail" and word ~= nil and code ~= "refused_by_client" then
+            refreshSection(self, view.sectionId)
+        end
         return
     end
-    -- When the button's own deadline decides `unknown`, the adapter must still settle, because that
-    -- records the receipt.
-    local flight = view.flight
-    if flight ~= nil and not flight.done and result == "unknown" then
+    if result ~= "unknown" then return end
+    local flight, pressed = view.flight, view.pressed
+    if flight ~= nil and not flight.done then
+        -- When the button's own deadline decides `unknown`, the adapter must still settle, because
+        -- that records the receipt.
         flight.done = true
-        if flight.family == "move" then ask(self, "MoveSettleOutcome", flight.prepared)
-        elseif flight.family == "vendor_buy" then
-            ask(self, "VendorBuySettle", flight.prepared)
-            S.watchLate(view, flight)
+        if flight.family == "vendor_buy" then ask(self, "VendorBuySettle", flight.prepared)
         elseif flight.family == "destroy" then ask(self, "DestroySettleOutcome", flight.prepared)
         end
+        S.watchLate(view, flight)
+    elseif pressed ~= nil and pressed.taskUid == uid then
+        -- An error of ours ended it, after the game had its call or before. A call the adapter knows of
+        -- settles as any press's.
+        view.pressed = nil
+        if pressed.prepared.attempted == true then view.flight = pressed end
+        S.watchLate(view, pressed)
     end
 end
 
--- Keeps a purchase the game never answered. If the goods arrive later they are credited once, which
--- also releases the press.
+-- Keeps a purchase or a mail the game never answered. What still comes, the goods or the mailbox's
+-- word, is credited once, which also releases the press. Where nothing comes `S.letGo` releases it, but
+-- for a cast the destroy adapter knows of, whose press that gives back itself.
 function S.watchLate(view, flight)
     local prepared = flight.prepared
-    if flight.family ~= "vendor_buy" or type(prepared) ~= "table"
-        or prepared.settled ~= "unknown" then
+    if type(prepared) ~= "table" then return end
+    if flight.family ~= "destroy" or prepared.attempted ~= true then
+        view.held = view.held or {}
+        view.held[flight.taskUid] = flight
+    end
+    if flight.family ~= "mail" and (flight.family ~= "vendor_buy" or prepared.settled ~= "unknown") then
         return
     end
-    view.late = { prepared = prepared, taskUid = flight.taskUid, rowKey = flight.rowKey }
+    view.late = { family = flight.family, prepared = prepared, taskUid = flight.taskUid,
+        rowKey = flight.rowKey }
+end
+
+-- What says that the game has had its turn after a press of the section: its window opened anew or, for
+-- a destroy, which has none, a change in the bags.
+S.HEARD = { MAIL_SHOW = "mail", MERCHANT_SHOW = "vendor", BAG_UPDATE_DELAYED = "destroy" }
+
+-- Before arming: lifts the lock of a press nobody saw end, once its answer can no longer come and its
+-- goods stand as the click found them, or once the task has a new revision, which counts from zero.
+function S.letGo(self, view, row)
+    local uid = row ~= nil and row.taskUid or nil
+    local held = uid ~= nil and view.held ~= nil and view.held[uid] or nil
+    if held == nil then return end
+    if UI.IsUnknownLatched(uid) then
+        local late, flight = view.late, view.flight
+        if (late ~= nil and late.taskUid == uid)
+            or (flight ~= nil and not flight.done and flight.taskUid == uid) then
+            return
+        end
+        if held.prepared.taskRevision == row.revision then
+            local now = held.heard ~= view.heard and held.goods ~= nil and S.goodsIn(self, held.prepared)
+            if not now then return end
+            for id, count in pairs(held.goods) do
+                if now[id] ~= count then return end
+            end
+        end
+        UI.ClearUnknownLatch(uid)
+        if view.said ~= nil and view.said.taskUid == uid then view.said = nil end
+        view.handOn = { key = row.key }
+    end
+    view.held[uid] = nil
 end
 
 -- Says "nobody has confirmed this yet" on the hover of the guided row's try press, while that is
@@ -3794,6 +3861,7 @@ local function mountPrimary(self, view, family)
             guided = { instructionId = "GENERIC" },
             actionBar = bar,
             revalidate = function(ctx) return revalidateFor(self, view, family, ctx) end,
+            freshnessFromRevalidate = true,
             perform = function(ctx) return performFor(view, family, ctx) end,
             outcome = function(ctx, result, code)
                 onOutcome(self, view, family, ctx, result, code)
@@ -3911,9 +3979,9 @@ end
 S.faults = { disarmed = true, blocked = true, refused = true, stale = true }
 
 -- A row that comes under the pointer after a click (the next task, or the rest of a purchase) must
--- not take a second quick click. Its first arm carries the time it was shown, and
--- `UI.ConfirmButton` ignores clicks for `UI.CONFIRM_SETTLE_SECONDS`. The player's own pick ends
--- that.
+-- not take a second quick click. The first call notes when it was shown and answers that time for
+-- `UI.CONFIRM_SETTLE_SECONDS`. `UI.ConfirmButton` takes it from its context and ignores clicks so
+-- long; Mark as done and Mark as sold ask here. The player's own pick ends the wait.
 function S.shownAt(view, row)
     local handOn = view.handOn
     if handOn == nil then return nil end
@@ -3940,12 +4008,19 @@ function S.paintBarNow(self, view, row, sequence)
     -- A press with the game stays mounted whatever row is selected: a remount would disarm it
     -- before its answer comes.
     if inFlight(bar:Primary()) then return end
+    S.letGo(self, view, row)
     local family = familyOf(view.sectionId, row)
     local primary = mountPrimary(self, view, family)
     S.dropMarkDone(view)
     if inFlight(primary) then return end
     local phase = primaryPhase(primary)
-    if phase == "review" and row ~= nil and view.armedKey == row.key then return end
+    if phase == "review" and row ~= nil and view.armedKey == row.key then
+        -- A press locked on an unknown outcome stands in this phase too, with no difference to show.
+        -- Once the lock is lifted it is armed again, and takes no click for a moment (`S.shownAt`).
+        local panel = bar.diffPanel
+        if panel == nil or panel:Diff() ~= nil or UI.IsUnknownLatched(row.taskUid) then return end
+        view.handOn = { key = row.key }
+    end
     -- A refusal left on another row's badge goes with the selection.
     S.noteRefusal(self, view, row, row and view.refused and view.refused[row.key] or nil,
         sequence)
@@ -3988,7 +4063,7 @@ function S.paintBarNow(self, view, row, sequence)
 
     -- The plan counts a finished task until the next sync, so without this check a press would buy
     -- or destroy the same again.
-    if self:LogisticsTicked(row.key, sequence) then
+    if row.done or self:LogisticsTicked(row.key, sequence) then
         dropHandoff()
         bar:SetContext(contextFor(self, view, row, nil, family))
         local said = view.said
@@ -3996,8 +4071,8 @@ function S.paintBarNow(self, view, row, sequence)
             standDown(view, primary, said.kind, said.because)
         else
             -- Only Mark as done ticks such a row.
-            standDown(view, primary, "done",
-                row.handOnly ~= nil and BAR_TEXT.markedDone or BAR_TEXT.doneRow)
+            standDown(view, primary, "done", row.handOnly ~= nil and not row.done
+                and BAR_TEXT.markedDone or BAR_TEXT.doneRow)
         end
         return
     end
@@ -4054,11 +4129,14 @@ function S.paintBarNow(self, view, row, sequence)
 
     -- Keep the reading from before the sale: a new one would see bags the sale already emptied. It
     -- is taken again only for another task, once it has been recorded, or when the adapter calls it
-    -- stale.
+    -- stale. It waits while the item is skipped.
     local prepared, word, diff
+    local skipped = self:LogisticsIgnored(row.itemKey)
     if family == "vendor_sell" then
         local held = view.sellHeld
-        if held == nil or held.taskUid ~= row.taskUid or held.recorded
+        if skipped then
+            prepared, word, diff = prepareFor(self, family, row.taskUid)
+        elseif held == nil or held.taskUid ~= row.taskUid or held.recorded
             or ask(self, "VendorSellHeldStale", held) == true then
             view.sellHeld = nil
             prepared, word, diff = prepareFor(self, family, row.taskUid)
@@ -4067,14 +4145,16 @@ function S.paintBarNow(self, view, row, sequence)
             prepared = held
         end
     elseif family == "destroy" then
-        -- Preparing a destroy records its refusal as a receipt, so it runs only when the row or the
-        -- bags change.
+        -- Kept between repaints: one that comes between the player's own cast and its bag event would
+        -- find the stack gone, and the row would lose the reading that cast is counted from.
+        -- `destroyStale` says that the bags, a lock or a fight changed.
         local cached = view.destroyPrep
-        if cached == nil or cached.taskUid ~= row.taskUid or view.destroyStale then
+        if cached == nil or cached.taskUid ~= row.taskUid or cached.sequence ~= sequence
+            or cached.skipped ~= skipped or view.destroyStale then
             if rowChanged then ask(self, "DestroySelectTask", row.taskUid) end
             prepared, word, diff = prepareFor(self, family, row.taskUid)
-            view.destroyPrep = { taskUid = row.taskUid, prepared = prepared, word = word,
-                diff = diff }
+            view.destroyPrep = { taskUid = row.taskUid, sequence = sequence, skipped = skipped,
+                prepared = prepared, word = word, diff = diff }
             view.destroyStale = nil
         else
             prepared, word, diff = cached.prepared, cached.word, cached.diff
@@ -4118,6 +4198,7 @@ function S.paintBarNow(self, view, row, sequence)
                 local want = progress and tonumber(progress.requestedQty) or 0
                 local total = progress and tonumber(progress.qty) or 0
                 if outcome == "confirmed" and want > 0 and total < want then
+                    view.handOn = { key = row.key }
                     remember(view, row.taskUid, "done", function()
                         return BAR_TEXT.soldPart(want - total, want)
                     end)
@@ -4135,6 +4216,11 @@ function S.paintBarNow(self, view, row, sequence)
                 refreshSection(self, view.sectionId)
             end,
         })
+        S.shownAt(view, row)
+        local mark = call(primary, "GetScript", "OnClick")
+        call(primary, "SetScript", "OnClick", function(...)
+            if mark ~= nil and S.shownAt(view, row) == nil then return mark(...) end
+        end)
         call(primary, "SetUIEnabled", true)
         if view.said ~= nil and view.said.taskUid == rowIdent(row) then
             bar:SetState(view.said.kind, { becauseResolver = view.said.because })
@@ -4240,8 +4326,11 @@ local function coveredNote()
         "%d task-list moves are skipped: your own rules for those items win.", count)
 end
 
--- With no row selected: how many moves could not be worked out.
+-- With no row selected: how many moves could not be worked out. Over a task's move: what the last
+-- sync saw of its places, where this visit cannot read them. A rule's move goes by the bags and the
+-- bank alone.
 local function coverageNote(self, row)
+    if row ~= nil and row.origin == "local" then return nil end
     local sections = self:LogisticsPlanSections()
     if type(sections) ~= "table" then return nil end
     -- Only sections for this character. One whose scope cannot be placed is kept, as the loop check
@@ -4254,8 +4343,15 @@ local function coverageNote(self, row)
     end
     sections = own
     if row == nil then
-        local unplanned = 0
-        for _, section in ipairs(sections) do unplanned = unplanned + #(section.blocked or {}) end
+        -- A section for a whole realm names the character of each.
+        local unplanned, player = 0, safe(ask(self, "GetPlayerName"), 64)
+        for _, section in ipairs(sections) do
+            for _, move in ipairs(section.blocked or {}) do
+                if move.character == nil or player == nil or move.character == player then
+                    unplanned = unplanned + 1
+                end
+            end
+        end
         if unplanned == 0 then return nil end
         if unplanned == 1 then
             return BBB.FormatLabel("LOGISTICS_NOTE_UNPLANNED_ONE",
@@ -4264,17 +4360,18 @@ local function coverageNote(self, row)
         return BBB.FormatLabel("LOGISTICS_NOTE_UNPLANNED_MANY",
             "%d moves could not be worked out from what the last sync saw.", unplanned)
     end
-    local from, to = coverageOf(sections, row.from), coverageOf(sections, row.to)
-    if (from == nil or from == "observed") and (to == nil or to == "observed") then
-        return nil
+    local parts, unseen = {}, false
+    for _, place in ipairs({ row.from, row.to }) do
+        local verdict = ask(self, "MoveEndpoint", place) and "observed" or coverageOf(sections, place)
+        if verdict ~= nil then
+            unseen = unseen or verdict ~= "observed"
+            parts[#parts + 1] = BBB.FormatLabel("LOGISTICS_NOTE_PLACE", "%s: %s",
+                safe(wordFor(PLACE_TEXT, place), 64) or "?", wordFor(COVERAGE_TEXT, verdict))
+        end
     end
-    local function part(place, verdict)
-        return BBB.FormatLabel("LOGISTICS_NOTE_PLACE", "%s: %s",
-            safe(wordFor(PLACE_TEXT, place), 64) or "?",
-            wordFor(COVERAGE_TEXT, verdict or "not_observed"))
-    end
-    return BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s",
-        part(row.from, from), part(row.to, to))
+    if not unseen then return nil end
+    return parts[2] == nil and parts[1]
+        or BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", parts[1], parts[2])
 end
 
 local function noteFor(self, row)
@@ -4329,8 +4426,7 @@ function S.paintRunNow(self, view, row, runSteps)
     view.baseline = nil
     bar:SetTertiary(row and skipPresses(self, view, row) or {})
     press:Paint((runSteps and runSteps()) or ask(self, "WarehouseRunSteps") or {},
-        { bannerSaysBank = true,
-            bannerSaysRelease = S.releaseOffText(self, "warehouse") ~= nil })
+        { bannerSaysRelease = S.releaseOffText(self, "warehouse") ~= nil })
 end
 
 local function paintRun(self, view, row, runSteps)
@@ -4354,7 +4450,7 @@ function S.followRunHold(self, view, rows, sequence, runSteps)
         and view.provider:RowFor(first.key) or nil
     S.noteRefusal(self, view, row, row ~= nil and word or nil, sequence)
     if row == nil then return end
-    local refused, outOf = S.refusedRows(rows)
+    local refused, outOf = S.refusedRows(self, rows, sequence)
     say(view.banner, self:LogisticsStateText("warehouse", "blocked", refused + 1, outOf))
 end
 
@@ -4612,13 +4708,17 @@ BBB._seams.LogisticsRenderedState = function(sectionId)
     return view and view.state or nil
 end
 
---- For a change no client event reports, such as a slash command.
+--- For a change no client event reports: a skip, a lock, a name allowed for mail.
 function BBB:LogisticsSectionChanged(sectionId)
     local view = views[sectionId]
-    if view == nil or view.container == nil then return false end
-    if onScreen(view.container) then return self:RefreshLogisticsSection(sectionId) end
-    view.dirty = true
-    return false
+    if view ~= nil and view.container ~= nil then
+        if onScreen(view.container) then
+            self:RefreshLogisticsSection(sectionId)
+        else
+            view.dirty = true
+        end
+    end
+    S.announceBadge(sectionId)
 end
 
 --- False for a section that has never been opened.
@@ -4658,9 +4758,9 @@ function BBB:RefreshLogisticsSection(sectionId)
     end
     local text = self:LogisticsStateText(sectionId, state, detail, total)
     local own = nil
-    if sectionId == "warehouse" then own = warehouseBanner(self, state, rows, runSteps) end
+    if sectionId == "warehouse" then own = warehouseBanner(self, state, detail, runSteps) end
     -- The lists below it show what there is.
-    if sectionId == "mail" and STATE_VARIANT[state] ~= nil and state ~= "loading" then
+    if sectionId == "mail" and STATE_VARIANT[state] ~= nil then
         own = false
     end
     -- A tabbed section says such a state in the pane, not in the banner.
@@ -4668,7 +4768,7 @@ function BBB:RefreshLogisticsSection(sectionId)
     local quiet = state == "ready" or state == "not-verified"
     -- `not-verified` is the shipped default, so its blocked rows must still get their headline.
     if state == "not-verified" then
-        local refused, outOf = S.refusedRows(rows)
+        local refused, outOf = S.refusedRows(self, rows, sequence)
         if refused > 0 then
             text = self:LogisticsStateText(sectionId, "blocked", refused, outOf)
             quiet = false
@@ -4975,6 +5075,14 @@ local function moveComplete(prepared)
     return vendorBuyComplete(prepared)
 end
 
+-- A task can take several casts. `requestedQty` is 0 once the list no longer names the task.
+function S.destroyedAll(self, taskUid, prepared)
+    local progress = ask(self, "DestroyProgress", taskUid)
+    if type(progress) ~= "table" then return false end
+    local want = progress.requestedQty > 0 and progress.requestedQty or tonumber(prepared.qty) or 0
+    return want > 0 and progress.qty >= want
+end
+
 local function vendorBuySentence(prepared)
     local progress = type(prepared) == "table" and prepared.progress or nil
     if type(progress) ~= "table" or vendorBuyComplete(prepared) then return BAR_TEXT.bought end
@@ -4989,10 +5097,7 @@ local function settleFlight(self, view)
     -- Settle the press that was clicked: another may be on the bar by now.
     local primary = flight.primary or view.primary
     local outcome
-    if flight.family == "move" then
-        outcome = ask(self, "MoveSettleOutcome", flight.prepared)
-        if ask(self, "MovePending") ~= nil then return false end
-    elseif flight.family == "vendor_buy" then
+    if flight.family == "vendor_buy" then
         outcome = ask(self, "VendorBuySettle", flight.prepared)
         if type(flight.prepared) ~= "table" or flight.prepared.settled == nil then
             return false
@@ -5029,13 +5134,12 @@ local function settleFlight(self, view)
     flight.done = true
     local result = SETTLE_RESULT[outcome] or "unknown"
     if not flight.handed then call(primary, "Settle", result, outcome == "failed" and "interrupted" or nil) end
-    if result == "unknown" then S.watchLate(view, flight) end
+    -- A press that an error of ours ended is locked by now.
+    if result == "unknown" then S.watchLate(view, flight) else UI.ClearUnknownLatch(flight.taskUid) end
     local sentence, kind = nil, nil
     if outcome == "confirmed" then
         kind = "done"
-        if flight.family == "move" then
-            sentence = BAR_TEXT.moved
-        elseif flight.family == "vendor_buy" then
+        if flight.family == "vendor_buy" then
             sentence = vendorBuySentence(flight.prepared)
         elseif flight.family == "destroy" then
             sentence = function() return ask(self, "DestroyProgressText", flight.taskUid) end
@@ -5044,9 +5148,7 @@ local function settleFlight(self, view)
         end
     elseif outcome == "failed" then
         kind = "disarmed"
-        if flight.family == "move" then
-            sentence = BAR_TEXT.notMoved
-        elseif flight.family == "vendor_buy" then
+        if flight.family == "vendor_buy" then
             local word = type(flight.prepared) == "table" and flight.prepared.refusal or nil
             sentence = function() return refusalSentence(self, "vendor_buy", word) end
         elseif flight.family == "destroy" then
@@ -5065,16 +5167,11 @@ local function settleFlight(self, view)
     if outcome == "confirmed" then
         local complete = true
         if flight.family == "destroy" then
-            local progress = ask(self, "DestroyProgress", flight.taskUid)
-            complete = type(progress) == "table" and progress.requestedQty > 0
-                and progress.qty >= progress.requestedQty
+            complete = S.destroyedAll(self, flight.taskUid, flight.prepared)
         elseif flight.family == "vendor_buy" then
             complete = vendorBuyComplete(flight.prepared)
-        elseif flight.family == "move" then
-            complete = moveComplete(flight.prepared)
         end
-        local ruled = type(flight.prepared) == "table" and flight.prepared.origin == "local"
-        if complete and flight.rowKey ~= nil and not ruled then
+        if complete and flight.rowKey ~= nil then
             self:SetLogisticsTick(flight.rowKey, true, self:LogisticsPlanSequence())
             view.advanceFrom = flight.rowKey
         elseif flight.rowKey ~= nil then
@@ -5090,9 +5187,7 @@ function S.settleGuided(self, view, baseline, family)
     ask(self, calls.settle, baseline.prepared)
     local complete, sentence = true, BAR_TEXT.moved
     if family == "destroy" then
-        local progress = ask(self, "DestroyProgress", baseline.taskUid)
-        complete = type(progress) == "table" and progress.requestedQty > 0
-            and progress.qty >= progress.requestedQty
+        complete = S.destroyedAll(self, baseline.taskUid, baseline.prepared)
         view.destroyStale = true
         sentence = function() return ask(self, "DestroyProgressText", baseline.taskUid) end
     elseif family == "vendor_buy" then
@@ -5155,7 +5250,8 @@ function S.holdSent(self, view)
     local held = view.baseline
     if view.sent ~= nil or held == nil or view.sectionId ~= "mail" then return end
     local outcome, detail = ask(self, "MailSendGuidedObserve", held.prepared)
-    if outcome == "confirmed" or (type(detail) == "table" and detail.pending == true) then
+    if outcome == "confirmed"
+        or (type(detail) == "table" and (detail.pending == true or detail.late == true)) then
         view.sent = held
     end
 end
@@ -5168,6 +5264,10 @@ function S.lookSent(self, view)
     if outcome ~= "confirmed" then
         if type(detail) == "table" and detail.pending == true then return false end
         view.sent = nil
+        -- The visit ended on the press, whose answer may still come.
+        if type(detail) == "table" and detail.late == true then
+            view.late = { family = "mail", sent = sent }
+        end
         return true
     end
     view.sent = nil
@@ -5177,11 +5277,40 @@ function S.lookSent(self, view)
     return S.settleGuided(self, view, sent, "mail")
 end
 
+-- The adapter settles a mail as the mailbox answers. One the player sent by hand is then recorded as
+-- its own reading would have been; one the press sent releases that press.
+function S.lookLateMail(self, view, late)
+    if late.sent ~= nil then
+        local outcome, detail = ask(self, "MailSendGuidedObserve", late.sent.prepared)
+        if type(detail) == "table" and detail.late == true then return false end
+        view.late = nil
+        return outcome == "confirmed" and S.settleGuided(self, view, late.sent, "mail")
+    end
+    local outcome = ask(self, "MailSendLateOutcome", late.taskUid)
+    if outcome == "unknown" then return false end
+    view.late = nil
+    if outcome == nil then return false end
+    if type(UI.ClearUnknownLatch) == "function" then pcall(UI.ClearUnknownLatch, late.taskUid) end
+    local went = outcome == "confirmed"
+    if went then self:SetLogisticsTick(late.rowKey, true, self:LogisticsPlanSequence()) end
+    -- Another row the player reads now keeps its bar.
+    if view.armedKey == late.rowKey then
+        if primaryPhase(view.primary) == "review" then call(view.primary, "Disarm") end
+        remember(view, late.taskUid, went and "done" or "disarmed", function()
+            return ask(self, "MailSendOutcomeText", outcome)
+        end)
+        view.handOn = { key = late.rowKey }
+        if went then view.advanceFrom = late.rowKey end
+    end
+    return true
+end
+
 -- The adapter credits what has arrived since, which also releases the press. A partial arrival is
 -- read again. Runs even off screen, because it closes a call of ours.
 function S.lookLate(self, view)
     local late = view.late
     if late == nil then return false end
+    if late.family == "mail" then return S.lookLateMail(self, view, late) end
     local outcome = ask(self, "VendorBuyLateSettle", late.prepared)
     if outcome == "unknown" then return false end
     local prepared = late.prepared
@@ -5340,6 +5469,8 @@ local function ensureObserveListener()
             local view = views[sectionId]
             if view ~= nil and (only == nil or only == sectionId) then view.looks = true end
         end
+        local told = views[S.HEARD[event]]
+        if told ~= nil then told.heard = (told.heard or 0) + 1 end
         -- Look one frame later, when every adapter's listener has set its flags.
         scheduleObserve()
     end)
@@ -5398,8 +5529,7 @@ local function buildSection(self, sectionId, container, win)
             -- ignored.
             view.mirroringTab = true
             container.tabs = UI.TabBar(tabRow, {
-                tabs = tabs, tabWidth = TABBED_TAB_WIDTH, fit = true,
-                width = #tabs * TABBED_TAB_WIDTH + (#tabs - 1) * 4,
+                tabs = tabs,
                 selected = view.tab or (sectionId ~= "warehouse" and tabbed.localTab or nil),
                 point = { "TOPLEFT", tabRow, "TOPLEFT", 0, 0 },
                 onSelect = function(id)
@@ -5653,7 +5783,7 @@ local function buildSection(self, sectionId, container, win)
             if container.detail then plan:Add(container.detail, { measure = true }) end
             if container.note then plan:Add(container.note, { measure = true }) end
             if container.bar then
-                plan:Add(container.bar, { measure = true, pin = "bottom" })
+                plan:Add(container.bar, { measure = true })
                 S.followBar(container.bar, plan)
             end
         end
@@ -5670,7 +5800,7 @@ local function buildSection(self, sectionId, container, win)
         if container.note then stack:Add(container.note, { measure = true }) end
     end
     if container.bar and not tabbed then
-        stack:Add(container.bar, { measure = true, pin = "bottom" })
+        stack:Add(container.bar, { measure = true })
         S.followBar(container.bar, stack)
     end
     -- A new text size can make the title taller, so it is measured before Mail's split.
@@ -5764,7 +5894,6 @@ if type(BBB.Containers) == "table" and type(BBB.Containers.onLockChange) == "fun
             if views.destroy ~= nil then views.destroy.destroyStale = true end
             for sectionId in pairs(KIND_OF_SECTION) do
                 pcall(BBB.LogisticsSectionChanged, BBB, sectionId)
-                announceBadge(sectionId)
             end
         end
         if not (type(BBB.ClientAfter) == "function" and BBB.ClientAfter(0, paint)) then paint() end

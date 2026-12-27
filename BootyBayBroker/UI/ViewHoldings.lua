@@ -101,9 +101,8 @@ function T.leftOut(model)
     end
     return BBB.FormatLabel("UI_LEDGER_HOLD_UNPRICED", "%d items with no price are left out", n)
 end
-function T.unrecorded(units, n)
-    return BBB.FormatLabel("UI_LEDGER_HOLD_UNRECORDED",
-        "You bought %d, and there is no record of where %d of them went.", units, n)
+function T.unrecorded(n)
+    return BBB.FormatLabel("UI_LEDGER_HOLD_UNRECORDED", "There is no record of where %d of these went.", n)
 end
 function T.versions() return label("UI_LEDGER_HOLD_VERSIONS", "Each version has its own price.") end
 function T.earned()
@@ -334,7 +333,6 @@ function H.makeProvider()
 
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
     function provider:isLoading() return H.job ~= nil and H.list == nil end
 
     -- `rows` as the list has them on screen, those it does not show after them.
@@ -794,7 +792,6 @@ function B.makeProvider()
 
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
 
     function provider:Fill(rows)
         self.rows, self.index = rows, {}
@@ -858,9 +855,7 @@ function B.makeProvider()
             write:Text(T.versions())
         end
         if (record.uncosted or 0) > 0 then write:Text(T.uncosted(record.uncosted)) end
-        if (record.unrecorded or 0) > 0 then
-            write:Text(T.unrecorded(record.units or 0, record.unrecorded))
-        end
+        if (record.unrecorded or 0) > 0 then write:Text(T.unrecorded(record.unrecorded)) end
         if (record.realised or 0) ~= 0 then pair(T.realised(), record.realised, true) end
     end
 

@@ -34,8 +34,7 @@ local MAX_STAMP_LEAD_SECONDS = 7 * 24 * 60 * 60 + 60 * 60
 -- tight limit would refuse that install's policies for good.
 local MAX_SEQUENCE_LEAD_SECONDS = 100 * 365 * 24 * 60 * 60
 
--- How far ahead a stamp of a past event may sit: the desktop app uses the PC's clock, not the
--- realm's.
+-- How far ahead a stamp of a past event may sit: the website's clock may run ahead of the realm's.
 local MAX_DELIVERY_LEAD_SECONDS = 300
 
 -- The current realm's data key, kept for the session because every hover asks. It is stored only
@@ -84,16 +83,16 @@ end
 -- none.
 local sessionRealmPrior = {}
 
--- WoW Forever can report Hardcore late. Rows this session filed under a normal key then get back
--- what they held before, or go.
+-- WoW Forever can report Hardcore late, and Korea and Taiwan can be told apart late. Rows this
+-- session filed under a normal key, or under the other region, then get back what they held before,
+-- or go.
 function BBB:RetractRulesetRealms()
-    if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
-        return
-    end
+    if type(self.RulesetAgrees) ~= "function" then return end
     local g = self.db and self.db.global
     local realms = type(g) == "table" and g.realms or nil
     for key, prior in pairs(sessionRealmPrior) do
-        if not key:find("^HC%-") then
+        local _, contradicted = self:RulesetAgrees(key)
+        if contradicted and not key:find("^HC%-") then
             if type(realms) == "table" then realms[key] = prior or nil end
             sessionRealmPrior[key] = nil
         end
@@ -174,24 +173,17 @@ local function chunkAnswer(ok, ...)
 end
 
 local function loadDataChunk(chunk, name)
-    name = name or "BBB-AppData"
-    local env = setmetatable({}, {})
-    local compiled, fn, err
-    if loadstring then                       -- Lua 5.1 / LuaJIT (the WoW client)
-        -- Without `setfenv` the chunk would run with the real `_G`.
-        if not setfenv then return nil, "this client cannot sandbox the chunk" end
-        -- Refuse bytecode (first byte ESC): 5.1's `loadstring` has no text-only mode, and nothing
-        -- checks malformed bytecode.
-        if type(chunk) == "string" and chunk:byte(1) == 27 then
-            return nil, "this chunk is precompiled, not source"
-        end
-        compiled, fn, err = pcall(loadstring, chunk, name)
-        if compiled and fn then setfenv(fn, env) end
-    else                                     -- Lua 5.2+
-        compiled, fn, err = pcall(load, chunk, name, "t", env)
+    -- Without `setfenv` the chunk would run with the real `_G`.
+    if not setfenv then return nil, "this client cannot sandbox the chunk" end
+    -- Refuse bytecode (first byte ESC): `loadstring` has no text-only mode, and nothing checks
+    -- malformed bytecode.
+    if type(chunk) == "string" and chunk:byte(1) == 27 then
+        return nil, "this chunk is precompiled, not source"
     end
+    local compiled, fn, err = pcall(loadstring, chunk, name or "BBB-AppData")
     if not compiled then return nil, fn or "chunk did not compile" end
     if not fn then return nil, err or "chunk did not compile" end
+    setfenv(fn, {})
     local value, fault, count = chunkAnswer(pcall(fn))
     return value, fault, count
 end
@@ -351,10 +343,10 @@ local function appInfoStore(self)
 end
 
 -- What the policy says, saved beside its sequence. At an equal sequence any difference refuses the
--- whole payload, so the `*UploadedThrough` stamps, which may change, stay out. Do not raise
--- `tupleVersion` for a new lane: an older addon build would refuse the saved policy (the sightings
--- and world-facts keys have no version either). A new key raises `rule`, which tells what the
--- recording build could read, and needs a case in `sameAsOlderRecording`.
+-- whole payload, so the `*UploadedThrough` stamps and `foreverRegions`, which may change, stay out.
+-- Do not raise `tupleVersion` for a new lane: an older addon build would refuse the saved policy
+-- (the sightings and world-facts keys have no version either). A new key raises `rule`, which tells
+-- what the recording build could read, and needs a case in `sameAsOlderRecording`.
 local function appInfoSemanticTuple(payload)
     local tuple = {
         marketCollectionEnabled = payload.marketCollectionEnabled,
@@ -445,14 +437,12 @@ end
 --   Queue rows at or below the ordinal, for that device ref and generation, have been accepted and
 --   may be deleted. A stamp never counts as consent. One bad field drops the whole stamp, because a
 --   queue can be sent again but not undeleted.
-local APP_INFO_UPLOAD_LANES = {
-    receipts = "receiptsUploadedThrough",
-    ledger = "ledgerUploadedThrough",
-    professions = "professionsUploadedThrough",
-}
 local MAX_UPLOAD_STAMP_DEVICE_REF_BYTES = 32
 
-local appInfoWatermarks = {}
+-- `receiptsUploadedThrough`, and `receiptsUploadedThroughPriorRefs`: stamps for the device refs of
+-- earlier sign-ins, whose rows the current stamp does not cover. At most eight of those, as in
+-- savedvars/appdata/render.rs, and one bad entry drops the list.
+local receiptsWatermark, receiptsPriorWatermarks = nil, nil
 
 local function uploadedThroughStamp(raw)
     if type(raw) ~= "table" then return nil end
@@ -470,10 +460,6 @@ local function uploadedThroughStamp(raw)
         generation = raw.generation,
     }
 end
-
--- `receiptsUploadedThroughPriorRefs`: stamps for the device refs used before a token renewal, whose
--- rows the current stamp does not cover. At most eight, as in savedvars.rs, and one bad entry drops
--- the list.
 
 -- Acknowledged ordinals per character store, since every store counts from 1. A bad entry reads as
 -- not acknowledged; a bad generation or more than 256 entries (the cap in upload_ledger.rs) drops
@@ -500,11 +486,11 @@ local function storeStampMap(raw)
 end
 
 local function applyAppInfoWatermarks(payload)
-    local stamps = { priorRefs = {} }
-    for lane, key in pairs(APP_INFO_UPLOAD_LANES) do
-        stamps[lane] = uploadedThroughStamp(payload[key])
-    end
-    -- Only the positions 1 to n, with no hole and n at most 8.
+    receiptsWatermark = uploadedThroughStamp(payload.receiptsUploadedThrough)
+    receiptsPriorWatermarks = nil
+    -- Stamps for the refs before this device's current one, whose stamp does not cover their rows.
+    -- Only the positions 1 to n, with no hole and n at most 8 (the cap in render.rs); one bad entry
+    -- drops the list.
     local raw = payload.receiptsUploadedThroughPriorRefs
     if type(raw) == "table" then
         local prior, count = {}, 0
@@ -521,19 +507,18 @@ local function applyAppInfoWatermarks(payload)
                 break
             end
         end
-        stamps.priorRefs.receipts = prior
+        receiptsPriorWatermarks = prior
     end
-    appInfoWatermarks = stamps
     ledgerStoreWatermarks = storeStampMap(payload.ledgerStoresUploadedThrough)
     sightingStoreWatermarks = storeStampMap(payload.sightingStoresUploadedThrough)
     worldFactStoreWatermarks = storeStampMap(payload.worldFactStoresUploadedThrough)
 end
 
--- A fresh table per call, so a caller cannot change the stored stamp.
-function BBB:UploadedThrough(lane)
-    if APP_INFO_UPLOAD_LANES[lane] == nil then return nil end
-    local stamp = appInfoWatermarks[lane]
-    if type(stamp) ~= "table" then return nil end
+-- What the website has taken of the task receipts queued under the current device ref. A fresh table
+-- per call, so a caller cannot change the stored stamp.
+function BBB:UploadedThrough()
+    local stamp = receiptsWatermark
+    if stamp == nil then return nil end
     return {
         deviceRef = stamp.deviceRef,
         captureOrdinal = stamp.captureOrdinal,
@@ -541,10 +526,10 @@ function BBB:UploadedThrough(lane)
     }
 end
 
--- Stamps for the device refs before the current one. Only `receipts` has any.
-function BBB:UploadedThroughPriorRefs(lane)
-    local stamps = appInfoWatermarks.priorRefs and appInfoWatermarks.priorRefs[lane]
-    if type(stamps) ~= "table" then return nil end
+-- The same for the device refs before the current one.
+function BBB:UploadedThroughPriorRefs()
+    local stamps = receiptsPriorWatermarks
+    if stamps == nil then return nil end
     local out = {}
     for index, stamp in ipairs(stamps) do
         out[index] = {
@@ -581,11 +566,8 @@ function BBB:WorldFactStoreUploadedThrough(storeRef)
 end
 
 -- ── Why the last policy was refused, for `/bbb status` ──
-BBB.APP_INFO_REFUSALS = {
-    "unreadable", "sequence_unreadable", "floor_unreadable", "unsequenced",
-    "sequence_regression", "sequence_conflict",
-}
-
+--   "unreadable", "sequence_unreadable", "floor_unreadable", "unsequenced", "sequence_regression" or
+--   "sequence_conflict".
 local appInfoRefusal = nil
 -- Whether the payload last refused as "unsequenced" was the packaged placeholder.
 local unsequencedBare = false
@@ -759,8 +741,8 @@ BBB._planBridge = planBridge
 -- ── The live receive ──
 --   A live slot is a copy of AppData.lua loaded after login. Its chunks are held until the slot
 --   ends and applied together: the policy first, then the task list and prices only if that policy
---   was accepted. `arrivals` names what landed since the last `LiveResettle`.
-local live = { arrivals = {}, receive = nil }
+--   was accepted.
+local live = { receive = nil }
 
 -- API.lua takes this table at load and may set `moved`, which hears when prices change. Never
 -- publish `live` itself: `receive` holds undecoded prices.
@@ -816,7 +798,7 @@ end
 local farm = {
     caps = { FARM_YIELDS = 1048576, FARM_ROUTES = 4194304, CHEST_PLACES = 1048576,
         FARM_INSTANCES = 1048576, WORLD_SERVICES = 1048576, FARM_OFF = 65536 },
-    held = {}, refused = {}, live = {}, taken = {}, envelope = nil, closed = false,
+    held = {}, refused = {}, taken = {}, envelope = nil, closed = false,
 }
 BBB._farmDocumentsBridge = farm
 
@@ -824,7 +806,6 @@ BBB._farmDocumentsBridge = farm
 local function takeFarmDocument(dataType, key, chunk)
     if BBB.FARM_DOCUMENTS_DELIVERY_ENABLED ~= true then return end
     if live.receive or farm.closed then
-        farm.live[dataType] = (farm.live[dataType] or 0) + 1
         if not farm.taken[dataType] then farm.refused[dataType] = "live" end
         return
     end
@@ -870,7 +851,6 @@ local function applyData(self, dataType, key, chunk)
                 -- A paste hands over a table, not text.
                 loginPrices[key] = self.IN_GAME_PRICE_DELIVERY_ENABLED and type(chunk) == "string"
                     and chunk:find("marketByDay=", 1, true) and chunk or nil
-                live.arrivals.PRICES = true
             end
         end
         return
@@ -918,15 +898,10 @@ local function applyData(self, dataType, key, chunk)
     if dataType == "APP_INFO" then
         -- `key` is ignored: the policy covers the whole account. `policySequence` orders policies.
         -- `collectionGeneration` is a random number to compare for equality only.
-        if applyAppInfo(self, payload) then
-            live.arrivals.APP_INFO = true
-            carryOutPolicy(self)
-        end
+        if applyAppInfo(self, payload) then carryOutPolicy(self) end
     elseif dataType == "WORKFLOW_PLAN" then
         -- `key` is ignored: a plan covers the whole account.
-        if planBridge.applyWorkflowPlan(self, payload) then
-            live.arrivals.WORKFLOW_PLAN = true
-        end
+        planBridge.applyWorkflowPlan(self, payload)
     end
 end
 
@@ -964,10 +939,10 @@ function BBB:BeginLiveReceive()
     return true
 end
 
--- Apply what the slot held. Returns the kinds that landed; why nothing did (a word of
--- `APP_INFO_REFUSALS`); whether the slot was empty, as the desktop app leaves it outside its live
--- windows; and true where nothing a surface draws has changed. `discard` drops a slot that failed
--- to load. A refused slot still switches action families off.
+-- Apply what the slot held. Returns the kinds that landed; why nothing did (an `AppInfoRefusal`
+-- word); whether the slot was empty, as the desktop app leaves it outside its live windows; and true
+-- where nothing a surface draws has changed. `discard` drops a slot that failed to load. A refused
+-- slot still switches action families off.
 function BBB:EndLiveReceive(discard)
     local held = live.receive
     live.receive = nil
@@ -977,6 +952,7 @@ function BBB:EndLiveReceive(discard)
     if not refused and #held.APP_INFO == 0 then refused = "unsequenced" end
     local store = appInfoStore(self)
     local floor = store and store.appDataPolicySequenceFloor
+    local korea, taiwan = self:ForeverRegionOpen("KR"), self:ForeverRegionOpen("TW")
     local accepted, moved = false, not validSafeInteger(floor)
     for _, payload in ipairs(held.APP_INFO) do
         if refused then
@@ -987,6 +963,10 @@ function BBB:EndLiveReceive(discard)
             accepted = true
             if payload.policySequence ~= floor then moved = true end
         end
+    end
+    -- The regions are no part of the policy's number, yet every price and lane there hangs on them.
+    if self:ForeverRegionOpen("KR") ~= korea or self:ForeverRegionOpen("TW") ~= taiwan then
+        moved = true
     end
     if refused then
         appInfoRefusal, unsequencedBare = held.priorRefusal, held.priorBare
@@ -1030,21 +1010,11 @@ function BBB:EndLiveReceive(discard)
         anyPrices = true
     end
     if anyPrices then kinds[#kinds + 1] = "PRICES" end
-    for _, kind in ipairs(kinds) do live.arrivals[kind] = true end
     local quiet = same and not moved and not planAccepted and not planWithdrawn
         and familiesOff.added == held.priorFamiliesOff
     -- The player's own prices did not move, so the public price table is not told.
     live.unpriced = (same and not moved) and kinds or nil
     return kinds, nil, nil, quiet
-end
-
-function BBB:TakeLiveArrivals()
-    local kinds = {}
-    for _, kind in ipairs({ "APP_INFO", "WORKFLOW_PLAN", "PRICES" }) do
-        if live.arrivals[kind] then kinds[#kinds + 1] = kind end
-    end
-    live.arrivals = {}
-    return kinds
 end
 
 -- Any addon can write `BBB.appInfo`, so it may be anything.
@@ -1054,11 +1024,12 @@ local function policy(self)
     return p
 end
 
---- The region the desktop app read from the install's `.build.info`: "US", "EU" or nil.
+--- The region the desktop app read from the install's `.build.info`, where WoW Forever has its lanes
+--- in it, or nil.
 function BBB:HelperClientRegion()
     local p = policy(self)
     local region = p and p.clientRegion
-    if region == "US" or region == "EU" then return region end
+    if self:ForeverRegionOpen(region) then return region end
     return nil
 end
 
@@ -1308,14 +1279,27 @@ function BBB:HelperDeliveryWithoutScan()
 end
 
 -- Bounded, because the list may be anything and every surface asks on every paint.
-local function listsFamily(listed, family)
+local function lists(listed, wanted)
     local visited = 0
     for _, name in pairs(listed) do
         visited = visited + 1
         if visited > 64 then return false end
-        if name == family then return true end
+        if name == wanted then return true end
     end
     return false
+end
+
+--- Whether WoW Forever has its lanes in `region`: always in US and EU, in KR and TW while the
+--- website has opened them (`APP_INFO.foreverRegions`), and in no other. Read at each call, so a
+--- live slot can switch one without a /reload.
+function BBB:ForeverRegionOpen(region)
+    if region == "US" or region == "EU" then return true end
+    if region ~= "KR" and region ~= "TW" then return false end
+    local p = policy(self)
+    local listed = p and p.foreverRegions
+    if type(listed) ~= "table" then return false end
+    local ok, open = pcall(lists, listed, region)
+    return ok and open == true
 end
 
 --- Whether the website switched this action family off for this release. It can only take actions
@@ -1327,7 +1311,7 @@ function BBB:HelperActionFamilyDisabled(family)
         local p = policy(self)
         local listed = p and p.actionFamiliesDisabled
         if type(listed) ~= "table" then return false end
-        local ok, hit = pcall(listsFamily, listed, family)
+        local ok, hit = pcall(lists, listed, family)
         if not (ok and hit == true) then return false end
     end
     local ok, alone = pcall(self.IsStandalone, self)
@@ -1498,11 +1482,12 @@ end
 
 function BBB:ScanCollectionAllowed(region)
     return self:MarketCollectionConsented() and self:IsScanUploadSupported(region)
+        and not self:RegionUnsettled()
 end
 
 -- Whether a WoW Forever sweep stays on this PC: the desktop app has written here but does not grant
--- market uploads. The sweep is stored, marked and never exported. Any doubt about the policy
--- answers false.
+-- market uploads, or the region is only supposed. The sweep is stored, marked and never exported.
+-- Any doubt about the policy answers false.
 local function sweepKeptHere(self, region)
     if self:GetGameVersion() ~= "forever" or self:IsScanUploadSupported(region) ~= true then
         return false
@@ -1515,7 +1500,7 @@ local function sweepKeptHere(self, region)
     local floor = g.appDataPolicySequenceFloor
     if floor ~= nil and not validSafeInteger(floor) then return false end
     if appInfoRefusal ~= nil and appInfoRefusal ~= "unsequenced" then return false end
-    if self:MarketCollectionConsented() then return false end
+    if self:MarketCollectionConsented() then return self:RegionUnsettled() end
     local p = policy(self)
     if not self:CollectionPolicyUnwritten() then
         return p.marketCollectionEnabled == nil or p.marketCollectionEnabled == false
@@ -2224,13 +2209,9 @@ function BBB:PricedItemIds(into)
                     n = n + 1
                     into[n] = id
                     peerLeads = true
-                elseif not peerLeads then
-                    if row == nil then
-                        peerLeads = scanAt == nil or peerAt > scanAt
-                    else
-                        local own = col and drawableCopper(row[col])
-                        peerLeads = own == nil or own <= 0
-                    end
+                elseif row ~= nil and not peerLeads then
+                    local own = col and drawableCopper(row[col])
+                    peerLeads = own == nil or own <= 0
                 end
             end
         end
@@ -2362,20 +2343,14 @@ local function residentStamp(self)
     return nil
 end
 
--- Repeat the login steps for what arrived after login; `kinds` nil takes everything since the last
--- call. Returns the kinds it ran, and whether this realm's prices are now newer. `quiet` skips
--- telling the surfaces.
+-- Repeat the login steps for the kinds that arrived after login. Returns those it ran, and whether
+-- this realm's prices are now newer. `quiet` skips telling the surfaces.
 function BBB:LiveResettle(kinds, quiet)
     quiet = quiet == true
-    local unpriced = kinds ~= nil and rawequal(live.unpriced, kinds)
+    local unpriced = rawequal(live.unpriced, kinds)
     live.unpriced = nil
     local want = {}
-    if type(kinds) == "table" then
-        for _, kind in ipairs(kinds) do want[kind] = true end
-        for _, kind in ipairs(kinds) do live.arrivals[kind] = nil end
-    else
-        for _, kind in ipairs(self:TakeLiveArrivals()) do want[kind] = true end
-    end
+    for _, kind in ipairs(kinds) do want[kind] = true end
     local ran = {}
     local function run(name)
         local fn = self[name]
@@ -2772,8 +2747,8 @@ function BBB:PriceMarketByDayHeld()
     return type(lines) == "table" and next(lines) ~= nil and lineEndCarried(bucket) or false
 end
 
--- Peers are asked for scans newer than this. Nil for the packaged price file, whose newest row
--- would rule out every scan they hold.
+-- An offered scan has to be newer than this (PeerPrices.lua); the request never states it. Nil for
+-- the packaged price file, whose newest row would rule out every scan a guildmate holds.
 function BBB:DeliveredObservedAt()
     local bucket = currentBucket(self)
     if not bucket or bucket.packaged then return nil end
@@ -2827,34 +2802,6 @@ function BBB:PriceVariantsHeld()
     return okOwn and own == true
 end
 
-function BBB:GetField(itemId, fieldName)
-    if not listableItemId(itemId) then return nil end
-    local bucket = currentBucket(self)
-    if not bucket then return nil end
-    local row = bucket.rows[itemId]
-    if not row then return nil end
-    local col = bucket.fieldCol[fieldName]
-    if not col then return nil end
-    -- A cell comes from a file and may hold anything.
-    local cell = row[col]
-    if type(cell) ~= "number" or cell ~= cell or cell < 0 or cell > MAX_COPPER
-        or cell ~= math.floor(cell) then
-        return nil
-    end
-    return cell
-end
-
--- Published for other addons. Market value never comes from a scan: one scan cannot give an average
--- over time.
-function BBB:GetMinBuyout(itemId)
-    local _, _, _, _, _, buyout = self:GetPriceRow(itemId, nil, OWN_READ)
-    return buyout
-end
-
-function BBB:GetMarketValue(itemId)
-    return self:GetField(itemId, "marketValue")
-end
-
 function BBB:PriceWindowExpiresAt()
     local bucket = currentBucket(self)
     if not bucket then return nil end
@@ -2902,32 +2849,43 @@ function BBB:ScanPriceWindowText()
 end
 
 -- The next moment a drawn price can go stale: the earliest deadline of any open source, or nil;
--- whether that is because a source never expires; whether any source is open; and whether only the
--- packaged price file sets the deadline, whose age must keep counting meanwhile.
+-- whether that is because a source never expires; whether any source is open; and, beside a
+-- deadline, whether ages must keep counting until then, as those of WoW Forever's deliveries and
+-- own scans do.
 function BBB:PriceSurfaceExpiresAt()
     local delivered = self:PriceWindowExpiresAt()
-    local bucket, packaged
+    local bucket
     if delivered == nil then
         bucket = currentBucket(self)
         if type(bucket) == "table" and bucket.packaged == true then
             delivered = packagedPrices.ceiling(packagedPrices.builtAt)
-            packaged = delivered ~= nil
         end
     end
     local scanOpen, scanned, scanContinuous = scanSourceState(self)
     local _, _, peerEnds, peerOpen = peerSource(self, nil)
+    local openEnded = continuousDelivery(self, bucket) or (scanOpen and scanContinuous)
+    openEnded = openEnded and true or false
     local earliest = delivered
     if scanned and (earliest == nil or scanned < earliest) then earliest = scanned end
     if peerEnds and (earliest == nil or peerEnds < earliest) then earliest = peerEnds end
-    if earliest then
-        if packaged then return earliest, false, true, true end
-        return earliest, false, true
-    end
+    if earliest then return earliest, false, true, openEnded end
 
     -- Nil and false can mean a deadline that could not be read, so the bag line keeps polling; nil
     -- and true needs no poll.
-    local openEnded = continuousDelivery(self, bucket) or (scanOpen and scanContinuous)
-    return nil, openEnded and true or false, bucket ~= nil or scanOpen or peerOpen == true
+    return nil, openEnded, bucket ~= nil or scanOpen or peerOpen == true
+end
+
+-- When an age that stands for all a price source prices next reads differently (BBB:ScanAgeChangesAt): the
+-- delivery's, the player's own scan's or a guildmate's.
+function BBB:PriceAgesTurnAt()
+    local _, sharedAt = peerSource(self, nil)
+    local scanAt = type(self.LastScanSavedAt) == "function" and self:LastScanSavedAt()
+    local soonest = nil
+    for _, at in ipairs({ self:DeliveredObservedAt() or false, scanAt or false, sharedAt or false }) do
+        local turn = at and self:ScanAgeChangesAt(at) or nil
+        if turn and (soonest == nil or turn < soonest) then soonest = turn end
+    end
+    return soonest
 end
 
 -- ── Prices for the in-game menus ──
@@ -3313,25 +3271,13 @@ function BBB:QuoteFigureStamp(quote, basis)
     return at
 end
 
---- The cheaper buyout and when it was read, or nil. It may be the player's own listing.
-function BBB:PriceQuoteShowsCheaper(quote, unitCopper, marginCopper)
-    local verdict, figure, at = self:PriceQuoteHeldVerdict(quote, unitCopper, marginCopper)
-    if verdict ~= "undercut" then return nil end
-    return figure, at
-end
-
---- How a listing at `unitCopper` compares: "undercut" (cheaper by more than the margin), "near" (by
---- less), "lowest", "stale", "none" (no price held), or nil where it cannot be judged. Never judged
---- at a goblin house, whose market the prices do not describe.
-function BBB:PriceQuoteHeldVerdict(quote, unitCopper, marginCopper)
+--- How a listing at `unitCopper` compares: "undercut" (a cheaper one is held), "lowest", "stale",
+--- "none" (no price held), or nil where it cannot be judged. Never judged at a goblin house, whose
+--- market the prices do not describe.
+function BBB:PriceQuoteHeldVerdict(quote, unitCopper)
     if type(quote) ~= "table" or type(unitCopper) ~= "number" then return nil end
     local unit = drawableCopper(unitCopper)
     if not unit or unit <= 0 then return nil end
-    local margin = 0
-    if marginCopper ~= nil then
-        margin = type(marginCopper) == "number" and drawableCopper(marginCopper) or nil
-        if not margin then return nil end
-    end
     local okVersion, version = pcall(self.GetGameVersion, self)
     if not okVersion or (version ~= "retail" and version ~= "forever") then return nil end
     if version == "forever" and type(self.IsNeutralAuctionHouse) == "function" then
@@ -3362,9 +3308,7 @@ function BBB:PriceQuoteHeldVerdict(quote, unitCopper, marginCopper)
         return nil
     end
     if now - at > maxAge then return "stale", figure, at end
-    if figure + margin < unit then return "undercut", figure, at end
-    if figure < unit then return "near", figure, at end
-    return "lowest", figure, at
+    return figure < unit and "undercut" or "lowest", figure, at
 end
 
 --- What one of this item is worth: the buyout, else the market value, skipping any the row's
@@ -3740,8 +3684,10 @@ function BBB:RecordRealm()
     if not self:ConfirmRulesetKey(region) then return end
     -- Rows for realms without prices are written too; the desktop app decides what they mean.
 
-    -- A placeholder name would stay in the registry and be asked for from then on.
+    -- A placeholder name would stay in the registry and be asked for from then on. In a region only
+    -- supposed no realm keys an upload, but the one known there has prices to fetch.
     local realm = self:GetUploadRealmName()
+        or self:RegionUnsettled() and self:GetKnownRealmName() or nil
     if not realm then return end
     local faction = self:GetFactionKey()
     local realmKey = realm
@@ -3774,7 +3720,7 @@ function BBB:RecordRealm()
     self:PruneRealms(key)
 end
 
--- Realms kept; it counts toward the saved-variables budget in Collectors.lua.
+-- Realms kept. Change it only against the saved file's budget (Collectors.lua).
 BBB.REALMS_MAX = BBB.REALMS_MAX or 50
 
 -- Drop the least recently seen realms, never `keepKey`. A NaN or infinite `lastSeen` counts as

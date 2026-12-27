@@ -45,9 +45,10 @@ local REPLICATE_RESEND_GRACE_SECONDS = 15
 local REPLICATE_ALLOWANCE_SECONDS = 900
 
 -- The event that says the message gate reopened may never come, so a waiting request also reads the
--- gate once a second, this many times.
+-- gate itself: once a second, and more slowly after this many reads.
 local GATE_RECHECK_SECONDS = 1
 local GATE_RECHECK_MAX = 30
+local GATE_RECHECK_SLOW_SECONDS = 10
 
 local floor = math.floor
 
@@ -316,8 +317,7 @@ local function atAuctioneer()
     return ok and answer == true
 end
 
--- A visit opens its record only once a house is known open; until then the last real visit's record
--- stands.
+-- Whether an auction house is in sight, heard open or not.
 local function houseSeenNow()
     if houseOpen then return true end
     local f = BBB.IsAuctionHouseOpen
@@ -329,12 +329,6 @@ local function houseSeenNow()
 end
 
 shared.houseSeenNow = houseSeenNow
-
-local function noteHouseSeen()
-    if not visit or visit.houseSeen then return end
-    visit.houseSeen = true
-    visit.record = beginVisitRecord()
-end
 
 -- Its `lastReplicateAt` is the account's last answered request, on the server clock.
 local function scannerSection()
@@ -629,7 +623,6 @@ local function bankRow(row)
     local count = visit.itemRows[itemID]
     if not count then
         visit.itemOrder[#visit.itemOrder + 1] = itemID
-        visit.uniqueCount = visit.uniqueCount + 1
         count = 0
     end
     visit.itemRows[itemID] = count + 1
@@ -824,7 +817,7 @@ local function keepWholeItems(current, factsOnly)
             end
         end
     end
-    local admitted, total, unique = {}, 0, 0
+    local admitted, total = {}, 0
     if vouched then
         local order, counts, cap = current.itemOrder, current.itemRows, current.rowCap
         for i = 1, #order do
@@ -833,11 +826,9 @@ local function keepWholeItems(current, factsOnly)
             if not partial[itemID] and total + count <= cap then
                 admitted[itemID] = true
                 total = total + count
-                unique = unique + 1
             end
         end
     end
-    current.uniqueCount = unique
     if factsOnly then return nil, total, vouched end
     local rows = current.rows
     local held = #rows
@@ -1232,6 +1223,7 @@ settle = function(stopReason, complete)
         -- The website's name for a whole-market read.
         scanType = "getAll",
         startedAt = current.startedAt,
+        readAt = current.readAt,
         manual = current.manual,
         priceMap = prices,
         levelRows = current.rows,
@@ -1239,7 +1231,6 @@ settle = function(stopReason, complete)
         localOnly = writesLocal,
         origin = current.foreign and "foreign" or current.dest == "kept" and "kept" or nil,
         packer = not pricesOnly and current.packer or nil,
-        uniqueCount = current.uniqueCount,
         -- A scan kept here counts every listing it priced.
         rowCount = ((current.keptHere or pricesOnly) and whole) and listingsRead or nil,
         read = listingsRead,
@@ -1254,8 +1245,6 @@ settle = function(stopReason, complete)
             pagesSeen = 1,
             listingsTotal = current.listingsSeen,
             stopReason = stopReason,
-            -- There is nothing to resume: the next visit asks for the whole market again.
-            resumable = false,
             seen = current.listingsSeen,
         },
     })
@@ -1329,8 +1318,6 @@ local PRICE_TURN_MS_MAX = 4
 local PRICE_PAIRS_PER_TURN = 2000
 -- The highest price ScanPrices.lua accepts.
 local PRICE_MAX_COPPER = 10 ^ 12
--- An item's verdict, read once, at its first listing with a buyout.
-local ITEM_GONE, ITEM_PRICED, ITEM_UNPRICED = 0, 1, 2
 -- A list seen to grow must keep its count this long before the read is whole.
 local PRICE_SETTLE_SECONDS = 0.5
 
@@ -1375,7 +1362,6 @@ settlePrices = function(stopReason, complete)
         visit.unresolved = visit.unnamed
         stopReason, complete = "replicate-unresolved", false
     end
-    if complete and visit.listingsSeen == 0 then stopReason, complete = "replicate-empty", false end
     if complete then
         for itemID in pairs(visit.withheld) do visit.priceMap[itemID] = nil end
         -- Another addon's answer that prices nothing replaces nothing.
@@ -1411,9 +1397,6 @@ settlePrices = function(stopReason, complete)
             BBB:Print(BBB.LocaleLabel("SCANMSG_LIST_GONE",
                 "The auction house stopped answering, so the scan priced nothing."))
         end
-    elseif current.manual and stopReason == "replicate-empty" then
-        BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
-            "Scan finished: no listings (the auction house is empty or not ready)."))
     elseif current.read then
         local unread = BBB.LocaleLabel("UI_DOCK_SCAN_NOTHING_PRICED",
             "The scan could not read every listing, so nothing was priced.")
@@ -1455,6 +1438,7 @@ storePrices = function()
         region = current.region,
         scanType = "getAll",
         startedAt = current.startedAt,
+        readAt = current.readAt,
         manual = current.manual,
         priceMap = current.priceMap,
         ownedPrices = true,
@@ -1462,14 +1446,12 @@ storePrices = function()
         origin = current.foreign and "foreign" or current.dest == "kept" and "kept" or nil,
         summaryPacked = current.packing:chunks(),
         rowCount = rows,
-        uniqueCount = current.uniqueCount,
         stats = {
             complete = true,
             walked = true,
             pagesSeen = 1,
             listingsTotal = current.listingsSeen,
             stopReason = stopReason,
-            resumable = false,
             seen = current.listingsSeen,
         },
     })
@@ -1523,7 +1505,7 @@ local function readPriceRows()
     local priceable = records.ownScanPriceable
     local prices, verdicts, withheld = visit.priceMap, visit.verdicts, visit.withheld
     local cursor, last = visit.readCursor, visit.readLast
-    local unnamed, unique = visit.unnamed, visit.uniqueCount
+    local unnamed = visit.unnamed
     local startedAt = clock and clock()
     local processed = 0
     while cursor <= last and processed < rowBudget do
@@ -1547,20 +1529,17 @@ local function readPriceRows()
             withheld[itemID] = true
         elseif count >= 1 and buyout ~= nil and buyout >= 1 and buyout <= JS_SAFE_INTEGER_MAX
         then
-            local verdict = verdicts[itemID]
-            if verdict == nil then
-                verdict = ITEM_PRICED
+            local priced = verdicts[itemID]
+            if priced == nil then
+                priced = true
                 if exists then
                     local read, answer = pcall(exists, itemID)
-                    if read and answer == false then verdict = ITEM_GONE end
+                    priced = not (read and answer == false)
                 end
-                if verdict == ITEM_PRICED and not priceable(itemID, classes) then
-                    verdict = ITEM_UNPRICED
-                end
-                verdicts[itemID] = verdict
-                if verdict ~= ITEM_GONE then unique = unique + 1 end
+                priced = priced and priceable(itemID, classes)
+                verdicts[itemID] = priced
             end
-            if verdict == ITEM_PRICED then
+            if priced then
                 local unit = floor(buyout / count)
                 if unit >= 1 and unit <= PRICE_MAX_COPPER then
                     local held = prices[itemID]
@@ -1569,7 +1548,7 @@ local function readPriceRows()
             end
         end
     end
-    visit.readCursor, visit.unnamed, visit.uniqueCount = cursor, unnamed, unique
+    visit.readCursor, visit.unnamed = cursor, unnamed
     if cursor <= last then return false end
     -- Another part may have landed during this turn.
     if processed > 0 then
@@ -1612,7 +1591,7 @@ end
 -- answered with no listings has still spent the allowance, which is stamped here.
 local function settleAnswerTimeout(announce)
     if not visit then return end
-    local manual, seen = visit.manual, visit.houseSeen
+    local manual = visit.manual
     if visit.emptyHeard and ownAsked and throttleReady() ~= false then
         stampAllowance(nil, ownAsked.at)
     end
@@ -1625,9 +1604,6 @@ local function settleAnswerTimeout(announce)
     if not (announce and manual) then return end
     if ended == "ruleset" then
         if shared.rulesetRefusalText then BBB:Print(shared.rulesetRefusalText(nil)) end
-    elseif not seen then
-        BBB:Print(BBB.LocaleLabel("SCANMSG_NEEDS_AUCTION_HOUSE",
-            "Open the auction house first. A scan reads the auctioneer's listing."))
     elseif retailOrForever() then
         BBB:Print(BBB.LocaleLabel("SCANMSG_ANSWER_TIMEOUT_LONG",
             "No listings arrived in five minutes, so the scan was cancelled."))
@@ -1861,7 +1837,6 @@ local function armResolveTick(forGeneration)
             or visit.resolveArm ~= forArm then
             return
         end
-        visit.passes = visit.passes + 1
         sweepPending()
         local progressed = visit.pendingCount < visit.pendingAtPass
         visit.idlePasses = progressed and 0 or visit.idlePasses + 1
@@ -2413,13 +2388,15 @@ local function noteForeignRequest()
     wireEvents()
 end
 
--- Reads the gate again while a request waits, in case the event never comes.
+-- Reads the gate again while a request waits, in case the event never comes. The answer deadline
+-- ends the visit and with it the reads.
 local function armGateRecheck()
     if not visit or visit.gateRecheckArmed then return end
-    if (visit.gateRechecks or 0) >= GATE_RECHECK_MAX then return end
+    local seconds = (visit.gateRechecks or 0) >= GATE_RECHECK_MAX and GATE_RECHECK_SLOW_SECONDS
+        or GATE_RECHECK_SECONDS
     local forGeneration = visit.generation
     visit.gateRecheckArmed = true
-    local armed = BBB.ClientAfter and BBB.ClientAfter(GATE_RECHECK_SECONDS, function()
+    local armed = BBB.ClientAfter and BBB.ClientAfter(seconds, function()
         if not visit or visit.generation ~= forGeneration then return end
         visit.gateRecheckArmed = false
         if not visit.waitingForThrottle or visit.requested or visit.read then return end
@@ -2600,11 +2577,6 @@ beginVisit = function(manual, foreign)
             elseif BBB:CollectionPolicyUnwritten() then
                 -- The desktop app has not written a policy yet.
                 BBB:Print(BBB:PolicyUnwrittenText() .. ".")
-            elseif answersTrue("RetailOwnScanMarket", region) then
-                -- Nobody collects a Retail scan, so its refusal is not worded as a collection.
-                BBB:Print(BBB.LocaleLabel("SCANMSG_SCAN_OFF",
-                    "Scans are off on this install: open the BootyBayBroker desktop app"
-                    .. " and follow its prompts, then /reload."))
             else
                 BBB:Print(BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
                     "Auction scans are not collected; open the BootyBayBroker"
@@ -2670,8 +2642,8 @@ beginVisit = function(manual, foreign)
         priceOnly = priceOnly or nil,
         foreign = foreign or nil,
         dest = dest,
-        -- For the price-only read: each item's verdict, items with an impossible listing, and
-        -- listings that named no item.
+        -- For the price-only read: whether each item is priced, asked at its first listing with a
+        -- buyout, items with an impossible listing, and listings that named no item.
         verdicts = priceOnly and {} or nil,
         withheld = priceOnly and {} or nil,
         unnamed = 0,
@@ -2686,6 +2658,7 @@ beginVisit = function(manual, foreign)
         startedAt = BBB:ServerNow(),
         requested = false,
         waitingForThrottle = false,
+        -- Set at the house's answer, as is `readAt`, its time, which dates the scan.
         read = false,
         rowCap = not keptHere and rowCap or nil,
         wholeItems = wholeItems,
@@ -2723,15 +2696,11 @@ beginVisit = function(manual, foreign)
         itemRows = {},
         itemOrder = {},
         partialItems = {},
-        uniqueCount = 0,
         listingsSeen = 0,
         unresolved = 0,
-        passes = 0,
         resolveStartedAt = nil,
-        -- The visit's record opens only once a house was seen.
-        houseSeen = houseSeenNow(),
     }
-    if visit.houseSeen then visit.record = beginVisitRecord() end
+    visit.record = beginVisitRecord()
     return visit
 end
 
@@ -2760,7 +2729,6 @@ function BBB:OnReplicateAuctionHouseShow()
         visit.house, visit.houseKind = tag, kind
         if visit.record then visit.record.key = recordKey() end
     end
-    noteHouseSeen()
     -- At the house it asked, a visit still owed or reading its answer belongs to this opening too:
     -- a second request could replace the list during the read. A house that cannot be told never
     -- takes over a faction house's visit, nor the reverse.
@@ -2941,17 +2909,20 @@ function shared.foreignScanOwed()
     return age ~= nil and age <= answerDeadline()
 end
 
--- Opened as already answered: the same reader, limits and whole-read rule, and nothing is sent.
+-- Opened as already answered: the same reader, limits and whole-read rule, and nothing is sent. A
+-- visit of ours that waits unsent ends quietly, and a player who asked for it gets this one.
 local function readForeign(asked)
+    local waited = visit
+    if waited then
+        waited.spoiled, waited.quiet = true, true
+        settle("no-consent", false)
+    end
     if not beginVisit(false, true) then return end
-    visit.requested, visit.read = true, true
+    visit.requested, visit.read, visit.readAt = true, true, visit.startedAt
     visit.askedKind = asked.kind
+    if waited then visit.manual, visit.shown = waited.manual, waited.shown end
     local forGeneration = visit.generation
-    local ok = pcall(function()
-        noteHouseSeen()
-        readMarket()
-    end)
-    if not ok then settleRaisedRead(forGeneration) end
+    if not pcall(readMarket) then settleRaisedRead(forGeneration) end
 end
 
 -- During a read the client can fire this thousands of times a frame, so that case returns before
@@ -2972,7 +2943,7 @@ function BBB:OnReplicateListUpdate()
         local ownAge = own and stampAge(own.at, now)
         if age and age <= answerDeadline() then
             if oldListStands(asked) then return end
-            local readable = not visit and foreignReadable(asked)
+            local readable = not (visit and visit.sent) and foreignReadable(asked)
             setForeignAsked(nil)
             setOwnAsked(nil)
             stampAllowance(true)
@@ -2992,8 +2963,7 @@ function BBB:OnReplicateListUpdate()
     local forGeneration = visit.generation
     -- Once `read` is set the answer deadline no longer ends the visit, so a raise has to.
     local ok = pcall(function()
-        -- Before the read, which notes its count in the record.
-        noteHouseSeen()
+        visit.readAt = BBB:ServerNow()
         stampAllowance()
         -- The consent may have ended while the answer was awaited.
         if not laneHolds(visit) then
@@ -3163,16 +3133,16 @@ function BBB:ReplicateScanState()
         -- Nil before the answer, and while there is nothing to measure against.
         listingsExpected = expected,
         percent = percent,
+        -- Whether `listingsSeen` is only what has come so far.
+        arriving = arriving or nil,
         -- Everything sent so far is read, and the house may send more.
         more = visit.read and not visit.readFinished and seen > 0
             and (visit.readCursor or 0) >= seen or nil,
-        passes = visit.passes,
         listingsSeen = visit.listingsSeen,
     }
 end
 
--- Another addon's scan, or a visit begun away from an auctioneer, runs while the last visit on
--- record is an older one.
+-- While another addon's scan is read, the last visit on record is an older one.
 function BBB:ReplicateVisitRuns(record)
     return visit ~= nil and record ~= nil and visit.record == record
 end

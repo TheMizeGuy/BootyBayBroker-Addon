@@ -227,13 +227,14 @@ local function bookSource(p, entry)
         how = itemLearn(entry.from, learn.item, learn.held and (learn.place or "bags") or nil, learn.bop)
     end
     local output = r.output
-    return { key = "s:" .. entry.spell, spellId = entry.spell, name = spellName(entry.spell),
+    return { key = "s:" .. entry.spell, name = spellName(entry.spell),
         resultItemId = output and (output.item or output[1]) or nil,
         resultQty = output and (output.qty or output[2]) or nil,
         reagents = pairsOf(r.reagents), produces = output and "item" or nil, profession = p.name,
-        lineId = p.line, learn = how, state = entry.state, from = entry.from, skill = p.skill,
+        learn = how, state = entry.state, from = entry.from, skill = p.skill,
         yellow = r.yellow, grey = r.grey, scroll = r.scroll ~= nil and r.scroll.item or nil,
-        taught = (r.scroll ~= nil or r.orphan == true) and "item" or "trainer" }
+        -- By the way he can learn it, else by the book, where one whose recipe item is gone counts as an item's.
+        taught = how ~= nil and how.kind or (r.scroll ~= nil or r.orphan == true) and "item" or "trainer" }
 end
 
 local function copyList(list)
@@ -256,10 +257,10 @@ local function windowSource(line, row)
         reagents[i] = { itemId = entry.itemId, qty = entry.qty,
             alternatives = copyList(entry.alternatives), tierQty = copyList(entry.tierQty) }
     end
-    return { key = row.key, spellId = row.recipeID, name = row.name,
+    return { key = row.key, name = row.name,
         resultItemId = row.resultItemId, resultQty = row.resultQty,
         qtyUnknown = row.qtyUnknown == true, optionalSlot = row.optionalSlot == true,
-        reagents = reagents, produces = "item", profession = line, family = "modern" }
+        reagents = reagents, produces = "item", profession = line }
 end
 
 local function bookSources(self, memo, carried, out, all)
@@ -583,8 +584,7 @@ function BBB:RecipeItemCraft(itemId, memo, carried, another)
         payback = paybackOf(self, paidFor(cost, station, price), sums.profit)
     end
     if not usable(self, memo) then return nil end
-    return { spell = r.spell, lineId = lineId, known = known, math = sums, profit = sums.profit,
-        station = station, stationFigure = price,
+    return { known = known, math = sums, profit = sums.profit, station = station, stationFigure = price,
         cost = cost, payback = payback, oldest = oldestOf(sums, cost, price) }
 end
 

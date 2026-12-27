@@ -320,8 +320,8 @@ local function reportOwnerFault(self, err)
 end
 
 -- One throwing row must not cost the rest of the visit.
-local function protectedRead(self, read, trailing)
-    local ok, err = pcall(read, self, trailing)
+local function protectedRead(self, read)
+    local ok, err = pcall(read, self)
     if not ok then reportOwnerFault(self, err) end
     return ok
 end
@@ -334,7 +334,7 @@ local function coalesce(self, read)
     suppressing = true
     droppedDuringWindow = false
     local generation = coalesceGeneration
-    protectedRead(self, read, false)
+    protectedRead(self, read)
     -- An unreadable setting becomes the shipped 2, never 0, which means no debounce.
     local delay = BBB.StoredBound(BBB.OWNED_AUCTIONS_DEBOUNCE, 2)
     if delay <= 0 then
@@ -346,7 +346,7 @@ local function coalesce(self, read)
         suppressing = false
         if droppedDuringWindow then
             droppedDuringWindow = false
-            protectedRead(self, read, true)
+            protectedRead(self, read)
         end
     end)
     -- Without a timer nothing would ever clear `suppressing`.
@@ -1043,7 +1043,7 @@ function BBB:OwnedAuctionsState()
     end
     -- A sold auction is no listing to wait for.
     local created, cancelled = copySet(asker.created, true), copySet(asker.cancelled)
-    local pendingCreated, pendingCancelled = 0, 0
+    local pendingCreated = 0
     -- Announced since the last answer, so no read can list them yet.
     local createdUnread = {}
     for id in pairs(created) do
@@ -1056,22 +1056,14 @@ function BBB:OwnedAuctionsState()
     for id, value in pairs(asks and asker.created or {}) do
         if type(value) == "number" and asker.announcedAt[id] == asker.answers then soldUnread = true end
     end
-    for _ in pairs(cancelled) do pendingCancelled = pendingCancelled + 1 end
-    local spend = {}
-    for index, at in ipairs(asker.spend) do spend[index] = at end
     return {
         arm = asker.arm,
         houseOpen = asker.houseOpen,
-        gen = asker.gen,
         parked = asker.parked,
-        rechecks = asker.rechecks,
-        sentAt = asker.sentAt,
-        answered = asker.answered,
+        -- How many queries went out this session.
+        sends = asker.sendSerial,
         outstanding = queryOutstanding(frameNow()),
         asking = asks,
-        resends = asker.resends,
-        lastAskAt = asker.lastAskAt,
-        settleToken = asker.settleToken,
         settling = asker.settleArmed,
         confirming = asker.confirmArmed,
         deferred = asker.windowArmed,
@@ -1079,18 +1071,13 @@ function BBB:OwnedAuctionsState()
         resting = asker.restOwed and asker.foreignUnread,
         -- Another addon is posting or cancelling now.
         foreignRun = foreignRun(frameNow()),
-        spend = spend,
         created = created,
         cancelled = cancelled,
         pendingCreated = pendingCreated,
         createdUnread = createdUnread,
         soldUnread = soldUnread,
-        pendingCancelled = pendingCancelled,
-        expecting = pendingCreated > 0 or pendingCancelled > 0 or asker.emptyHeld,
-        confirms = asker.confirms,
-        lastStoredRows = asker.lastStoredRows,
+        expecting = pendingCreated > 0 or next(cancelled) ~= nil or asker.emptyHeld,
         lastReason = asker.lastReason,
-        heard = asker.heard,
     }
 end
 
@@ -1170,10 +1157,15 @@ local function storedLedgerBlock(self)
 end
 
 -- A visit's first empty answer over a ledger that had rows may only be a client that has not filled
--- its list, so it is confirmed once.
+-- its list, so it is confirmed once. The Dashboard keeps a list of its own, the only one without the
+-- characters grant.
 local function storedLedgerRows(self)
-    local block = storedLedgerBlock(self)
-    return block and #block.entries or 0
+    local block, own = storedLedgerBlock(self), 0
+    if type(self.DashboardOwnUp) == "function" then
+        local ok, up = pcall(self.DashboardOwnUp, self)
+        own = ok and tonumber(up) or 0
+    end
+    return math.max(block and #block.entries or 0, own)
 end
 
 function BBB:OnOwnedAuctionsShow()
@@ -1283,7 +1275,7 @@ local function ownedResultsReady()
     return (not ok) or full ~= false
 end
 
-local function readModern(self, trailing)
+local function readModern(self)
     -- `StoredBound`, because AppData.lua loads after this file and can leave a value that is no
     -- number.
     local cap = BBB.StoredBound(BBB.OWNED_AUCTIONS_MAX, 500)
@@ -1329,7 +1321,7 @@ local function readModern(self, trailing)
             "Your %d auctions could not be read, so nothing was stored.", #list))
     end
     recordEntryNames(self, entries)
-    self:StoreOwnedAuctions("modern", entries, trailing, {
+    self:StoreOwnedAuctions("modern", entries, {
         -- Readers trust an exact total over `truncated`, so it is given only when the set is
         -- complete and agrees with the visit's events.
         listingsTotal = agreed and total or nil,
@@ -1357,12 +1349,12 @@ local function armLegacyReread(self, read)
         if generation ~= coalesceGeneration then return end
         legacyRereadArmed = false
         if auctionHouseVisible() == false then return end
-        protectedRead(self, read, true)
+        protectedRead(self, read)
     end)
     if not armed then legacyRereadArmed = false end
 end
 
-local function readLegacy(self, trailing)
+local function readLegacy(self)
     -- A refused or unreadable count refuses the read: taken as zero it would look like an empty
     -- ledger and erase a live one.
     local countOk, rawNum, rawTotal = BBB.ClientCallAll(_G.GetNumAuctionItems, "owner")
@@ -1445,7 +1437,7 @@ local function readLegacy(self, trailing)
             "Your %d auctions could not be read, so nothing was stored.", num))
     end
     recordEntryNames(self, entries)
-    self:StoreOwnedAuctions("legacy", entries, trailing, {
+    self:StoreOwnedAuctions("legacy", entries, {
         listingsTotal = total,
         -- The client may hold more rows than the walk visits.
         truncated = (total > num) or (num > walk) or (#entries >= cap) or incomplete
@@ -1474,9 +1466,33 @@ function BBB:OnOwnedAuctionsLegacyUpdate()
     coalesce(self, readLegacy)
 end
 
--- A row is {itemId, quantity, buyoutCopper, bidCopper, timeLeftBand 1..4, status 0|1}. The
--- desktop's schema is strict: a field it does not declare rejects the whole chunk.
-function BBB:StoreOwnedAuctions(api, entries, trailing, stats)
+-- Whether the list just read is of another house than the player's own: a goblin house, or one the
+-- addon cannot name. On WoW Forever such a one is his once it lists an auction he had at his own.
+local function readElsewhere(self)
+    local function yes(name)
+        if type(self[name]) ~= "function" then return false end
+        local ok, answer = pcall(self[name], self)
+        return ok and answer == true
+    end
+    return yes("OwnListElsewhere") and not (BBB.FIRST_OPEN == true and yes("OwnListAtHome"))
+end
+
+-- Whether an auction on the stored list of the player's own house can still be up.
+local function ownListStands(self, block)
+    if type(block) ~= "table" or block.away or type(block.entries) ~= "table" then return false end
+    local over = BBB.OwnedAuctionEnded
+    for _, row in ipairs(block.entries) do
+        if type(row) == "table" and clampStatus(row[6]) ~= 1 and not (type(over) == "function"
+            and over(row[5], block.at, self:ServerNow())) then
+            return true
+        end
+    end
+    return false
+end
+
+-- A row is {itemId, quantity, buyoutCopper, bidCopper, timeLeftBand 1..4, status 0|1}. The desktop app
+-- drops a row of any other width, without a word.
+function BBB:StoreOwnedAuctions(api, entries, stats)
     -- Zero rows from a shut frame is no answer and would erase a live ledger. Zero rows with the
     -- frame open is the player's last auction gone.
     if #entries == 0 and auctionHouseVisible() == false then return end
@@ -1488,27 +1504,35 @@ function BBB:StoreOwnedAuctions(api, entries, trailing, stats)
     end
     local entry = self:EnsureCharacterEntry()
     if not entry then return end
-    entry.auctions = {
-        api = api,
-        entries = entries,
-        -- When this block was read; other collectors move the record's `capturedAt`.
-        at = self:ServerNow(),
-        -- `truncated` is also true at exactly OWNED_AUCTIONS_MAX rows, where the list may or may
-        -- not go on.
-        listingsTotal = stats and stats.listingsTotal or nil,
-        truncated = stats and stats.truncated or false,
-        -- Rows the client answered for that name no item.
-        unattributable = stats and stats.unattributable or nil,
-    }
-    -- A raise here must not cost the stored ledger.
-    if type(self.OnLocationsOwnedAuctions) == "function" then
-        pcall(self.OnLocationsOwnedAuctions, self)
+    local truncated = stats and stats.truncated or false
+    local away = readElsewhere(self) or nil
+    -- Each house sends its own auctions alone, and the record is one list, so a stop at another house
+    -- leaves the list of the player's own while anything on it can be up.
+    if not (away and ownListStands(self, entry.auctions)) then
+        entry.auctions = {
+            api = api,
+            entries = entries,
+            -- When this block was read; other collectors move the record's `capturedAt`.
+            at = self:ServerNow(),
+            -- `truncated` is also true at exactly OWNED_AUCTIONS_MAX rows, where the list may or may
+            -- not go on.
+            listingsTotal = stats and stats.listingsTotal or nil,
+            truncated = truncated,
+            -- Rows the client answered for that name no item.
+            unattributable = stats and stats.unattributable or nil,
+            -- Read at another house than the player's own. No other program reads it.
+            away = away,
+        }
+        -- A raise here must not cost the stored ledger.
+        if type(self.OnLocationsOwnedAuctions) == "function" then
+            pcall(self.OnLocationsOwnedAuctions, self)
+        end
     end
-    -- Nothing else tells an open Dashboard that the ledger changed.
+    -- Nothing else tells an open Dashboard, which counts the auctions at another house too.
     if type(self.NotifyDashboardItems) == "function" then
         pcall(self.NotifyDashboardItems, self)
     end
-    if not entry.auctions.truncated then
+    if not truncated then
         pendingSkips = 0
         incompleteSkips = 0
     end

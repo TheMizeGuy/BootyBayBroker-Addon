@@ -107,27 +107,14 @@ function O.before(a, b)
     return tostring(a.key) < tostring(b.key)
 end
 
--- Every recipe this character knows, before the Known list's chooser and filters.
-function O.knownRows(self)
-    if not O.callable(self.CraftBomRows) or not O.callable(self.CraftQuoteMemo) then return nil end
-    local basis = O.callable(self.CraftOverlayBasis) and self:CraftOverlayBasis() or nil
-    local ok, rows = pcall(function()
-        return self:CraftBomRows(nil, self:CraftQuoteMemo(basis, nil, true))
-    end)
-    return ok and type(rows) == "table" and rows or nil
-end
-
---- The overview of `rows` (the Recipes rows the Known list holds; every known recipe where
---- nil): `{ priced, paying, median, best = { { key, row, profit, margin } }, stamp, oldest,
---- ageText }`, or nil where no row shows a profit. `priced` counts the rows with a profit,
---- `paying` those whose profit is over nothing, `median` their margins' middle (nil where none
---- has one), `best` the paying rows making the most each that may lead (`BBB:CraftMayLead`: never a
---- product nobody lists, or one or two do, nor a craft cooling; at most BBB.CRAFT_OVERVIEW_BEST), `stamp` and
---- `oldest` the oldest price behind every priced row and `ageText` its words.
+--- The overview of `rows`, Recipes rows as the Known list holds them: `{ priced, paying, median,
+--- best = { { key, row, profit, margin } }, oldest, ageText }`, or nil where no row shows a profit.
+--- `priced` counts the rows with a profit, `paying` those whose profit is over nothing, `median` their
+--- margins' middle (nil where none has one), `best` the paying rows making the most each that may lead
+--- (`BBB:CraftMayLead`: never a product nobody lists, or one or two do, nor a craft cooling; at most
+--- BBB.CRAFT_OVERVIEW_BEST), `oldest` the oldest price behind every priced row and `ageText` its words.
 function BBB:CraftOverviewModel(rows)
-    if BBB.CRAFT_OVERVIEW_ENABLED ~= true then return nil end
-    if rows == nil then rows = O.knownRows(self) end
-    if type(rows) ~= "table" then return nil end
+    if BBB.CRAFT_OVERVIEW_ENABLED ~= true or type(rows) ~= "table" then return nil end
     local model = { priced = 0, paying = 0, best = {} }
     local margins, paying, acc = {}, {}, {}
     for _, row in ipairs(rows) do
@@ -149,7 +136,7 @@ function BBB:CraftOverviewModel(rows)
     model.median = O.median(margins)
     table.sort(paying, O.before)
     for index = 1, math.min(O.BEST, #paying) do model.best[index] = paying[index] end
-    model.stamp, model.oldest = acc.at, acc.figure
+    model.oldest = acc.figure
     if acc.figure ~= nil and O.callable(self.CraftFigureAgeText) then
         local ok, text = pcall(self.CraftFigureAgeText, self, acc.figure)
         if ok and type(text) == "string" and text ~= "" then model.ageText = text end
@@ -159,7 +146,7 @@ end
 
 --- The recipe the band names first over every profession, whatever chip, search or tick the list
 --- stands under, less the ones the player hid and those under their profit floor: `{ key, row,
---- profit, margin, oldest }`, `oldest` the oldest figure behind that profit, or nil where none pays.
+--- profit, oldest }`, `oldest` the oldest figure behind that profit, or nil where none pays.
 --- `turn`, where given, runs after every recipe priced, outside any pcall: a caller that spreads the
 --- pricing over frames yields in it.
 function BBB:CraftOverviewFirst(turn)
@@ -181,8 +168,7 @@ function BBB:CraftOverviewFirst(turn)
     local best = model and model.best[1] or nil
     if best == nil then return nil end
     local alone = self:CraftOverviewModel({ best.row })
-    return { key = best.key, row = best.row, profit = best.profit, margin = best.margin,
-        oldest = alone and alone.oldest or nil }
+    return { key = best.key, row = best.row, profit = best.profit, oldest = alone and alone.oldest or nil }
 end
 
 function BBB:CraftOverviewHeadText(model)

@@ -14,19 +14,8 @@ BBB.ACTION_MODES = { "full", "checklist", "read_only" }
 -- asked it yet. Upload consent is no reason here: it governs recording, not acting.
 BBB.ACTION_REASONS = {
     "ok", "kill_switch_off", "api_absent", "generation_mismatch", "frame_closed",
-    "plan_absent", "plan_stale", "unverified_client", "not_loaded", "not_registered",
+    "plan_stale", "unverified_client", "not_loaded", "not_registered",
 }
-
--- Never a number, or an idle panel would show a price.
-BBB.ACTION_DRY_RUN_CODES = {
-    "ready", "no_task", "revalidation_diff", "funds_short", "cap_reached",
-    "throttled", "blocked_protection", "listing_unknown", "panel_not_opened",
-    "unknown",
-}
-
--- `declared`: no adapter yet. `probed`: `describe` answered available. `degraded`: the client
--- refused the call, and guided manual is stored.
-BBB.ACTION_STATES = { "declared", "probed", "armed", "degraded", "disabled" }
 
 -- - `insecure-call`: our own button's OnClick carries the hardware event.
 -- - `secure-forward`: a SecureActionButtonTemplate's attributes declare the action and the client
@@ -60,7 +49,6 @@ local GENERATIONS = { legacy = true, modern = true, unknown = true, ["n/a"] = tr
 
 local MODES = membership(BBB.ACTION_MODES)
 local REASONS = membership(BBB.ACTION_REASONS)
-local DRY_RUN_CODES = membership(BBB.ACTION_DRY_RUN_CODES)
 local MECHANISMS = membership(BBB.ACTION_MECHANISMS)
 local ARM_REFUSALS = membership(BBB.ACTION_ARM_REFUSALS)
 
@@ -98,10 +86,6 @@ BBB.ACTION_FAMILIES = FAMILIES
 
 -- Task kinds with no `action` block, which route to no family.
 BBB.ACTION_NOTE_KINDS = { "acknowledge", "manual_note", "restock_note" }
-
--- The families that show and never write. Each one's file registers it at load, so a manifest
--- without the file keeps `not_loaded`.
-BBB.ACTION_READ_ONLY_SURFACES = { "search", "ledger", "dashboard", "shopping" }
 
 -- Adapters that register on first use. `/bbb verify` and `/bbb probe` call every one of these
 -- first, so they describe what this client has and not only what the player has opened.
@@ -175,8 +159,6 @@ BBB.ACTION_EVIDENCE_KIND = {
     Mists = "live", Mainline = "live", Forever = "live",
 }
 
-BBB.ACTION_EVIDENCE_VERDICTS = { "available", "unverified_client", "harness_only" }
-
 -- A build this table does not place gets no column, and never Era's. `wrath` and `cata` ship no
 -- manifest, so they are not placed.
 local FLAVOR_KEY_BY_VERSION = {
@@ -193,6 +175,8 @@ local FLAVOR_KEY_BY_VERSION = {
 local ADAPTERS = {}
 BBB.ACTION_ADAPTERS = ADAPTERS
 
+-- A family's level: `declared` (no adapter yet), `probed` (`describe` answered available), `armed`,
+-- `degraded` (the client refused the call, and guided manual is stored) or `disabled`.
 local states = {}
 local armed = {}
 local degraded = {}
@@ -200,7 +184,7 @@ local sessionMechanisms = {}
 local armSequence = 0
 
 local REQUIRED_FIELDS = {
-    "family", "enabled", "describe", "dryRun", "arm", "commit",
+    "family", "enabled", "describe", "arm", "commit",
 }
 
 -- A direct call: inside `pcall(entry.commit, prepared)` it would escape the source guard that keeps
@@ -581,7 +565,6 @@ function BBB:RegisterReadOnlySurface(family, opts)
             end
             return { available = true, reason = "ok", generation = generation }
         end,
-        dryRun = function() return "no_task" end,
         arm = function() return false end,
     })
 end
@@ -896,17 +879,6 @@ function BBB:DescribeAction(family)
     return row
 end
 
---- Anything outside the closed set, an error included, becomes `unknown`.
-function BBB:DryRunAction(family, task)
-    if not FAMILIES[family] then return nil end
-    if not self:ActionFamilyEnabled(family) then return "unknown" end
-    local entry = ADAPTERS[family]
-    if entry == nil then return "unknown" end
-    local ok, code = guarded(entry.dryRun, task)
-    if not ok or not DRY_RUN_CODES[code] then return "unknown" end
-    return code
-end
-
 --- Call it inside the click that will commit. Answers the one-shot token CommitAction needs, or
 --- false and a code from the closed refusal set.
 function BBB:ArmAction(family, prepared)
@@ -934,7 +906,8 @@ function BBB:ArmAction(family, prepared)
 
     -- A false or nil verdict gives no token. The adapter's second answer is dropped, so that every
     -- refusal stays one a surface can put in words.
-    local ok, verdict = guarded(entry.arm, prepared)
+    local ok, verdict = pcall(entry.arm, prepared)
+    if not ok and callable(BBB.NoteFault) then BBB.NoteFault("event", verdict, "press") end
     if not ok or not verdict then return refuse("arm_failed") end
 
     armSequence = armSequence + 1
@@ -972,7 +945,10 @@ function BBB:CommitAction(family, token)
     local entry = ADAPTERS[family]
     if entry == nil then return refuse("not_probed") end
     local ok, result = pcall(runCommit, entry, arm.prepared)
-    if not ok then return refuse("commit_failed") end
+    if not ok then
+        if callable(BBB.NoteFault) then BBB.NoteFault("event", result, "press") end
+        return refuse("commit_failed")
+    end
     return true, result
 end
 
@@ -993,9 +969,6 @@ local REASON_TEXT = {
     end,
     frame_closed = function()
         return label("ACTION_REASON_FRAME_CLOSED", "open the window this action needs")
-    end,
-    plan_absent = function()
-        return label("ACTION_REASON_PLAN_ABSENT", "no task list is loaded")
     end,
     plan_stale = function()
         return label("ACTION_REASON_PLAN_STALE", "your task list is out of date; the next one from"

@@ -191,8 +191,7 @@ end
 local function kindOf(item)
     local kind = M.kinds[item]
     if kind ~= nil then return kind end
-    local instant = client("C_Item", "GetItemInfoInstant") or rawget(_G, "GetItemInfoInstant")
-    local _, _, _, _, _, class = ask(instant, item)
+    local _, _, _, _, _, class = ask(client("C_Item", "GetItemInfoInstant"), item)
     class = BBB.PlainValue(class)
     kind = ask(BBB.LevelingBookRecipeOfItem, BBB, item) ~= nil and "recipe" or CLASS_KIND[class or 0]
         or (ask(BBB.LevelingBookReagent, BBB, item) == true and "goods") or false
@@ -489,23 +488,24 @@ function BBB:TrainersMet(lineId)
 end
 
 --- What a merchant asks in gold for recipe item `itemId`, bought once, so of however few: this
---- character's own reading, else the highest one of the player's others was asked: `copper, at`; nil
---- for any other item and for a recipe no merchant met had. A paint asks it of every material.
+--- character's own reading, else the highest one of the player's others was asked: `copper, at, nil,
+--- other`, as MerchantPriceFor answers, `other` true for theirs; nil for any other item and for a
+--- recipe no merchant met had. A paint asks it of every material.
 function BBB:RecipeSellerAsks(itemId)
     local g = BBB.db and BBB.db.global
     if type(g) ~= "table" or g.peopleMet == nil then return nil end
     local id = whole(BBB.PlainValue(itemId), 1, ITEM_MAX)
     if id == nil or known().sellers[id] == nil or kindOf(id) ~= "recipe" then return nil end
     for _, name in ipairs({ "MerchantPriceFor", "VendorPriceFor" }) do
-        local copper, at = ask(self[name], self, id)
-        if copper ~= nil then return copper, at end
+        local copper, at, _, other = ask(self[name], self, id)
+        if copper ~= nil then return copper, at, nil, other end
     end
     local best, bestAt = nil, nil
     for _, seller in ipairs(self:SellersMet(id)) do
         local copper, _, _, gone = BBB.SellerOffer(seller, id)
         if copper ~= nil and not gone and (best == nil or copper > best) then best, bestAt = copper, seller.at end
     end
-    return best, bestAt
+    return best, bestAt, nil, best ~= nil or nil
 end
 
 --- Who sells `itemId` and where, for a hover that states `copper` for one: "Kendor Kabonka, Stormwind

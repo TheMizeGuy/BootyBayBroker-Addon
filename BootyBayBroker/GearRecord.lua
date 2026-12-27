@@ -302,7 +302,6 @@ local function keep()
     end
     if fresh and not read then return end
     record.at, record.class, record.level = now, class or record.class, reached or record.level
-    record.faction = ask("GetUploadFaction") or record.faction
     map = map or ask("GlobalTable", "gearRecords")
     if type(map) ~= "table" then return end
     map[key], last = record, record
@@ -358,29 +357,23 @@ end
 --- - `worn` is by slot, `can` by item class and subclass, `skills` by skill line.
 --- - `build` is `UpgradeProfile`'s key; where that rule has none, `tree` is the talent tree with
 ---   the most points.
---- - `ages`: seconds since each part was last known to be true; `age` is the oldest.
+--- - `age`: seconds since the part read longest ago was last known to be true.
 function BBB:GearRecordFor(key)
     local map = type(key) == "string" and records() or nil
     local record = map and map[key]
     if type(record) ~= "table" or record.v ~= VERSION then return nil end
-    local who
-    for _, character in ipairs(ask("OwnCharacters") or {}) do
-        if character.key == key then who = character end
-    end
-    local worn = who and wornOf(record.worn)
+    local own = false
+    for _, character in ipairs(ask("OwnCharacters") or {}) do own = own or character.key == key end
+    local worn = own and wornOf(record.worn) or nil
     if worn == nil then return nil end
     local can, skills = typesOf(record.can)
-    local answer = { key = key, name = who.name, faction = name(record.faction), class = name(record.class),
-        level = whole(record.level), at = whole(record.at), ages = {}, worn = worn,
+    local answer = { class = name(record.class), level = whole(record.level), at = whole(record.at), worn = worn,
         build = name(record.build), tree = name(record.tree), can = can, skills = skills,
         sheet = plain(record.sheet, "string") }
     local now = tonumber(ask("ServerNow"))
     for _, part in ipairs({ "worn", "can", "build", "sheet" }) do
         local at = whole(record[part .. "At"])
-        if at ~= nil and now ~= nil then
-            answer.ages[part] = math.max(0, math.floor(now - at))
-            answer.age = math.max(answer.age or 0, answer.ages[part])
-        end
+        if at ~= nil and now ~= nil then answer.age = math.max(answer.age or 0, math.floor(now - at)) end
     end
     return answer
 end

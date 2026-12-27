@@ -463,11 +463,10 @@ end
 
 --- The carried stacks that stay, for the need or for the units a Warehouse rule keeps where those
 --- are more: `{ kept = { [bag] = { [slot] = itemId } }, surplus = { [itemId] = units past that },
---- need = { [itemId] = count }, unread }`, or nil where nothing is to stay. While `unread` is true,
---- any other stack may be needed too. Stacks the player locked meet the need first, then bound
---- stacks, then the largest; only whole stacks are kept. Also kept is one copy of each piece bought
---- for another of the player's characters (N.theirs). With the player's switch off only the rules
---- count. The table is shared: read only.
+--- unread }`, or nil where nothing is to stay. While `unread` is true, any other stack may be needed
+--- too. Stacks the player locked meet the need first, then bound stacks, then the largest; only whole
+--- stacks are kept. Also kept is one copy of each piece bought for another of the player's characters
+--- (N.theirs). With the player's switch off only the rules count. The table is shared: read only.
 function BBB:NeededStacks()
     N.look()
     local rules, on = N.ruled(), N.isOn
@@ -508,11 +507,9 @@ function BBB:NeededStacks()
             end
         end
     end
-    local out = { kept = {}, surplus = {}, need = {}, unread = unread or nil }
-    for id in pairs(on and N.byId or N.NONE) do out.need[id] = stays(id) end
+    local out = { kept = {}, surplus = {}, unread = unread or nil }
     for id, list in pairs(found) do
         local left, total, given = needs[id], 0, {}
-        out.need[id] = left
         local function keep(st)
             local row = out.kept[st.bag] or {}
             out.kept[st.bag] = row
@@ -745,15 +742,6 @@ function BBB:LevelingKeepText(itemId, link)
     local rule = N.ask("WarehousePolicyText", (N.ask("WarehouseRuleFor", itemId)))
     local raise = type(BBB.UI) == "table" and BBB.UI.OpenOnCapital
     return callable(raise) and raise(rule) or rule or text
-end
-
---- Every item of which some is to stay, `{ [itemId] = count }`, a table of the caller's own; one a quest alone
---- asks for only while it is carried, since the quest log names it and gives no id, and so one a Warehouse
---- rule alone keeps.
-function BBB:LevelingKeeps()
-    local walk, out = self:NeededStacks(), {}
-    for id, count in pairs(walk and walk.need or {}) do out[id] = count end
-    return out
 end
 
 function BBB:LevelingKeepSerial() return self:NeedSerial() end

@@ -329,9 +329,10 @@ end
 --- Makes no client call and reads no clock. `opts.kept` false means that the list cannot be read
 --- and may name any stack. Rows are cheapest first, those that free no slot the drop can use last.
 --- What the character uses itself is a row only while nothing else frees such a slot, else it is
---- left out as "supply". `overLoot` marks a row that costs at least what the drop is worth. `pick`
---- is the only row picked without the player's click: a grey at its vendor price in an ordinary
---- bag, when the drop is worth more and is known not to fit. Grey gear needs an auction figure too.
+--- left out as "supply". `overLoot` marks a row that costs at least what the drop is worth;
+--- `notWorth`: nothing that waits is worth giving any row up. `pick` is the only row picked without
+--- the player's click: a grey at its vendor price in an ordinary bag, when the drop is worth more
+--- and is known not to fit. Grey gear needs an auction figure too.
 function BagSpace.rank(stacks, opts)
     stacks = type(stacks) == "table" and stacks or {}
     opts = type(opts) == "table" and opts or {}
@@ -361,6 +362,10 @@ function BagSpace.rank(stacks, opts)
     local drop = w.drop
     local reagentRoom = drop == nil or drop.item.reagent == true
     local combine, offered = P.combineOf(stacks, reagentRoom)
+    -- What waits, weighed against a stack given up for it, with a pair to combine or without.
+    local worthMore = w.quest == nil and w.best ~= nil and w.best.beats
+    local notWorth = w.waiting > 0 and w.quest == nil and w.settled and not worthMore
+        and not drop.item.fits
     local verdict
     if w.waiting == 0 then
         verdict = "none"
@@ -368,15 +373,15 @@ function BagSpace.rank(stacks, opts)
         verdict = "quest"
     elseif combine ~= nil then
         verdict = "combine"
-    elseif w.best ~= nil and w.best.beats then
+    elseif worthMore then
         verdict = "worth_more"
-    elseif w.settled and not drop.item.fits then
+    elseif notWorth then
         verdict = "leave_it"
     else
         verdict = "unknown"
     end
 
-    local judged = (verdict == "worth_more" or verdict == "leave_it") and not drop.atLeast
+    local judged = (worthMore or notWorth) and not drop.atLeast
     -- Whether giving up `s` makes the room asked for: the drop's, or with none some in an ordinary bag.
     local function frees(s) return not s.reagentBag or (drop ~= nil and reagentRoom) end
     local other = combine ~= nil and frees(combine.from)
@@ -397,8 +402,8 @@ function BagSpace.rank(stacks, opts)
         pick = first
     end
     return { rows = rows, combine = combine, pairs = offered, leftOut = leftOut,
-        verdict = verdict, drop = drop, pick = pick, bestLoot = w.best, questLoot = w.quest,
-        unknownLoot = w.unknown }
+        verdict = verdict, notWorth = notWorth, drop = drop, pick = pick,
+        bestLoot = w.best, questLoot = w.quest }
 end
 
 BBB.BagSpace = BagSpace
@@ -683,6 +688,12 @@ function P.saleFigures(id, link, count, memo, noValue)
     return held.vendor, held.figures
 end
 
+-- Whether the figures are those of the very version the link names. One seller's asking price for a
+-- version is no worth of it.
+function P.ownFigures(figures)
+    return figures.exact and not BBB:QuoteOfOneSeller(figures.quote)
+end
+
 function P.newMemo()
     return { items = {}, stacks = {}, figures = {}, requested = {}, listable = {} }
 end
@@ -818,8 +829,7 @@ function P.readStack(api, bag, slot, memo, light)
         r.vendor = vendor
         if figures then
             r.buyoutNet, r.marketNet, r.quote = figures.buyoutNet, figures.marketNet, figures.quote
-            -- These figures are for this very version.
-            if figures.exact then r.versioned = false end
+            if P.ownFigures(figures) then r.versioned = false end
             memo.anyFigure = true
         end
         -- A worth that could not be read is none to go by.
@@ -910,7 +920,7 @@ function P.readLoot(memo)
                 if figures then
                     item.buyoutNet, item.marketNet, item.quote =
                         figures.buyoutNet, figures.marketNet, figures.quote
-                    if figures.exact then item.versioned = false end
+                    if P.ownFigures(figures) then item.versioned = false end
                     memo.anyFigure = true
                 end
                 pcall(P.breakdown, item, memo)
@@ -1203,7 +1213,7 @@ function P.frozenOf(row)
     local s = row.stack
     return { kind = "delete", bag = s.bag, slot = s.slot, link = s.link, guid = s.guid,
         itemId = s.itemId, name = P.fullName(s), count = s.count, loss = row.loss,
-        basis = row.basis, quote = s.quote, reagentBag = s.reagentBag }
+        basis = row.basis, reagentBag = s.reagentBag }
 end
 
 function P.position(s)
@@ -1448,9 +1458,10 @@ P.HANDLERS = {
             P.raise(state)
         end
     end,
-    GET_ITEM_INFO_RECEIVED = function(state, itemId)
+    GET_ITEM_INFO_RECEIVED = function(state, itemId, loaded)
         local id = tonumber(itemId)
-        if id == nil or not state.waiting[id] then return end
+        -- A refused item is no news, and drawing the list again would only ask for it again. It can still come.
+        if id == nil or not state.waiting[id] or loaded == false then return end
         state.waiting[id] = nil
         P.changed()
     end,
@@ -1525,12 +1536,13 @@ function shared.slotFree(r)
         or (r.drop.item.reagent == true and (r.reagentFree or 0) > 0))
 end
 
---- The drop that a press on `frozen` makes room for, or nil when it needs none, is not worth a slot
---- or cannot use this one. The game must plainly say that the player can take it.
+--- The drop that a press on `frozen` makes room for, or nil when it needs none, is not worth giving
+--- up any stack or cannot use the slot. A stack the player picks against its mark still makes room. The
+--- game must plainly say that the player can take it.
 function shared.takeFor(frozen, r)
     local item = r.drop and r.drop.item or nil
-    if item == nil or r.room or r.verdict == "leave_it" or item.locked ~= false or item.link == nil
-        or not shared.frees(frozen, r) then
+    if item == nil or r.room or (r.notWorth and frozen.kind == "delete") or item.locked ~= false
+        or item.link == nil or not shared.frees(frozen, r) then
         return nil
     end
     return { slot = item.slot, link = item.link }
@@ -1555,7 +1567,7 @@ function shared.ageText(row)
         local age = BBB:AgeSinceText(stack.breakAt)
         return age and BBB.LocaleLabel("TOOLTIP_DISENCHANT", "disenchant") .. BBB.JoinSeparator() .. age or nil
     end
-    local quote = row.quote or stack.quote
+    local quote = stack.quote
     if type(quote) ~= "table" or not callable(BBB.PriceAgeText) then return nil end
     local ok, text = pcall(BBB.PriceAgeText, BBB, quote, row.basis == "market" and "market" or nil, true)
     if ok and type(text) == "string" and text ~= "" then return text end

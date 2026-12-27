@@ -199,19 +199,8 @@ local function chanceOf(s, recipe)
 end
 
 local function spellName(spellId)
-    local modern = api("C_Spell", "GetSpellName")
-    if modern then
-        local ok, name = pcall(modern, spellId)
-        name = BBB.PlainValue(name)
-        if ok and type(name) == "string" and name ~= "" then return name end
-    end
-    local legacy = global("GetSpellInfo")
-    if legacy then
-        local ok, name = pcall(legacy, spellId)
-        name = BBB.PlainValue(name)
-        if ok and type(name) == "string" and name ~= "" then return name end
-    end
-    return nil
+    local name = BBB.PlainValue((ask(api("C_Spell", "GetSpellName"), spellId)))
+    return type(name) == "string" and name ~= "" and name or nil
 end
 
 local function bookLine(lineId)
@@ -370,15 +359,6 @@ end
 --- The first read of a profession's recipes sends no event of the game's, so CraftQueue.lua calls
 --- this.
 function BBB:LevelingRecipesRead() markDirty("recipes", nil) end
-
-local function cacheOf(lineId)
-    local c = caches[lineId]
-    if c == nil then
-        c = {}
-        caches[lineId] = c
-    end
-    return c
-end
 
 local function frameTime()
     local now = ask(global("GetTime"))
@@ -558,15 +538,11 @@ local function linesRead(lineName)
     return false
 end
 
+-- A plain yes of the spell book: its old globals are stand-ins, asked only where it lacks the call.
 local function specKnown(spell)
-    for _, name in ipairs({ "IsPlayerSpell", "IsSpellKnown" }) do
-        local fn = global(name)
-        if fn then
-            local ok, known = pcall(fn, spell)
-            if ok and known then return true end
-        end
-    end
-    return false
+    local known = api("C_SpellBook", "IsSpellKnown") or global("IsPlayerSpell")
+    local inBook = api("C_SpellBook", "IsSpellInSpellBook") or global("IsSpellKnown")
+    return BBB.PlainValue((ask(known, spell))) == true or BBB.PlainValue((ask(inBook, spell))) == true
 end
 
 local function characterLevel()
@@ -709,16 +685,10 @@ end
 
 -- ── Recipes behind a side, a standing or Merchant's Favor ───────────────────
 
--- nil for a secret value.
-function M.plain(value)
-    if callable(BBB.PlainValue) then return BBB.PlainValue(value) end
-    return value
-end
-
 -- Read once a paint. nil when the client does not say, and then no side's recipe is open.
 function M.sideOf(ctx)
     if ctx.side == nil then
-        local side = M.plain((ask(global("UnitFactionGroup"), "player")))
+        local side = BBB.PlainValue((ask(global("UnitFactionGroup"), "player")))
         ctx.side = (side == "Alliance" or side == "Horde") and side or false
     end
     return ctx.side or nil
@@ -731,14 +701,8 @@ function M.standingOf(ctx, faction)
     local held = ctx.standings[faction]
     if held == nil then
         local standing, name = nil, nil
-        local byId = api("C_Reputation", "GetFactionDataByID")
-        local data = byId and M.plain((ask(byId, faction))) or nil
-        if type(data) == "table" then standing, name = M.plain(data.reaction), M.plain(data.name) end
-        local legacy = global("GetFactionInfoByID")
-        if standing == nil and legacy then
-            local n, _, s = ask(legacy, faction)
-            standing, name = M.plain(s), name or M.plain(n)
-        end
+        local data = BBB.PlainValue((ask(api("C_Reputation", "GetFactionDataByID"), faction)))
+        if type(data) == "table" then standing, name = BBB.PlainValue(data.reaction), BBB.PlainValue(data.name) end
         held = { standing = whole(standing, 1, 8),
             name = type(name) == "string" and name ~= "" and name or nil }
         ctx.standings[faction] = held
@@ -749,7 +713,7 @@ end
 -- The client's own word for a standing id ("Honored"), or nil.
 function M.standingLabel(standing)
     local id = whole(standing, 1, 8)
-    local word = id and M.plain(rawget(_G, "FACTION_STANDING_LABEL" .. id)) or nil
+    local word = id and BBB.PlainValue(rawget(_G, "FACTION_STANDING_LABEL" .. id)) or nil
     if type(word) == "string" and word ~= "" then return word end
     return nil
 end
@@ -772,9 +736,10 @@ end
 -- The recipes a trainer teaches to a specialised crafter alone, by that specialisation's spell: goblin and
 -- gnomish engineering's, leatherworking's three, the armorsmith's and the weaponsmith's. The game's tables do
 -- not name them.
-M.SPECIALISED = { [12715] = 20222, [12716] = 20222, [12895] = 20219, [10619] = 10656, [10650] = 10656,
-    [10630] = 10658, [10632] = 10658, [10621] = 10660, [10647] = 10660, [9954] = 9788, [9974] = 9788,
-    [10003] = 9787, [10007] = 9787, [10011] = 9787, [10015] = 9787 }
+M.SPECIALISED = { [12715] = 20222, [12716] = 20222, [23486] = 20222, [12895] = 20219, [23489] = 20219,
+    [10619] = 10656, [10650] = 10656, [24655] = 10656, [24654] = 10656, [10630] = 10658, [10632] = 10658,
+    [10621] = 10660, [10647] = 10660, [9954] = 9788, [9974] = 9788, [10003] = 9787, [10007] = 9787,
+    [10011] = 9787, [10015] = 9787 }
 
 -- The specialisation a trainer's recipe asks that this character lacks, or nil.
 function M.specLacked(spell)
@@ -1047,10 +1012,8 @@ function M.toolLies(entry, places)
 end
 
 -- A tool a recipe names, as a one-off: free where held (`heldBy`) or where one lies past the bags (`lies`, at
--- `place`), else its item's figure
--- (a merchant's price this character has seen, else the quote's), and free with no figure,
--- so a tool nothing prices never takes a recipe off the route. nil for a category with no
--- item known.
+-- `place`), else at what `quote` says of its item, and free where that says nothing, so a tool nothing
+-- prices never takes a recipe off the route. nil for a category with no item known.
 function M.toolOf(ctx, category)
     local cached = ctx.tools[category]
     if cached ~= nil then return cached or nil end
@@ -1071,20 +1034,19 @@ function M.toolOf(ctx, category)
     return st or nil
 end
 
--- Whether a known cooldown recipe may be cast now. "unread": no window has shown its cooldown.
+-- Whether a known cooldown recipe may be cast now. "unread": nothing has shown whether its cooldown runs.
 -- "ceiling": the skill is at the trained rank's limit, where a cast gives no point.
 function M.cooldownOf(ctx, spell)
-    if ctx.cooldowns == nil then
-        local ok, read = false, nil
-        if callable(BBB.ProfessionCooldowns) then ok, read = pcall(BBB.ProfessionCooldowns, BBB) end
-        ctx.cooldowns = ok and type(read) == "table" and read or {}
-        local okNow, now = false, nil
-        if callable(BBB.ServerNow) then okNow, now = pcall(BBB.ServerNow, BBB) end
-        ctx.cooldownNow = okNow and tonumber(M.plain(now)) or nil
+    local key = "s:" .. spell
+    if ask(BBB.ServerNow, BBB) == nil then return "unread" end
+    -- The open window first, so that a cast just made counts.
+    local shown = ask(BBB.CraftRecipeCooldown, BBB, spell)
+    if ask(BBB.CooldownEnd, BBB, key) ~= nil then return "waiting" end
+    -- None runs, as this session's window showed it or a login read it, or by the record that is shared.
+    if shown == nil and ask(BBB.CooldownReady, BBB, key) ~= true
+        and (ask(BBB.ProfessionCooldowns, BBB, spell) or {})[spell] == nil then
+        return "unread"
     end
-    local at = tonumber(ctx.cooldowns[spell])
-    if at == nil or ctx.cooldownNow == nil then return "unread" end
-    if at > ctx.cooldownNow then return "waiting" end
     if ctx.maxRank ~= nil and ctx.skill >= ctx.maxRank then return "ceiling" end
     return "ready"
 end
@@ -1102,15 +1064,11 @@ function M.breaksDown(item)
     local D = M.dust
     local breaks, loading = D.breaks[item], nil
     if breaks ~= nil then return breaks end
-    local instant = api("C_Item", "GetItemInfoInstant") or global("GetItemInfoInstant")
-    local class = nil
-    if instant ~= nil then
-        local ok, _, _, _, _, _, id = pcall(instant, item)
-        class = ok and BBB.PlainValue(id) or nil
-    end
+    local ok, _, _, _, _, _, class = pcall(api("C_Item", "GetItemInfoInstant"), item)
+    class = ok and BBB.PlainValue(class) or nil
     -- Weapons and armor alone break down.
     breaks = false
-    if instant == nil or class == 2 or class == 4 then breaks, loading = ask(BBB.CraftCanBreak, BBB, item) end
+    if class == 2 or class == 4 then breaks, loading = ask(BBB.CraftCanBreak, BBB, item) end
     if loading and not D.asked[item] and M.dustAwait(item) then return nil end
     if breaks == nil and not loading then return false end
     D.breaks[item], D.waits[item] = breaks == true, nil
@@ -1200,7 +1158,7 @@ local function buildInstance(ctx)
     local recipes, states, oneOffs, items = {}, {}, {}, {}
     -- `top` is the highest skill this same visit listed: an earlier trainer's list says nothing
     -- about what this one teaches.
-    local _, _, full, top = ask(BBB.LevelingTrainerVisit, BBB, ctx.lineId)
+    local _, full, top = ask(BBB.LevelingTrainerVisit, BBB, ctx.lineId)
     ctx.visitFull, ctx.trainerTop = full == true and not ctx.preview, whole(tonumber(top), 0)
     ctx.info, ctx.stations, ctx.figures, ctx.itemIds, ctx.oneOffSig = {}, {}, {}, {}, {}
     ctx.tools, ctx.worn = {}, nil
@@ -1476,10 +1434,9 @@ local function jobInstance(job, instance)
     return inst
 end
 
-local function newJob(lib, instance, lineId, key, sig, bagSig, skill, pricing, options)
+local function newJob(lib, instance, lineId, key, sig, bagSig, skill)
     local job = { kind = "solve", line = lineId, key = key, sig = sig, bagSig = bagSig,
-        skill = skill, pricing = pricing, options = options, work = 0, total = WORK_CAP,
-        recipes = #instance.recipes, turns = 0 }
+        skill = skill, work = 0, total = WORK_CAP }
     local inst = jobInstance(job, instance)
     inst.workCap = WORK_CAP
     job.co = coroutine.create(function() job.route = M.solveJob(lib, inst, job) end)
@@ -1570,7 +1527,7 @@ function M.paceJob(job, ctx, sig)
     end
     local balancedSig = M.withMark(sig, ctx, opts.balancedMark)
     if balancedSig == nil then return end
-    local held = cacheOf(ctx.lineId).companion
+    local held = caches[ctx.lineId].companion
     if held ~= nil and held.sig ~= balancedSig
         and held.stem == M.stemOf(balancedSig, job.itemCount) then
         local same = true
@@ -1586,7 +1543,7 @@ function M.paceJob(job, ctx, sig)
 end
 
 local function newWalk(lib, instance, lineId, key, spans)
-    local job = { kind = "walk", line = lineId, key = key, work = 0, turns = 0 }
+    local job = { kind = "walk", line = lineId, key = key, work = 0 }
     local inst = jobInstance(job, instance)
     job.co = coroutine.create(function() job.route = lib.evaluate(inst, spans, false) end)
     return job
@@ -1597,7 +1554,6 @@ local function slice(job)
     job.t0, job.w0 = clockMs() or false, job.work
     local ok = coroutine.resume(job.co)
     job.t0 = nil
-    job.turns = job.turns + 1
     if ok and coroutine.status(job.co) ~= "dead" then
         local now = frameTime()
         if job.kind == "solve" and (job.told == nil or now == nil or now - job.told >= PROGRESS_EVERY) then
@@ -1608,7 +1564,7 @@ local function slice(job)
     end
     S.job = nil
     if job.kind == "probe" then return M.landProbe(job, ok) end
-    local c = cacheOf(job.line)
+    local c = caches[job.line]
     if job.kind == "walk" then
         -- A refused walk keeps its key without figures, so that it is not asked again; the quick
         -- walk's figures stay.
@@ -1619,7 +1575,7 @@ local function slice(job)
     end
     if ok and type(job.route) == "table" then
         c.fresh, c.freshSig, c.freshBags, c.freshSkill = job.route, job.sig, job.bagSig, job.skill
-        c.freshPricing, c.freshOptions, c.freshNew, c.failed = job.pricing, job.options, true, nil
+        c.freshNew, c.failed = true, nil
     else
         c.failed = job.key
     end
@@ -1686,8 +1642,7 @@ end
 local function ensureJob(lib, ctx, key, sig, bagSig)
     local job = S.job
     if job ~= nil and job.kind == "solve" and job.line == ctx.lineId and job.key == key then return end
-    S.job = newJob(lib, ctx.instance, ctx.lineId, key, sig, bagSig, ctx.skill, ctx.pricing.mark,
-        ctx.options.mark)
+    S.job = newJob(lib, ctx.instance, ctx.lineId, key, sig, bagSig, ctx.skill)
     M.paceJob(S.job, ctx, sig)
 end
 
@@ -1706,7 +1661,7 @@ local function progressOf(lineId)
     local job = S.job
     if job == nil or job.line ~= lineId or job.kind ~= "solve" then return nil end
     local done = job.work < job.total and job.work or job.total
-    return { done = done, total = job.total, combat = job.combat == true, recipes = job.recipes }
+    return { done = done, total = job.total, combat = job.combat == true }
 end
 
 -- Turns the solver's refusal into the reason the page gives.
@@ -1758,6 +1713,13 @@ local function defaultEnd(skill, maxRank, cap)
     if to <= skill then to = (floor(skill / RANK_STEP) + 1) * RANK_STEP end
     if to > cap then to = cap end
     return to
+end
+
+-- The most the character's skill in a line can reach: the profession's cap or, for one with a single rank
+-- (a rogue's Poisons), what the game gives that rank now, which no trainer raises.
+function M.capOf(line, maxRank)
+    local ranks = maxRank < line.cap and ask(BBB.LevelingBookRanks, BBB, line.id) or nil
+    return ranks ~= nil and ranks[2] == nil and maxRank or line.cap
 end
 
 -- No point can be won at a ceiling until the next rank is trained.
@@ -1928,7 +1890,6 @@ local function oldestOf(figures)
     end
     return oldest
 end
-M.oldestOf = oldestOf
 
 -- `have`: taken from the bags. `buy`: still to buy. `spare`: the margin beyond that for a run with
 -- bad luck.
@@ -2175,7 +2136,7 @@ end
 local function baseModel(ctx, state)
     return {
         line = ctx.lineId, name = ctx.lineName, skill = ctx.skill, maxRank = ctx.maxRank,
-        cap = ctx.line.cap, target = ctx.target, targetDefault = ctx.targetDefault,
+        cap = ctx.cap, target = ctx.target, targetDefault = ctx.targetDefault,
         state = state, figures = false, tally = tallyOf(ctx.lineId),
         basis = { all = ctx.pricing.all, changed = ctx.pricing.changed, apart = ctx.pricing.ids },
         options = M.optionsModel(ctx),
@@ -2780,7 +2741,7 @@ local function routeModel(ctx, c, eval, totals)
         seen = {} }
     -- The page charges nothing for a tool that an earlier step makes.
     local madeFees = priced and M.madeFees(ctx, spans, eval) or { total = 0 }
-    local tentative, unseenFees, current = 0, {}, nil
+    local unseenFees, current = {}, nil
     local ci, ceilings = 1, ctx.ceilings or {}
     local rankAcc = { fees = 0, books = 0, unseen = 0, figures = figures, extras = extras }
     local favorAcc = { count = 0, recipes = 0 }
@@ -2854,10 +2815,7 @@ local function routeModel(ctx, c, eval, totals)
                     step.learn = { kind = "trainer", seen = learn.seen, skill = learn.skill,
                         fee = priced and learn.fee or nil, at = learn.at, shared = learn.shared }
                     step.marks[#step.marks + 1] = "learn"
-                    if not learn.seen then
-                        unseenFees[span.recipe] = true
-                        tentative = tentative + 1
-                    end
+                    if not learn.seen then unseenFees[span.recipe] = true end
                 else
                     step.learn = { kind = "scroll", item = learn.item, held = learn.held, place = learn.place,
                         figure = priced and learn.figure or nil, bop = learn.bop, rep = learn.rep,
@@ -3003,7 +2961,6 @@ local function routeModel(ctx, c, eval, totals)
     end
     if priced then vm.materials = M.materialsOf(walked.rows) end
     vm.steps = steps
-    vm.tentative = tentative
     local fees = rankAcc.unseen
     for _ in pairs(unseenFees) do fees = fees + 1 end
     -- Trainers' fees not seen yet, and among them the rank books that nothing prices.
@@ -3166,6 +3123,14 @@ function M.wholeOf(ctx, c, lib, held, key)
     return c.whole
 end
 
+-- Whether a route leaves out a point from `from` up to, not including, `to`.
+function M.gapIn(route, from, to)
+    for _, step in ipairs(route.steps or {}) do
+        if step.gap and step.from < to and step.to > from then return true end
+    end
+    return false
+end
+
 -- The recipes left out for want of a price, the items that hold back the most of them, and how many
 -- recipes no trainer is known to teach.
 local function leftOutOf(ctx, fresh)
@@ -3196,10 +3161,13 @@ local function leftOutOf(ctx, fresh)
         end
     end
     for _, d in ipairs(fresh and fresh.dropped or {}) do
-        local r = d.why == "no_price" and ctx.line.bySpell and ctx.line.bySpell[d.recipe] or nil
+        local held = d.why == "held_only"
+        local r = (held or d.why == "no_price") and ctx.line.bySpell and ctx.line.bySpell[d.recipe] or nil
         local info = r and ctx.info[d.recipe] or nil
-        if r and r.grey > ctx.skill and ((info and info.from) or r.yellow) < ctx.target then
-            bands[#bands + 1] = { from = info and info.from or r.yellow, grey = r.grey }
+        local from = r and (info and info.from or r.yellow)
+        -- One that lives off the bags is left out only of points it would serve and they do not cover.
+        if r and r.grey > ctx.skill and from < ctx.target and not (held and not M.gapIn(fresh, from, r.grey)) then
+            bands[#bands + 1] = { from = from, grey = r.grey }
             count = count + 1
             if d.item ~= nil then
                 if byItem[d.item] == nil then
@@ -3251,18 +3219,19 @@ local function offerNotice(offer)
         preview = preview }
 end
 
--- nil unless the new route is better past both margins. `saving` is money, below zero for a dearer
--- route; `quicker` is the seconds of casting saved.
+-- nil unless the new route gives as many points and is better past both margins. `saving` is money, below
+-- zero for a dearer route; `quicker` is the seconds of casting saved.
 local function offerOf(ctx, heldWalk, freshWalk)
     local held, fresh = heldWalk.totals, freshWalk.totals
+    if (tonumber(fresh.points) or 0) < (tonumber(held.points) or 0) then return nil end
     local better = objectiveOf(held) - objectiveOf(fresh)
     if better < OFFER_FLOOR or better < OFFER_SHARE * objectiveOf(held) then return nil end
     local saving = held.net - fresh.net
     local quicker = M.walkSeconds(ctx, heldWalk) - M.walkSeconds(ctx, freshWalk)
-    -- The time a dearer route must save is worth the same money at every pace. A pace that charges
-    -- nothing for time never offers a dearer route.
+    -- A dearer route must save as much time as the page names. A pace that charges nothing for time never
+    -- offers one.
     local rate = tonumber(ctx.instance.rate) or CAST_COPPER
-    if saving <= 0 and (rate <= 0 or quicker < OFFER_SECONDS * CAST_COPPER / rate) then return nil end
+    if saving <= 0 and (rate <= 0 or quicker < OFFER_SECONDS) then return nil end
     return { saving = saving, quicker = quicker }
 end
 
@@ -3478,8 +3447,8 @@ local function solveOrReprice(ctx, c, lib)
     end
     c.shownInstance, c.emptyNow = nil, nil
     if followed and (#held > 0 or c.freshSig == sig) then showFor(held) end
-    -- A quiet build only walks the held route. It meets and starts no solve, makes no offer and
-    -- holds no route: its shadow reads the page's record.
+    -- A quiet build only walks the held route. It meets and starts no solve and makes no offer: its shadow
+    -- reads the page's record.
     if c.quiet then
         if shown == nil then return nil end
         c.walkKey = keyOf(held)
@@ -3656,21 +3625,6 @@ local function noticeOf(c)
     if c.noticeVm ~= nil and c.noticeSig == sig then return c.noticeVm end
     c.noticeVm, c.noticeSig = notice, sig
     return notice
-end
-
--- What the solver gave up for fewer steps; nil once the held route is no longer that solve's.
-local function tidiedOf(c)
-    local t = c.fresh and c.fresh.tidied
-    if type(t) ~= "table" or type(t.steps) ~= "number" or type(t.cost) ~= "number"
-        or t.steps < 1 then
-        return nil
-    end
-    if heldText(c.held or {}, c.heldEnd, c.heldPricing, c.heldOptions)
-        ~= heldText(trimmed(spansOf(c.fresh), c.heldSkill or 0), c.fresh.target, c.freshPricing,
-            c.freshOptions) then
-        return nil
-    end
-    return { steps = t.steps, cost = t.cost }
 end
 
 -- ── The route's cost moved, and an offer declined ────────────────────────────
@@ -3866,11 +3820,12 @@ function M.runnerId(runner)
     return "r:" .. runner.from .. ":" .. runner.to .. ":" .. runner.recipe
 end
 
--- A holding the route does not use, put first through the known recipe whose points cost least.
+-- A holding the route does not use, put first through the known recipe whose points cost least. Never
+-- through one that cools down, which gives a point once at most.
 function M.leftoverWant(ctx, walk, held)
     local items, skill, best = ctx.instance.items, ctx.skill, nil
     for _, rec in ipairs(ctx.instance.recipes) do
-        if rec.state == "known" and chanceOf(skill, rec) > 0 then
+        if rec.state == "known" and rec.cooldown == nil and chanceOf(skill, rec) > 0 then
             for _, g in ipairs(rec.reagents) do
                 local it = items[g.item]
                 if it ~= nil and it.have > 0 and not M.drawn(walk, g.item) then
@@ -3897,7 +3852,7 @@ function M.unusedWant(ctx, walk, held, skip)
     local items, skill, target, found = ctx.instance.items, ctx.skill, ctx.target, {}
     for _, rec in ipairs(ctx.instance.recipes) do
         local from = rec.from > skill and rec.from or skill
-        if not M.outside[rec.state] and from < target and chanceOf(from, rec) > 0 then
+        if not M.outside[rec.state] and rec.cooldown == nil and from < target and chanceOf(from, rec) > 0 then
             for _, g in ipairs(rec.reagents) do
                 local it = items[g.item]
                 if it ~= nil and it.have > 0 and g.item ~= skip and not M.drawn(walk, g.item) then
@@ -3965,7 +3920,7 @@ function M.schedule(c)
     local lib = solver()
     if lib == nil then return end
     local probe = { kind = "probe", line = line, id = want.id, walkKey = c.walkKey, ctx = at.ctx,
-        work = 0, turns = 0 }
+        work = 0 }
     local inst = jobInstance(probe, at.ctx.instance)
     -- The walk over the whole bags that it is measured against, where no paint has made it.
     local base = c.wholeKey ~= c.walkKey
@@ -3979,7 +3934,7 @@ end
 -- Dropped when the held route's walk has moved on since it was asked; `false` records a refused
 -- walk.
 function M.landProbe(job, ok)
-    local c = cacheOf(job.line)
+    local c = caches[job.line]
     if job.baseWalked and c.walkKey == job.walkKey and c.wholeKey ~= job.walkKey then
         c.whole, c.wholeKey, c.wholeWhy = ok and type(job.base) == "table" and job.base or false, job.walkKey, {}
     end
@@ -4154,7 +4109,6 @@ local function buildModel(ctx, c, lib)
     if not c.quiet then M.offerSeen(ctx, c, c.offer ~= nil and wholeWalk() or nil) end
     ctx.unpriced, ctx.mine = c.leftOut and c.leftOut.bands or nil, c.leftOut and c.leftOut.mine or nil
     ctx.gated = c.leftOut and c.leftOut.gated or nil
-    c.heldSkill = ctx.skill
     M.spendCasts(c, ctx, function() return shown end)
     -- In a quiet build the held route is the page's, which may start below the skill.
     c.display = displaySpans(trimmed(c.held, ctx.skill), ctx.skill, ctx.target, ctx.ceilings)
@@ -4177,10 +4131,7 @@ local function buildModel(ctx, c, lib)
     end
     M.probeModel(ctx, c, vm, shown)
     vm.notice = noticeOf(c)
-    if vm.state == "route" then
-        vm.tidied = tidiedOf(c)
-        M.paceModel(ctx, c, lib, vm)
-    end
+    if vm.state == "route" then M.paceModel(ctx, c, lib, vm) end
     local m = vm.materials
     if m ~= nil then M.alternate(ctx, m.rows) end
     vm.shop = M.shopOf(ctx, c, vm)
@@ -4195,7 +4146,7 @@ end
 --- The player's own pricing: market value unless they chose min buyout, and each item's own
 --- exception.
 function BBB:LevelingQuoteMemo()
-    local all, _, items = ask(self.LevelingBasis, self)
+    local all, items = ask(self.LevelingBasis, self)
     local basisFor = nil
     for item, basis in pairs(type(items) == "table" and items or {}) do
         basisFor = basisFor or {}
@@ -4232,15 +4183,16 @@ function M.viewModel(self, lineId, memo, carried, quiet)
     if skill == nil or maxRank == nil then return nil end
     local lib = solver()
     -- The player's own target counts only while it lies above the skill.
-    local targetDefault = defaultEnd(skill, maxRank, line.cap)
-    local target = whole(tonumber((ask(BBB.LevelingTarget, BBB, lineId))), 1, line.cap)
+    local cap = M.capOf(line, maxRank)
+    local targetDefault = defaultEnd(skill, maxRank, cap)
+    local target = whole(tonumber((ask(BBB.LevelingTarget, BBB, lineId))), 1, cap)
     if preview then target = M.previewEnd(lineId, line) end
     if target == nil or target <= skill then target = targetDefault end
     if type(memo) ~= "table" then memo = self:LevelingQuoteMemo() end
-    local ctx = { lineId = lineId, line = line, skill = skill, maxRank = maxRank,
+    local ctx = { lineId = lineId, line = line, skill = skill, maxRank = maxRank, cap = cap,
         lineName = lineNameOf(lineId), target = target, targetDefault = targetDefault,
         pricing = M.pricingOf(memo, line), options = M.optionsOf(lineId), preview = preview }
-    if skill >= line.cap then return baseModel(ctx, "at_cap") end
+    if skill >= cap then return baseModel(ctx, "at_cap") end
     if ctx.lineName == nil or not (preview or linesRead(ctx.lineName)) then
         return baseModel(ctx, M.unreadAs(line))
     end
@@ -4285,8 +4237,7 @@ function M.viewModel(self, lineId, memo, carried, quiet)
     c.vm, c.gen, c.skill, c.maxRank, c.lineName = vm, generation, skill, maxRank, ctx.lineName
     c.knownCount, c.target, c.pricing, c.options = count, target, ctx.pricing.mark, ctx.options.mark
     c.otherKnown, c.bagAt, c.dustUnits = M.otherKnownMark(ctx.lineName), M.bagMark or 0, ctx.dustUnits
-    c.ctx = { lineId = lineId, lineName = ctx.lineName, skill = skill, maxRank = maxRank,
-        cap = line.cap, target = target }
+    c.ctx = { lineId = lineId, lineName = ctx.lineName }
     M.builds = M.builds + 1
     c.built = M.builds
     return vm, c
@@ -4303,7 +4254,7 @@ function BBB:LevelingProfessions()
         skill, maxRank = whole(skill, 0, SKILL_MAX), whole(maxRank, 0, SKILL_MAX)
         if line ~= nil and skill ~= nil and maxRank ~= nil then
             out[#out + 1] = { line = lineId, name = lineNameOf(lineId), skill = skill,
-                maxRank = maxRank, cap = line.cap }
+                maxRank = maxRank, cap = M.capOf(line, maxRank) }
         end
     end
     sort(out, function(a, b)
@@ -4471,8 +4422,9 @@ M.over = { rows = {}, armed = false }
 BBB.LEVELING_OVERVIEW = "overview"
 
 function M.endOf(lineId, line, skill, maxRank)
-    local target = whole(tonumber((ask(BBB.LevelingTarget, BBB, lineId))), 1, line.cap)
-    if target == nil or target <= skill then target = defaultEnd(skill, maxRank, line.cap) end
+    local cap = M.capOf(line, maxRank)
+    local target = whole(tonumber((ask(BBB.LevelingTarget, BBB, lineId))), 1, cap)
+    if target == nil or target <= skill then target = defaultEnd(skill, maxRank, cap) end
     return target
 end
 
@@ -4542,7 +4494,7 @@ function M.overviewPrice(prof, line, memo, carried, lib, key, shape, target)
     local out = { key = key, shape = shape, state = "none" }
     local lineId, skill, maxRank = prof.line, prof.skill, prof.maxRank
     local lineName = lineNameOf(lineId)
-    if skill >= line.cap then
+    if skill >= M.capOf(line, maxRank) then
         out.state = "at_cap"
         return out
     end
@@ -4551,8 +4503,7 @@ function M.overviewPrice(prof, line, memo, carried, lib, key, shape, target)
         return out
     end
     local ctx = { lineId = lineId, line = line, skill = skill, maxRank = maxRank, lineName = lineName,
-        target = target, targetDefault = defaultEnd(skill, maxRank, line.cap),
-        pricing = M.pricingOf(memo, line), options = M.optionsOf(lineId) }
+        target = target, pricing = M.pricingOf(memo, line), options = M.optionsOf(lineId) }
     local c = M.cacheFor(lineId, nil)
     local stored = heldSpans(c, lineId)
     if c.heldEnd ~= target or c.heldPricing ~= ctx.pricing.mark or c.heldOptions ~= ctx.options.mark then
@@ -4571,7 +4522,6 @@ function M.overviewPrice(prof, line, memo, carried, lib, key, shape, target)
     ctx.instance = buildInstance(ctx)
     -- Only now has the memo read its figures, so only now can it say whether any may show.
     if not figuresUsable(memo) then return out end
-    local spans = trimmed(held, skill, target)
     local sig, bagSig = signatures(ctx, ctx.instance)
     ctx.sig, ctx.bagSig = sig, bagSig
     local walkKey = sig .. "|" .. bagSig .. "|" .. skill .. "|"
@@ -4583,15 +4533,16 @@ function M.overviewPrice(prof, line, memo, carried, lib, key, shape, target)
         if eval == nil then return out end
     end
     local totals = shownTotals(c, eval, M.spreadKey(c, inst, ctx.instance, walkKey), inst)
-    -- As the page counts it: without a tool that an earlier step makes, and with each seen rank fee
-    -- once.
+    -- As the page counts it, over the same steps: without a tool that an earlier one makes, and with each
+    -- seen rank fee once.
+    local spans = displaySpans(held, skill, target, ctx.ceilings)
     local made = M.madeFees(ctx, spans, eval)
     if made.total > 0 then totals = M.lessFees(totals, made.total) end
     out.cost = M.headline(eval, totals, ctx.instance.items)
     if out.cost == nil then return out end
     local ranks, ci = { fees = 0, books = 0, unseen = 0, figures = {} }, 1
     for _, span in ipairs(spans) do
-        while ctx.ceilings[ci] ~= nil and span.from >= ctx.ceilings[ci] do
+        while not span.gap and ctx.ceilings[ci] ~= nil and span.from >= ctx.ceilings[ci] do
             M.rankInto(ctx, {}, ctx.ceilings[ci], true, ranks)
             ci = ci + 1
         end
@@ -4645,9 +4596,9 @@ function M.overviewTurn()
 end
 
 --- Every profession of this character for the overview. `state`: "priced", "at_cap", "unread",
---- "none" (no route held for this end, pricing and options) or "pending". Nothing is priced in the
---- call: each held route gets a turn of its own while the overview shows, and the watchers hear
---- "overview" as each one lands.
+--- "none" (no route held for this end, pricing and options, no figures to show, or a gathering
+--- profession no recipe was read of) or "pending". Nothing is priced in the call: each held route gets
+--- a turn of its own while the overview shows, and the watchers hear "overview" as each one lands.
 function BBB:LevelingOverview(memo)
     S.line = BBB.LEVELING_OVERVIEW
     if type(memo) ~= "table" then memo = ask(self.LevelingQuoteMemo, self) or {} end
@@ -4660,8 +4611,8 @@ function BBB:LevelingOverview(memo)
             local key, shape, target = M.overviewKeys(prof, line, memo)
             local held = M.over.rows[prof.line]
             local row = { line = prof.line, name = prof.name, skill = prof.skill,
-                maxRank = prof.maxRank, cap = line.cap, target = target, state = "pending" }
-            if prof.skill >= line.cap then
+                maxRank = prof.maxRank, cap = M.capOf(line, prof.maxRank), target = target, state = "pending" }
+            if prof.skill >= row.cap then
                 row.state = "at_cap"
             elseif held ~= nil and held.shape == shape then
                 row.state = held.state
@@ -4700,7 +4651,7 @@ function BBB:LevelingLearnable(lineId, memo, carried, opts)
     end
     if type(carried) ~= "table" then carried = ask(BBB.CraftCarried, BBB) or { byId = {} } end
     local all = type(opts) == "table" and opts.all == true
-    local _, _, full, top = ask(BBB.LevelingTrainerVisit, BBB, lineId)
+    local _, full, top = ask(BBB.LevelingTrainerVisit, BBB, lineId)
     local ctx = { lineId = lineId, line = line, skill = skill, known = known,
         level = characterLevel(), visitFull = full == true, trainerTop = whole(tonumber(top), 0),
         mismatched = {}, priced = true, memo = memo, carried = carried,
@@ -4735,11 +4686,6 @@ function BBB:LevelingRecipeGate(spellId)
     local r = line and type(line.bySpell) == "table" and line.bySpell[spellId] or nil
     if r == nil then return nil end
     return M.gateOf({}, r)
-end
-
---- The book's own entry (M.toolEntry), so only read it.
-function BBB:LevelingTool(category)
-    return M.toolEntry(category)
 end
 
 --- Makes the offered route, or else the leftover, the held one. The queue and the shopping lists
@@ -5267,14 +5213,9 @@ function BBB:LevelingCraftStep(lineId, carried)
         and ask(self.LevelingStopRefused, self) ~= true) or nil
     -- A side craft of this profession gives points until it is grey; another profession's never
     -- does.
-    if plan.line == c.ctx.lineName then
-        local book = bookLine(c.ctx.lineId)
-        local r = book ~= nil and type(book.bySpell) == "table" and book.bySpell[head.recipe] or nil
-        if r == nil then
-            plan.limit = math.max(1, stopAt - vm.skill)
-        elseif not plan.side or chanceOf(vm.skill, r) > 0 then
-            plan.limit = M.batchFor(c, vm, head.recipe, stopAt, math.max(1, tonumber(plan.crafts) or 1))
-        end
+    if plan.line == c.ctx.lineName
+        and (not plan.side or chanceOf(vm.skill, bookLine(lineId).bySpell[head.recipe]) > 0) then
+        plan.limit = M.batchFor(c, vm, head.recipe, stopAt, math.max(1, tonumber(plan.crafts) or 1))
     end
     return plan
 end
@@ -5394,7 +5335,7 @@ local EVENTS = {
     { "BAG_UPDATE_DELAYED", "bags" }, { "SKILL_LINES_CHANGED", "skill" },
     { "NEW_RECIPE_LEARNED", "recipes" }, { "TRADE_SKILL_LIST_UPDATE", "recipes" },
     { "MERCHANT_SHOW", "merchant" }, { "MERCHANT_CLOSED", "merchant" },
-    { "PLAYER_LEVEL_UP", "level" }, { "PLAYER_EQUIPMENT_CHANGED", "bags" },
+    { "PLAYER_LEVEL_UP", "level" }, { "PLAYER_LEVEL_CHANGED", "level" }, { "PLAYER_EQUIPMENT_CHANGED", "bags" },
 }
 
 --- `fn()` returns the profession the tab shows, or nil. A solve runs only while its own is shown.
@@ -5630,12 +5571,10 @@ function M.keepPainted(c, line, lineId, name, skill, own)
             M.keepCrafts(own.crafts, span.recipe, ceilOf(plan.shown * share))
             local step = { needs = {}, sides = {} }
             for _, side in ipairs(plan.sides) do
-                local crafts, yield = ceilOf(side.crafts * share), tonumber(side.yield) or 0
-                if crafts > 0 and yield > 0 then
+                local crafts = ceilOf(side.crafts * share)
+                if crafts > 0 then
                     step.sides[#step.sides + 1] = { recipe = side.recipe, item = side.item,
-                        crafts = crafts, yield = yield, reagents = side.reagents }
-                else
-                    M.keepCrafts(own.crafts, side.recipe, crafts)
+                        crafts = crafts, yield = side.yield, reagents = side.reagents }
                 end
             end
             for i, n in ipairs(plan.needs) do
@@ -5682,14 +5621,14 @@ function M.keepPainted(c, line, lineId, name, skill, own)
 end
 
 -- What could make each item, without a solve: the line's known recipes that the player has not left
--- out, then those of the character's other professions. Never a conversion.
+-- out, then those of the character's other professions. Never a recipe that cools down nor a conversion.
 function M.keepMakers(line, lineId, known)
     local opts, makers = M.optionsOf(lineId), {}
     local reagents, seen = {}, {}
     for _, r in ipairs(type(line.recipes) == "table" and line.recipes or {}) do
         local item = r.output and (r.output.item or r.output[1]) or nil
-        if item ~= nil and makers[item] == nil and known[r.spell] and not opts.struck[r.spell]
-            and not opts.buy[item] then
+        if item ~= nil and makers[item] == nil and known[r.spell] and r.cooldown == nil
+            and not opts.struck[r.spell] and not opts.buy[item] then
             makers[item] = r
         end
         for _, g in ipairs(r.reagents or {}) do
@@ -5764,9 +5703,8 @@ end
 function M.keepLine(p, own)
     local lineId, skill, maxRank = p.line, p.skill, p.maxRank
     local line = M.bookHead(lineId)
-    if line == nil or skill >= line.cap then return end
-    local target = whole(tonumber((ask(BBB.LevelingTarget, BBB, lineId))), 1, line.cap)
-    if target == nil or target <= skill then target = defaultEnd(skill, maxRank, line.cap) end
+    if line == nil or skill >= M.capOf(line, maxRank) then return end
+    local target = M.endOf(lineId, line, skill, maxRank)
     local c = M.pressCache(lineId)
     if c ~= nil and c.preview then c = nil end
     M.keepRankBooks(p, c, target, own.need)
@@ -5890,8 +5828,9 @@ end
 -- ── The step banner's own model ─────────────────────────────────────────────
 --
 -- The banner's Craft press needs a current model while the page is shut. A quiet build makes one
--- with the page's own code in a shadow of the line's cache. It starts no job, holds no route and
--- touches no offer or notice, so that the page's next paint reads what it would have read anyway.
+-- with the page's own code in a shadow of the line's cache. It starts no job and touches no offer or
+-- notice, and it stores a route only where a cooldown cast of the held one is spent, as the page's next
+-- paint would, so that this paint reads what it would have read anyway.
 
 -- `quietFailed`: the last build that gave none, by line; `hoverFailed` the last a hover tried, which
 -- changes nothing the banner draws.
@@ -5942,7 +5881,7 @@ end
 
 -- Read each time, because a change of the pricing sends no event.
 function M.pricingNow(line)
-    local all, _, items = ask(BBB.LevelingBasis, BBB)
+    local all, items = ask(BBB.LevelingBasis, BBB)
     return M.pricingOf({ basis = all ~= "buyout" and "market" or nil, basisFor = items }, line).mark
 end
 
@@ -5985,7 +5924,7 @@ function BBB:LevelingBannerRefresh(lineId, anyWindow, hover)
     local skill, maxRank = ask(self.LevelingSkill, self, lineId)
     skill, maxRank = whole(skill, 0, SKILL_MAX), whole(maxRank, 0, SKILL_MAX)
     local lineName = lineNameOf(lineId)
-    if skill == nil or maxRank == nil or skill >= line.cap or lineName == nil then return nil end
+    if skill == nil or maxRank == nil or skill >= M.capOf(line, maxRank) or lineName == nil then return nil end
     if anyWindow ~= true then
         local open, child = ask(BBB.CraftOpenLineNames, BBB)
         if open == nil and child == nil then return nil end
@@ -6120,7 +6059,7 @@ end
 
 -- The stored spans split as the page splits them, with what the book and the character's own reads
 -- say without a walk.
-function M.bannerStored(lineId, line, lineName, skill, maxRank, target, spans)
+function M.bannerStored(line, lineName, skill, maxRank, target, spans)
     local ceilings = ceilingsOf(skill, target, maxRank)
     local display = displaySpans(trimmed(spans, skill, target), skill, target, ceilings)
     local read = lineName ~= nil and linesRead(lineName)
@@ -6205,17 +6144,16 @@ function BBB:LevelingBannerRoute(lineId)
     local skill, maxRank = ask(self.LevelingSkill, self, lineId)
     skill, maxRank = whole(skill, 0, SKILL_MAX), whole(maxRank, 0, SKILL_MAX)
     if skill == nil or maxRank == nil then return nil end
-    local target = whole(tonumber((ask(self.LevelingTarget, self, lineId))), 1, line.cap)
-    if target == nil or target <= skill then target = defaultEnd(skill, maxRank, line.cap) end
+    local target = M.endOf(lineId, line, skill, maxRank)
     local lineName = lineNameOf(lineId)
     local out = { line = lineId, name = lineName, skill = skill, maxRank = maxRank,
-        target = target, cap = line.cap, state = "route", steps = {} }
-    if skill >= line.cap then
+        target = target, cap = M.capOf(line, maxRank), state = "route", steps = {} }
+    if skill >= out.cap then
         out.state, out.done = "at_cap", true
         return out
     end
     local page = caches[lineId]
-    out.offer = (page ~= nil and not page.preview and page.offer ~= nil and not page.offerHidden
+    out.offer = (page ~= nil and not page.preview and page.offer ~= nil and page.usable and not page.offerHidden
         and page.heldEnd == target and M.offerAhead(page, skill, target)) or nil
     local c, ended = M.pressCache(lineId), nil
     if c ~= nil and c.preview then c = nil end
@@ -6243,7 +6181,7 @@ function BBB:LevelingBannerRoute(lineId)
         -- Only a route the page would follow: for the end, the pricing and the options in force.
         if spans ~= nil and #spans > 0 and endSkill == target and pricing == M.pricingNow(line)
             and (options or "") == M.optionsOf(lineId).mark then
-            out.steps = M.bannerStored(lineId, line, lineName, skill, maxRank, target, spans)
+            out.steps = M.bannerStored(line, lineName, skill, maxRank, target, spans)
         end
     end
     -- Nothing moved since a paint made at the last change heard.

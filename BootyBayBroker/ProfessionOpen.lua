@@ -91,26 +91,20 @@ function F.listsRecipes(line)
     return not F.NO_CRAFTS[line] and not (S.callable(comes) and comes(BBB, line) == false)
 end
 
--- The first spell the game says can show a crafting window; on a client without that call (Retail),
--- the one that bears the profession's name.
+-- The first of its spells that the game says can show a crafting window.
 function F.spell(slot)
-    local book = rawget(_G, "C_SpellBook")
+    local book, shows = rawget(_G, "C_SpellBook"), F.api("CanTradeSkillShowCraftingUI")
     local read = type(book) == "table" and book.GetSpellBookItemInfo or nil
-    if not S.callable(read) then return nil end
+    if not S.callable(read) or shows == nil then return nil end
     local enum = rawget(_G, "Enum")
     local banks = type(enum) == "table" and enum.SpellBookSpellBank or nil
     local bank = type(banks) == "table" and banks.Player or 0
-    local shows = F.api("CanTradeSkillShowCraftingUI")
     for i = 1, math.min(slot.count, F.SPELLS) do
         local ok, item = pcall(read, slot.offset + i, bank)
         local spell = ok and type(item) == "table" and F.whole(item.spellID) or nil
-        if spell ~= nil and shows ~= nil then
+        if spell ~= nil then
             local said, can = pcall(shows, spell)
             if said and BBB.PlainValue(can) == true then return spell end
-        elseif spell ~= nil and not F.NO_CRAFTS[slot.line]
-            and BBB.PlainValue(item.name) == slot.name
-            and BBB.PlainValue(item.isPassive) == false then
-            return spell
         end
     end
     return nil

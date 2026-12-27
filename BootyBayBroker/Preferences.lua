@@ -1,17 +1,18 @@
 -- Preferences.lua — the player's settings as one registry: what each one is, where it is
 -- kept, whether this install offers it, and the one write path the Settings page and the
 -- `/bbb` commands share. The page (UI/Window.lua) draws a control per entry and the
--- window's own settings register there; every other entry is declared below.
+-- window's own settings register there. Most others are declared below, some in the file of the
+-- feature they switch.
 --
 -- A DISPLAY SWITCH ONLY HIDES. Each price surface asks its switch after the kill switch
 -- and its sources, never instead of them, so "on" shows nothing those would not, and an
 -- entry is offered only where its surface can draw. This file reads no price.
 --
---   BBB:RegisterPreference(def)        declare one (below, or UI/Window.lua at load)
+--   BBB:RegisterPreference(def)        declare one, as its file loads
 --   BBB:PreferenceIds(page)            ids in page order; every page when nil
 --   BBB:PreferenceInfo(id)             the declaration, read-only
 --   BBB:PreferenceOffered(id)          whether this install has the thing it sets
---   BBB:PreferenceUsable(id)           offered, and the switch it depends on is on
+--   BBB:PreferenceUsable(id)           offered, and no switch over it holds it back
 --   BBB:Preference(id)                 the value in force, nil where unreadable
 --   BBB:PreferenceAtDefault(id)
 --   BBB:PreferenceResets(id)           whether Restore defaults puts this one back
@@ -24,17 +25,19 @@
 -- `kind` ("toggle", "choice", "number", "money", or "order": a list holding each of its
 -- `choices` ids once, which needs `atDefault` and `reset`), `default` (a value, or a
 -- function for one the install decides), `read(self)` and `write(self, value)`, and optionally
--- `offered(self)`, `needs` (the id of the toggle it depends on), `beside` (the id of an entry whose line
--- the page draws this toggle on, after its words or choices, where that line has room), `choices(self)`
--- for a choice, `apply(self, value, was)` run after a write (`was` the value before it, nil where
--- Restore defaults wrote it), `reset(self)` where putting the default back is not writing it,
--- `atDefault(self)`, `command`, and the resolvers `label`, `text`, `hint`, `caption` (a switch's
--- hover title where it is not its words) and `status` (a line the page draws under a switch while
--- it answers one, and as its second answer the server instant it next reads differently, which the
--- page reads it again at).
--- `account = true` marks a cell kept for the whole account rather than the character:
--- a page's Restore defaults leaves it as it is, so a reset on one character never turns
--- a switch the player turned off back on for every other.
+-- `offered(self)`, `needs` (the id of the toggle it depends on), `elsewhere` (true for one that
+-- also rules something that toggle does not, so it stays usable while that is off), `beside` (the
+-- id of an entry whose line the page draws this toggle on, after its words or choices, where that
+-- line has room), `choices(self)` for a choice, `apply(self, value, was)` run after a write (`was`
+-- the value before it, nil where Restore defaults wrote it), `reset(self)` where putting the
+-- default back is not writing it (it answers whether that landed), `atDefault(self)`, `command`,
+-- and the resolvers `label`, `text`, `hint`, `caption` (a switch's hover title where it is not its
+-- words) and `status` (a line the page draws under a switch while it answers one, and as its second
+-- answer the server instant it next reads differently, which the page reads it again at). An entry
+-- with both `atDefault` and `reset` needs no `default`.
+-- `account = true` marks a switch that a page's Restore defaults leaves as it is, and whose hover
+-- says so: sharing scans with other players, and one that another addon keeps. Every other entry
+-- is put back for all the player's characters, which share one profile.
 
 local _, BBB = ...
 
@@ -104,7 +107,7 @@ end
 function BBB:PreferenceUsable(id)
     local def = registry.byId[id]
     if def == nil or not self:PreferenceOffered(id) then return false end
-    if def.needs == nil then return true end
+    if def.needs == nil or def.elsewhere == true then return true end
     return self:PreferenceUsable(def.needs) and self:Preference(def.needs) == true
 end
 
@@ -200,13 +203,11 @@ function BBB:ResetPreferences(page)
             and not self:PreferenceAtDefault(id) then
             local done, why
             if callable(def.reset) then
-                local ok, answer, reason = pcall(def.reset, self)
+                local ok, answer = pcall(def.reset, self)
                 done = ok and answer == true
                 if done then
                     if callable(def.apply) then pcall(def.apply, self, self:Preference(id)) end
                     self:PreferenceChanged(id)
-                elseif ok and type(reason) == "string" then
-                    why = reason
                 end
             else
                 done, why = self:SetPreference(id, self:PreferenceDefault(id), true)
@@ -373,10 +374,10 @@ declare({
 -- The addon that plans the trips keeps this switch itself, so Restore defaults leaves it alone.
 declare({
     id = "travel", page = "general", group = "farming", kind = "toggle", default = true,
+    account = true,
     offered = function(self) return answers(self, "TravelPlannerOffered") end,
     read = function(self) return self:TravelPlanner() end,
     write = function(self, on) return self:SetTravelPlanner(on) == true end,
-    atDefault = function() return true end,
     label = function() return label("PREF_TRAVEL_LABEL", "Travel planner") end,
     text = function() return label("PREF_TRAVEL", "Plan trips anywhere") end,
 })
@@ -631,10 +632,11 @@ declare({
     end,
 }, cell("tooltip", "variants", true))
 
--- An unset `sold` follows `trend`: in older settings that one cell switches both rows.
+-- An unset `sold` follows `trend`: in older settings that one cell switches both rows. Auctioning's
+-- and Crafting's Sold/day column goes by it too.
 declare({
     id = "tooltip.sold", page = "game", group = "tooltip", kind = "toggle", default = true,
-    needs = "tooltip", apply = refillPinned,
+    needs = "tooltip", elsewhere = true, apply = refillPinned,
     offered = function(self)
         return self:PreferenceOffered("tooltip") and answers(self, "TooltipTrendOffered")
             and carried(self, "SalesEstimatesHeld")
@@ -684,10 +686,10 @@ for index, tier in ipairs(SOLD_TIERS) do
     }, cell("tooltip", tier.field))
 end
 
--- The range beside the estimate, such as "120 (80-200)".
+-- The range beside the estimate, such as "120 (80-200)", on the tooltip and in the Market.
 declare({
     id = "tooltip.sold.range", page = "game", group = "tooltip", kind = "toggle",
-    default = false, needs = "tooltip.sold", beside = "tooltip.sold",
+    default = false, needs = "tooltip.sold", elsewhere = true, beside = "tooltip.sold",
     apply = refillPinned,
     offered = function(self) return self:PreferenceOffered("tooltip.sold") end,
     label = function() return label("PREF_TOOLTIP_SOLD_RANGE_LABEL", "Range") end,
@@ -727,9 +729,10 @@ declare({
 
 local TREND_SPANS = { "1d", "3d", "7d" }
 
+-- The Market's price change goes by it too.
 declare({
     id = "tooltip.change", page = "game", group = "tooltip", kind = "choice", default = "3d",
-    needs = "tooltip.trend", apply = refillPinned,
+    needs = "tooltip.trend", elsewhere = true, apply = refillPinned,
     offered = function(self) return self:PreferenceOffered("tooltip.trend") end,
     read = function(self)
         local t = self:ProfileTable("tooltip")
@@ -970,10 +973,8 @@ declare({
     offered = function(self) return BBB.FIRST_OPEN == true and overlayOffered(self) end,
     default = function(self) return self.FIRST_OPEN == true end,
     read = function(self)
-        local t = self:ProfileTable("craftOverlay")
-        if not t then return nil end
-        if callable(self.CraftOverlayBasis) then return self:CraftOverlayBasis() == "market" end
-        return t.basis == "market"
+        if not self:ProfileTable("craftOverlay") then return nil end
+        return self:CraftOverlayBasis() == "market"
     end,
     write = function(self, on)
         local t = self:ProfileTable("craftOverlay")
@@ -1070,7 +1071,7 @@ local function declarePanel(panel)
     local dock = panel.id
     declare({
         id = "panel." .. dock, page = PANELS_PAGE, group = "panels", kind = "toggle",
-        default = true, command = panel.command, label = panel.label, text = panel.text,
+        default = true, label = panel.label, text = panel.text,
         offered = function(self)
             local UI = self.UI
             if type(UI) ~= "table" or not callable(UI.DockOffered) then return false end
@@ -1149,7 +1150,6 @@ declare({
         return true
     end,
     -- Unset, the install decides, so a reset clears the player's choice instead of storing one.
-    default = function(self) return self:AutoscanDefault() end,
     atDefault = function(self)
         local sc = self:ProfileTable("scanner")
         return sc == nil or sc.enabled == nil

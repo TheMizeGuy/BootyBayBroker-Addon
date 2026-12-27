@@ -330,7 +330,6 @@ local function makeProvider()
     local provider = { columns = V.COLUMNS, cache = UI.RowCache(V.COLUMNS), rows = {} }
     function provider:count() return #self.rows end
     function provider:idFor(i) return i end
-    function provider:idIsStable() return true end
     function provider:Fill(rows)
         self.rows = rows
         self.cache:InvalidateAll()

@@ -136,8 +136,17 @@ local function facts()
     if region or rules then
         out[#out + 1] = (region or "region not known") .. (rules and ", " .. rules or "")
     end
+    -- The app writes its version before anyone signs in to it.
     local app = type(BBB.appInfo) == "table" and BBB.appInfo.appVersion or nil
-    app = ask("CollectionPolicyUnwritten") == false and type(app) == "string" and BBB.SafeEcho(app) or "none"
+    app = type(app) == "string" and BBB.SafeEcho(app) or "version not known"
+    local refusal = ask("AppInfoRefusal")
+    if refusal ~= nil then
+        app = ("%s, settings refused (%s)"):format(app, tostring(refusal))
+    elseif ask("AppNotSignedIn") == true then
+        app = app .. ", not signed in"
+    elseif ask("CollectionPolicyUnwritten") ~= false then
+        app = "none"
+    end
     out[#out + 1] = "Desktop app: " .. app
     local prices = {}
     local function source(name, held, at)

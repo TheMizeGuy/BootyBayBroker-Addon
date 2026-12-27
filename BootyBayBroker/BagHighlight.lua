@@ -318,7 +318,7 @@ local function countKey(itemId, link)
     return link
 end
 
--- The stacks the held leveling routes keep (WoW Forever), or nil.
+-- The stacks that have to stay in the bags (BBB:NeededStacks), or nil.
 local function keptStacks()
     if not callable(BBB.LevelingKeptStacks) then return nil end
     local ok, walk = pcall(BBB.LevelingKeptStacks, BBB)
@@ -385,8 +385,8 @@ end
 -- into `counts`, with each such slot's key into `slotKeys` and a link's item id into
 -- `keyItems` where those are given. `memo` is BBB:SlotNeverListable's. A stack the
 -- player locked (BBB.Containers.playerHeld) is neither counted nor keyed, nor a tool, nor a
--- stack a held leveling route keeps, whose item id goes into `kept` by slot where given. A
--- counted stack of an item the player hid from Auctioning, or bought at the merchant open now,
+-- stack that has to stay, whose item id goes into `kept` by slot where given. A counted stack
+-- of an item the player hid from Auctioning, or bought at the merchant open now,
 -- goes into `hidden` by slot where given: it is never marked. `noValues` takes, by key, whether no
 -- merchant buys the stacks counted: false once one of them plainly has a value.
 local function carriedCounts(counts, memo, slotKeys, keyItems, kept, hidden, noValues)
@@ -443,10 +443,19 @@ local function meets(profile, total, net, vendor)
     return total >= profile.minPrice and net - vendor >= profile.minGain
 end
 
--- Whether `profile` marks `count` of this item. The house's cut is taken once, from the whole sale.
+-- Whether `figures`, BBB:StackSaleFigures' own, are what one seller asks for a version: that proves no
+-- market, so nothing says what to do with the stack by them.
+local function oneAsks(figures) return type(figures) == "table" and BBB:QuoteOfOneSeller(figures.quote) end
+
+-- Whether `profile` marks `count` of this item. The house's cut is taken once, from the whole sale. A
+-- version only one seller asks a price for counts at its item's, as in the bag value.
 local function measure(profile, itemId, link, count, noValue)
     if type(count) ~= "number" or count < 1 then return false end
     local ok, total, net, vendor = pcall(BBB.AuctionOverVendor, BBB, itemId, link, count, noValue)
+    if ok and link ~= nil and oneAsks((select(2, BBB:StackSaleFigures(itemId, link, 1, noValue)))) then
+        -- What a vendor pays stays the version's own.
+        ok, total, net = pcall(BBB.AuctionOverVendor, BBB, itemId, nil, count, noValue)
+    end
     if not ok or type(total) ~= "number" or type(net) ~= "number"
         or type(vendor) ~= "number" then
         return false
@@ -512,7 +521,7 @@ function outlet.wins(self, held, made, other)
 end
 
 function outlet.better(self, id, link, bag, slot)
-    if self:CanDisenchant(id, link) == false then return false end
+    if self:CanDisenchant() == false then return false end
     local held = outlet.held(id, bag, slot)
     if held == nil then return false end
     -- Asked before the stack is priced: most carried items break down into nothing.
@@ -523,7 +532,7 @@ function outlet.better(self, id, link, bag, slot)
     if type(made) ~= "table" then return false end
     local vendor, figures = self:StackSaleFigures(id, link, 1, held.noValue)
     if type(vendor) ~= "number" or type(figures) ~= "table"
-        or not outlet.own(id, link, figures) then
+        or not outlet.own(id, link, figures) or oneAsks(figures) then
         return false
     end
     return outlet.wins(self, held, made,
@@ -597,7 +606,7 @@ function outlet.bound(self, id, bag, slot)
     if self:BoundGearOffer(held) ~= true then return nil end
     local vendor = self:VendorSellValue(id, held.link, held.noValue)
     if type(vendor) ~= "number" then return nil end
-    local can = self:CanDisenchant(id, held.link)
+    local can = self:CanDisenchant()
     if can ~= false then
         local made = self:DisenchantFigures(id, held.link)
         if made ~= false then
@@ -1437,8 +1446,8 @@ end
 local advice = {
     -- What the answer rests on that moves with no bag event, or before it.
     EVENTS = { "PLAYER_EQUIPMENT_CHANGED", "EQUIPMENT_SETS_CHANGED", "SPELLS_CHANGED" },
-    -- carriedCounts' tables, and whether they still stand for the bags and for what the leveling
-    -- routes keep (`serial`).
+    -- carriedCounts' tables, and whether they still stand for the bags and for what has to stay in
+    -- them (`serial`).
     counts = {}, slotKeys = {}, keyItems = {}, listable = {}, kept = {}, noValues = {}, walked = false,
     serial = nil,
     -- false where no bag event can be heard, so every answer walks the bags again.
@@ -1507,12 +1516,12 @@ function advice.measure(self, id, bag, slot, key, count)
     local noValue = advice.noValues[key]
     local vendor, figures, vendorPaysMore = self:StackSaleFigures(id, link, count, noValue)
     if type(figures) ~= "table" then return nil end
-    local own, breaks, why = outlet.own(id, link, figures), false, nil
+    local own, breaks, why = outlet.own(id, link, figures) and not oneAsks(figures), false, nil
     if own then breaks, why = outlet.breaks(self, id, link, bag, slot) end
     if breaks then return "disenchant" end
     if self:BagHighlightVerdict(id, nil, bag, slot, advice.listable, link, count, noValue) then
-        -- A version nobody lists is ringed on the cheapest price of any version. WoW Forever says
-        -- the same word there; Retail says none.
+        -- A version nobody or one seller lists is ringed on the cheapest price of any version. WoW
+        -- Forever says the same word there; Retail says none.
         return (own or foreverClient()) and "auction" or nil
     end
     if why == "raised" then return nil, "unread" end
@@ -1534,7 +1543,7 @@ function advice.measure(self, id, bag, slot, key, count)
     return "vendor"
 end
 
--- What the leveling routes keep moves with no bag event.
+-- What has to stay moves with no bag event.
 function advice.keepSerial(self)
     if not callable(self.LevelingKeepSerial) then return nil end
     local ok, serial = pcall(self.LevelingKeepSerial, self)
@@ -1576,8 +1585,8 @@ function advice.judge(self, id, bag, slot)
 end
 
 --- The one answer for a carried stack, which the tooltip, the ring, the list to sell and the
---- Disenchant page all follow: "auction", "vendor", "disenchant" (WoW Forever), "keep" (a leveling
---- route needs it) or nil. Beside nil may stand a reason: "upgrade", better than the worn piece;
+--- Disenchant page all follow: "auction", "vendor", "disenchant" (WoW Forever), "keep" (it has to
+--- stay in the bags) or nil. Beside nil may stand a reason: "upgrade", better than the worn piece;
 --- "disenchant", worth more broken down but not to be; "unread", a read raised, so no list may sell
 --- it.
 function BBB:StackSellAdvice(itemId, bag, slot)
@@ -1663,7 +1672,8 @@ end
 
 --- What one piece brings by each outlet, in copper after the house's cut; nil where that way is
 --- closed or unpriced. With (bag, slot), `best` and `why` are BBB:StackSellAdvice's, "keep" left
---- out, so `best` can be "auction" with no `auction` figure: a version nobody lists.
+--- out, so `best` can be "auction" with no `auction` figure: a version nobody lists. What one seller
+--- asks for a version is a figure here, on which `best` never rests.
 function BBB:GearOutlets(itemId, link, bag, slot)
     local id = whole(tonumber((BBB.PlainValue(itemId))), 1, 2 ^ 31 - 1)
     if not id or not callable(self.StackSaleFigures) then return nil end

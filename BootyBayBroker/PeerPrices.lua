@@ -53,8 +53,6 @@ local PEER_LOCKDOWN_RETRY_SECONDS = 1
 -- The client's "No player named" line is hidden only for a name whispered here, and not by the
 -- player, this recently.
 local PEER_GONE_LINE_SECONDS = 10
-local PEER_MAX_COUNT = 10000
-local COUNTS = "peerTransfers"
 -- AppData.lua runs later and may lower the published window, never lift it past this.
 local PEER_WINDOW_CEILING = 3 * 60 * 60
 local PEER_MAX_COPPER = 10 ^ 12
@@ -602,39 +600,6 @@ local function storeTable(self, create)
     return store
 end
 
--- Counts transfers begun and finished, on WoW Forever only, for the scan relay to report.
-local function tally(self, field)
-    local global = onForever(self) and globalSection(self)
-    if not global then return end
-    pcall(function()
-        local counts = global[COUNTS]
-        if type(counts) ~= "table" then
-            counts = {}
-            global[COUNTS] = counts
-        end
-        local n = counts[field]
-        if type(n) ~= "number" or n ~= n or n < 0 then n = 0 end
-        if n < PEER_MAX_COUNT then counts[field] = math.floor(n) + 1 end
-    end)
-end
-
---- Whether a transfer is being sent, kept for its taker's ask, or being received.
-function BBB:PeerTransfersHeld()
-    return lane.sending ~= nil, lane.lingering ~= nil, lane.receiving ~= nil
-end
-
---- Transfers begun and finished on this install.
-function BBB:PeerTransferCounts()
-    local global = globalSection(self)
-    local ok, counts = pcall(readField, global or {}, COUNTS)
-    if not ok or type(counts) ~= "table" then return 0, 0 end
-    local function whole(n)
-        if type(n) ~= "number" or n ~= n or n < 0 then return 0 end
-        return math.min(math.floor(n), PEER_MAX_COUNT)
-    end
-    return whole(counts.begun), whole(counts.finished)
-end
-
 -- "id:unit" pairs joined by commas, PEER_PACKED_PAIRS a chunk, every figure an exact integer.
 local function packPairs(prices)
     local ids = {}
@@ -716,11 +681,7 @@ end
 
 -- Without this an open window would keep a figure whose source is gone.
 local function notifySurfaces(self)
-    if type(self.NotifyPriceSourcesChanged) == "function" then
-        pcall(self.NotifyPriceSourcesChanged, self, true)
-    elseif type(self.OnScanSnapshotChanged) == "function" then
-        pcall(self.OnScanSnapshotChanged, self)
-    end
+    pcall(self.NotifyPriceSourcesChanged, self, true)
 end
 
 -- ── The peer source ─────────────────────────────────────────────────────────
@@ -1287,7 +1248,6 @@ local function finish(self, job)
     if not count then return giveUp(self, job, "refused") end
     lane.receiving = nil
     lane.takenFrom[job.sender] = now
-    tally(self, "finished")
     local tell = job.round and job.round.manual and say or unaskedSaid
     if count == 1 then
         tell(self, BBB.FormatLabel("PEER_RECEIVED_ONE", "Got %s's scan: 1 item.", job.from))
@@ -1324,7 +1284,6 @@ local function onData(self, text, channel, sender)
     if job.n == nil then
         job.n, job.id, job.firstAt = n, id, now
         job.deadline = now + n / PEER_PARTS_PER_SECOND + PEER_DEADLINE_SLACK_SECONDS
-        tally(self, "begun")
         -- From here on a quiet spell may ask for missing parts.
         if job.forever then armWatchdog(self, job, PEER_MISSING_QUIET_SECONDS) end
         -- The player asked and is waiting, so a long transfer says whose scan is coming and how
@@ -1364,15 +1323,16 @@ end
 
 local askAfterRoster
 
--- "asked", "wait" (and the seconds left), "nobody", "trial" or "unavailable". `afterRoster` marks
--- the ask that waited for the roster.
+-- "asked", "wait" (and the seconds left), "nobody", "held" (the game takes no message now, or has not
+-- named the realm yet), "trial" or "unavailable". `afterRoster` marks the ask that waited for the
+-- roster.
 local function ask(self, manual, afterRoster)
     if not laneOpen(self) then return "unavailable" end
     if trialAccount(self) then return "trial" end
     staleTransfer(self)
     local key = marketKey(self)
     local now = serverNow(self)
-    if not key or not now then return "unavailable" end
+    if not key or not now then return "held" end
     if lane.lastAskAt and now - lane.lastAskAt < PEER_ASK_INTERVAL_SECONDS then
         return "wait", PEER_ASK_INTERVAL_SECONDS - (now - lane.lastAskAt)
     end
@@ -1396,16 +1356,22 @@ local function ask(self, manual, afterRoster)
     for _, channel in ipairs(channels) do
         if send(text, channel) == "sent" then sent = true end
     end
-    if not sent then return "unavailable" end
+    if not sent then return "held" end
     lane.lastAskAt, lane.askedKey, lane.takes = now, key, 0
     openRound(self, key, manual)
     return "asked"
 end
 
+local function heldText()
+    return BBB.LocaleLabel("PEER_ASK_HELD",
+        "The game does not let the addon ask right now; try again later.")
+end
+
 askAfterRoster = function(self, pending)
     if lane.rosterAsk ~= pending then return end
     lane.rosterAsk = nil
-    ask(self, pending.manual, true)
+    -- The player was told that the guild was asked.
+    if ask(self, pending.manual, true) == "held" and pending.manual then say(self, heldText()) end
 end
 
 -- One ask per session at login, tried again as the guild and its roster arrive.
@@ -1534,6 +1500,9 @@ end
 
 function BBB:InitPeerLane()
     if not capable(self) then return false end
+    -- Nothing reads the counts an earlier version kept; AceDB would keep them in the file.
+    local global = globalSection(self)
+    if global then global.peerTransfers = nil end
     if not lane.live then
         if not registerPrefix() then return false end
         lane.live = true
@@ -1635,7 +1604,7 @@ function BBB:PeerSlashCommand(word)
         elseif outcome == "nobody" then
             say(self, BBB.LocaleLabel("PEER_ASK_NOBODY", "Join a guild or a group to ask for a scan."))
         else
-            say(self, unavailableText(self))
+            say(self, heldText())
         end
         return true
     end
@@ -1658,4 +1627,9 @@ function BBB:PeerHoldingText()
         { source = "peer", asOf = at, peerFrom = from })
     if not ok or type(sentence) ~= "string" or sentence == "" then return nil end
     return BBB.FormatLabel("PEER_STATUS_HOLDING", "In use here: %s", sentence), endsAt
+end
+
+-- Whether a transfer is being sent, kept for its taker's ask, or being received.
+BBB._seams.PeerTransfersHeld = function()
+    return lane.sending ~= nil, lane.lingering ~= nil, lane.receiving ~= nil
 end

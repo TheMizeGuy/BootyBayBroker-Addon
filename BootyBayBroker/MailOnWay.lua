@@ -46,18 +46,16 @@ end
 --
 -- "1~<letter>;<letter>~<end>,<end>". A letter is `<sent>,<read or empty>,<copper>,<items>`; letters
 -- of one hour share an entry, whose `<sent>` is "<first>-<last>". Items are `<id>.<count>` joined
--- by "/", with room for a third part, the goods' cost. The ends are those of returned letters
--- already taken off. Numbers go through %.0f because the client's %d casts to 32 bits.
+-- by "/". The ends are those of returned letters already taken off. Numbers go through %.0f because
+-- the client's %d casts to 32 bits.
 
 local function num(n) return ("%.0f"):format(n) end
 
 local function unpackItems(text)
     local items = {}
-    for id, count, rest in text:gmatch("(%d+)%.(%d+)([^/]*)") do
+    for id, count in text:gmatch("(%d+)%.(%d+)") do
         id, count = whole(id, 1, 2 ^ 31), whole(count, 1, W.COUNT)
-        if id and count then
-            items[id] = { count = count, cost = whole(rest:match("^%.(%d+)$"), 0, W.COPPER) }
-        end
+        if id and count then items[id] = { count = count } end
     end
     return items
 end
@@ -66,10 +64,7 @@ local function packItems(items)
     local ids = {}
     for id in pairs(items) do ids[#ids + 1] = id end
     table.sort(ids)
-    for i, id in ipairs(ids) do
-        local item = items[id]
-        ids[i] = num(id) .. "." .. num(item.count) .. (item.cost and "." .. num(item.cost) or "")
-    end
+    for i, id in ipairs(ids) do ids[i] = num(id) .. "." .. num(items[id].count) end
     return table.concat(ids, "/")
 end
 

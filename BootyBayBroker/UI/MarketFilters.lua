@@ -1,8 +1,8 @@
 -- The client's own auction-house filters for the Market, in its order and its words. The modern
 -- house (WoW Forever, Retail, MoP Classic) builds its Filter menu from
 -- `C_AuctionHouse.GetFilterGroups()`; where that does not answer, the set recorded for the client
--- is offered. The legacy house (Classic Era, TBC) has a level range, a rarity radio and Usable
--- Items.
+-- is offered. Of the legacy house (Classic Era, TBC), whose controls the frames know, the set says
+-- which qualities its rarity radio lists.
 
 local _, BBB = ...
 
@@ -73,8 +73,6 @@ R.VENDORED = {
 -- The length of `ITEM_QUALITY_COLORS` where the table cannot be read: keys 0 to 8, and Lua does not
 -- count key 0.
 R.LEGACY_COLOR_LENGTH = 8
--- A bit mask of qualities 0 to 8, all on.
-R.ALL_QUALITIES = 511
 
 -- ── Reading the client ──────────────────────────────────────────────────────
 
@@ -222,12 +220,6 @@ function R.modernWord(id)
     return R.say(R.MODERN_WORDS[id])
 end
 
--- nil for a quality the client has no name for; it is never named here.
-function R.qualityLabel(q)
-    if type(q) ~= "number" then return nil end
-    return R.named(R.global("ITEM_QUALITY" .. q .. "_DESC"))
-end
-
 R.MODERN_LABELS = {}
 for id in pairs(R.MODERN_WORDS) do
     R.MODERN_LABELS[id] = function() return R.modernWord(id) end
@@ -247,90 +239,37 @@ function R.titleFor(category)
     return fn
 end
 
-R.WORDS = {
-    modernLevelRange = function()
-        return R.say({ "AUCTION_HOUSE_FILTER_DROP_DOWN_LEVEL_RANGE", "MARKET_FILTER_LEVEL_RANGE" })
-    end,
-    legacyLevelRange = function() return R.say({ "LEVEL_RANGE", "MARKET_FILTER_LEVEL_RANGE" }) end,
-    modernButton = function() return R.say({ "FILTER", "MARKET_FILTER_BUTTON" }) end,
-    legacyButton = function() return R.say({ "FILTERS", "MARKET_FILTERS" }) end,
-    legacyRarity = function() return R.say({ "RARITY", "MARKET_FILTER_RARITY" }) end,
-    legacyUsable = function() return R.say({ "USABLE_ITEMS", "MARKET_FILTER_USABLE_ITEMS" }) end,
-    all = function() return R.say({ "ALL", "MARKET_FILTER_ALL" }) end,
-    none = function() return "" end,
-}
-
 -- ── The set ─────────────────────────────────────────────────────────────────
 
-function R.defaults()
-    return {
-        minLevel = 0, maxLevel = 0, usable = false, uncollected = false, upgrades = false,
-        expansion = false, rarity = -1, qualities = R.ALL_QUALITIES,
-    }
-end
-
-function R.maskOf(qualities)
-    local mask = 0
-    for _, q in ipairs(qualities) do mask = mask + 2 ^ q end
-    return mask
-end
-
-function R.base(house, source, typeName)
-    local legacy = house == "legacy"
-    return {
-        house = house, source = source, typeName = typeName,
-        levelRange = true, exactMatchByQuotes = true,
-        levelRangeTitle = legacy and R.WORDS.legacyLevelRange or R.WORDS.modernLevelRange,
-        buttonLabel = legacy and R.WORDS.legacyButton or R.WORDS.modernButton,
-        groups = {}, omitted = {}, defaults = R.defaults,
-    }
-end
-
 -- Each known filter becomes a checkbox under its group's title, and the qualities one set where
--- their group stands (`rarity.index`). Anything else is listed in `omitted`.
-function R.offer(groups, source, typeName)
-    local set = R.base("modern", source, typeName)
+-- their group stands (`rarity.index`). Anything else is left out.
+function R.offer(groups, source)
+    local set = { house = "modern", source = source, groups = {} }
     local _, names = R.filterEnum()
-    local seen, held, left, rarity = {}, {}, {}, nil
+    local seen, held, rarity = {}, {}, nil
     for _, g in ipairs(groups) do
-        local entry = { category = g.category, title = R.titleFor(g.category), filters = {} }
+        local entry = { title = R.titleFor(g.category), filters = {} }
         local holdsQualities = false
         for _, value in ipairs(g.filters) do
             local kind = R.KIND[names[value]]
             if type(kind) == "string" and not seen[kind] then
                 seen[kind] = true
-                entry.filters[#entry.filters + 1] = {
-                    id = kind, label = R.MODERN_LABELS[kind], default = false, filter = value,
-                }
-            elseif type(kind) == "number" then
-                if not rarity then
-                    rarity = { kind = "set", qualities = {}, defaultOn = true,
-                        category = g.category, title = R.titleFor(g.category),
-                        label = R.qualityLabel }
-                end
-                if not held[kind] then
-                    held[kind] = true
-                    rarity.qualities[#rarity.qualities + 1] = kind
-                    holdsQualities = true
-                end
-            elseif type(kind) ~= "string" and not left[value] then
-                left[value] = true
-                set.omitted[#set.omitted + 1] = names[value] or value
+                entry.filters[#entry.filters + 1] = { id = kind, label = R.MODERN_LABELS[kind] }
+            elseif type(kind) == "number" and not held[kind] then
+                held[kind], holdsQualities = true, true
+                rarity = rarity or { kind = "set", qualities = {}, title = R.titleFor(g.category) }
+                rarity.qualities[#rarity.qualities + 1] = kind
             end
         end
         if entry.filters[1] ~= nil then set.groups[#set.groups + 1] = entry end
         if holdsQualities and not rarity.index then rarity.index = #set.groups + 1 end
     end
-    if rarity then
-        rarity.mask = R.maskOf(rarity.qualities)
-        set.rarity = rarity
-    end
+    set.rarity = rarity
     return set
 end
 
--- As the legacy client builds its radio: All, then one per quality from 0 to `#ITEM_QUALITY_COLORS
--- - 4`.
-function R.legacy(typeName)
+-- As the legacy client builds its radio: one entry per quality from 0 to `#ITEM_QUALITY_COLORS - 4`.
+function R.legacy()
     local colors = R.global("ITEM_QUALITY_COLORS")
     local length, source = R.LEGACY_COLOR_LENGTH, "vendored"
     if type(colors) == "table" then
@@ -338,27 +277,17 @@ function R.legacy(typeName)
     end
     local qualities = {}
     for q = 0, length - 4 do qualities[#qualities + 1] = q end
-    local set = R.base("legacy", source, typeName)
-    set.rarity = {
-        kind = "radio", qualities = qualities, mask = R.maskOf(qualities),
-        category = R.CATEGORY_VALUES.Uncategorized, title = R.WORDS.legacyRarity,
-        label = R.qualityLabel, allLabel = R.WORDS.all, index = 1,
-    }
-    set.groups[1] = {
-        category = R.CATEGORY_VALUES.Uncategorized, title = R.WORDS.none,
-        filters = { { id = "usable", label = R.WORDS.legacyUsable, default = false } },
-    }
-    return set
+    return { house = "legacy", source = source, rarity = { kind = "radio", qualities = qualities } }
 end
 
 function R.resolve()
     local typeName, house = R.clientType()
-    if house == "legacy" then return R.legacy(typeName) end
+    if house == "legacy" then return R.legacy() end
     if house ~= "modern" then return nil end
     local engine = R.readEngine()
-    if engine then return R.offer(engine, "engine", typeName) end
+    if engine then return R.offer(engine, "engine") end
     local recorded = typeName and R.vendored(typeName)
-    if recorded then return R.offer(recorded, "vendored", typeName) end
+    if recorded then return R.offer(recorded, "vendored") end
     return nil
 end
 
@@ -370,57 +299,4 @@ function UI.MarketFilterSet()
     if not ok then return nil end
     if set and set.source ~= "vendored" then memo = set end
     return set
-end
-
--- ── The diagnostic ──────────────────────────────────────────────────────────
-
-function R.list(values, names)
-    local parts = {}
-    for i, value in ipairs(values) do parts[i] = tostring(names[value] or value) end
-    return table.concat(parts, ",")
-end
-
-function R.differ(n, field, ours, theirs)
-    local echo = BBB.SafeEcho
-    local function clean(v)
-        local text = v == nil and "-" or tostring(v)
-        if type(echo) == "function" then return echo(text, 120) end
-        return text
-    end
-    return ("%d %s: %s / %s"):format(n, field, clean(ours), clean(theirs))
-end
-
-function R.compare(ours, theirs)
-    local _, filterNames = R.filterEnum()
-    local _, categoryNames = R.categoryEnum()
-    local compared = 0
-    for i = 1, math.max(#ours, #theirs) do
-        local a, z = ours[i], theirs[i]
-        if not a or not z then
-            return R.differ(i, "group", a and categoryNames[a.category],
-                z and (categoryNames[z.category] or z.category))
-        end
-        if a.category ~= z.category then
-            return R.differ(i, "category", categoryNames[a.category],
-                categoryNames[z.category] or z.category)
-        end
-        local wa, wz = R.list(a.filters, filterNames), R.list(z.filters, filterNames)
-        if wa ~= wz then return R.differ(i, "filters", wa, wz) end
-        compared = compared + #z.filters
-    end
-    return nil, compared
-end
-
-function BBB:MarketFiltersDiff()
-    local okType, typeName, house = pcall(R.clientType)
-    if not okType then return nil, "untyped" end
-    if house == "legacy" then return nil, "legacy" end
-    local recorded = house == "modern" and typeName and R.vendored(typeName) or nil
-    if not recorded then return nil, "untyped" end
-    local engine = R.readEngine()
-    if not engine then return nil, "unread" end
-    local ok, difference, compared = pcall(R.compare, recorded, engine)
-    if not ok then return nil, "unread" end
-    if difference then return difference end
-    return nil, "match", compared
 end

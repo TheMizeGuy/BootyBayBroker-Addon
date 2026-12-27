@@ -495,10 +495,17 @@ local function lookLater()
     lookNow()
 end
 
+-- The client tells of a text that code set on the next frame, when neither flag stands any more. Then the box still holds
+-- the figure this file last saw there; any other is another addon's, which counts as the player's.
+local function toldLate(slot, userInput)
+    return userInput == false and not slot.player and slot.box ~= nil
+        and amountOf(field(state.frame, "PriceInput")) == slot.box
+end
+
 -- A change that is neither ours nor Blizzard's: a new item, whose location is already set when
 -- `SetItem` writes the default, or else the player.
 local function onBoxChanged(_, userInput)
-    if state.writing or state.slot == nil then return end
+    if state.writing or state.slot == nil or toldLate(state.slot, userInput) then return end
     -- Typing is the player's, even if a pass that raised left `inPass` set.
     if userInput == true then state.inPass = false end
     if state.inPass then return end

@@ -10,8 +10,8 @@ local _, BBB = ...
 -- AppData.lua loads after this file and may override a cap, so each is read when it is used.
 local SHIPPED_MAX_RECIPES = 2500
 local SHIPPED_MAX_LINES = 24
--- One line can hold a whole profession, so it may take the character's full recipe count;
--- `budget.remaining` bounds the total.
+-- One line can hold a whole profession, so it may take the character's full recipe count. The
+-- desktop app holds all lines together to that count.
 local SHIPPED_MAX_RECIPE_CHARS = SHIPPED_MAX_RECIPES * 8
 
 -- The website accepts no more cooldown rows per line.
@@ -170,12 +170,15 @@ local function wireFlavorAndRegion(self)
     return flavor, region
 end
 
-local function positiveInteger(value)
+local function wholeNumber(value)
     local n = tonumber(value)
-    if n == nil or n ~= n or n == math.huge or n <= 0 or n ~= math.floor(n) then
-        return nil
-    end
+    if n == nil or n ~= n or n == math.huge or n < 0 or n ~= math.floor(n) then return nil end
     return n
+end
+
+local function positiveInteger(value)
+    local n = wholeNumber(value)
+    return n ~= nil and n > 0 and n or nil
 end
 
 -- ── Recipe keys ─────────────────────────────────────────────────────────────
@@ -453,8 +456,15 @@ local function recordCooldown(line, now, recipeID, index)
         end
     end
     if #line.cooldowns >= maxCooldowns() then
+        -- One that is over gives way.
+        for i = #line.cooldowns, 1, -1 do
+            local row = line.cooldowns[i]
+            if type(row) ~= "table" or (tonumber(row.readyAt) or 0) <= now then
+                table.remove(line.cooldowns, i)
+            end
+        end
         -- Reported, so the website does not take a cut list for a complete one.
-        return true
+        if #line.cooldowns >= maxCooldowns() then return true end
     end
     line.cooldowns[#line.cooldowns + 1] =
         { spellId = spellID, readyAt = math.floor(now + seconds) }
@@ -504,6 +514,7 @@ local function identity(self)
     local id = {
         name = name,
         region = region,
+        regionCertain = self:RegionCertain(),
         normalizedRealm = normalizedRealm,
         realm = normalizedRealm,
         gameVersion = gameVersion,
@@ -588,6 +599,13 @@ local function ensureLine(store, source, id, name)
     return line
 end
 
+-- Zero is a rank too: an expansion learnt and never used. It never takes the place of one read
+-- elsewhere, since WoW Forever's window may answer 0 of 0 for a profession whose rank the game lists.
+local function setRank(line, rank, maxRank)
+    if rank ~= nil and (rank > 0 or line.rank == nil) then line.rank = rank end
+    if maxRank ~= nil and (maxRank > 0 or line.maxRank == nil) then line.maxRank = maxRank end
+end
+
 -- ── The enumeration (`linesKnown`) ──────────────────────────────────────────
 --
 -- The professions the client says the character has, so the website can tell one never opened from
@@ -595,12 +613,12 @@ end
 local function enumeratedLines()
     local list = callable(rawget(_G, "GetProfessions"))
     if not list then return nil end
-    local ok, a, b, c, d, e, f = pcall(list)
-    if not ok then return nil end
-    -- An empty primary slot can come before a learnt secondary profession, so all six are read.
-    local slots = { a, b, c, d, e, f }
+    local slots = { pcall(list) }
+    if not slots[1] then return nil end
+    -- An empty primary slot can come before a learnt secondary profession, so all seven of WoW Forever, which
+    -- has the most, are read.
     local indexes = {}
-    for slot = 1, 6 do
+    for slot = 2, 8 do
         local n = positiveInteger(slots[slot])
         if n then indexes[#indexes + 1] = n end
     end
@@ -613,8 +631,8 @@ local function enumeratedLines()
             local answered, name, _, rank, maxRank, _, _, skillLine = pcall(info, index)
             if answered then
                 row.name = lineName(name)
-                row.rank = positiveInteger(rank)
-                row.maxRank = positiveInteger(maxRank)
+                row.rank = wholeNumber(rank)
+                row.maxRank = wholeNumber(maxRank)
                 row.id = positiveInteger(skillLine)
             end
         end
@@ -656,6 +674,41 @@ local function dropReadChildren(store, parent, row)
             and confirmedChild(line, row) then
             table.remove(store.lines, i)
         end
+    end
+end
+
+-- The profession of an expansion's line that an older version stored without it, as the client says; nil for a
+-- line that goes by a profession's own name.
+local function olderParent(line)
+    local lookup = line.parent == nil and line.source == "modern" and line.id ~= nil
+        and namespaceMember("C_TradeSkillUI", "GetProfessionInfoBySkillLineID") or nil
+    local info = lookup and ask(lookup, line.id) or nil
+    if type(info) ~= "table" then return nil end
+    local ok, id, name = pcall(function() return info.parentProfessionID, info.parentProfessionName end)
+    id, name = ok and positiveInteger(id) or nil, ok and lineName(name) or nil
+    return id ~= line.id and name ~= nil and name ~= line.name and id or nil
+end
+
+-- A profession the client once listed (`held`) and lists no more was dropped, and its expansions with
+-- it. One it never listed stays (Runeforging has no slot), and a list with a slot it does not name
+-- says nothing.
+local function dropUnlisted(store, rows)
+    local listed, gone = {}, {}
+    for _, row in ipairs(rows) do
+        if row.id == nil or row.name == nil then return end
+        listed[row.id], listed[row.name] = true, true
+    end
+    for i = #store.lines, 1, -1 do
+        local line = store.lines[i]
+        if line.held == true and not listed[line.id] and not listed[line.name] then
+            gone[line.id or line.name] = true
+            table.remove(store.lines, i)
+        end
+    end
+    for i = #store.lines, 1, -1 do
+        local line = store.lines[i]
+        local older = not (listed[line.id] or listed[line.name]) and olderParent(line) or nil
+        if gone[line.parent] or older ~= nil and not listed[older] then table.remove(store.lines, i) end
     end
 end
 
@@ -711,7 +764,7 @@ end
 -- The reasons an index gave no row. The reader's other refusals concern rows already counted in
 -- `read`.
 local UNPRODUCED_REASONS =
-    { "header", "unlearnt", "unreadableLearned", "unreadable" }
+    { "header", "unlearnt", "unreadableLearned", "unreadable", "elsewhere" }
 
 -- Indexes this read covered; fewer than asked for means the end of the list. Adding the reader's
 -- other refusals would count rows twice, and a short set could then replace a complete one.
@@ -807,6 +860,37 @@ function BBB:ProfessionsLegacyViewSample()
     return legacySample()
 end
 
+-- ── A modern list a frame behind its window ─────────────────────────────────
+--
+-- The window names a newly clicked profession before its list changes, and nothing may say so. So a
+-- list that still starts with the recipes last read under another profession, or in another player's
+-- book, is waited for, and one that starts otherwise after its walk is walked again. CraftQueue.lua's
+-- walk of the same list follows the same rule.
+local heads = { owner = {}, of = {} }
+
+local function openProfession(self)
+    if type(self.CraftOpenLine) ~= "function" then return nil end
+    local ok, line = pcall(self.CraftOpenLine, self)
+    return ok and line or nil
+end
+
+function heads.read() return ask(BBB.CraftListHead, BBB) end
+
+-- Files the list's start under `owner`, a profession's name, or false for another player's book, which
+-- takes none of this character's.
+function heads.file(owner)
+    local head, before = heads.read(), heads.of[owner]
+    if head == nil or owner == nil or (owner == false and heads.owner[head]) then return nil end
+    if heads.owner[before] == owner then heads.owner[before] = nil end
+    heads.of[owner], heads.owner[head] = head, owner
+    return head
+end
+
+function heads.behind(self)
+    local owner = heads.owner[heads.read()]
+    return owner ~= nil and owner ~= openProfession(self)
+end
+
 -- ── The paced sweep ─────────────────────────────────────────────────────────
 --
 -- A row of the older window costs a dozen client calls or more, so the walk is spread over frames.
@@ -822,7 +906,7 @@ local onPlannedWindow, planRanks, planCounts
 
 local function newFamilyState()
     return { cursor = 1, keys = {}, seen = {}, qty = {}, unpinned = {},
-        unlearnt = 0, truncated = false, ended = false, unreadable = nil,
+        unlearnt = 0, truncated = false, ended = false, unreadable = nil, short = false,
         first = nil, last = nil, startSample = nil, endSample = nil,
         collapsed = false }
 end
@@ -854,8 +938,10 @@ local function viewFor(step)
         return "unknown"
     end
     if step.family == "modern" then
-        -- No filter narrows this list, but the list itself can change during the walk.
-        if state.first ~= nil and state.last ~= nil and state.first ~= state.last then
+        -- No filter narrows this list, but the list itself can change during the walk, and the walk can
+        -- end before the list or meet a recipe it cannot read (`short`), known all the same.
+        if state.short or state.unreadable ~= nil
+            or (state.first ~= nil and state.last ~= nil and state.first ~= state.last) then
             return "unknown"
         end
         return "unfiltered"
@@ -909,7 +995,9 @@ local function writeLine(sweep, step, view)
     line.truncated = (set.truncated or state.truncated) or nil
     line.view = view
     line.apiFamily = step.family
-    line.unlearntSkipped = state.unlearnt > 0 and state.unlearnt or nil
+    -- Left out where nobody counted: the older windows list no unlearnt recipe.
+    line.unlearntSkipped = (state.unlearnt > 0 or (step.family == "modern" and view == "unfiltered"))
+        and state.unlearnt or nil
     line.unreadable = state.unreadable
     line.observedAt = sweep.now
 end
@@ -938,6 +1026,28 @@ end
 local function tokenKey(token) return token end
 local function qtyKey(token) return token:match("^([si]:%d+):%d+$") end
 
+local function dropKeys(line, refused)
+    local recipes, removed, count = withoutRefused(line.recipes, refused, tokenKey)
+    if removed then
+        line.recipes = recipes
+        line.recipeCount = count
+    end
+    local qty, qtyRemoved = withoutRefused(line.qty, refused, qtyKey)
+    if qtyRemoved then line.qty = qty end
+    local slots, slotsRemoved = withoutRefused(line.slots, refused, tokenKey)
+    if slotsRemoved then line.slots = slots end
+    if type(line.cooldowns) == "table" then
+        for i = #line.cooldowns, 1, -1 do
+            local row = line.cooldowns[i]
+            local spellId = type(row) == "table" and positiveInteger(row.spellId)
+            if spellId and refused["s:" .. tostring(spellId)] then
+                table.remove(line.cooldowns, i)
+            end
+        end
+        if #line.cooldowns == 0 then line.cooldowns = nil end
+    end
+end
+
 local function stripRefusedKeys(store, keys)
     if type(store) ~= "table" or type(store.lines) ~= "table" then return end
     local refused, any = {}, false
@@ -947,27 +1057,7 @@ local function stripRefusedKeys(store, keys)
     end
     if not any then return end
     for _, line in ipairs(store.lines) do
-        if type(line) == "table" and line.source == "craft" then
-            local recipes, removed, count = withoutRefused(line.recipes, refused, tokenKey)
-            if removed then
-                line.recipes = recipes
-                line.recipeCount = count
-            end
-            local qty, qtyRemoved = withoutRefused(line.qty, refused, qtyKey)
-            if qtyRemoved then line.qty = qty end
-            local slots, slotsRemoved = withoutRefused(line.slots, refused, tokenKey)
-            if slotsRemoved then line.slots = slots end
-            if type(line.cooldowns) == "table" then
-                for i = #line.cooldowns, 1, -1 do
-                    local row = line.cooldowns[i]
-                    local spellId = type(row) == "table" and positiveInteger(row.spellId)
-                    if spellId and refused["s:" .. tostring(spellId)] then
-                        table.remove(line.cooldowns, i)
-                    end
-                end
-                if #line.cooldowns == 0 then line.cooldowns = nil end
-            end
-        end
+        if type(line) == "table" and line.source == "craft" then dropKeys(line, refused) end
     end
 end
 
@@ -1011,11 +1101,14 @@ local function finishSweep(sweep)
             if line.truncated then store.truncated = true end
         end
     end
+    local head = nil
+    for _, step in ipairs(sweep.plan) do head = head or step.state.head end
     lastSweep = { turns = sweep.turns, restarts = sweep.restarts,
         rowsWalked = sweep.rowsWalked, rowsPerTurnMax = sweep.rowsPerTurnMax,
         cursor = 1, family = sweep.family, view = sweep.view,
         plan = sweep.plan, finishedAt = BBB.ClientCall(rawget(_G, "GetTime")),
-        ranks = planRanks(sweep.plan), counts = planCounts(sweep.plan) }
+        ranks = planRanks(sweep.plan), counts = planCounts(sweep.plan), head = head }
+    if head ~= nil then heads.look(sweep.owner, head) end
 end
 
 -- For a changed ruleset: throws the rest of the walk away, where `closeSweep` keeps it.
@@ -1049,17 +1142,22 @@ local function closeSweep(sweep)
 end
 
 -- The desktop app uploads the store under its identity, so on a realm the client now reports as
--- Hardcore the recipes would be filed as a normal WoW Forever character's. A store with no identity
--- is not uploaded; the next capture sets one. An unreadable answer releases nothing.
+-- Hardcore the recipes would be filed as a normal WoW Forever character's, and after Korea and
+-- Taiwan were told apart as the other region's. A store with no identity is not uploaded; the next
+-- capture sets one. An unreadable answer releases nothing.
 function BBB:ReleaseRulesetProfessionsIdentity()
-    if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
-        return
-    end
-    abandonSweep(activeSweep)
+    local hardcore = type(self.ForeverRulesetHardcore) == "function"
+        and self:ForeverRulesetHardcore()
     local store = peekStore(self)
-    if not store then return end
-    local held = store.identity
-    if type(held) == "table" and held.gameVersion == "forever" then store.identity = nil end
+    local held = store and store.identity
+    local forever = type(held) == "table" and held.gameVersion == "forever"
+    local contradicted = false
+    if forever and type(self.RulesetAgrees) == "function" then
+        contradicted = select(2, self:RulesetAgrees(held.region))
+    end
+    if not (hardcore or contradicted) then return end
+    abandonSweep(activeSweep)
+    if forever then store.identity = nil end
 end
 
 -- Answers how many rows of `allowance` it used.
@@ -1080,11 +1178,15 @@ local function readWindow(sweep, step, allowance)
         state.startSample = legacySample()
     end
 
+    if step.family == "modern" and state.cursor == 1 then
+        state.head = heads.file(openProfession(sweep.owner))
+    end
+
     local ok, result = pcall(sweep.owner.CaptureCraftSchematics, sweep.owner, {
         family = step.family, limit = window, startIndex = state.cursor,
-        sawListUpdate = sweep.sawListUpdate })
+        line = step.expansion, sawListUpdate = sweep.sawListUpdate })
     if not ok or type(result) ~= "table" then
-        state.ended = true
+        state.ended, state.short = true, true
         return 0
     end
 
@@ -1094,7 +1196,7 @@ local function readWindow(sweep, step, allowance)
     -- A modern client that cannot say what is learnt is answered by another family, which has its
     -- own step.
     if result.family ~= step.family then
-        state.ended = true
+        state.ended, state.short = true, true
         return 0
     end
 
@@ -1103,6 +1205,7 @@ local function readWindow(sweep, step, allowance)
     if (tonumber(skipped.unreadableLearned) or 0) > 0 then
         state.unreadable = "learned"
     end
+    if (tonumber(skipped.unreadable) or 0) > 0 then state.short = true end
     for _, row in ipairs(result.rows or {}) do acceptRow(sweep, step, row) end
 
     local enumerated = type(result.detail) == "table" and result.detail.enumerated or nil
@@ -1217,7 +1320,7 @@ local function modernLineIdentity()
                 id = positiveInteger(id)
                 name = lineName(name)
                 if id or name then
-                    return id, name, positiveInteger(rank), positiveInteger(maxRank),
+                    return id, name, wholeNumber(rank), wholeNumber(maxRank),
                         positiveInteger(parentId), (lineName(parentName))
                 end
             end
@@ -1261,7 +1364,7 @@ local function lineTriple(lineOf)
     local ok, name, rank, maxRank = pcall(lineOf)
     if not ok or name == UNKNOWN_LINE then return nil, nil, nil end
     local carried, uncarried = lineName(name)
-    return carried, positiveInteger(rank), positiveInteger(maxRank), uncarried
+    return carried, wholeNumber(rank), wholeNumber(maxRank), uncarried
 end
 
 -- Row indexes restart in each profession, so only the name tells two apart.
@@ -1359,6 +1462,56 @@ local function sweepOnPlannedWindows(sweep)
     return true
 end
 
+-- ── The expansions of a Retail profession ───────────────────────────────────
+--
+-- Each has a line with a name of its own, while the client's list holds the recipes of them all.
+-- `line.parent` is the profession's id, and says that the line holds its own recipes alone.
+
+-- An older version filed the whole list under every expansion looked at. While the profession's window
+-- is open the client can place its recipes, so each of its lines keeps its own then, the one shown before
+-- its walk, which only adds to it where it is cut short.
+local function sortOldExpansions(store, shown, parent)
+    local belongs = namespaceMember("C_TradeSkillUI", "IsRecipeInSkillLine")
+    if not belongs then return end
+    for _, line in ipairs(store.lines) do
+        if line.source == "modern" and line.parent == nil and line.id ~= parent.id
+            and (line.id == shown or confirmedChild(line, parent)) then
+            local keys, others, placed = splitKeys(line.recipes), {}, false
+            for _, key in ipairs(keys) do
+                local id = tonumber(key:match("^s:(%d+)$"))
+                local here = id and BBB.PlainValue(ask(belongs, id, line.id))
+                if here == true then placed = true end
+                if here == false then others[key] = true end
+            end
+            -- A client that places none of them there may not know the line, so it is left as it is, but it
+            -- does know the one it shows.
+            if placed or #keys == 0 or line.id == shown then
+                dropKeys(line, others)
+                line.parent, line.unlearntSkipped = parent.id, nil
+            end
+        end
+    end
+end
+
+-- The line of the open modern window, and the id of the expansion it is. No line for one the character
+-- never learnt: the window's menu offers those too, at 0 of 0.
+local function modernWindowLine(store)
+    local id, name, rank, maxRank, parentId, parentName = modernLineIdentity()
+    local expansion = id ~= nil and name ~= nil and parentId ~= nil and parentId ~= id
+        and parentName ~= nil and parentName ~= name
+    if expansion then
+        sortOldExpansions(store, id, { id = parentId, name = parentName })
+        if rank == 0 and maxRank == 0 then return nil end
+    end
+    local lineId = lineIdForWindow(store, id, name, parentId, parentName)
+    local line = ensureLine(store, "modern", lineId, name)
+    if line == nil then return nil end
+    -- On its parent's line the parent's own rank stands; the child's only fills a gap.
+    if lineId == id or line.rank == nil then setRank(line, rank, maxRank) end
+    if expansion then line.parent = parentId end
+    return line, expansion and id or nil
+end
+
 local function planFamilies(self, store, sawListUpdate)
     local plan = {}
     if not readerAvailable(self) then return plan end
@@ -1368,21 +1521,14 @@ local function planFamilies(self, store, sawListUpdate)
     if ok and type(answered) == "table" then detail = answered end
 
     if detail.modernPresent then
-        local id, name, rank, maxRank, parentId, parentName = modernLineIdentity()
-        local lineId = lineIdForWindow(store, id, name, parentId, parentName)
-        local line = ensureLine(store, "modern", lineId, name)
+        local line, expansion = modernWindowLine(store)
         if line then
-            -- On its parent's line the parent's own rank stands; the child's only fills a gap.
-            if lineId == id or line.rank == nil then
-                if rank then line.rank = rank end
-                if maxRank then line.maxRank = maxRank end
-            end
             if detail.diagnostic == "modern_learned_unreadable" then
                 -- Listed, but the client will not say what is learnt: recorded, so the line does
                 -- not look empty.
                 line.unreadable = "learned"
             end
-            plan[#plan + 1] = { family = "modern", line = line,
+            plan[#plan + 1] = { family = "modern", line = line, expansion = expansion,
                 walk = detail.modernLive and true or false, state = newFamilyState(),
                 window = windowToken("modern") }
         end
@@ -1402,8 +1548,7 @@ local function planFamilies(self, store, sawListUpdate)
         local line = not walked and not uncarried and ensureLine(store, "legacy", nil, name)
             or nil
         if line then
-            if rank then line.rank = rank end
-            if maxRank then line.maxRank = maxRank end
+            setRank(line, rank, maxRank)
             plan[#plan + 1] = { family = "legacy", line = line, walk = true,
                 state = newFamilyState(), window = windowToken("legacy") }
         end
@@ -1414,8 +1559,7 @@ local function planFamilies(self, store, sawListUpdate)
         if uncarried then store.truncated = true end
         local line = not uncarried and ensureLine(store, "craft", nil, name) or nil
         if line then
-            if rank then line.rank = rank end
-            if maxRank then line.maxRank = maxRank end
+            setRank(line, rank, maxRank)
             plan[#plan + 1] = { family = "craft", line = line, walk = true,
                 state = newFamilyState(), window = windowToken("craft") }
         end
@@ -1479,11 +1623,12 @@ function BBB:CaptureProfessions(hint)
     -- generation.
     store.truncated = nil
 
-    -- The desktop app drops a line with neither id nor name, and would call the set incomplete at
-    -- every upload.
+    -- The desktop app drops a line with neither id nor name, or with no rank, and would call the set
+    -- incomplete at every upload. An older version stored an expansion never learnt without one.
     for i = #store.lines, 1, -1 do
         local line = store.lines[i]
-        if type(line) ~= "table" or (line.id == nil and line.name == nil) then
+        if type(line) ~= "table" or (line.id == nil and line.name == nil)
+            or (line.source == "modern" and line.rank == nil) then
             table.remove(store.lines, i)
         else
             bound.heal(line, now)
@@ -1494,11 +1639,12 @@ function BBB:CaptureProfessions(hint)
     local enumerated = enumeratedLines()
     if enumerated then
         store.linesKnown = #enumerated
+        dropUnlisted(store, enumerated)
         for _, row in ipairs(enumerated) do
             local line = ensureEnumeratedLine(store, row)
             if line then
-                if row.rank then line.rank = row.rank end
-                if row.maxRank then line.maxRank = row.maxRank end
+                setRank(line, row.rank, row.maxRank)
+                line.held = true
             end
         end
     else
@@ -1653,12 +1799,7 @@ local relistArmed = false
 -- learnt.
 local learntSinceUpdate = false
 
-local function windowShowing(self)
-    local read = self.CraftOpenLine
-    if type(read) ~= "function" then return false end
-    local ok, line = pcall(read, self)
-    return ok and line ~= nil
-end
+local function windowShowing(self) return openProfession(self) ~= nil end
 
 -- A walk planned on a list not ready yet read nothing, and the update that says it is ready must
 -- not wait.
@@ -1668,6 +1809,12 @@ local function lastSweepWalked()
         if step.walk then return true end
     end
     return false
+end
+
+-- Whether the list starts otherwise than the one last walked.
+local function listChanged()
+    local head = lastSweep.head ~= nil and heads.read() or nil
+    return head ~= nil and head ~= lastSweep.head
 end
 
 local function listGrew()
@@ -1688,14 +1835,48 @@ local function recentlySwept()
     if now - at >= wait then return nil end
     if not sweepOnPlannedWindows({ plan = lastSweep.plan }) then return nil end
     if planRanks(lastSweep.plan) ~= lastSweep.ranks then return nil end
-    if listGrew() then return nil end
+    if listGrew() or listChanged() then return nil end
     return wait - (now - at)
 end
 
 -- A filter change rebuilds the list, and its update is still to come.
 local function dataSourceChanging()
     local changing = namespaceMember("C_TradeSkillUI", "IsDataSourceChanging")
-    return changing ~= nil and ask(changing) == true
+    return changing ~= nil and BBB.PlainValue(ask(changing)) == true
+end
+
+-- A window that fired no event fires none after its list follows either, so this asks again, this many
+-- times at most.
+local patience = { SECONDS = 0.5, TRIES = 20, tries = 0, armed = nil }
+
+-- Whether the open window's list is still to come.
+local function waitForList(self)
+    local changing = dataSourceChanging()
+    if not changing and not heads.behind(self) then
+        patience.tries, patience.armed = 0, nil
+        return false
+    end
+    if patience.armed then return true end
+    -- What still heads the list after every try is the window's own.
+    if patience.tries >= patience.TRIES then return changing end
+    patience.tries = patience.tries + 1
+    local mine = {}
+    patience.armed = BBB.ClientAfter(patience.SECONDS, function()
+        if patience.armed ~= mine then return end
+        patience.armed = nil
+        if windowShowing(self) then self:CaptureProfessionsNudged() end
+    end) and mine or nil
+    return true
+end
+
+-- A moment after a walk of a list that started with `head`: a list that came late is walked then.
+function heads.look(self, head)
+    BBB.ClientAfter(patience.SECONDS, function()
+        if activeSweep == nil and lastSweep.head == head and listChanged()
+            and sweepOnPlannedWindows({ plan = lastSweep.plan }) then
+            self:CaptureProfessionsNudged()
+        end
+    end)
 end
 
 local function relistLater(self, delay, sawListUpdate)
@@ -1704,7 +1885,7 @@ local function relistLater(self, delay, sawListUpdate)
         relistArmed = false
         -- A window closed or switched meanwhile is left to its own event.
         if activeSweep == nil and self:ProfessionsSyncAllowed() and lastSweepWalked()
-            and sweepOnPlannedWindows({ plan = lastSweep.plan }) then
+            and sweepOnPlannedWindows({ plan = lastSweep.plan }) and not waitForList(self) then
             self:CaptureProfessions({ sawListUpdate = sawListUpdate })
         end
     end)
@@ -1815,7 +1996,17 @@ function BBB:OnProfessionsPanelEvent(event, ...)
         noteListMoved(self)
         return
     end
+    if foreignWindow(self) then
+        heads.file(false)
+        return
+    end
+    -- A window opened anew may well start as the other player's book before it.
+    if event == "TRADE_SKILL_SHOW" and heads.of[false] ~= nil then
+        heads.owner[heads.of[false]], heads.of[false] = nil, nil
+    end
+    -- The update after the change is still to come.
     if event == "TRADE_SKILL_LIST_UPDATE" and dataSourceChanging() then return end
+    if waitForList(self) then return end
     if relist then
         local wait = not learntSinceUpdate and recentlySwept()
         learntSinceUpdate = false
@@ -1823,11 +2014,6 @@ function BBB:OnProfessionsPanelEvent(event, ...)
     end
     self:CaptureProfessions({ sawListUpdate = event == "TRADE_SKILL_LIST_UPDATE" })
 end
-
--- A window that fired no event fires none after its rebuild either, so the nudge asks again, this
--- many times at most.
-local NUDGE_RETRY_SECONDS, NUDGE_RETRIES = 0.5, 20
-local nudgeArmed, nudgeRetries = false, 0
 
 --- For a window that fires no event: a profession opened from WoW Forever's overview. Answers
 --- whether a capture started.
@@ -1839,15 +2025,9 @@ function BBB:CaptureProfessionsNudged()
         closeSweep(activeSweep)
     end
     if activeSweep then return false end
-    if dataSourceChanging() then
-        if nudgeArmed or nudgeRetries >= NUDGE_RETRIES then return false end
-        nudgeRetries = nudgeRetries + 1
-        nudgeArmed = BBB.ClientAfter(NUDGE_RETRY_SECONDS, function()
-            nudgeArmed = false
-            if windowShowing(self) then self:CaptureProfessionsNudged() end
-        end) and true or false
+    if foreignWindow(self) then
+        heads.file(false)
         return false
     end
-    nudgeRetries = 0
-    return self:CaptureProfessions() == true
+    return not waitForList(self) and self:CaptureProfessions() == true
 end

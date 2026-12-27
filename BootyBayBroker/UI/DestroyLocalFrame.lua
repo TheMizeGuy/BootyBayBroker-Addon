@@ -141,11 +141,11 @@ F.OUT_WORDS = {
 -- be said.
 F.STOP = {
     disabled = false, paused = false, latched = false, in_combat = false, in_flight = false,
-    outcome_unknown = false, dwell = false, no_target = false,
+    outcome_unknown = false, no_target = false, bags_full = false,
     cursor_busy = "cursorBusy", cursor_unreadable = "identity", spell_unknown = "noSpell",
     item_absent = "changed", slot_changed = "changed", count_changed = "changed",
     locked = "changed", player_locked = "playerHeld", identity_unreadable = "identity",
-    left_out = "leftOut", bags_full = "bagsFull",
+    left_out = "leftOut",
     price_changed = "price", proof_stale = "unknown", template_absent = "byHand",
     action_forbidden = "byHand", action_blocked = "byHand",
 }
@@ -183,21 +183,14 @@ function F.spellName(spellId, method)
         local name = ok and BBB.PlainValue(raw) or nil
         if type(name) == "string" and name ~= "" then return name end
     end
-    local info = rawget(_G, "GetSpellInfo")
-    if F.callable(info) then
-        local ok, raw = pcall(info, spellId)
-        local name = ok and BBB.PlainValue(raw) or nil
-        if type(name) == "string" and name ~= "" then return name end
-    end
     local word = F.METHOD[method or "disenchant"] or F.METHOD.disenchant
     return word()
 end
 
 -- Nil until the client has the item cached.
 function F.itemName(itemId)
-    local info = rawget(_G, "GetItemInfo")
     local item = rawget(_G, "C_Item")
-    if type(item) == "table" and F.callable(rawget(item, "GetItemInfo")) then info = item.GetItemInfo end
+    local info = type(item) == "table" and rawget(item, "GetItemInfo") or nil
     if not F.callable(info) then return nil end
     local ok, raw = pcall(info, itemId)
     local name = ok and BBB.PlainValue(raw) or nil
@@ -303,7 +296,7 @@ end
 
 function F.wayColumn(way, titleKey, titleFallback, more)
     local column = { key = way, titleKey = titleKey, titleFallback = titleFallback, cell = "money",
-        coinRoom = 1, figures = F.most(way), sample = F.widest(function(model)
+        sortable = false, coinRoom = 1, figures = F.most(way), sample = F.widest(function(model)
             local word = model[way] == nil and F.wordFor(way, model) or nil
             return word and word() or nil
         end) }
@@ -311,14 +304,15 @@ function F.wayColumn(way, titleKey, titleFallback, more)
     return column
 end
 
-F.ITEM = { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 120 }
+-- The list has one order (`DestroyLocal.lua`).
+F.ITEM = { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 120, sortable = false }
 -- Held back, the names keep their room before the reasons beside them do.
-F.HELD_ITEM = { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 240,
+F.HELD_ITEM = { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 240, sortable = false,
     floorSample = F.widest(function(model) return model.name end) }
-F.WHY_COLUMN = { key = "why", titleKey = "DESTROY_COL_WHY", titleFallback = "Why", cell = "text",
+F.WHY_COLUMN = { key = "why", titleKey = "DESTROY_COL_WHY", titleFallback = "Why", cell = "text", sortable = false,
     width = 64, maxWidth = 220, sample = F.widest(function(model) return model.why end), minWidth = 64 }
 F.METHOD_COLUMN = { key = "method", titleKey = "DESTROY_COL_METHOD", titleFallback = "Method",
-    cell = "text", width = 80, priority = 3, dropOrder = 1 }
+    cell = "text", width = 80, priority = 3, dropOrder = 1, sortable = false }
 F.VENDOR = F.wayColumn("vendor", "VENDOR_COL_VENDOR_PAYS", "Vendor", { dropOrder = 2 })
 F.AUCTION = F.wayColumn("auction", "DESTROY_COL_AUCTION", "Auction",
     { hint = function() return F.TEXT.auctionTip() end })
@@ -326,8 +320,8 @@ F.DISENCHANT = F.wayColumn("disenchant", "DESTROY_METHOD_DISENCHANT", "Disenchan
     { hint = function() return F.TEXT.disenchantTip() end })
 -- The way that brings most, and in the next column what it brings, under one heading.
 F.WAY_COLUMN = { key = "way", titleKey = "DESTROY_COL_BEST", titleFallback = "Best", cell = "text",
-    sample = F.widest(function(model) return model.wayWord end) }
-F.BRINGS = { key = "brings", cell = "money", coinRoom = 1, figures = F.most("brings") }
+    sortable = false, sample = F.widest(function(model) return model.wayWord end) }
+F.BRINGS = { key = "brings", cell = "money", sortable = false, coinRoom = 1, figures = F.most("brings") }
 
 function F.columns(view, methods)
     if view == "kept" then return { F.ITEM } end
@@ -397,8 +391,6 @@ function F.makeProvider(columns)
         end
         return nil
     end
-    function provider:idIsStable() return true end
-    function provider:sort() return false end
     local fields = { "name" }
     local function rowField(i, field) return provider.rows[i][field] end
     function provider:setFilter(text)
@@ -618,11 +610,7 @@ function F.stopText(said, byHand)
     if type(said) ~= "table" then return nil end
     local key = F.STOP[said.word]
     if not key then return nil end
-    if key == "byHand" then
-        if F.callable(byHand) then return byHand() end
-        return BBB.FormatLabel("DESTROY_BY_HAND", "Cast %s, then click it in your bags.",
-            F.spellName(13262, "disenchant"))
-    end
+    if key == "byHand" then return byHand() end
     if key == "price" then
         local diff = type(said.diff) == "table" and said.diff or {}
         -- The figures stand and only the best way changed, so there is no price to name.
@@ -639,11 +627,6 @@ function F.stopText(said, byHand)
         return F.methodsHeld() == 1 and F.TEXT.noSpellOne() or F.TEXT.noSpellAll()
     end
     return F.TEXT[key]()
-end
-
---- Nil where the press's own state says it or nothing is to be said.
-function BBB:DestroyLocalSaidText(said)
-    return F.stopText(said)
 end
 
 function BBB.DestroyLocalBuildPane(owner, parent, opts)
@@ -761,7 +744,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
 
     -- A stop, the press's state, or how to do it by hand.
     pane.line = UI.TextBlock(host, { maxLines = 3, font = "body", color = "text.hi" })
-    pane:Add(pane.line, { measure = true, pin = "bottom" })
+    pane:Add(pane.line, { measure = true })
     if pane.line ~= nil and F.callable(UI.AttachTooltip) then
         UI.AttachTooltip(pane.line, { bodyFn = function() return pane.lineTip end })
     end
@@ -769,7 +752,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
     local bar = UI.ActionBar(host, {})
     if bar == nil then return nil end
     pane.bar = bar
-    pane:Add(bar, { measure = true, pin = "bottom" })
+    pane:Add(bar, { measure = true })
     F.call(bar, "OnHeight", function()
         if pane.flowing then return end
         pane.flowing = true
@@ -812,7 +795,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
             foot.tip = tip
         end
     end
-    pane:Add(foot, { height = F.FOOT, pin = "bottom" })
+    pane:Add(foot, { height = F.FOOT })
 
     pane.providers = {}
     function pane:ProviderFor(view, methods)
@@ -967,6 +950,13 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
             F.spellName(spellId, row and row.method or "disenchant"))
     end
 
+    -- What stands where the press would: that the website has paused it, or how to do it by hand.
+    function pane:OffText()
+        local _, word = F.ask("DestroyPressReady")
+        local text = word == "paused" and F.ask("ActionFamilyReleaseOffText", "destroy", true) or nil
+        return type(text) == "string" and text ~= "" and text or pane:ByHand()
+    end
+
     -- The line with no row marked. "The rest" needs a cast in this showing and no hidden row; "to
     -- start" needs a first row whose pick starts the mark down its group. With no price held
     -- nothing is known of any row, and the line says that.
@@ -1028,9 +1018,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
                 state, stood = F.ask("DestroyPressState")
                 state = state or "none"
                 local said = F.ask("DestroyPressSaid")
-                -- The state below says full bags for as long as they are full.
-                if line == nil and type(said) == "table" and said ~= pane.dismissed
-                    and said.word ~= "bags_full" then
+                if line == nil and type(said) == "table" and said ~= pane.dismissed then
                     line = F.stopText(said, function() return pane:ByHand() end)
                     -- "Its price" means the marked row's, so a stopped row that is no longer marked
                     -- is named.
@@ -1045,12 +1033,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
                     end
                 end
                 if state == "off" then
-                    line = pane:ByHand()
-                    local _, word = F.ask("DestroyPressReady")
-                    if word == "paused" and F.callable(BBB.ActionFamilyReleaseOffText) then
-                        local ok, text = pcall(BBB.ActionFamilyReleaseOffText, BBB, "destroy", true)
-                        if ok and type(text) == "string" and text ~= "" then line = text end
-                    end
+                    line = pane:OffText()
                 elseif state == "latched" then
                     line = pane:ByHand()
                 else
@@ -1077,7 +1060,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
                 end
             else
                 state, stood = aimNothing()
-                line = line or pane:ByHand()
+                line = line or (F.PRESS[method] and pane:OffText() or pane:ByHand())
             end
         end
         -- The press's own state comes first: a spell it left waiting breaks the next piece clicked
@@ -1308,7 +1291,11 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
             "PLAYER_EQUIPMENT_CHANGED", "GET_ITEM_INFO_RECEIVED" }) do
             pcall(events.RegisterEvent, events, event)
         end
-        F.call(events, "SetScript", "OnEvent", function() pane:RequestPaint() end)
+        F.call(events, "SetScript", "OnEvent", function(_, event, _, loaded)
+            -- A refused item is no news, and painting anew would only ask for it again.
+            if event == "GET_ITEM_INFO_RECEIVED" and loaded == false then return end
+            pane:RequestPaint()
+        end)
     end
     -- A lock, a change to the kept list or a change in what is needed moves no stack, so no bag
     -- event tells of it. The header's counts follow too.

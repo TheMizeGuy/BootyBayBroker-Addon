@@ -402,7 +402,7 @@ end
 -- ── The working state of the first build ────────────────────────────────────
 
 function M.showWorking(p)
-    if p.workingShown or p.detached then return end
+    if p.workingShown then return end
     local model = p.working
     if type(model.progress) ~= "table" then model.progress = {} end
     model.progress.done, model.progress.total = M.cursor - 1, M.total
@@ -1230,7 +1230,7 @@ function M.register()
     if type(BBB.RegisterPriceSourcesListener) == "function" then
         pcall(BBB.RegisterPriceSourcesListener, BBB, M.onSourcesChanged)
     end
-    -- Absent on Retail, and loaded after this file elsewhere: asked at the first attach.
+    -- Loaded after this file, so asked at the first attach.
     if type(BBB.RegisterScanSnapshotListener) == "function" then
         pcall(BBB.RegisterScanSnapshotListener, BBB, M.onSourcesChanged)
     end
@@ -1282,7 +1282,7 @@ end
 
 -- A build paused while hidden resumes, unless a source opened or closed since.
 function M.onShown(p)
-    if p.detached or not M.visible(p.list) then return end
+    if not M.visible(p.list) then return end
     -- Ids a warm-up holds are this show's to use, so they hold off the idle release.
     if M.held.n == false and M.idleExpired() then M.release() end
     -- A hover built before the hide names the age it had then.
@@ -1851,9 +1851,7 @@ function S.continueLive()
     local live = M.live
     local job = S.job
     if job ~= nil and job.set == live then
-        if live.perm[job.field] ~= nil then
-            S.dropJob()
-        elseif not M.wanted(job.field) then
+        if not M.wanted(job.field) then
             -- No mount waits for this order any more, so it is finished as one made ahead.
             if job ~= S.nameJob and S.prepares(live) then job.prep = true else S.dropJob() end
         elseif S.ensure(live, job.field, true) then
@@ -2086,7 +2084,7 @@ function M.rebuildView(p)
     local linkId, node, fOn = p.linkId, p.node, p.fOn
     local searchOnly = text ~= "" and not (linkId or node or fOn)
     local pre, un, rn = 0, 0, 0
-    if M.state == "open" and set.n > 0 and not p.detached then
+    if M.state == "open" and set.n > 0 then
         local perm, cut = M.permFor(p, previous)
         local ids, dense, byId = set.ids, set.folded, M.folded
         local saved = p.lift and text ~= "" and W.namesPending() > 0 and M.savedFold or nil
@@ -2233,7 +2231,7 @@ end
 -- ── The provider (UI.List's contract) ───────────────────────────────────────
 
 function P.count(self)
-    if M.switchedOff() or M.state ~= "open" or self.detached then return 0 end
+    if M.switchedOff() or M.state ~= "open" then return 0 end
     return self.viewN
 end
 
@@ -2249,14 +2247,6 @@ function P.indexOfId(self, id)
         if ids[view[k]] == id then return k end
     end
     return nil
-end
-
-function P.idIsStable()
-    return true
-end
-
-function P.state()
-    return M.stateOf()
 end
 
 -- Runs for every row on screen, so it builds no string. A nil quote draws every figure as missing
@@ -2278,6 +2268,7 @@ function P.bind(self, row, index)
             low = W.qualityByte(id)
             if low == 0 then low = QUALITY_UNREAD end
             M.meta[id] = meta + low
+            if M.qualityRead(low) then M.arm() end
         end
         cell:BindItem(id, name, (low > 0 and low < QUALITY_UNREAD) and low - 1 or nil)
     end
@@ -2393,15 +2384,10 @@ function M.pack(level, ilvl, expac, usable, uncollected, upgrade)
     return ((((level * 1024 + ilvl) * 16 + expac) * 4 + usable) * 4 + uncollected) * 4 + upgrade
 end
 
-function M.unpackFacts(facts)
-    return floor(facts / 1048576), floor(facts / 1024) % 1024, floor(facts / 64) % 16,
-        floor(facts / 16) % 4, floor(facts / 4) % 4, facts % 4
-end
-
 M.QBIT = { [0] = 1, 2, 4, 8, 16, 32, 64, 128, 256 }
 
 -- 1 listed; 0 a fact fails it; 2 a fact is not read yet; 3 the client cannot say one. A failing
--- fact outranks an unread one. A quality not read yet passes, since the row's next bind reads it.
+-- fact outranks an unread one. A quality not read yet passes, until M.qualityRead.
 function M.admit(f, meta, facts, current)
     local low = (meta or 0) % 256
     if low > 0 and low <= 9 then
@@ -2636,9 +2622,7 @@ end
 
 -- The rows the filters still wait on, the rows decided, and the rows the search and category keep.
 function M.filterReading(p)
-    if type(p) ~= "table" or not p.fOn or M.state ~= "open" or p.detached then
-        return 0, 0, 0
-    end
+    if type(p) ~= "table" or not p.fOn or M.state ~= "open" then return 0, 0, 0 end
     local pending = p.unreadN - p.readDone
     if pending < 0 then pending = 0 end
     local total = p.preN
@@ -2845,13 +2829,12 @@ function M.attach(list, columns, opts)
     if type(reading.progress) ~= "table" then reading.progress = {} end
     local p = {
         columns = columns, cache = UI.RowCache(columns), list = list,
-        mode = opts.mode == "compact" and "compact" or "wide",
         view = {}, viewN = 0, viewHigh = 0, viewGen = -1,
         sortKey = "auctions", sortDir = "desc", sortField = "auctions", orderField = false,
         rawText = "", text = "", digitsId = false, linkId = false,
         lift = opts.whole == true, wholeId = false, wholeAt = false,
         node = false, accept = false,
-        working = working, workingShown = false, namesStale = false, detached = false,
+        working = working, workingShown = false, namesStale = false,
         anchorId = false, held = false, subRoom = false, subFit = {},
         builtText = "", builtPerm = -1, builtOrder = false, builtDir = false,
         builtNode = false, exact = false, builtExact = false,
@@ -2886,21 +2869,6 @@ function M.attach(list, columns, opts)
     M.onShown(p)
     pcall(list.SetProvider, list, p)
     return p
-end
-
-function M.detach(p)
-    if type(p) ~= "table" then return false end
-    local mounts = M.mounts
-    for k = #mounts, 1, -1 do
-        if mounts[k] == p then table.remove(mounts, k) end
-    end
-    M.clearWorking(p)
-    p.detached = true
-    M.noteReading(p)
-    R.watch()
-    if M.hooked[p.list] == p then M.hooked[p.list] = false end
-    M.onHidden()
-    return true
 end
 
 function M.progress()
@@ -2984,11 +2952,6 @@ function M.setNode(p, node)
     return M.remask(p)
 end
 
-function M.nodeOf(p)
-    if type(p) ~= "table" then return nil end
-    return p.node or nil
-end
-
 -- Holds the view to a linked item. Only the id is used: a random suffix or another language's
 -- client may have written the link's words.
 function M.setLinkFilter(p, id)
@@ -3053,40 +3016,22 @@ function W.cap()
     return bound(BBB.MARKET_NAMES_IN_FLIGHT, 200)
 end
 
--- Reads the cache alone where the client can say what it holds. The `GetItemInfo` fallback may ask
--- the server.
+-- Reads the cache alone, so no read asks the server.
 function W.cachedName(id)
     local ns = _G.C_Item
-    if type(ns) == "table" then
-        local cached, byId = ns.IsItemDataCachedByID, ns.GetItemNameByID
-        if type(cached) == "function" and type(byId) == "function" then
-            local ok, held = pcall(cached, id)
-            if not ok or not held then return nil end
-            local read, name = pcall(byId, id)
-            if read and type(name) == "string" and name ~= "" then return name end
-            return nil
-        end
-    end
-    local info = (type(ns) == "table" and ns.GetItemInfo) or _G.GetItemInfo
-    if type(info) ~= "function" then return nil end
-    local ok, name = pcall(info, id)
-    if ok and type(name) == "string" and name ~= "" then return name end
+    if type(ns) ~= "table" then return nil end
+    local ok, held = pcall(ns.IsItemDataCachedByID, id)
+    if not ok or not held then return nil end
+    local read, name = pcall(ns.GetItemNameByID, id)
+    if read and type(name) == "string" and name ~= "" then return name end
     return nil
 end
 
--- A nil from `GetItemQualityByID` means the item is not cached, and `GetItemInfo` would answer
--- nothing either.
+-- Nil while the item is not cached.
 function W.quality(id)
     local ns = _G.C_Item
-    local read = type(ns) == "table" and ns.GetItemQualityByID or nil
-    if type(read) == "function" then
-        local ok, quality = pcall(read, id)
-        if ok and type(quality) == "number" then return quality end
-        return nil
-    end
-    local info = (type(ns) == "table" and ns.GetItemInfo) or _G.GetItemInfo
-    if type(info) ~= "function" then return nil end
-    local ok, _, _, quality = pcall(info, id)
+    if type(ns) ~= "table" then return nil end
+    local ok, quality = pcall(ns.GetItemQualityByID, id)
     if ok and type(quality) == "number" then return quality end
     return nil
 end
@@ -3144,9 +3089,25 @@ function M.learn(id, name)
             end
         end
     end
-    local meta = M.meta[id] or 0
-    M.meta[id] = meta - meta % 256 + W.qualityByte(id)
+    local meta, low = M.meta[id] or 0, W.qualityByte(id)
+    M.meta[id] = meta - meta % 256 + low
+    M.qualityRead(low)
     W.landed = true
+end
+
+-- A row is listed until its quality is read (M.admit), so where a filter leaves that quality out the
+-- view is redone. True where one is.
+function M.qualityRead(low)
+    if M.state ~= "open" then return false end
+    local mounts, owed = M.mounts, false
+    for k = 1, #mounts do
+        local p = mounts[k]
+        if p.fOn and not p.qPass[low] then
+            p.namesStale = true
+            W.followOwed, owed = true, true
+        end
+    end
+    return owed
 end
 
 -- The quality plus one, or 0 where it could not be read.
@@ -3227,13 +3188,7 @@ function W.ask(id)
     W.inflightN = W.inflightN + 1
     W.tries[id] = (W.tries[id] or 0) + 1
     local ns = _G.C_Item
-    local load = type(ns) == "table" and ns.RequestLoadItemDataByID or nil
-    if type(load) == "function" then
-        pcall(load, id)
-    else
-        local info = (type(ns) == "table" and ns.GetItemInfo) or _G.GetItemInfo
-        if type(info) == "function" then pcall(info, id) end
-    end
+    if type(ns) == "table" then pcall(ns.RequestLoadItemDataByID, id) end
 end
 
 -- "stop" ends the turn's names; "wait" holds the item for capacity.
@@ -3528,7 +3483,7 @@ end
 -- one.
 
 R.frame, R.listening = false, false
-R.recordsWanted, R.tipsWanted = false, false
+R.recordsWanted = false
 -- A follow-up owed at once: the reader finished its rows, or an event moved a fact.
 R.followNow = false
 -- After an event, at most `HOLD_TURNS` walks in a row skip the rows already answered, so a burst of
@@ -3552,10 +3507,11 @@ R.MAX_LINES = 64
 -- The facts each event moves: 1 usable, 2 uncollected, 3 both, 4 the equipped levels. A collection
 -- moves both, because its known line is drawn in the client's red. The profession window's list
 -- update is left out: it fires while the window is open, and the skill and recipe events cover it.
-R.EVENTS = { "PLAYER_LEVEL_UP", "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED",
+-- At PLAYER_LEVEL_UP the client may still draw for the old level.
+R.EVENTS = { "PLAYER_LEVEL_UP", "PLAYER_LEVEL_CHANGED", "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED",
     "PLAYER_EQUIPMENT_CHANGED", "TRANSMOG_COLLECTION_UPDATED", "NEW_MOUNT_ADDED",
     "NEW_PET_ADDED", "NEW_TOY_ADDED" }
-R.MOVES = { PLAYER_LEVEL_UP = 1, SKILL_LINES_CHANGED = 1, NEW_RECIPE_LEARNED = 3,
+R.MOVES = { PLAYER_LEVEL_UP = 1, PLAYER_LEVEL_CHANGED = 1, SKILL_LINES_CHANGED = 1, NEW_RECIPE_LEARNED = 3,
     PLAYER_EQUIPMENT_CHANGED = 4, TRANSMOG_COLLECTION_UPDATED = 3, NEW_MOUNT_ADDED = 3,
     NEW_PET_ADDED = 3, NEW_TOY_ADDED = 3 }
 
@@ -3578,7 +3534,7 @@ function R.watch()
         if f.usable or f.uncollected or f.upgrades then tips = true end
         if f.minLevel > 0 or f.maxLevel > 0 or f.expansion then records = true end
     end
-    R.recordsWanted, R.tipsWanted = records or tips, tips
+    R.recordsWanted = records or tips
     if tips then R.listen(true) end
 end
 
@@ -4065,10 +4021,11 @@ end
 
 function R.hasRanged()
     if R.ranged == nil then
-        local read = _G.GetInventorySlotInfo
-        local ok, slot = false, nil
-        if type(read) == "function" then ok, slot = pcall(read, "RANGEDSLOT") end
-        R.ranged = ok and type(slot) == "number"
+        local doll = _G.C_PaperDollInfo
+        local read = type(doll) == "table" and doll.IsRangedSlotShown or nil
+        local ok, shown = false, nil
+        if type(read) == "function" then ok, shown = pcall(read) end
+        R.ranged = ok and BBB.PlainValue(shown) == true
     end
     return R.ranged
 end
@@ -4267,7 +4224,8 @@ end
 
 -- What breaking a piece of the item down brings, `suffix` its version (0 for the plain one), for
 -- the rule's `item.broken`: false where a material of it has no sure price, nil for a piece that is not broken
--- down. Every piece one bracket covers gives the same, so a pass asks BBB:DisenchantFigures once a bracket.
+-- down, and with `item.unread` for one the client gives no answer for. Every piece one bracket covers gives the
+-- same, so a pass asks BBB:DisenchantFigures once a bracket.
 function DL.broken(rule, ctx, item, suffix)
     if not ctx.disenchants then return nil end
     local id = item.itemId
@@ -4276,8 +4234,8 @@ function DL.broken(rule, ctx, item, suffix)
         return nil
     end
     local link = BBB:ItemVersionString(id, suffix)
-    local bracket, loading = BBB:DisenchantBracket(id, link)
-    if loading then item.unread = true end
+    local bracket, loading, unread = BBB:DisenchantBracket(id, link)
+    if loading or unread then item.unread = true end
     if type(bracket) ~= "table" then return nil end
     local held = ctx.brackets[bracket]
     if held == nil then
@@ -4401,7 +4359,7 @@ function DL.judgeOld(lines)
         -- An item the client has not loaded, or a version nothing names, is not judged.
         if DL.cached(id) and (DL.kindOf(id) == "versions") == (suffix > 0) and (variant ~= nil) == (suffix > 0) then
             local row, why = DL.judge(rule, ctx, id, into, item, variant)
-            local q, known = variant ~= nil and DL.vq or into, item.broken ~= false
+            local q, known = variant ~= nil and DL.vq or into, item.broken ~= false and not item.unread
             if line.capBasis == "market" then known = rule.valued(q, ctx, item.kind) end
             if known and row ~= nil then
                 out[k] = row
@@ -4561,7 +4519,11 @@ function DL.age()
     local ok, now = pcall(BBB.ServerNow, BBB)
     if not ok or type(now) ~= "number" then return end
     local kept, moved = {}, false
-    if DL.fresh > 0 and now > DL.freshEnds then DL.fresh, moved = 0, true end
+    if DL.fresh > 0 and now > DL.freshEnds then
+        DL.fresh, moved = 0, true
+        -- Nor does an item still owed count among them, to be taken back when it is judged again.
+        for _, held in pairs(DL.owed) do held.fresh = false end
+    end
     for _, row in ipairs(DL.rows) do
         if now > row.endsAt then
             if rule.renewable(row, DL.ctx, now) then DL.stale = DL.stale + 1 end
@@ -4723,14 +4685,17 @@ function M.standIn(list)
         if M.standIns[k] == list then return false end
     end
     M.standIns[#M.standIns + 1] = list
+    local function shown()
+        M.hiddenAt = false
+        if M.workRemains() then M.arm() end
+        if M.state == "open" then M.armTick() end
+    end
     if type(list.HookScript) == "function" then
         pcall(list.HookScript, list, "OnHide", function() M.onHidden() end)
-        pcall(list.HookScript, list, "OnShow", function()
-            M.hiddenAt = false
-            if M.workRemains() then M.arm() end
-            if M.state == "open" then M.armTick() end
-        end)
+        pcall(list.HookScript, list, "OnShow", shown)
     end
+    -- One already on screen had its show before the hook.
+    if M.visible(list) then shown() end
     return true
 end
 
@@ -4762,9 +4727,7 @@ BBB._marketShared = {
     -- What a row's hover says of an item's prices, for a list of the frames' own.
     hoverLines = function(id, write) return P.hoverLines(nil, id, nil, write) end,
     attach = M.attach,
-    detach = M.detach,
     validate = M.validate,
-    invalidate = function() M.trigger() end,
     progress = M.progress,
     behind = M.behind,
     sourcesAhead = M.sourcesAhead,
@@ -4784,16 +4747,10 @@ BBB._marketShared = {
     sublineWidth = M.sublineWidth,
     sortKeys = SORT_KEYS,
     setNode = M.setNode,
-    nodeOf = M.nodeOf,
     countFor = M.countFor,
     setLinkFilter = M.setLinkFilter,
-    setFilters = function(p, f) return P.setFilters(p, f) end,
-    filtering = function(p) return type(p) == "table" and p.fOn == true end,
-    filtersActive = M.filtersActive,
     filterReading = M.filterReading,
     filterBlame = M.filterBlame,
-    anchor = M.anchor,
-    restore = M.restore,
     onChange = M.onChange,
     state = M.stateOf,
     warm = M.warm,

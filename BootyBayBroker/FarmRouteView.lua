@@ -105,11 +105,10 @@ end
 --- left, cut where it must; where the name does not fit whole beside the figure, its last part
 --- goes first where it is `band.yields`, and then the figure opens Row B and `band.facts` follows
 --- it. Every region is the band's own: `band.rowA`, `band.rowB`. Where the facts may be said in fewer
---- words, `band.say(n)` draws them `n` steps shorter and answers false past the last. Answers
---- whether the figure stands in Row A.
+--- words, `band.say(n)` draws them `n` steps shorter and answers false past the last.
 function V.layBand(band)
     local width = band.width
-    if type(width) ~= "number" or width <= 0 then return true end
+    if type(width) ~= "number" or width <= 0 then return end
     local right = width
     for _, press in ipairs(band.presses or {}) do
         if press ~= nil and shown(press) then
@@ -160,8 +159,6 @@ function V.layBand(band)
         end
         put(band.facts, band.rowB, from, width - from, true)
     end
-    band.figureInRowA = inRowA
-    return inRowA
 end
 
 -- The band's facts with as many of their words as `room` holds (band.say); answers whether they then
@@ -175,7 +172,7 @@ function V.factsIn(band, room)
     end
     return true
 end
-function BBB.FarmBandLay(band) return V.layBand(band) end
+function BBB.FarmBandLay(band) V.layBand(band) end
 
 function V.layHovers(card)
     for _, pair in ipairs({ { card.lapHover, card.meta }, { card.goldHover, card.gold }, { card.nameHover, card.name } }) do
@@ -198,8 +195,6 @@ function V.lay(card)
             presses = { card.press } })
     end
     V.layHovers(card)
-    card.height = M.BAND
-    return M.BAND
 end
 
 local function hoverOver(parent, region, opts)
@@ -261,10 +256,6 @@ local function buildCard(host)
     function card:SetTextWidth(width)
         if type(width) == "number" then self.width = width end
         V.lay(self)
-    end
-    function card:ContentHeight()
-        if self.route == nil then return 0 end
-        return V.lay(self)
     end
     return card
 end

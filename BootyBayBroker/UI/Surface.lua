@@ -28,22 +28,6 @@ local function ask(name, a, b, c)
     return value, second, third
 end
 
-local function themeRow(token, fallback)
-    local t = UI.Theme
-    if type(t) ~= "table" or type(t.row) ~= "function" then return fallback end
-    local ok, value = pcall(t.row, token)
-    if ok and type(value) == "number" then return value end
-    return fallback
-end
-
-local function themeSpace(token, fallback)
-    local t = UI.Theme
-    if type(t) ~= "table" or type(t.space) ~= "function" then return fallback end
-    local ok, value = pcall(t.space, token)
-    if ok and type(value) == "number" then return value end
-    return fallback
-end
-
 -- Only the view on screen is painted and arms its press: `UI.ConfirmButton` refuses a task another
 -- live button holds.
 local function viewIsVisible(view)
@@ -65,6 +49,17 @@ end
 local function inFlight(press)
     local phase = call(press, "Phase")
     return phase == "pending" or phase == "blizzard_confirm"
+end
+
+-- One of a lane's calls, from the press that makes it. An error in it goes on the list `/bbb errors`
+-- opens. `calls()` answers what moves once the game has the lane's call: where that moved, only the
+-- answer is lost, and the press waits for what the lane sees.
+local function send(calls, method, ...)
+    local before = calls()
+    local ran, ok, reason, detail = pcall(BBB[method], BBB, ...)
+    if ran then return ok, reason, detail end
+    if type(BBB.NoteFault) == "function" then BBB.NoteFault("event", ok, "press") end
+    return calls() ~= before
 end
 
 -- ── The plan's tasks this character may work ────────────────────────────────
@@ -111,9 +106,9 @@ local function planWatch()
     end
 end
 
--- Read once per plan, because `BBB:WorkflowTasks()` deep-copies on every call. Answers a reader
--- (every task of the kind, then those in scope in display order) and a check to run on every
--- refresh, true when the plan moved.
+-- Read once per plan, so that a refresh sorts nothing. `BBB:WorkflowTasks()` hands out the plan's own
+-- list and records: read them, never write to them. Answers a reader (every task of the kind, then
+-- those in scope in display order) and a check to run on every refresh, true when the plan moved.
 local function planTasks(kind)
     local all, scoped = nil, nil
     local moved = planWatch()
@@ -169,8 +164,8 @@ local function refreshScheduler(refresh)
 end
 
 UI.Surface = {
-    call = call, ask = ask, themeRow = themeRow, themeSpace = themeSpace,
-    viewIsVisible = viewIsVisible, inFlight = inFlight,
+    call = call, ask = ask, themeRow = UI.Theme.row, themeSpace = UI.Theme.space,
+    viewIsVisible = viewIsVisible, inFlight = inFlight, send = send,
     inScope = inScope, byDisplayOrder = byDisplayOrder,
     planWatch = planWatch, planTasks = planTasks,
     refreshScheduler = refreshScheduler,

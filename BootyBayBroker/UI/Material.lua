@@ -38,8 +38,8 @@
 --                Theme.border's four strips
 --   Material.pill(frame, opts)     a shape with fully round ends
 --       opts: token ("thumb"), axis ("h" or "v": the long side), thickness (units, when
---             the frame's own is not yet known), lit (0..1: rounded by its light across
---             its thickness), rim (a token: a one-pixel capsule ring round it, handle.rim)
+--             the frame's own is not yet known), lit (0..1, for "v": rounded by its light
+--             from its left), rim (a token: a one-pixel capsule ring round it, handle.rim)
 --       regions: 3, and the rim's 8
 --   Material.dot(frame, opts)      a disc
 --       opts: token ("accent"), size (units, 6), point (an anchor tuple, default CENTER)
@@ -71,8 +71,7 @@
 --       regions: 1
 --   Material.grain(frame, opts)    the tiled grain over a large ground
 --       opts: token ("grain"), top and bottom (its alpha there as shares of the token's,
---             graded between them, for a grain fading with a band; drawn only where the
---             client grades)
+--             graded between them, for a grain fading with a band)
 --       regions: 1
 --   Material.wash(frame, opts)     added light over a row or a plate
 --       opts: token ("wash"), fade (true: from the leading edge to nothing at the far
@@ -90,11 +89,11 @@
 --       regions: 8 (its corners, then its top, bottom, left and right edges)
 --
 --   Material.surface(frame, name, opts)   a named surface, composed from Theme.material(name)
---       opts: state (the state to build in), layer, pill ("h" or "v": the fill is a pill
---             along that side, for a frame as round-ended as it is thin whatever the
---             recipe's radius: a scrollbar's track and thumb), quiet (true: at rest it
---             wears the recipe's `quiet` fields, a glyph-only chrome press's), grain
---             (false: none), sideDepth (the left shade's depth for this one; "corner")
+--       opts: pill ("h" or "v": the fill is a pill along that side, for a frame as
+--             round-ended as it is thin whatever the recipe's radius: a scrollbar's track
+--             and thumb), quiet (true: at rest it wears the recipe's `quiet` fields, a
+--             glyph-only chrome press's), grain (false: none), sideDepth (the left shade's
+--             depth for this one; "corner")
 --       answers a SURFACE, or nil for a name the theme does not ship:
 --         surface:SetState(state)   "hover", "press", "disabled", "focus", "selected",
 --                                   "drag" as the recipe names them; nil is rest. Re-tints,
@@ -110,15 +109,15 @@
 --         surface:Ink()             the token a caption on it wears in that state, and
 --                                   whether the caption casts its shadow (false: pass
 --                                   it to Theme.SetTextShadow)
---         surface:Show() / :Hide() / :SetShown(v) / :IsShown()
---         surface:Repaint() / :Recut()
---         surface:Count()           regions drawn on the frame and its shadow
+--         surface:Show() / :Hide() / :SetShown(v) / :IsShown() / :Recut()
 --         surface.parts             the handles by role: fill, lip, base, drop, brow, foot,
---                                   shade, side, edge, ring, rim, bevel, shadow, grain
+--                                   shade, side, edge, ring, shadow, grain. A recipe's rim
+--                                   and bevel are the window's to draw, over its chrome
+--                                   (UI/Window.lua)
 --         surface.flat              true on the flat arm
 --         surface.hue               the hue scope it was built under (Theme.hueOf), whose
 --                                   recipe it wears (Theme.material(name, hue)), or nil
---       regions: window 11 + a shadow's 9, chrome 2, stone 2, slate 2, well 12, card 10,
+--       regions: window 6 + a shadow's 9, chrome 2, stone 2, slate 2, well 12, card 10,
 --                band 9, overlay 16 + 9, field 10 (and its ring's 8 at its first focus), a
 --                press plate 9 (17 under the stone, its ring's 8 with them), tab 5, track
 --                10, thumb 7; as a pill, the pill's 3 and no line or shade
@@ -138,12 +137,9 @@
 -- strips. Anything else falls to it when the client does not load the art (SetTexture
 -- answers false): the fill is one colour texture, a ring is four strips, a pill or a dot
 -- a square, and a shadow, the grain and a spinner's mark draw nothing; a named surface
--- then wears its recipe's `flatEdge` as a four-strip border and no light. A client
--- without SetGradient gets fills of one tone and no shade or sheen; one without
--- SetBlendMode gets its light blended instead of added; one without texture tiling no
--- grain; one without animation groups a spinner that stands still. A client that lacks
--- one of the host bevel's atlases draws none of it (handle.flat). Each is recorded once
--- in Theme.diagnostics(), under a key in Material.NOTES.
+-- then wears its recipe's `flatEdge` as a four-strip border and no light. A client that
+-- lacks one of the host bevel's atlases draws none of it (handle.flat). Each is recorded
+-- once in Theme.diagnostics().
 
 local ADDON_NAME, BBB = ...
 
@@ -159,11 +155,7 @@ UI.Material = Material
 local FOLDER = (type(ADDON_NAME) == "string" and ADDON_NAME ~= "")
     and ("Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\Surfaces\\") or nil
 
-local NOTE = {
-    art = "material.art", gradient = "material.gradient", blend = "material.blend",
-    animation = "material.animation", tile = "material.tile", host = "material.host",
-}
-Material.NOTES = NOTE
+local NOTE = { art = "material.art", host = "material.host" }
 
 -- The share of a `Round` file one corner spans, per radius, and of the `Shadow` file.
 local CORNER = { [2] = 0.125, [3] = 0.1875, [4] = 0.25 }
@@ -216,12 +208,10 @@ end
 -- Files the client refused this session, so each is asked for once.
 local refused = {}
 
--- Only an explicit `false` or a raise is a refusal. The filter is dropped where a client does not
--- take it.
+-- Only an explicit `false` or a raise is a refusal.
 local function load(texture, path, wrap)
     if path == nil or refused[path] or not has(texture, "SetTexture") then return false end
     local ok, loaded = pcall(texture.SetTexture, texture, path, wrap, wrap, "TRILINEAR")
-    if not ok then ok, loaded = pcall(texture.SetTexture, texture, path, wrap, wrap) end
     if not ok or loaded == false then
         refused[path] = true
         return false
@@ -469,20 +459,13 @@ local function unsnapRun(from, regions)
     end
 end
 
--- Makes the pieces past the first: an odd step makes one, the even step after it loads its file.
--- `buildPieces` tells by the step which of the two failed.
-local function makeRun(from, frame, regions, count, path, layer, sublevel)
-    for i = floor(from / 2) + 2, count do
-        local n = 2 * i - 3
-        if n > from then
-            step = n
-            local piece = frame:CreateTexture(nil, layer, nil, sublevel)
-            if type(piece) ~= "table" then return end
-            regions[i] = piece
-        end
-        step = n + 1
-        if not refused[path]
-            and regions[i]:SetTexture(path, nil, nil, "TRILINEAR") == false then
+-- Makes the pieces past the first, each with the file on it.
+local function makeRest(frame, regions, count, path, layer, sublevel)
+    for i = 2, count do
+        local piece = frame:CreateTexture(nil, layer, nil, sublevel)
+        if type(piece) ~= "table" then return end
+        regions[i] = piece
+        if not refused[path] and piece:SetTexture(path, nil, nil, "TRILINEAR") == false then
             refused[path] = true
         end
     end
@@ -496,23 +479,11 @@ local function buildPieces(handle, frame, layout, path, layer, sublevel)
     if first == nil then return false end
     regions[1] = first
     if not load(first, path) then return false end
-    local outer, from = step, 0
-    step = 0
-    while not pcall(makeRun, from, frame, regions, #layout, path, layer, sublevel) do
-        if step % 2 == 1 then break end
-        -- Asks again without the filter, which a client may not take (as in `load`).
-        from = step
-        local piece = regions[from / 2 + 1]
-        if has(piece, "SetTexture") then
-            local ok, loaded = pcall(piece.SetTexture, piece, path, nil, nil)
-            if not ok or loaded == false then refused[path] = true end
-        end
-    end
-    step = outer
-    if #regions < #layout then
-        for made = #regions, 2, -1 do
-            call(regions[made], "Hide")
-            regions[made] = nil
+    local made = pcall(makeRest, frame, regions, #layout, path, layer, sublevel)
+    if not made or #regions < #layout then
+        for i = #regions, 2, -1 do
+            call(regions[i], "Hide")
+            regions[i] = nil
         end
         return false
     end
@@ -531,27 +502,13 @@ end
 -- ── Gradients ───────────────────────────────────────────────────────────────
 
 -- Shared by every gradient, since `SetGradient` reads them at the call.
-local stops = { low = nil, high = nil, tried = false }
+local stopLow, stopHigh = nil, nil
 
 local function gradientStops()
-    if not stops.tried then
-        stops.tried = true
-        local create = _G.CreateColor
-        if type(create) == "function" then
-            local okLow, low = pcall(create, 1, 1, 1, 1)
-            local okHigh, high = pcall(create, 1, 1, 1, 1)
-            if okLow and okHigh and type(low) == "table" and type(high) == "table" then
-                stops.low, stops.high = low, high
-            end
-        end
+    if stopLow == nil then
+        stopLow, stopHigh = _G.CreateColor(1, 1, 1, 1), _G.CreateColor(1, 1, 1, 1)
     end
-    return stops.low, stops.high
-end
-
-local function canGrade(texture)
-    if has(texture, "SetGradient") and gradientStops() ~= nil then return true end
-    Theme.note(NOTE.gradient)
-    return false
+    return stopLow, stopHigh
 end
 
 -- Low is the bottom when vertical and the left when horizontal.
@@ -562,12 +519,8 @@ local function grade(texture, orientation, r1, g1, b1, a1, r2, g2, b2, a2)
     return call(texture, "SetGradient", orientation, low, high)
 end
 
--- A client without blend modes blends the light instead of adding it, which looks the same at these
--- strengths.
 local function blend(texture, mode)
-    if mode == nil or mode == "BLEND" then return end
-    if has(texture, "SetBlendMode") and call(texture, "SetBlendMode", mode) then return end
-    Theme.note(NOTE.blend)
+    if mode ~= nil and mode ~= "BLEND" then call(texture, "SetBlendMode", mode) end
 end
 
 -- ── Fill ────────────────────────────────────────────────────────────────────
@@ -592,7 +545,7 @@ local function paintFill(handle, r, g, b, a)
     local lift = handle.lift or 0
     local tr, tg, tb = r + (1 - r) * lift, g + (1 - g) * lift, b + (1 - b) * lift
     local fr, fg, fb = r * (1 - lit), g * (1 - lit), b * (1 - lit)
-    local graded = (lit > 0 or lift > 0) and handle.graded
+    local graded = lit > 0 or lift > 0
     if handle.flat then
         local texture = regions[1]
         if graded then
@@ -646,7 +599,6 @@ function Material.fill(frame, opts)
         handle.flat = true
         call(first, "SetAllPoints", frame)
     end
-    handle.graded = (handle.lit > 0 or handle.lift > 0) and canGrade(first)
     handle:Repaint()
     return handle
 end
@@ -875,23 +827,17 @@ local function showPill(handle, shown)
     if handle.rim ~= nil then handle.rim:SetShown(shown) end
 end
 
--- Lighter on the side the light comes from: the top of a lying pill, the left of a standing one.
+-- Lighter on its left, the side the light comes from.
 local function paintPill(handle, r, g, b, a)
     local lit = handle.lit
-    if handle.flat or not handle.graded or lit <= 0 then
+    if handle.flat or lit <= 0 then
         paintSolid(handle, r, g, b, a)
         return
     end
     local lr, lg, lb = r + (1 - r) * lit, g + (1 - g) * lit, b + (1 - b) * lit
     local dr, dg, db = r * (1 - lit), g * (1 - lit), b * (1 - lit)
     local regions = handle.regions
-    for i = 1, #regions do
-        if handle.axis == "v" then
-            grade(regions[i], "HORIZONTAL", lr, lg, lb, a, dr, dg, db, a)
-        else
-            grade(regions[i], "VERTICAL", dr, dg, db, a, lr, lg, lb, a)
-        end
-    end
+    for i = 1, #regions do grade(regions[i], "HORIZONTAL", lr, lg, lb, a, dr, dg, db, a) end
 end
 
 function Material.pill(frame, opts)
@@ -899,7 +845,7 @@ function Material.pill(frame, opts)
     local handle = newHandle(frame, opts.token or "thumb", opts.alpha)
     handle.axis = opts.axis == "v" and "v" or "h"
     handle.thickness = tonumber(opts.thickness)
-    handle.lit = litOf(opts.lit)
+    handle.lit = handle.axis == "v" and litOf(opts.lit) or 0
     handle.paint = paintPill
     local layout = handle.axis == "v" and LAYOUT.pillV or LAYOUT.pillH
     local layer, sublevel = opts.layer or "ARTWORK", opts.sublevel
@@ -911,7 +857,6 @@ function Material.pill(frame, opts)
         end
         handle.cut = cutPill
         cutPill(handle, grid)
-        handle.graded = handle.lit > 0 and canGrade(handle.regions[1])
         if Theme.color(opts.rim) ~= nil then
             handle.rim = Material.ring(frame, { token = opts.rim, capsule = handle.axis,
                 thickness = handle.thickness, layer = layer, sublevel = (sublevel or 0) + 1,
@@ -1095,17 +1040,11 @@ local function paintShade(handle, r, g, b, a)
     end
 end
 
--- Nil, and nothing drawn, where the client cannot grade.
+-- White, for the gradient to tint.
 local function gradedTexture(handle, frame, layer, sublevel)
     local texture = newTexture(frame, layer, sublevel)
     if texture == nil then return nil end
     handle.regions[1] = texture
-    if not canGrade(texture) then
-        handle.flat = true
-        handle.paint = nil
-        call(texture, "Hide")
-        return nil
-    end
     call(texture, "SetColorTexture", 1, 1, 1, 1)
     return texture
 end
@@ -1156,18 +1095,14 @@ function Material.grain(frame, opts)
     local texture = newTexture(frame, opts.layer or "BACKGROUND", opts.sublevel or -5)
     if texture == nil then return handle end
     handle.regions[1] = texture
-    local tiles = has(texture, "SetHorizTile") and has(texture, "SetVertTile")
-    local fades = opts.top ~= nil or opts.bottom ~= nil
-    local drawn = tiles and load(texture, file("Grain"), "REPEAT")
-    if not drawn then Theme.note(tiles and NOTE.art or NOTE.tile) end
-    -- A grain that should fade but cannot is not drawn at all.
-    if not drawn or (fades and not canGrade(texture)) then
+    if not load(texture, file("Grain"), "REPEAT") then
+        Theme.note(NOTE.art)
         handle.flat = true
         handle.paint = nil
         call(texture, "Hide")
         return handle
     end
-    if fades then
+    if opts.top ~= nil or opts.bottom ~= nil then
         handle.top, handle.bottom = tonumber(opts.top) or 1, tonumber(opts.bottom) or 1
         handle.paint = paintGrainFade
     end
@@ -1196,7 +1131,7 @@ function Material.wash(frame, opts)
         call(texture, "SetAllPoints", frame)
     end
     blend(texture, opts.blend or "ADD")
-    if opts.fade == true and canGrade(texture) then
+    if opts.fade == true then
         call(texture, "SetColorTexture", 1, 1, 1, 1)
         handle.paint = paintFade
     end
@@ -1234,13 +1169,7 @@ local function paintBevel(handle, r, g, b, a)
     if fr == nil then fr, fg, fb, fa = r, g, b, a end
     call(regions[1], "SetColorTexture", r, g, b, a)
     call(regions[2], "SetColorTexture", fr, fg, fb, fa)
-    for i = 3, 4 do
-        if handle.graded then
-            grade(regions[i], "VERTICAL", fr, fg, fb, fa, r, g, b, a)
-        else
-            call(regions[i], "SetColorTexture", r, g, b, a)
-        end
-    end
+    for i = 3, 4 do grade(regions[i], "VERTICAL", fr, fg, fb, fa, r, g, b, a) end
 end
 
 function Material.bevel(frame, opts)
@@ -1263,10 +1192,7 @@ function Material.bevel(frame, opts)
         Theme.unsnap(strip)
         handle.regions[i] = strip
     end
-    handle.graded = canGrade(handle.regions[3])
-    if handle.graded then
-        for i = 3, 4 do call(handle.regions[i], "SetColorTexture", 1, 1, 1, 1) end
-    end
+    for i = 3, 4 do call(handle.regions[i], "SetColorTexture", 1, 1, 1, 1) end
     cutBevel(handle, opts.grid or {})
     handle:Repaint()
     return handle
@@ -1357,15 +1283,8 @@ end
 
 -- ── Spinner ─────────────────────────────────────────────────────────────────
 
-local function spinnerShown(holder)
-    local handle = holder._spinner
-    if handle ~= nil and handle.group ~= nil then call(handle.group, "Play") end
-end
-
-local function spinnerHidden(holder)
-    local handle = holder._spinner
-    if handle ~= nil and handle.group ~= nil then call(handle.group, "Stop") end
-end
+local function spinnerShown(holder) call(holder._spinner.group, "Play") end
+local function spinnerHidden(holder) call(holder._spinner.group, "Stop") end
 
 -- Another size in pixels may need another glyph sheet.
 local function cutSpinner(handle, grid)
@@ -1414,10 +1333,6 @@ function Material.spinner(frame, opts)
     handle:Repaint()
     local _, group = call(mark, "CreateAnimationGroup")
     local _, turn = call(group, "CreateAnimation", "Rotation")
-    if type(turn) ~= "table" then
-        Theme.note(NOTE.animation)
-        return handle
-    end
     call(turn, "SetDegrees", -360)
     call(turn, "SetDuration", tonumber(opts.seconds) or 1)
     call(group, "SetLooping", "REPEAT")
@@ -1501,8 +1416,6 @@ local function apply(surface)
         local lit, lift = litOf(look.lit), litOf(look.lift)
         if fill.lit ~= lit or fill.lift ~= lift then
             fill.lit, fill.lift = lit, lift
-            fill.graded = (lit > 0 or lift > 0) and fill.regions[1] ~= nil
-                and canGrade(fill.regions[1])
             if fill.token == ground and fill.alpha == nil then fill:Repaint() end
         end
     end
@@ -1526,10 +1439,8 @@ local function apply(surface)
     dress(parts.edge, look.edge, visible)
     lateRing(surface, look)
     dress(parts.ring, look.ring, visible)
-    dress(parts.rim, look.rim, visible)
     if parts.grain ~= nil then parts.grain:SetShown(visible) end
     if parts.shadow ~= nil then parts.shadow:SetShown(visible) end
-    if parts.bevel ~= nil then parts.bevel:SetShown(visible) end
 end
 
 function Surface:SetState(state)
@@ -1541,10 +1452,10 @@ end
 
 function Surface:State() return self.state end
 
-local PARTS = { "lip", "foot", "shade", "side", "brow", "base", "drop", "edge", "ring", "rim",
-    "grain", "shadow", "bevel" }
+local PARTS = { "lip", "foot", "shade", "side", "brow", "base", "drop", "edge", "grain",
+    "shadow" }
 
--- The same shape, and no part the build did not make. The ring is made later, on demand.
+-- The same shape, and no part the build did not make. A ring is made on demand.
 local function fits(surface, recipe)
     local built = surface.recipe
     if surface.pill == nil and ((recipe.radius or 0) ~= (built.radius or 0)
@@ -1555,10 +1466,7 @@ local function fits(surface, recipe)
         return surface.frame._borderPath ~= nil or not uses(recipe, "flatEdge")
     end
     for i = 1, #PARTS do
-        local key = PARTS[i]
-        if key ~= "ring" and surface.parts[key] == nil and uses(recipe, key) then
-            return false
-        end
+        if surface.parts[PARTS[i]] == nil and uses(recipe, PARTS[i]) then return false end
     end
     return true
 end
@@ -1589,23 +1497,24 @@ function Surface:Show() self:SetShown(true) end
 function Surface:Hide() self:SetShown(false) end
 function Surface:IsShown() return self.shown end
 
-function Surface:Repaint()
-    for _, part in pairs(self.parts) do part:Repaint() end
-    if self.flat then apply(self) end
-end
-
 function Surface:Recut()
     local grid = {}
     for _, part in pairs(self.parts) do part:Recut(grid) end
 end
 
-function Surface:Count()
-    local count = 0
-    for _, part in pairs(self.parts) do count = count + #part.regions end
-    return count
-end
-
 local hued = setmetatable({}, { __mode = "k" })
+
+-- `lipInset`: whole pixels in from the edge, where a ring holds the outermost one.
+local function seatLines(surface)
+    local offset = surface.recipe.lipInset or 0
+    for _, key in ipairs({ "lip", "base" }) do
+        local line = surface.parts[key]
+        if line ~= nil then
+            line.offset = offset
+            line:Recut()
+        end
+    end
+end
 
 -- Called when a tree may have moved between hue scopes. A surface keeps its recipe where the new
 -- one has another shape.
@@ -1623,6 +1532,7 @@ function Material.Rehue()
                 end
                 if fits(surface, recipe) then
                     surface.recipe = recipe
+                    seatLines(surface)
                     apply(surface)
                 end
             end
@@ -1643,18 +1553,16 @@ function Material.surface(frame, name, opts)
     local huedNames = Theme.HUED_MATERIALS
     if type(huedNames) == "table" and huedNames[name] then hued[surface] = true end
     local parts, grid = surface.parts, {}
-    if type(opts.state) == "string" and opts.state ~= "rest" then surface.state = opts.state end
     if recipe.shadow then
         parts.shadow = Material.shadow(frame, { token = recipe.shadow, grid = grid })
     end
     if opts.pill == "h" or opts.pill == "v" then
         surface.pill = opts.pill
         parts.fill = Material.pill(frame, { token = recipe.ground, axis = opts.pill,
-            lit = recipe.lit, layer = opts.layer or "BACKGROUND", sublevel = -7, grid = grid })
+            lit = recipe.lit, layer = "BACKGROUND", sublevel = -7, grid = grid })
     else
         parts.fill = Material.fill(frame, { token = recipe.ground, radius = radius,
-            corners = recipe.corners, lit = recipe.lit, lift = recipe.lift, layer = opts.layer,
-            grid = grid })
+            corners = recipe.corners, lit = recipe.lit, lift = recipe.lift, grid = grid })
     end
     if (radius > 0 or surface.pill ~= nil) and parts.fill.flat then
         surface.flat = true
@@ -1689,7 +1597,6 @@ function Material.surface(frame, name, opts)
         parts.brow = Material.lip(frame, { token = recipe.brow or "brow", radius = radius,
             blend = "BLEND", offset = -1, grid = grid })
     end
-    -- `lipInset`: whole pixels in from the edge, where a ring holds the outermost one.
     if lined and uses(recipe, "lip") then
         parts.lip = Material.lip(frame, { token = recipe.lip or "lip", radius = radius,
             offset = recipe.lipInset, grid = grid })
@@ -1705,14 +1612,6 @@ function Material.surface(frame, name, opts)
     if uses(recipe, "edge") then
         parts.edge = Material.ring(frame, { token = recipe.edge or "line.hard", radius = radius,
             grid = grid })
-    end
-    if recipe.rim then
-        parts.rim = Material.lip(frame, { token = recipe.rim, blend = "BLEND",
-            offset = parts.edge and 1 or 0, grid = grid })
-    end
-    if recipe.bevel then
-        parts.bevel = Material.bevel(frame, { token = recipe.bevel, foot = recipe.bevelFoot,
-            units = recipe.bevelUnits, inset = parts.edge and 1 or 0, grid = grid })
     end
     apply(surface)
     return surface

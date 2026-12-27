@@ -210,14 +210,15 @@ end
 
 -- ── A list ──────────────────────────────────────────────────────────────────
 
--- `row` cut before each of `places`. A piece of no letters is no item: the cut after it was none.
+-- `row` cut before each of `places`. A piece of no letters but an amount's x is no item: the cut after it was
+-- none.
 local function cut(row, places)
     local out, from = {}, 1
     for index = 1, #places + 1 do
         local at = places[index] or #row + 1
         local piece = row:sub(from, at - 1):match("^[%s,]*(.-)[%s,]*$")
         local last = out[#out]
-        if last ~= nil and not last:find(LETTER) then
+        if last ~= nil and (not last:find(LETTER) or last:find("^%d[%d%.,]*%s*[xX]$")) then
             out[#out] = last .. " " .. piece
         elseif piece ~= "" then
             out[#out + 1] = piece
@@ -253,6 +254,10 @@ local function atAmounts(row)
         for from in row:gmatch("%s[xX]%s*%d+()%s*[%a\128-\255%[\"]") do places[#places + 1] = from end
         if #places == 0 then
             for from in row:gmatch("[%a\128-\255%)%]]%s+%d+()%u%l") do places[#places + 1] = from end
+        end
+        -- "Silk Cloth: 40 Wool Cloth: 20", the last amount at the end.
+        if #places == 0 and row:find(":%s*%d+[xX]?$") then
+            for from in row:gmatch(":%s*%d+[xX]?()%s*[%a\128-\255%[\"]") do places[#places + 1] = from end
         end
     end
     return cut(row, places)
@@ -309,8 +314,21 @@ local function piecesOf(row)
     return #out >= 2 and out or nil
 end
 
--- A list's name written before its first item on the one row there is ("Raid: 40 Silk Cloth"), and the
--- rest. Where the items carry their keys the name ends at the last such colon before the first of them.
+-- Whether names in `text` have their amounts after a colon ("Silk Cloth: 40"), its item keys aside.
+local function countsAfterColon(text)
+    local plain = text:gsub(LINK, ""):gsub(ADDRESS, ""):gsub(KEY, "")
+    return plain:find(":%s*%d+[xX]?%f[^%w]") ~= nil or plain:find(":%s*%d+%u%l") ~= nil
+end
+
+-- Whether the first entry of `text` names something and has no amount after a colon, its price and a remark in
+-- brackets aside. Else an amount opens it that belongs to the words before ("Silk Cloth: 40 at 2s").
+local function opensOnAnItem(text)
+    local first = unpriced((text:match("^[^,]*"):gsub("%s*%([^()]*%a[^()]*%)", "")))
+    return first:gsub("^%d[%d%.,]*%s*[xX]?%f[%W]", ""):find(LETTER) ~= nil and not countsAfterColon(first)
+end
+
+-- A list's name written before its first item on the row it stands on ("Raid: 40 Silk Cloth"), and the rest.
+-- Where the items carry their keys the name ends at the last such colon before the first of them.
 local function titled(row)
     local key = row:find(WRITTEN)
     local title, rest, from = nil, row, 1
@@ -318,11 +336,15 @@ local function titled(row)
         local at = row:find(":%s*%d+[xX]?%s", from)
         if at == nil or (key ~= nil and at > key) then break end
         local before = trim(row:sub(1, at - 1))
-        if before ~= "" and not before:find("%f[%w][iI]$") and not before:find("[iI]tem$") then
+        -- A colon inside an item's key ends no name.
+        if before ~= "" and not before:find("%f[%w][iI]$") and not before:find("%f[%w][iI]:%d+$")
+            and not before:find("[iI]tem$") then
             title, rest = before, trim(row:sub(at + 1))
         end
         from = at + 1
     end
+    -- Then what stands before the colon is an item too, with its amount after it.
+    if key == nil and title ~= nil and not opensOnAnItem(rest) then return nil, row end
     return title, rest
 end
 
@@ -330,14 +352,18 @@ local function noName() return false end
 
 --- A text as a list: `{ title, rows, count }`. A row is an entry (`T.entry`'s shape), with `parts`, the
 --- entries it is where it is not one item whole; `count` how many entries there are at most. `title` is
---- set where the text says which words name the list (a first row ending in a colon; a later one is a
---- heading, and no item); a first row of one entry with neither an amount nor a key has `maybeTitle`, the
---- name it gives the list unless it is an item.
+--- set where the text says which words name the list: before a colon on the first item's row, or a first
+--- row ending in one (a later such row is a heading, and no item). A first row of one entry with neither an
+--- amount nor a key has `maybeTitle`, the name it gives the list unless it is an item.
 function T.read(text)
     local out = { rows = {}, count = 0 }
     if type(text) ~= "string" then return out end
     text = trim((clean(text:sub(1, T.MAX_BYTES)):gsub("\r\n?", "\n"):gsub(";", "\n")))
-    if not text:find("\n", 1, true) then out.title, text = titled(text) end
+    local first, later = text:match("^([^\n]*)(.*)$")
+    if later == "" or not first:find(":%s*$") and not countsAfterColon(later) then
+        out.title, first = titled(trim(first))
+        text = first .. later
+    end
     for row in text:gmatch("[^\n]+") do
         row = trim(row):gsub("^[%-%*]%s+", ""):gsub("^\226\128\162%s*", ""):gsub("^%d+[%.%)]%s+", "")
         local entry = entryOf(row)

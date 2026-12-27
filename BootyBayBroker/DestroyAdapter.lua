@@ -27,12 +27,11 @@ local DESTROY_NUM_CASTS = 1
 BBB.DESTROY_REFUSALS = {
     "adapter_disabled", "adapter_unsupported", "in_combat", "throttled",
     "plan_stale", "schema_unsupported", "validation_failed", "wrong_realm",
-    "wrong_character", "house_closed", "client_refused",
+    "wrong_character", "client_refused",
     "mechanic_unavailable", "no_pending_cast", "spell_unknown",
     "item_absent", "variant_mismatch", "min_stack_short",
     "locally_ignored", "player_locked", "negative_margin",
     "destroy_in_flight", "revalidation_diff", "action_forbidden", "action_blocked",
-    "call_refused_unattributed",
 }
 
 local REFUSAL_SET = {}
@@ -50,7 +49,6 @@ BBB.DESTROY_WIRE_REASONS = {
     validation_failed = "validation_failed",
     wrong_realm = "wrong_realm",
     wrong_character = "wrong_character",
-    house_closed = "house_closed",
     client_refused = "client_refused",
     mechanic_unavailable = "mechanic_unavailable",
     no_pending_cast = "no_pending_cast",
@@ -65,22 +63,6 @@ BBB.DESTROY_WIRE_REASONS = {
     revalidation_diff = "revalidation_diff",
     action_forbidden = "action_forbidden",
     action_blocked = "action_blocked",
-    call_refused_unattributed = "call_refused_unattributed",
-}
-
--- `craft_target`: a salvage call that names the stack as its target. `cast_then_use`: the player
--- casts the spell, then the click uses the stack.
-BBB.DESTROY_MECHANICS = { "craft_target", "cast_then_use" }
-
--- `unknown` is a normal answer: no event says a destroy completed, and an interrupted one fires the
--- same delayed bag update as a finished one.
-BBB.DESTROY_OUTCOMES = { "confirmed", "failed", "unknown" }
-
--- What `DestroyState` answers. The two cast states belong to `cast_then_use`, `awaiting_confirm` to
--- `craft_target`.
-BBB.DESTROY_STATES = {
-    "idle", "task_selected", "awaiting_cast", "cast_pending", "awaiting_confirm",
-    "in_flight", "observed",
 }
 
 -- Each refusal as the diff panel's word. One missing here reads as `revalidation_raised`.
@@ -100,8 +82,9 @@ local DIFF_OF_REFUSAL = {
     action_blocked = "revalidation_raised",
 }
 
--- Either one leaves the screen the destroy was armed on, so a standing destroy ends.
-local ABORT_EVENTS = { "MERCHANT_SHOW", "PLAYER_ENTERING_WORLD" }
+-- Either one leaves the screen the destroy was armed on, so the next click confirms nothing. A cast
+-- under way goes on: neither event says what became of it.
+local LEAVE_EVENTS = { "MERCHANT_SHOW", "PLAYER_ENTERING_WORLD" }
 local SETTLE_EVENT = "BAG_UPDATE_DELAYED"
 -- The player's own finished cast: the guided row's evidence that a destroy happened.
 local CAST_EVENT = "UNIT_SPELLCAST_SUCCEEDED"
@@ -118,6 +101,8 @@ for _, event in ipairs(STOP_EVENTS) do
     STOP_SET[event] = true
     PLAYER_CAST_EVENTS[#PLAYER_CAST_EVENTS + 1] = event
 end
+-- What a cast gives lies in a loot window, and the stack leaves the bags only as that shuts.
+local LOOT_EVENTS = { "LOOT_OPENED", "LOOT_CLOSED" }
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
@@ -174,12 +159,12 @@ local function keyItemId(key)
     return tonumber(key:match("^i:(%d+)"))
 end
 
--- Returns `best`, the largest stack that covers one whole cast; `seen` and `spare`, the two largest
--- of any size; `unreadable`, the largest stack of the same base item whose link cannot be read;
--- `held`, the units in stacks the client has not locked (a stack in a mail or a trade cannot be
--- combined); and `kept`, the units in stacks the player locked, which count in none of the others.
+-- Returns `best`, the largest stack that covers one whole cast; `seen`, the largest of any size;
+-- `unreadable`, the largest stack of the same base item whose link cannot be read; `held`, the units
+-- in stacks the client has not locked (a stack in a mail or a trade cannot be combined); and `kept`,
+-- the units in stacks the player locked, which count in none of the others.
 local function anchorSlot(api, containers, key, minStack, itemId)
-    local best, seen, spare, unreadable = nil, nil, nil, nil
+    local best, seen, unreadable = nil, nil, nil
     local held, kept = 0, 0
     for _, bag in ipairs(containers) do
         local slots = BBB.Containers.slotCountOf(api, bag, BBB.DESTROY_MAX_SLOTS_SCANNED)
@@ -190,14 +175,7 @@ local function anchorSlot(api, containers, key, minStack, itemId)
                 kept = kept + record.count
             elseif record and record.key == key and record.count > 0 then
                 if not record.locked then held = held + record.count end
-                if seen == nil or record.count > seen.count then
-                    if seen ~= nil and (spare == nil or seen.count > spare.count) then
-                        spare = seen
-                    end
-                    seen = record
-                elseif spare == nil or record.count > spare.count then
-                    spare = record
-                end
+                if seen == nil or record.count > seen.count then seen = record end
                 if record.count >= minStack
                     and (best == nil or record.count > best.count) then
                     best = record
@@ -210,7 +188,7 @@ local function anchorSlot(api, containers, key, minStack, itemId)
             end
         end
     end
-    return best, seen, spare, unreadable, held, kept
+    return best, seen, unreadable, held, kept
 end
 
 local function carriedCount(api, containers, itemId)
@@ -290,8 +268,6 @@ end
 local function currentSpellGetter()
     local ns = _G.C_Spell
     if type(ns) == "table" and callable(ns.IsCurrentSpell) then return ns.IsCurrentSpell end
-    local f = _G.IsCurrentSpell
-    if callable(f) then return f end
     return nil
 end
 
@@ -299,9 +275,8 @@ end
 -- the client has no lookup.
 local function spellExists(spellId)
     local ns = _G.C_Spell
-    local lookup = (type(ns) == "table" and callable(ns.GetSpellInfo)) and ns.GetSpellInfo
-        or (callable(_G.GetSpellInfo) and _G.GetSpellInfo or nil)
-    if lookup == nil then return nil end
+    local lookup = type(ns) == "table" and ns.GetSpellInfo or nil
+    if not callable(lookup) then return nil end
     local ok, info = pcall(lookup, spellId)
     if not ok then return nil end
     return info ~= nil
@@ -319,8 +294,9 @@ local function ourCastPending(spellId)
     return BBB.PlainValue(value) and true or false
 end
 
--- Asked per spell, because only the client can say whether an id is a salvage recipe. With no
--- spell, only `cast_then_use` can be answered.
+-- `craft_target`: a salvage call that names the stack as its target. `cast_then_use`: the player
+-- casts the spell, then the click uses the stack. Asked per spell, because only the client can say
+-- whether an id is a salvage recipe. With no spell, only `cast_then_use` can be answered.
 function BBB:DestroyMechanic(spellId)
     if salvageApi(spellId) ~= nil then return "craft_target" end
     -- The client does not have the spell, such as milling from before Inscription, however the cast
@@ -428,13 +404,18 @@ local function progressEntry(self, uid, revision, stamp)
         capturedAt = at }
 end
 
+local MAX_KEPT_TASKS = 201 -- the 200 action tasks a plan may hold, and one more
+
 -- Prune only against a task list that answered. An expired list or an unreadable clock answers nil,
--- and the same tasks can return before the site has read these receipts.
+-- and the same tasks can return before the site has read these receipts. So can a task the list holds
+-- and cannot show: while there is one, the others go only to make room.
 local function prune(self, store, uid)
     if not callable(self.WorkflowTasks) then return end
-    local ok, tasks = pcall(self.WorkflowTasks, self)
+    local ok, tasks, hidden = pcall(self.WorkflowTasks, self)
     if not ok or type(tasks) ~= "table" then return end
-    local live = {}
+    local live, count = {}, 0
+    for _ in pairs(store) do count = count + 1 end
+    if hidden ~= 0 and count <= MAX_KEPT_TASKS then return end
     for i = 1, #tasks do
         local task = tasks[i]
         if type(task) == "table" and type(task.taskUid) == "string" then
@@ -445,6 +426,10 @@ local function prune(self, store, uid)
         if key ~= uid and not live[key] then store[key] = nil end
     end
 end
+
+-- The casts of this session that settled `unknown`, by saved cast: `{ taskUid, spellId, castSeq }`.
+-- Each stays saved, and the first bag update that shows what became of it books it (`settleLate`).
+local late = {}
 
 -- Shared by the normal settle and the recovery of a saved cast; both report under the stamps the
 -- cast was made with.
@@ -466,6 +451,8 @@ local function finishCast(self, uid, revision, stamp, outcome, qty, recovered)
         if not recovered then prune(self, store, uid) end
     end
     if not allowed or stamp.planSequence == nil or stamp.deviceRef == nil or revision == nil then return end
+    -- Its `unknown` is reported already.
+    if late[stamp] and outcome == "unknown" then return end
     local frozen = { planSequence = stamp.planSequence, deviceRef = stamp.deviceRef,
         taskRevision = revision }
     local extra = { payload = { result = outcome } }
@@ -480,20 +467,21 @@ local function finishCast(self, uid, revision, stamp, outcome, qty, recovered)
     end
 end
 
--- Settles every saved cast from the bags as they read now, except `held` while its stack stands
--- whole: that cast may still land. Answers true while one could not be read.
-local function resolveKeptCasts(self, held, readings, inherited)
+-- Settles every saved cast, or those of the set `only`, from the bags as they read now, except `held`
+-- while its stack stands whole: that cast may still land. With `only` a stack the client holds, or
+-- whose bag has yet to arrive, waits too. Answers true while one could not be read.
+local function resolveKeptCasts(self, held, readings, only)
     local store = progressStore(false)
     if store == nil then return end
     local waiting = false
     for uid, entry in pairs(store) do
         if type(entry) == "table" and entry.pending ~= nil
-            and (not inherited or inherited[entry.pending]) then
+            and (not only or only[entry.pending]) then
             local pending = entry.pending
             if not belongsHere(self, entry) or not belongsHere(self, pending) then
                 store[uid] = nil
             else
-                local reading = readings and readings[pending] or castReading(pending, inherited ~= nil)
+                local reading = readings and readings[pending] or castReading(pending, only ~= nil)
                 if reading == nil then
                     waiting = true
                 elseif not (reading == "whole" and pending == held) then
@@ -555,19 +543,9 @@ function BBB:DisenchantKnownState() return spellKnown(13262) end
 -- ── The money leaves ────────────────────────────────────────────────────────
 --
 -- An unknown value is shown as unknown, never as zero.
-local function moneyLeaf(leaf, legend)
-    if type(leaf) ~= "table" then return { known = false } end
-    if leaf.copper == nil then
-        return { known = false, reason = leaf.reason }
-    end
-    local entry = type(legend) == "table" and legend[(tonumber(leaf.source) or 0) + 1] or nil
-    return {
-        known = true,
-        copper = leaf.copper,
-        source = leaf.source,
-        name = type(entry) == "table" and entry.name or nil,
-        asOf = type(entry) == "table" and entry.asOf or nil,
-    }
+local function moneyLeaf(leaf)
+    if type(leaf) ~= "table" or leaf.copper == nil then return { known = false } end
+    return { known = true, copper = leaf.copper }
 end
 
 -- ── The session's flight, its selection and its latch ───────────────────────
@@ -582,6 +560,61 @@ local latched = false
 -- ask whether its spell was cast since it was armed.
 local castSeq = 0
 local playerCasts = {}
+-- The latest of `METHOD_SPELLS` among them, and the one whose loot window stands open.
+local lastCast, lootedCast = nil, nil
+
+-- Whether a bag change now can still be this cast's: its loot window stands open, or the cast or
+-- that window ended within the settle time. Milling another stack some time before these were
+-- banked is not this task's destroy.
+local function castRecent(self, cast)
+    if cast == lootedCast then return true end
+    local now, at = serverNow(self), cast.lootShutAt or cast.capturedAt
+    if now == nil or at == nil then return false end
+    local ceiling = math.max(1, math.floor(BBB.StoredBound(BBB.DESTROY_SETTLE_SECONDS, 10)))
+    return now - at <= ceiling
+end
+
+local function castSince(self, spellId, handoff)
+    local cast = spellId ~= nil and playerCasts[spellId] or nil
+    if type(cast) ~= "table" or cast.seq <= (handoff.castSeq or 0) then return false end
+    return castRecent(self, cast)
+end
+
+-- The first window after a cast is its own; one that opens later is a corpse's.
+local function onLootWindow(opened)
+    if opened then
+        if lastCast ~= nil and lastCast.lootShutAt == nil and castRecent(BBB, lastCast) then
+            lootedCast = lastCast
+        end
+    elseif lootedCast ~= nil then
+        lootedCast.lootShutAt = serverNow(BBB)
+        lootedCast = nil
+    end
+end
+
+-- The late cast that is known to have landed while its stack still stands: its goods are being taken.
+local function landingCast(self)
+    for cast, kept in pairs(late) do
+        if castSince(self, kept.spellId, kept) then return cast end
+    end
+    return nil
+end
+
+-- Books each late cast the bags can speak for by now, and gives its task's press back.
+local function settleLate(self)
+    if next(late) == nil then return end
+    resolveKeptCasts(self, landingCast(self), nil, late)
+    local store, ui = progressStore(false), BBB.UI
+    for cast, kept in pairs(late) do
+        local entry = store and store[kept.taskUid] or nil
+        if type(entry) ~= "table" or entry.pending ~= cast then
+            late[cast] = nil
+            if type(ui) == "table" and callable(ui.ClearUnknownLatch) then
+                pcall(ui.ClearUnknownLatch, kept.taskUid)
+            end
+        end
+    end
+end
 
 -- The latest destroy cast the player started, and a running count of starts. The client refuses a
 -- second cast of the same spell while one runs, and that refusal names another GUID.
@@ -611,15 +644,16 @@ end
 -- replace Bags.lua's. The handler only notes what happened and must never cast.
 local function onListenEvent(_frame, event, unit, castGuid, spellId)
     if event == SETTLE_EVENT then
+        settleLate(BBB)
         if flight == nil then return end
         -- A bag update reports this cast only once the targeted slot has moved; a bank or mail
-        -- withdrawal moves the item's total too. If the bags cannot be read, the update ends the
-        -- flight.
+        -- withdrawal moves the item's total too. If the bags cannot be read, or a loading screen has
+        -- cut the cast off, the update ends the flight.
         local prepared = flight.prepared
         local source = type(prepared) == "table" and prepared.source or nil
         local api = BBB.Containers.readApi()
         local now = api ~= nil and targetCount(api, source) or nil
-        if now == nil or type(source.count) ~= "number" or now ~= source.count then
+        if now == nil or flight.cutOff or type(source.count) ~= "number" or now ~= source.count then
             flight.reported = true
         end
         return
@@ -636,8 +670,15 @@ local function onListenEvent(_frame, event, unit, castGuid, spellId)
             cast = {}
             playerCasts[spell] = cast
         end
-        cast.seq = castSeq
+        cast.seq, cast.lootShutAt = castSeq, nil
         ActionKit.stampPending(BBB, cast)
+        for _, row in ipairs(METHOD_SPELLS) do
+            if row[2] == spell then lastCast = cast end
+        end
+        return
+    end
+    if event == "LOOT_OPENED" or event == "LOOT_CLOSED" then
+        onLootWindow(event == "LOOT_OPENED")
         return
     end
     -- A start or stop with a secret payload cannot be matched to a cast, so the settle time covers
@@ -665,7 +706,9 @@ local function onListenEvent(_frame, event, unit, castGuid, spellId)
         return
     end
     selection = nil
-    if flight ~= nil then flight.aborted = true end
+    if event ~= "PLAYER_ENTERING_WORLD" then return end
+    if flight ~= nil then flight.cutOff = true end
+    onLootWindow(false)
 end
 
 local function listen()
@@ -681,8 +724,8 @@ local function listen()
     -- `RegisterEvent` raises on an event this client does not have, so each call gets its own
     -- pcall.
     pcall(listenFrame.RegisterEvent, listenFrame, SETTLE_EVENT)
-    for _, event in ipairs(ABORT_EVENTS) do
-        pcall(listenFrame.RegisterEvent, listenFrame, event)
+    for _, events in ipairs({ LEAVE_EVENTS, LOOT_EVENTS }) do
+        for _, event in ipairs(events) do pcall(listenFrame.RegisterEvent, listenFrame, event) end
     end
     -- Asked for the player alone where the frame can, so no other unit's payload arrives.
     for _, event in ipairs(PLAYER_CAST_EVENTS) do
@@ -698,35 +741,29 @@ end
 local function unlisten()
     if listenFrame and listening and callable(listenFrame.UnregisterEvent) then
         pcall(listenFrame.UnregisterEvent, listenFrame, SETTLE_EVENT)
-        for _, event in ipairs(ABORT_EVENTS) do
-            pcall(listenFrame.UnregisterEvent, listenFrame, event)
-        end
-        for _, event in ipairs(PLAYER_CAST_EVENTS) do
-            pcall(listenFrame.UnregisterEvent, listenFrame, event)
+        for _, events in ipairs({ LEAVE_EVENTS, LOOT_EVENTS, PLAYER_CAST_EVENTS }) do
+            for _, event in ipairs(events) do pcall(listenFrame.UnregisterEvent, listenFrame, event) end
         end
     end
     listening = false
+    -- The end of a window that still stands is not heard any more.
+    lootedCast = nil
 end
 
 local function settleDone(self)
-    if flight ~= nil and flight.aborted then return true end
     return ActionKit.settleDone(self, flight, BBB.DESTROY_SETTLE_SECONDS)
 end
 
--- One flight at a time: two casts in one observation window could not be told apart.
+-- One flight at a time: two casts in one observation window could not be told apart, and a cast
+-- shuts the loot window of the one before it.
 local function destroyArmable(self)
-    if flight ~= nil then return false, "destroy_in_flight" end
+    if flight ~= nil or landingCast(self) ~= nil then return false, "destroy_in_flight" end
     return true
 end
 
+--- The task whose cast is under way, or nil.
 function BBB:DestroyPending()
-    if flight == nil then return nil end
-    return {
-        taskUid = flight.taskUid,
-        reported = flight.reported and true or false,
-        aborted = flight.aborted and true or false,
-        timedOut = flight.timedOut and true or false,
-    }
+    return flight ~= nil and flight.taskUid or nil
 end
 
 function BBB:DestroySelectTask(taskUid)
@@ -736,7 +773,8 @@ function BBB:DestroySelectTask(taskUid)
     return true
 end
 
---- Worked out at each call, because a targeting cursor can vanish between two questions.
+--- Worked out at each call, because a targeting cursor can vanish between two questions. The two
+--- cast states belong to `cast_then_use`, `awaiting_confirm` to `craft_target`.
 function BBB:DestroyState()
     if flight ~= nil then
         if settleDone(self) then return "observed" end
@@ -800,8 +838,7 @@ local function revalidate(self, uid, previous)
     end
 
     -- The task list should never carry a loss; one that does is refused.
-    local legend = action.srcs
-    local margin = moneyLeaf(action.marginCopper, legend)
+    local margin = moneyLeaf(action.marginCopper)
     if margin.known and margin.copper < 0 then
         return refuse("negative_margin", diffFor("negative_margin", {
             field("value", margin.copper, margin.copper, "money"),
@@ -816,8 +853,7 @@ local function revalidate(self, uid, previous)
     if mechanic == nil then
         return refuse(mechanicReason, diffFor("mechanic_unavailable"))
     end
-    local known = spellKnown(spellId)
-    if known == "unlearned" then
+    if spellKnown(spellId) == "unlearned" then
         return refuse("spell_unknown", diffFor("spell_unknown"))
     end
 
@@ -861,7 +897,7 @@ local function revalidate(self, uid, previous)
         end
         source = live
     else
-        local found, seen, spare, unreadable, held, kept = anchorSlot(api, containers,
+        local found, seen, unreadable, held, kept = anchorSlot(api, containers,
             action.itemKey, minStack, keyItemId(action.itemKey))
         if found == nil and kept > 0 and held < minStack then
             if held + kept >= minStack then
@@ -897,15 +933,7 @@ local function revalidate(self, uid, previous)
                 diff.short = { have = held, need = minStack }
                 return refuse("min_stack_short", diff)
             end
-            diff.combine = {
-                itemKey = action.itemKey,
-                bag = seen.bag,
-                slot = seen.slot,
-                fromBag = spare and spare.bag or nil,
-                fromSlot = spare and spare.slot or nil,
-                have = seen.count,
-                need = minStack,
-            }
+            diff.combine = { have = seen.count, need = minStack }
             return refuse("min_stack_short", diff)
         end
         source = found
@@ -917,48 +945,13 @@ local function revalidate(self, uid, previous)
         containers = containers,
         mechanic = mechanic,
         spellId = spellId,
-        spellKnown = known == "known" and "known" or "unknown",
         minStack = minStack,
         requested = requested,
         done = done,
         source = source,
         record = record,
-        legend = legend,
         margin = margin,
     }
-end
-
--- ── dryRun: the idle verdict, as a closed code ──────────────────────────────
-
---- Local reads only. Answers a word from `BBB.ACTION_DRY_RUN_CODES`, never a number, so an idle
---- panel shows no price.
-function BBB:DestroyDryRun(task)
-    local uid = type(task) == "table" and task.taskUid or task
-    if type(uid) ~= "string" then return "no_task" end
-    local row = self:DestroyDescribe()
-    if not row.available then return "unknown" end
-    if latched then return "blocked_protection" end
-    local armable = destroyArmable(self)
-    if not armable then return "throttled" end
-
-    local resolved, reason = revalidate(self, uid, nil)
-    if resolved == nil then
-        if reason == "plan_stale" then return "revalidation_diff" end
-        if reason == "house_closed" then return "panel_not_opened" end
-        if reason == "in_combat" then return "blocked_protection" end
-        if reason == "locally_ignored" or reason == "player_locked"
-            or reason == "negative_margin" or reason == "min_stack_short" or reason == "item_absent"
-            or reason == "variant_mismatch" then
-            return "revalidation_diff"
-        end
-        return "unknown"
-    end
-    -- The player must cast this spell first; this verdict lets the surface say so instead of
-    -- showing a live button.
-    if resolved.mechanic == "cast_then_use" and ourCastPending(resolved.spellId) ~= true then
-        return "blocked_protection"
-    end
-    return "ready"
 end
 
 -- ── prepare: the full live revalidation ─────────────────────────────────────
@@ -966,7 +959,6 @@ end
 local function preparedFrom(self, uid, resolved)
     local stamps = planState(self) and self:WorkflowReceiptStamps(uid) or {}
     local action = resolved.action
-    local legend = resolved.legend
     return {
         taskUid = uid,
         taskRevision = resolved.record and resolved.record.revision or nil,
@@ -974,23 +966,18 @@ local function preparedFrom(self, uid, resolved)
         planSequence = stamps.planSequence,
         deviceRef = stamps.deviceRef,
         itemKey = action.itemKey,
-        method = action.method,
         spellId = resolved.spellId,
         spellName = action.spellName,
-        spellKnown = resolved.spellKnown,
         minStack = resolved.minStack,
         qty = resolved.requested,
         remainingQty = math.max(0, resolved.requested - resolved.done),
-        casts = DESTROY_NUM_CASTS,
         confirmClass = action.confirmClass,
         mechanic = resolved.mechanic,
-        inputValue = moneyLeaf(action.inputValueCopper, legend),
-        outputValue = moneyLeaf(action.outputValueCopper, legend),
+        inputValue = moneyLeaf(action.inputValueCopper),
         margin = resolved.margin,
         source = { bag = resolved.source.bag, slot = resolved.source.slot,
                    count = resolved.source.count, key = resolved.source.key,
                    itemId = resolved.source.itemId },
-        progress = { qty = resolved.done, requestedQty = resolved.requested },
         before = { carried = carriedCount(resolved.api, resolved.containers,
                                           resolved.source.itemId) },
     }
@@ -1007,7 +994,7 @@ function BBB:DestroyHeldOnly(taskUids)
         local action = type(uid) == "string" and actionFor(self, uid, "destroy") or nil
         if type(action) == "table" and type(action.itemKey) == "string" then
             local minStack = boundedInt(action.minStack, 1, 1000) or 1
-            local found, _, _, _, held, kept = anchorSlot(api, containers, action.itemKey,
+            local found, _, _, held, kept = anchorSlot(api, containers, action.itemKey,
                 minStack, keyItemId(action.itemKey))
             if found == nil and kept > 0 and held < minStack and held + kept >= minStack then
                 out[uid] = true
@@ -1072,11 +1059,8 @@ end
 function BBB:DestroyConfirmFacts(prepared)
     if type(prepared) ~= "table" then return nil end
     return {
-        confirmClass = prepared.confirmClass,
         inputValue = moneyText(self, prepared.inputValue),
-        outputValue = moneyText(self, prepared.outputValue),
         margin = moneyText(self, prepared.margin),
-        marginKnown = type(prepared.margin) == "table" and prepared.margin.known == true,
         needsValueConfirmation = prepared.confirmClass == "high",
     }
 end
@@ -1089,14 +1073,17 @@ function BBB:DestroyConfirmText(prepared)
         facts.inputValue, facts.margin)
 end
 
+--- What a task has destroyed and what it asks for. The amount is the task's own, because the list
+--- names no progress before the website has some on record, and a fight does not hide it.
 function BBB:DestroyProgress(taskUid)
     if type(taskUid) ~= "string" then return nil end
     local record = taskRecord(self, taskUid)
-    local requested = 0
-    if record and type(record.progress) == "table" then
-        requested = math.max(0, math.floor(tonumber(record.progress.requestedQty) or 0))
+    local ok, identity = pcall(self.WorkflowTaskIdentity, self, taskUid)
+    local requested = ok and type(identity) == "table" and boundedInt(identity.qty, 1, 1000000) or nil
+    if requested == nil and record and type(record.progress) == "table" then
+        requested = boundedInt(record.progress.requestedQty, 1, 1000000)
     end
-    return { qty = destroyedSoFar(self, taskUid, record), requestedQty = requested }
+    return { qty = destroyedSoFar(self, taskUid, record), requestedQty = requested or 0 }
 end
 
 function BBB:DestroyProgressText(taskUid)
@@ -1159,7 +1146,7 @@ local function commit(self, prepared)
         end
     end
 
-    -- An abort clears the selection, and a click after it confirms a screen that is gone.
+    -- `LEAVE_EVENTS` clear the selection, and a click after one confirms a screen that is gone.
     if selection == nil or selection.taskUid ~= prepared.taskUid then
         return commitRefusal(self, prepared, "revalidation_diff")
     end
@@ -1205,13 +1192,10 @@ local function commit(self, prepared)
                 diffFor("no_pending_cast"))
         end
         local ns = _G.C_Container
-        if type(ns) == "table" and callable(ns.UseContainerItem) then
-            useCall, call = ns.UseContainerItem, "C_Container.UseContainerItem"
-        elseif callable(_G.UseContainerItem) then
-            useCall, call = _G.UseContainerItem, "UseContainerItem"
-        else
+        if type(ns) ~= "table" or not callable(ns.UseContainerItem) then
             return commitRefusal(self, prepared, "mechanic_unavailable")
         end
+        useCall, call = ns.UseContainerItem, "C_Container.UseContainerItem"
     end
 
     local pending = ActionKit.stampPending(self, {
@@ -1233,7 +1217,7 @@ local function commit(self, prepared)
         if okToken then token = armed end
     end
     -- Read before the call: the client may announce this cast's start inside it or a frame later.
-    local startsBefore = startSeq
+    local startsBefore, castsBefore = startSeq, castSeq
 
     local called
     if craftCall ~= nil then
@@ -1280,8 +1264,8 @@ local function commit(self, prepared)
         taskUid = prepared.taskUid,
         at = serverNow(self),
         prepared = prepared,
-        call = call,
         startSeq = startsBefore,
+        castSeq = castsBefore,
     }
     keepCast(self, prepared, pending)
     if callable(self.AddEventListener) then
@@ -1334,19 +1318,9 @@ local function handoffLapsed(self, handoff)
     return now - handoff.at > ceiling
 end
 
--- The cast must also be recent: milling another stack some time before these were banked is not
--- this task's destroy.
-local function castSince(self, spellId, handoff)
-    local cast = spellId ~= nil and playerCasts[spellId] or nil
-    if type(cast) ~= "table" or cast.seq <= (handoff.castSeq or 0) then return false end
-    local now = serverNow(self)
-    if now == nil or cast.capturedAt == nil then return false end
-    local ceiling = math.max(1, math.floor(BBB.StoredBound(BBB.DESTROY_SETTLE_SECONDS, 10)))
-    return now - cast.capturedAt <= ceiling
-end
-
 --- Called on every paint. A standing reading is renewed while the bags are unmoved, left for
---- `DestroyObserve` once they move, and replaced when it has lapsed.
+--- `DestroyObserve` once they move, and replaced when it has lapsed. It reports under the list its row
+--- shows, but for a cast the player had made before a newer one came.
 function BBB:DestroyGuidedArm(prepared, standing)
     if not ActionKit.sameGeneration(self, prepared) or prepared.attempted == true then return false end
     if type(standing) == "table" and standing ~= prepared
@@ -1363,13 +1337,16 @@ function BBB:DestroyGuidedArm(prepared, standing)
     listen()
     local carried = carriedCount(api, BBB.Containers.carriedBags(), itemId)
     local handoff = prepared.handoff
-    if type(handoff) == "table" and not handoffLapsed(self, handoff) then
-        if handoff.carried == carried then handoff.at = serverNow(self) end
-        return true
+    local stands = type(handoff) == "table" and not handoffLapsed(self, handoff)
+    if not stands then
+        handoff = { carried = carried, castSeq = castSeq, collectionGeneration = prepared.collectionGeneration }
     end
-    handoff = { carried = carried, at = serverNow(self), castSeq = castSeq,
-        planSequence = prepared.planSequence, deviceRef = prepared.deviceRef,
-        collectionGeneration = prepared.collectionGeneration, requestedQty = prepared.qty }
+    if handoff.carried == carried then handoff.at = serverNow(self) end
+    if not castSince(self, prepared.spellId, handoff) then
+        handoff.planSequence, handoff.deviceRef = prepared.planSequence, prepared.deviceRef
+        handoff.taskRevision, handoff.requestedQty = prepared.taskRevision, prepared.qty
+    end
+    if stands then return true end
     -- The player's next cast can change a saved cast's slot, so read it now, but write nothing
     -- until a cast lands.
     for _, entry in pairs(progressStore(false) or {}) do
@@ -1384,7 +1361,8 @@ end
 
 -- ── observe: what the client actually did ───────────────────────────────────
 
--- Answers a word from `BBB.DESTROY_OUTCOMES` and the counts behind it. `discard` marks a guided
+-- Answers `confirmed`, `failed` or `unknown`, and the counts behind it. `unknown` is a normal answer:
+-- an interrupted destroy fires the same delayed bag update as a finished one. `discard` marks a guided
 -- reading that cannot be this task's destroy, so the surface takes a fresh one.
 function BBB:DestroyObserve(prepared)
     if type(prepared) ~= "table" then return "unknown" end
@@ -1436,29 +1414,37 @@ function BBB:DestroySettleOutcome(prepared)
     if outcome == "unknown" and flight ~= nil and not settleDone(self) then
         return outcome, detail
     end
-    local stamp = prepared.pendingCast
+    local stamp, revision = prepared.pendingCast, prepared.taskRevision
     if prepared.attempted ~= true then
         stamp = prepared.handoff
+        revision = stamp.taskRevision
         if stamp.readings then resolveKeptCasts(self, nil, stamp.readings) end
         local cast = playerCasts[prepared.spellId]
         stamp.capturedAt = cast.capturedAt
         stamp.taskSyncAllowed = cast.taskSyncAllowed and cast.collectionGeneration == stamp.collectionGeneration
     end
     local destroyed = outcome == "confirmed" and detail.destroyed or 0
-    finishCast(self, prepared.taskUid, prepared.taskRevision, stamp, outcome, destroyed, false)
+    finishCast(self, prepared.taskUid, revision, stamp, outcome, destroyed, false)
+    -- One cast too many cannot be undone, so a cast nobody saw end is left for the bags to show.
+    local store = progressStore(false)
+    local entry = outcome == "unknown" and flight ~= nil and store and store[prepared.taskUid] or nil
+    if type(entry) == "table" then
+        entry.pending = stamp
+        late[stamp] = { taskUid = prepared.taskUid, spellId = prepared.spellId, castSeq = flight.castSeq }
+    end
     flight = nil
     selection = nil
-    unlisten()
+    if next(late) == nil then unlisten() end
     return outcome, detail
 end
 
 -- ── A cast the session ends on ─────────────────────────────────────────────
 
---- A /reload fires PLAYER_LOGOUT too. A cast in flight whose stack still stands whole stays saved,
---- since it may yet land.
+--- A /reload fires PLAYER_LOGOUT too. A cast whose stack still stands whole stays saved where it may
+--- yet take it: one in flight, or one whose goods are being taken.
 function BBB:OnDestroyLogout()
     local prepared = flight ~= nil and flight.prepared or nil
-    resolveKeptCasts(self, type(prepared) == "table" and prepared.pendingCast or nil)
+    resolveKeptCasts(self, type(prepared) == "table" and prepared.pendingCast or landingCast(self))
 end
 
 -- A /reload keeps the bags readable. At a login, wait for the first readable bag update and settle
@@ -1548,9 +1534,6 @@ local REFUSAL_TEXT = {
         return label("DESTROY_REFUSAL_WRONG_CHARACTER",
             "that destroy belongs to another character.")
     end,
-    house_closed = function()
-        return label("DESTROY_REFUSAL_HOUSE_CLOSED", "open the window this destroy needs.")
-    end,
     client_refused = function()
         return label("DESTROY_REFUSAL_CLIENT_REFUSED", "the game did not perform that destroy.")
     end,
@@ -1606,10 +1589,6 @@ local REFUSAL_TEXT = {
         return label("DESTROY_REFUSAL_ACTION_BLOCKED",
             "the game blocked this; do it yourself and this list updates.")
     end,
-    call_refused_unattributed = function()
-        return label("DESTROY_REFUSAL_CALL_REFUSED_UNATTRIBUTED",
-            "the game did nothing and gave no reason; do it yourself and this list updates.")
-    end,
 }
 
 --- Nil for a word outside the list, so a raw token never reaches the player.
@@ -1632,8 +1611,8 @@ end
 local function itemNameOf(id)
     if type(id) ~= "number" then return nil end
     local items = _G.C_Item
-    for _, reader in ipairs({ type(items) == "table" and items.GetItemNameByID or false,
-        type(items) == "table" and items.GetItemInfo or false, _G.GetItemInfo or false }) do
+    if type(items) ~= "table" then return nil end
+    for _, reader in ipairs({ items.GetItemNameByID or false, items.GetItemInfo or false }) do
         if type(reader) == "function" then
             local ok, name = pcall(reader, id)
             if ok and type(name) == "string" and name ~= "" then return name end
@@ -1683,13 +1662,10 @@ function BBB:DestroyEnsureAdapter()
             -- not leave a live commit.
             enabled = function() return BBB.LOGISTICS_ENABLED ~= false end,
             describe = function() return BBB:DestroyDescribe() end,
-            dryRun = function(task) return BBB:DestroyDryRun(task) end,
-            prepare = function(request) return BBB:DestroyPrepare(request) end,
             -- Nothing to configure: these are ordinary calls from our own OnClick, with no secure
             -- frame.
             arm = function() return true end,
             commit = function(prepared) return BBB:DestroyCommit(prepared) end,
-            observe = function(prepared) return BBB:DestroyObserve(prepared) end,
         }
     end, registered)
 end

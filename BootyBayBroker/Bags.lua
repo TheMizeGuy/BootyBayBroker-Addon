@@ -190,15 +190,6 @@ end
 local MAX_CONTAINER_SLOTS = 400
 local MAX_STACK = 10000
 
--- Carried bags only: a total that grew at a banker would read as a bug.
-local function bagsToScan()
-    local containers = BBB.Containers
-    if type(containers) == "table" and type(containers.carriedBags) == "function" then
-        return containers.carriedBags()
-    end
-    return { 0, 1, 2, 3, 4 }
-end
-
 -- NaN is tested before `math.floor`, because every bound comparison would let it pass.
 local function stackOf(count)
     local n = tonumber(count)
@@ -666,7 +657,8 @@ function BBB:HeldCopyValue(itemId, isBound, disenchants, link, noValue, asks)
     return copper, basis, quote, vendor == nil or pending == true, figure, figures
 end
 
--- Answers as `tallyResult`, or nil when no source is open.
+-- Answers as `tallyResult`, or nil when no source is open. Carried bags only: a total that grew at a
+-- banker would read as a bug.
 local function carriedValue(addon)
     if not canValue(addon) then return nil end
     local containers = addon.Containers
@@ -677,7 +669,7 @@ local function carriedValue(addon)
     local tally = newTally(rule)
     local disenchants = rule and held.selfDisenchants(addon)
     walkMetUnread = false
-    for _, bag in ipairs(bagsToScan()) do
+    for _, bag in ipairs(containers.carriedBags()) do
         local slots = tonumber(BBB.PlainValue(numSlots(bag))) or 0
         if slots ~= slots or slots < 0 then slots = 0 end
         if slots > MAX_CONTAINER_SLOTS then slots = MAX_CONTAINER_SLOTS end
@@ -718,7 +710,7 @@ function BBB:BagsForAuction(turn)
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED or not canValue(self) or not held.rule(self) then return nil end
     local hides = self:AHPostHiddenTest()
     local out = { copper = 0, stacks = 0 }
-    for _, bag in ipairs(bagsToScan()) do
+    for _, bag in ipairs(containers.carriedBags()) do
         local slots = tonumber(BBB.PlainValue(containers.numSlots(bag))) or 0
         if slots ~= slots or slots < 0 then slots = 0 end
         for slot = 1, math.floor(math.min(slots, MAX_CONTAINER_SLOTS)) do
@@ -765,10 +757,7 @@ function bagInk.figure(text)
 end
 
 function bagInk.note(text)
-    if type(BBB.PaletteText) == "function" then
-        return BBB.PaletteText("token", "text.mid", "b9b4a8", text)
-    end
-    return "|cffb9b4a8" .. text .. "|r"
+    return BBB.PaletteText("token", "text.mid", "b9b4a8", text)
 end
 
 -- Matches a clause's leading separator, which is not the same in every language: the Russian face
@@ -947,12 +936,6 @@ local foot = {
         { "SetHighlightTexture", "Interface\\Buttons\\UI-CheckBox-Highlight", "ADD" },
         { "SetCheckedTexture", "Interface\\Buttons\\UI-CheckBox-Check" },
     },
-    -- Palette token and fallback color of each tooltip role, for when `BBB.UI.TooltipLine` did not
-    -- load.
-    INK = {
-        title = { "tip.body", 1, 1, 1 }, line = { "tip.head", 1, 0.82, 0 },
-        pair = { "text.mid", 0.73, 0.71, 0.66 }, note = { "text.low", 0.58, 0.56, 0.52 },
-    },
     button = nil,    -- the box once built; false where the client could not build it
     mounted = false, -- whether the row shows the box now
     wired = false,   -- whether the line's frame carries the hover's scripts
@@ -967,22 +950,6 @@ end
 
 function foot.room()
     return foot.mounted and foot.ROOM or 0
-end
-
-function foot.tipLine(tip, role, text, figure)
-    if type(text) ~= "string" or text == "" then return end
-    local kit = BBB.UI
-    if type(kit) == "table" and type(kit.TooltipLine) == "function" then
-        local ok, wrote = pcall(kit.TooltipLine, tip, role, text, figure)
-        if ok and wrote then return end
-    end
-    local ink = foot.INK[role]
-    local r, g, b = BBB.PaletteRGB("token", ink[1], ink[2], ink[3], ink[4])
-    if figure and type(tip.AddDoubleLine) == "function" then
-        pcall(tip.AddDoubleLine, tip, text, figure, r, g, b, 1, 1, 1)
-    else
-        pcall(tip.AddLine, tip, text, r, g, b, true)
-    end
 end
 
 -- The shared tooltip, owned by `owner` and emptied, or nil where it cannot be filled.
@@ -1021,7 +988,7 @@ function foot.disenchantLine(tip, parts)
     if (tonumber(parts.disenchant) or 0) <= 0 then return end
     local figure = BBB:FormatMoneyIcons(parts.disenchant)
     if figure then
-        foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_DISENCHANT", "Disenchant"), figure)
+        BBB.UI.TooltipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_DISENCHANT", "Disenchant"), figure)
     end
 end
 
@@ -1033,7 +1000,7 @@ function foot.fillParts(owner)
     if not priced and not foot.opens() then return end
     local tip = foot.openTip(owner)
     if not tip then return end
-    foot.tipLine(tip, "title", foot.opens()
+    BBB.UI.TooltipLine(tip, "title", foot.opens()
         and BBB.LocaleLabel("BAG_HOVER_OPEN", "Click: open Bag space")
         or BBB.LocaleLabel("BAG_HOVER_TITLE", "Bag value"))
     if priced then foot.partLines(tip, parts, auction, vendor) end
@@ -1042,16 +1009,16 @@ function foot.fillParts(owner)
 end
 
 function foot.partLines(tip, parts, auction, vendor)
-    foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_AUCTION", "Auction house"), auction)
-    foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_VENDOR", "Vendor"), vendor)
+    BBB.UI.TooltipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_AUCTION", "Auction house"), auction)
+    BBB.UI.TooltipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_VENDOR", "Vendor"), vendor)
     foot.disenchantLine(tip, parts)
-    if type(parts.oldest) == "string" then foot.tipLine(tip, "note", parts.oldest) end
+    if type(parts.oldest) == "string" then BBB.UI.TooltipLine(tip, "note", parts.oldest) end
     if parts.vendorOnly == 1 then
-        foot.tipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_ONE",
+        BBB.UI.TooltipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_ONE",
             "%d item has no auction price here and is counted at vendor price.",
             parts.vendorOnly))
     elseif parts.vendorOnly > 1 then
-        foot.tipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_MANY",
+        BBB.UI.TooltipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_MANY",
             "%d items have no auction price here and are counted at vendor price.",
             parts.vendorOnly))
     end
@@ -1060,14 +1027,14 @@ end
 function foot.fillRule(owner)
     local tip = foot.openTip(owner)
     if not tip then return end
-    foot.tipLine(tip, "title",
+    BBB.UI.TooltipLine(tip, "title",
         BBB.LocaleLabel("BAG_HIGHLIGHT_TICK_TITLE", "Highlight items worth auctioning"))
     if type(BBB.BagHighlightRuleText) == "function" then
-        foot.tipLine(tip, "line", BBB:BagHighlightRuleText())
+        BBB.UI.TooltipLine(tip, "line", BBB:BagHighlightRuleText())
     end
     local profile = type(BBB.BagHighlightProfile) == "function" and BBB:BagHighlightProfile()
     if type(profile) == "table" then
-        foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HIGHLIGHT_TICK_PROFILE", "Profile"),
+        BBB.UI.TooltipLine(tip, "pair", BBB.LocaleLabel("BAG_HIGHLIGHT_TICK_PROFILE", "Profile"),
             profile.name)
     end
     pcall(tip.Show, tip)
@@ -2093,19 +2060,19 @@ function bank.fillParts(owner)
     if not auction or not vendor then return end
     local tip = foot.openTip(owner, "ANCHOR_BOTTOM")
     if not tip then return end
-    foot.tipLine(tip, "title", BBB.LocaleLabel("BAG_BANK_HOVER_TITLE", "Bank value"))
-    foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_AUCTION", "Auction house"), auction)
-    foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_VENDOR", "Vendor"), vendor)
+    BBB.UI.TooltipLine(tip, "title", BBB.LocaleLabel("BAG_BANK_HOVER_TITLE", "Bank value"))
+    BBB.UI.TooltipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_AUCTION", "Auction house"), auction)
+    BBB.UI.TooltipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_VENDOR", "Vendor"), vendor)
     foot.disenchantLine(tip, parts)
     if type(parts.oldest) == "string" and (parts.auction > 0 or (parts.disenchant or 0) > 0) then
-        foot.tipLine(tip, "note", parts.oldest)
+        BBB.UI.TooltipLine(tip, "note", parts.oldest)
     end
     if parts.vendorOnly == 1 then
-        foot.tipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_ONE",
+        BBB.UI.TooltipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_ONE",
             "%d item has no auction price here and is counted at vendor price.",
             parts.vendorOnly))
     elseif parts.vendorOnly > 1 then
-        foot.tipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_MANY",
+        BBB.UI.TooltipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_MANY",
             "%d items have no auction price here and are counted at vendor price.",
             parts.vendorOnly))
     end
@@ -2282,7 +2249,7 @@ function bank.listen(on)
     end
 end
 
-function bank.onEvent(_, event)
+function bank.onEvent(_, event, _, loaded)
     if event == "BANKFRAME_OPENED" then
         bank.open = true
         bank.hook(rawget(_G, "BankFrame"))
@@ -2292,7 +2259,8 @@ function bank.onEvent(_, event)
         bank.open = false
         bank.listen(false)
         bank.hide()
-    elseif event ~= "GET_ITEM_INFO_RECEIVED" or bank.unread then
+    elseif event ~= "GET_ITEM_INFO_RECEIVED" or (bank.unread and loaded ~= false) then
+        -- An item the client refused is no news: another walk would only ask for it again.
         bank.queue()
     end
 end

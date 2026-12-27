@@ -11,12 +11,14 @@ BBB.SALE_MAIL_DELAY_SECONDS = BBB.SALE_MAIL_DELAY_SECONDS or 3600
 local N = {
     GROUPS_MAX = 100,
     COMING_MAX = 60,
-    NAME_BYTES = 80,
+    -- As long as Mail.lua takes the item name of an invoice. In bytes: a Cyrillic letter is two, a Korean one three.
+    NAME_BYTES = 256,
     -- The longest a listing runs: an older record holds no live listing.
     LISTING_SECONDS = 48 * 3600,
-    -- How long an auction mail is kept, by which its `daysLeft` gives the time it arrived.
+    -- How long an auction mail is kept. A sale letter's `daysLeft` runs from when the mailbox first listed it,
+    -- which can be long after it came; a purchase letter's from the purchase.
     MAIL_KEEP_DAYS = 30,
-    -- Seconds a mail may seem to arrive before its sale and still be that sale's.
+    -- Seconds a mail may come before its sale's `due`, and two readings of when it was first listed may differ.
     MAIL_SLACK = 300,
     MAILS_MAX = 100,
     -- Whole reads at the house that a sale the message could not settle waits for.
@@ -76,11 +78,18 @@ local function now()
     return at
 end
 
+-- An item's name without the quality mark that Retail draws into the name in a crafted good's link: neither the
+-- game's message nor the invoice has it. Nil for none, and past NAME_BYTES.
+local function plainName(name)
+    name = name:gsub("|A.-|a", ""):gsub("|T.-|t", ""):match("^%s*(.-)%s*$")
+    return name ~= "" and #name <= N.NAME_BYTES and name or nil
+end
+
 -- ── Pure rules ──────────────────────────────────────────────────────────────
 
--- `cut` is in basis points. Rounded up, so that the net is never overstated.
+-- `cut` is in basis points. The house rounds it down.
 function N.cutOf(gross, cut)
-    return math.ceil(gross * cut / 10000)
+    return math.floor(gross * cut / 10000)
 end
 
 function N.netOf(gross, cut)
@@ -172,28 +181,6 @@ end
 
 -- ── The line ────────────────────────────────────────────────────────────────
 
--- Characters a player sees in the line, without the colour, icon and link codes.
-function N.visible(line)
-    line = tostring(line):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-    line = line:gsub("|T.-|t", "#"):gsub("|H.-|h", ""):gsub("|h", ""):gsub("||", "|")
-    local _, count = line:gsub("[^\128-\191]", "")
-    return count
-end
-
--- `name` cut to `chars` whole characters, with an ellipsis.
-local function clip(name, chars)
-    if chars < 1 then return "…" end
-    local out, count = {}, 0
-    for char in name:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
-        if count >= chars then
-            return table.concat(out) .. "…"
-        end
-        out[#out + 1] = char
-        count = count + 1
-    end
-    return table.concat(out)
-end
-
 local function money(copper)
     local formatted = ask("FormatChatMoney", copper)
     return type(formatted) == "string" and formatted or tostring(copper)
@@ -228,11 +215,8 @@ function BBB.SaleLineText(sales)
             name, money(first.unit), money(net))
     end
     local line = build(first.name)
-    local over = N.visible(line) - N.LINE_CHARS
-    if over > 0 then
-        local _, chars = first.name:gsub("[^\128-\191]", "")
-        line = build(clip(first.name, chars - over - 1))
-    end
+    local over = BBB.LettersWide(line) - N.LINE_CHARS
+    if over > 0 then line = build(BBB.ClipLetters(first.name, BBB.LettersWide(first.name) - over)) end
     return line
 end
 
@@ -301,9 +285,7 @@ local function split(line, sep)
 end
 
 local function storedName(value)
-    local name = type(value) == "string" and unescape(value) or nil
-    if name == nil or name == "" or #name > N.NAME_BYTES then return nil end
-    return name
+    return type(value) == "string" and plainName(unescape(value)) or nil
 end
 
 N.WHY = { s = "sold", e = "ended", c = "cancelled" }
@@ -466,11 +448,8 @@ end
 function N.named(message)
     message = text(message)
     if message == nil then return nil end
-    local name = message:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-        :gsub("|H.-|h%[?(.-)%]?|h", "%1")
-    name = name:gsub("^%s+", ""):gsub("%s+$", "")
-    if name == "" or #name > N.NAME_BYTES then return nil end
-    return name
+    return plainName((message:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        :gsub("|H.-|h%[?(.-)%]?|h", "%1")))
 end
 
 local function notifications()
@@ -793,8 +772,7 @@ local function rowName(row, id)
     local link = text(row.itemLink)
     local name = link and link:match("|h%[(.-)%]|h") or nil
     if name == nil or name == "" then name = N.itemName(id) end
-    if name == nil or #name > N.NAME_BYTES then return nil end
-    return name
+    return name and plainName(name)
 end
 
 -- The owned list, or nil unless the client has sent all of it and no newer answer is on its way.
@@ -813,12 +791,14 @@ local function readWhole()
     return list
 end
 
--- One listing into `model`, beside those alike by name, units, unit price and house: `cut` is its
--- house's where that is not the record's, `mark` N.SOME for a stack part of which sold.
+-- One listing into `model`, beside those alike by name, item (two qualities of a crafted good share a name),
+-- units, unit price and house: `cut` is its house's where that is not the record's, `mark` N.SOME for a stack
+-- part of which sold.
 function N.place(model, name, id, qty, unit, number, cut, mark)
     local hit = nil
     for _, group in ipairs(model.groups) do
-        if group.name == name and group.qty == qty and group.unit == unit and group.cut == cut then
+        if group.name == name and group.id == id and group.qty == qty and group.unit == unit
+            and group.cut == cut then
             hit = group
             break
         end
@@ -1063,9 +1043,9 @@ end
 
 -- ── Mail ────────────────────────────────────────────────────────────────────
 
--- Each seller invoice settles one sale of its name, count and price made before the mail arrived,
--- else a stack whose count is not known. An invoice that already settled one (`N.used`) settles
--- none when the inbox is read again.
+-- Each seller invoice settles one sale of its name, count and price whose mail can be here by now,
+-- else a stack whose count is not known: a mail of an earlier sale reads the same. An invoice that
+-- already settled one (`N.used`) settles none when the inbox is read again.
 local function heardInbox()
     if not N.mailOpen or #N.coming == 0 or not callable(BBB.ReadInboxInvoice) then return end
     local at = now()
@@ -1090,7 +1070,8 @@ local function heardInbox()
                 end
                 local paid, hit = whole(invoice.bid, 1, N.COPPER_MAX), nil
                 for i, entry in ipairs(known and {} or N.coming) do
-                    if entry.name == name and arrived + N.MAIL_SLACK >= entry.at
+                    if entry.name == name and at + N.MAIL_SLACK >= entry.due
+                        and arrived + N.MAIL_SLACK >= entry.at
                         and (entry.unit == nil or paid == nil or entry.unit * qty == paid
                             or entry.unit == paid) then
                         if entry.qty == qty and not entry.some then
@@ -1212,7 +1193,7 @@ end
 
 BBB._seams.SaleNotices = function()
     return { match = N.match, settle = N.settle, pack = N.pack, unpack = N.unpack,
-        netOf = N.netOf, cutOf = N.cutOf, visible = N.visible, named = N.named,
+        netOf = N.netOf, cutOf = N.cutOf, named = N.named,
         LINE_CHARS = N.LINE_CHARS, GROUPS_MAX = N.GROUPS_MAX, COMING_MAX = N.COMING_MAX }
 end
 

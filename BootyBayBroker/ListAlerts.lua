@@ -34,9 +34,19 @@ local function ask(name, ...)
     return nil
 end
 
--- The market the lists are met on, one auction house: the realm, with the faction where each has a
--- house of its own; nil while it is not known.
-function L.market() return ask("KnownRealmKey") end
+-- The auction house the lists are met at, by its name in the store: the realm, with the faction where each has a
+-- house of its own, of this character or of another there; nil while it is not known.
+function L.market()
+    local market, store = ask("KnownRealmKey"), L.store()
+    if type(market) ~= "string" or store == nil then return market end
+    return A.nameIn(BBB, store.markets, market, L.newer)
+end
+
+-- Of what two names of one house keep, what was written last.
+function L.newer(mine, theirs)
+    local function at(raw) return tonumber(type(raw) == "string" and raw:match("^%d+")) or 0 end
+    return at(theirs) > at(mine) and theirs or mine
+end
 
 function L.on() return BBB.LIST_ALERTS_ENABLED == true and A.live(BBB) end
 
@@ -62,12 +72,12 @@ function L.keyOf(line)
 end
 
 -- The items the lists wait on, each once and in the player's order, and their lines by key: a max
--- price the player typed on a line not bought out, and on Watch a line with none. Read again only
--- once a list was written.
+-- price the player typed on a line not bought out, and on Watch a line with none. The deals of another
+-- auction house wait on nothing here. Read again only once a list was written, or the house got its name.
 function L.items()
-    local generation = ask("ShoppingLocalGeneration")
+    local generation, house = ask("ShoppingLocalGeneration"), ask("KnownRealmKey")
     local memo = L.memo
-    if memo ~= nil and generation ~= nil and memo.generation == generation then
+    if memo ~= nil and generation ~= nil and memo.generation == generation and memo.house == house then
         return memo.items, memo.lines
     end
     local items, byKey, lines = {}, {}, {}
@@ -88,12 +98,13 @@ function L.items()
         lines[line.key] = entry
     end
     for _, list in ipairs(ask("ShoppingLocalLists") or {}) do
-        for _, line in ipairs(list.lines) do take(line, "shopping") end
+        local elsewhere = list.others and list.origin == "deals"
+        for _, line in ipairs(elsewhere and {} or list.lines) do take(line, "shopping") end
     end
     -- Where Watch did not load nothing shows its list.
     local watch = A.callable(BBB.WatchState) and ask("ShoppingLocalWatchList") or nil
     for _, line in ipairs(watch ~= nil and watch.lines or {}) do take(line, "watch") end
-    L.memo = { generation = generation, items = items, lines = lines }
+    L.memo = { generation = generation, house = house, items = items, lines = lines }
     return items, lines
 end
 
@@ -320,8 +331,8 @@ end
 --- searched under (nil or 0 for the item's own), at its cheapest listing, within the max price or over it.
 --- `kept`: the session holds its figure (AHSeen.lua), which the stars' alerts have been told of.
 function BBB:ListAlertsNoteSearch(itemId, suffix, result, kept)
-    -- WoW Forever's goblin houses are a market of their own.
-    if ask("IsNeutralAuctionHouse") == true then return end
+    -- WoW Forever's goblin houses are a market of their own, and one the addon cannot name may be.
+    if ask("OwnListAtHome") == false then return end
     local variant
     if (tonumber(suffix) or 0) > 0 then
         variant = ask("ItemSuffixBonus", itemId, suffix)

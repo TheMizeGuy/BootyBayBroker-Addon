@@ -54,8 +54,8 @@ L.awayAt, L.awayStamp = {}, 0
 L.bagSlots = {}
 -- A loading screen takes the carried items away with no bag event and gives them back in bursts. So
 -- from its first signal until a grace after its last, every look counts as one with a window open.
--- `inside` starts true because the addon loads during a loading screen.
-L.world = { seen = true, inside = true, at = nil }
+-- `inside` starts true because the addon loads during a loading screen. `n` counts them.
+L.world = { seen = true, inside = true, at = nil, n = 0 }
 -- Seconds after which a loading screen whose end was never heard stops holding the looks. The
 -- session's own start has no such limit, because PLAYER_ENTERING_WORLD always ends it.
 L.WORLD_CEILING = 120
@@ -71,18 +71,13 @@ L.EXIT_EVENTS = {
     TRADE_SHOW = { "trade", true }, TRADE_CLOSED = { "trade", false },
     AUCTION_HOUSE_SHOW = { "auction", true }, AUCTION_HOUSE_CLOSED = { "auction", false },
     GUILDBANKFRAME_OPENED = { "guild", true }, GUILDBANKFRAME_CLOSED = { "guild", false },
-    VOID_STORAGE_OPEN = { "void", true }, VOID_STORAGE_CLOSE = { "void", false },
 }
 L.EXIT_FRAMES = { "MerchantFrame", "BankFrame", "MailFrame", "TradeFrame",
-    "AuctionHouseFrame", "AuctionFrame", "GuildBankFrame", "VoidStorageFrame",
-    "ProfessionsCustomerOrdersFrame" }
+    "AuctionHouseFrame", "GuildBankFrame", "ProfessionsCustomerOrdersFrame" }
 -- Names in Enum.PlayerInteractionType. A crafting order takes the reagents the player hands it.
--- Blizzard's own code also uses ProfessionsCustomerOrders, which its generated documentation does
--- not list.
 L.INTERACTIONS = { Merchant = "merchant", Banker = "bank", CharacterBanker = "bank",
     AccountBanker = "bank", MailInfo = "mail", TradePartner = "trade", Auctioneer = "auction",
-    GuildBanker = "guild", VoidStorageBanker = "void", ProfessionsCustomerOrder = "order",
-    ProfessionsCustomerOrders = "order" }
+    GuildBanker = "guild", ProfessionsCustomerOrder = "order" }
 L.INTERACTION_EVENTS = { PLAYER_INTERACTION_MANAGER_FRAME_SHOW = true,
     PLAYER_INTERACTION_MANAGER_FRAME_HIDE = false }
 
@@ -666,10 +661,6 @@ function L.mergeByGuid(records, ended)
             keep[r.guid] = r
             out[#out + 1] = r
         else
-            if first.away and not r.away then
-                first.lastBag, first.lastSlot, first.count, first.away =
-                    r.lastBag, r.lastSlot, r.count, nil
-            end
             ended[#ended + 1] = r
         end
     end
@@ -828,9 +819,10 @@ end
 
 -- Follows one key's locks from its last look (`s0`) to now (`s1`), and changes no input. In `ctx`,
 -- `exit`: a window that takes items was open; `hold`: a loading screen or bag swap may hide stacks
--- now; `late`: this look is not such a one, and `s0` is a look's, not a press's; `returning`: a
+-- now; `late`: this look is not such a one, and `s0` has every stack of the key; `returning`: a
 -- hidden stack came back; `rebind`: saved locks not looked at yet; `span`: the key before the
--- loading screen. `sold` in the answer names locks that may have left with units the bags lost.
+-- loading screen; `doubts`: locks made since, in doubt. `sold` in the answer names locks that may
+-- have left with units the bags lost.
 function L.reconcile(records, s0, s1, ctx)
     ctx = ctx or {}
     local out, added, ended, away = {}, {}, {}, {}
@@ -988,13 +980,14 @@ function L.reconcile(records, s0, s1, ctx)
         return #losers == 0
     end
     -- During a loading screen, a hold is in doubt while the units behind it may only be late: no
-    -- lock from before it has been seen since, or seen losing units. A bag that reads no slots is
-    -- unread, not empty.
+    -- lock from before it has been seen since, or seen losing units. Units a hold in doubt lost are
+    -- in doubt too. A bag that reads no slots is unread, not empty.
     local span, spanMade = ctx.span, {}
     local doubted = span ~= nil and not span.left
     for _, r in ipairs(losers) do
         local bag = ctx.snap and r.lastBag ~= nil and ctx.snap.bags[r.lastBag] or nil
-        if not (bag and bag.slots == 0) and (now[r.guid] ~= nil
+        local unsure = (bag and bag.slots == 0) or (ctx.doubts and ctx.doubts[r.guid])
+        if not unsure and (now[r.guid] ~= nil
             or not (span and span.held and span.held[r.guid])
             or (span and span.seen and span.seen[r.guid])) then
             doubted = false
@@ -1094,14 +1087,12 @@ function L.reconcile(records, s0, s1, ctx)
                 if (r.seq or 0) < (oldest.seq or 0) then oldest = r end
                 byHand = byHand or (ctx.rehome ~= nil and ctx.rehome[r.guid] ~= nil)
             end
-            -- The hand decides the home only for a lock this look made, and never while the game's
-            -- sort runs.
-            local made = false
-            for _, r in ipairs(added) do made = made or r == heir end
-            byHand = byHand and made and not ctx.sorting
             heir.homeBag, heir.homeSlot, heir.seq = oldest.homeBag, oldest.homeSlot, oldest.seq
-            -- Units a hand poured out of a held stack are homed where they landed.
-            if byHand then heir.homeBag, heir.homeSlot = heir.lastBag, heir.lastSlot end
+            -- Units a hand poured out of a held stack are homed where they landed, but never while
+            -- the game's sort runs.
+            if byHand and not ctx.sorting then
+                heir.homeBag, heir.homeSlot = heir.lastBag, heir.lastSlot
+            end
         end
     end
     local kept = {}
@@ -1285,6 +1276,17 @@ function L.homeAll()
     end
     if changed then L.rev = L.rev + 1 end
     return changed
+end
+
+-- A slot that a smaller bag no longer has can be nobody's home, so L.homeAll gives the lock the slot
+-- its stack stands in. A bag that reads no slots may only be off for now.
+function L.dropGoneHomes(stale)
+    for _, r in ipairs(L.records()) do
+        local slots = not r.away and not stale[r.key] and L.bagSlots[r.homeBag] or 0
+        if slots > 0 and (r.homeSlot or 0) > slots then
+            r.homeBag, r.homeSlot = nil, nil
+        end
+    end
 end
 
 -- A link that resolves late changes its stack's key, so the lock and the stack's place in the last
@@ -1536,15 +1538,26 @@ function L.look()
             local prev = L.s0[key]
             -- `span`: the key's last settled look before the loading screen, carried to the look
             -- that ends the grace. false once the player has locked or unlocked a stack of the key
-            -- since.
+            -- since, or every lock is back whole. A look held by an `earlier` screen serves as a
+            -- settled one, because a bag event since would have brought another look.
             local span = prev and prev.span
-            if span == nil and world and prev ~= nil and not prev.held and not prev.seeded then
-                local at, held = {}, {}
-                for _, was in ipairs(prev.stacks) do if was.guid then at[was.guid] = was end end
+            local earlier = prev ~= nil and prev.held ~= nil and prev.held ~= L.world.n
+            if earlier and span == false then span = nil end
+            -- The new screen may have hidden again what was seen since the earlier one.
+            if earlier and span then span.seen = {} end
+            if span == nil and world and prev ~= nil
+                and (earlier or not (prev.held or prev.seeded)) then
+                local base, at, held = {}, {}, {}
+                for _, was in ipairs(prev.stacks) do
+                    if not was.kept then
+                        base[#base + 1] = was
+                        if was.guid then at[was.guid] = was end
+                    end
+                end
                 for _, r in ipairs(byKey[key] or {}) do
                     if not r.away and at[r.guid] then held[r.guid] = at[r.guid].count end
                 end
-                span = { stacks = prev.stacks, exit = prev.exit, held = held, seen = {} }
+                span = { stacks = base, exit = prev.exit, held = held, seen = {} }
             end
             -- A lock seen during the span and gone later did lose its units, so a hold for them is
             -- not in doubt.
@@ -1579,7 +1592,7 @@ function L.look()
                     exit = exitNow or L.exit.lingering[key] or (prev ~= nil and prev.exit ~= L.exit.count),
                     hold = hold, sorting = not settled,
                     late = prev ~= nil and not prev.seeded and not hold, returning = returning,
-                    span = since,
+                    span = since, doubts = L.spanMade,
                     equipped = equipped, buyback = buyback, rehome = L.rehome,
                     rebind = L.fresh, young = L.young, peak = L.peak, seq = L.nextSeq, snap = snap })
                 -- A stack the player split off by hand is homed where it lands, even while the sort
@@ -1651,9 +1664,10 @@ function L.look()
                     end
                     if whole then
                         span = false
+                        -- Out of the store, because `result.records` are copies where nothing changed.
                         local undo = {}
-                        for _, r in ipairs(result.records) do
-                            if L.spanMade[r.guid] then undo[#undo + 1] = r end
+                        for _, r in ipairs(L.records()) do
+                            if r.key == key and L.spanMade[r.guid] then undo[#undo + 1] = r end
                         end
                         if #undo > 0 then
                             L.drop(undo)
@@ -1669,7 +1683,8 @@ function L.look()
                 L.s0[key] = nil
             else
                 L.s0[key] = { stacks = hold and L.keepUnseen(stacks, prev, snap) or stacks,
-                    exit = L.exit.count, held = hold or nil, span = (world or nil) and span }
+                    exit = L.exit.count, held = hold and L.world.n or nil,
+                    span = (world or nil) and span }
             end
             L.exit.lingering[key] = nil
         end
@@ -1683,6 +1698,7 @@ function L.look()
     -- up.
     if L.yieldAll(snap) then changed = true end
     for _, r in ipairs(made) do L.made[r.guid], L.young[r.guid] = true, true end
+    if settled and not hold then L.dropGoneHomes(stale) end
     if settled and L.homeAll() then changed = true end
     if L.settleHomes(L.records(), L.young, ended, stale, snap) then changed = true end
     if not hold and L.trim(snap) then changed = true end
@@ -2030,13 +2046,15 @@ function L.toggle(bag, slot)
     end
     -- The last look gets the pressed stack as it reads now, so that units leaving it before the key
     -- next settles count as a loss. Where the key is in use or blind, its other stacks read as new,
-    -- and are held if they took units.
-    local prev = L.s0[stack.key]
+    -- and are held if they took units. `seeded` marks a last look that may lack a stack of the key;
+    -- one read whole here is as good as a look's, and in a loading screen's grace as one it held.
+    local prev, world = L.s0[stack.key], L.worldGrace()
     if prev == nil then
         local snap = L.snapshot()
         local settled = snap and not snap.busy[stack.key] and not snap.blind[stack.key]
+        local whole = settled and not L.unsure(snap)[stack.key]
         prev = { stacks = settled and snap.byKey[stack.key] or {}, exit = L.exit.count,
-            seeded = true }
+            seeded = world or not whole or nil, held = whole and world and L.world.n or nil }
         L.s0[stack.key] = prev
     end
     local stacks, known = {}, false
@@ -2047,7 +2065,7 @@ function L.toggle(bag, slot)
     prev.stacks = stacks
     -- After the player's own press during a loading screen, the ordinary rules follow the key until
     -- it next settles.
-    if prev.span ~= nil or L.worldGrace() then prev.span = false end
+    if prev.span ~= nil or world then prev.span = false end
     L.peak[stack.guid] = nil
     -- The pressed slot is the new lock's home. Another lock that claims it is homed where it
     -- stands, or, if it is not in the bags, where it is next found.
@@ -2255,6 +2273,7 @@ function L.onEvent(event, ...)
     if event == "PLAYER_LEAVING_WORLD" or event == "PLAYER_ENTERING_WORLD" then L.exit.open = {} end
     local leaving = L.WORLD_EVENTS[event]
     if leaving ~= nil then
+        if leaving and not L.world.inside then L.world.n = L.world.n + 1 end
         L.world.seen, L.world.inside, L.world.at = true, leaving, L.now() or L.world.at
         L.world.left, L.world.since = leaving or nil, leaving and L.now() or nil
         L.worldSeen = true

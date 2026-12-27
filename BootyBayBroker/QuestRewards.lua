@@ -143,9 +143,9 @@ end
 -- ── What a reward brings ────────────────────────────────────────────────────
 
 -- An item's price is the cheapest of its versions, so a link that names a version counts only with
--- a price of its own.
+-- a price of its own, which what a single seller asks is not.
 function Q.own(offer, figures)
-    if figures.exact == true then return true end
+    if figures.exact == true then return not BBB:QuoteOfOneSeller(figures.quote) end
     local id, variant, representable = BBB.Containers.ParseItemLink(offer.link)
     if id == offer.id and variant == nil and representable == true then return true end
     -- WoW Forever: an item that never comes with a suffix has one price, whatever its link carries.

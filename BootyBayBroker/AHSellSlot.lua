@@ -305,16 +305,18 @@ end
 
 -- ── The held figure ─────────────────────────────────────────────────────────
 
--- Our stored prices describe the player's faction house, not a goblin house.
-local function goblinHouse()
+-- Our stored prices describe the player's faction house: not a goblin house, nor one the addon cannot
+-- name, unless this visit's list shows that it is the player's.
+local function awayHouse()
     return ask("IsNeutralAuctionHouse") == true
+        or (ask("IsUnidentifiedAuctionHouse") == true and ask("OwnListAtHome") ~= true)
 end
 
 -- The stored min buyout of exactly this variant, from the player's own sources: neither another
 -- player's figure nor one seller's price may set a post. Nil when it is older than
 -- `HELD_VERDICT_MAX_AGE_SECONDS`.
 local function heldFigure(version)
-    if goblinHouse() then return nil end
+    if awayHouse() then return nil end
     local quote = ask("OwnItemPriceQuote", version.itemId, version.variant)
     if type(quote) ~= "table" or quote.variantExact ~= true
         or ask("QuoteOfOneSeller", quote) ~= false then
@@ -777,8 +779,15 @@ local function boxChanged()
     setSource(state.frame, nil)
 end
 
-local function onBoxChanged()
-    if state.writing or state.inPass then return end
+-- The client tells of a text that code set on the next frame, when neither flag stands any more. Then the box still holds
+-- the figure this file last saw there; any other is another addon's, which counts as the player's.
+local function toldLate(slot, userInput)
+    return userInput == false and slot ~= nil and not slot.player and slot.box ~= nil
+        and amountOf(field(state.frame, "PriceInput")) == slot.box
+end
+
+local function onBoxChanged(_, userInput)
+    if state.writing or state.inPass or toldLate(state.slot, userInput) then return end
     contained(boxChanged)
 end
 

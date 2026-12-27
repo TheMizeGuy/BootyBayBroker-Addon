@@ -323,13 +323,12 @@ function R.context(addon, now, lifted)
     addon = addon or BBB
     ask(addon, "ReadMerchantRefusals")
     local least = R.minProfit(addon)
-    local bound = BBB.StoredBound or function(_, shipped) return shipped end
     if now == nil then now = ask(addon, "ServerNow") end
     local levels, reading, scanAt = ask(addon, "ScanLevelsRead")
     return { cut = R.cutBps(addon), least = lifted and 1 or least, minimum = least,
         lifted = lifted == true, now = tonumber(now),
-        fresh = bound(BBB.MARKET_DEALS_FRESH_SECONDS, 3600),
-        valueFresh = bound(BBB.MARKET_DEALS_VALUE_SECONDS, 36000),
+        fresh = BBB.StoredBound(BBB.MARKET_DEALS_FRESH_SECONDS, 3600),
+        valueFresh = BBB.StoredBound(BBB.MARKET_DEALS_VALUE_SECONDS, 36000),
         levels = levels, reading = levels == false and reading == true, scanAt = scanAt,
         refusalsListed = ask(addon, "MerchantRefusalsListed") == true,
         disenchants = R.canDisenchant(addon) }

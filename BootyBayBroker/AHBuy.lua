@@ -31,6 +31,10 @@ BBB.AH_BUY_INVOICE_MATCH_WINDOW = BBB.AH_BUY_INVOICE_MATCH_WINDOW or 48 * 60 * 6
 -- is seen again at every inbox read, so a claim forgotten sooner books the purchase twice.
 BBB.AH_BUY_CLAIM_RETENTION = BBB.AH_BUY_CLAIM_RETENTION or 31 * 24 * 60 * 60
 
+-- Claims kept in each of the two lists. Only a bound on the saved file: a claim that it drops before its
+-- time books the purchase twice, so it stands far over the attempts'.
+BBB.AH_BUY_CLAIMS_MAX = BBB.AH_BUY_CLAIMS_MAX or 1000
+
 -- How far two readings of one invoice's expiry may differ, since `daysLeft` is coarse. It is two of
 -- Mail.lua's 300-second identity buckets; the two must agree.
 BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE = BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE or 10 * 60
@@ -323,7 +327,8 @@ end
 
 -- ── The addressed re-read (check 5), per generation ─────────────────────────
 --
--- Tests read this count to prove that one press reads one row and never its neighbour.
+-- Tests read this count to prove that one press reads the one row it shows. A listing that moved up on
+-- the modern house is looked up beside it, by its id, and takes no other's place.
 local rowReads = 0
 
 -- Positions in `GetAuctionItemInfo`'s 18 returns. None of them names a random suffix, so the row's
@@ -433,9 +438,21 @@ local function linkName(link)
     return text
 end
 
--- Reads the index the search recorded. No page rule is needed: `auctionID` is absolute, so check 6
--- catches an index that now points elsewhere. A `version` line is read under its own key, never the
--- id-only one.
+-- The client's result for one auction, or nil.
+local function modernResultOf(ns, key, auctionId)
+    local okCount, count = guarded(ns.GetNumItemSearchResults, key)
+    local most = math.max(1, math.floor(tonumber(BBB.AH_SEARCH_MAX_ROWS) or 200))
+    for index = 1, math.min(okCount and tonumber(count) or 0, most) do
+        local ok, info = guarded(ns.GetItemSearchResultInfo, key, index)
+        if ok and type(info) == "table" and tonumber(info.auctionID) == auctionId then return info end
+    end
+    return nil
+end
+
+-- Reads the index the search recorded. The client takes a bought auction out of its results, which
+-- moves the later ones up, so an auction that stands there no more is looked up by its `auctionID`,
+-- which is absolute: no page rule is needed, and check 6 names what stands there where it is gone. A
+-- `version` line is read under its own key, never the id-only one.
 local function readModernItemRow(self, indexOnPage, row, version)
     local ns = modernNamespace()
     if not ns or not callable(ns.GetItemSearchResultInfo) then return nil end
@@ -455,7 +472,12 @@ local function readModernItemRow(self, indexOnPage, row, version)
     if not key then return nil end
     rowReads = rowReads + 1
     local ok, info = guarded(ns.GetItemSearchResultInfo, key, index)
-    if not ok or type(info) ~= "table" then return nil end
+    info = ok and type(info) == "table" and info or nil
+    local auctionId = tonumber(row.auctionId)
+    if auctionId ~= nil and (info == nil or tonumber(info.auctionID) ~= auctionId) then
+        info = modernResultOf(ns, key, auctionId) or info
+    end
+    if info == nil then return nil end
     local quantity = tonumber(info.quantity)
     local buyout = tonumber(info.buyoutAmount)
     -- Never default a missing number: a buyout of zero would be a free auction.
@@ -590,14 +612,13 @@ local function solveCommodityFill(self, itemId, capCopper, remaining, frozen)
             stop = (tierFrom ~= nil and (at == nil or at >= tierFrom)) and "tier" or "read"
         end
         if stop == "tier" then
-            return nil, "own_auction_only", { ownUnits = ownUnits, held = true }
+            return nil, "own_auction_only", { held = true }
         elseif stop == "read" then
             return nil, "client_error", { field = "rows" }
         elseif ownUnits > 0 and aboveCap == 0 then
-            return nil, "own_auction_only", { ownUnits = ownUnits }
+            return nil, "own_auction_only"
         end
-        return nil, "over_cap_only",
-            { eligible = 0, ownUnits = ownUnits, aboveCapUnits = aboveCap }
+        return nil, "over_cap_only"
     end
     -- The client answers cheapest first; sorted anyway, because check 8b compares the dearest unit
     -- bought.
@@ -636,9 +657,6 @@ local function solveCommodityFill(self, itemId, capCopper, remaining, frozen)
         totalCopper = total,
         marginalUnitCopper = marginal,
         cheapestUnitCopper = units[1].unit,
-        eligible = eligible,
-        ownUnits = ownUnits,
-        aboveCapUnits = aboveCap,
         ladder = units,
     }
 end
@@ -1192,18 +1210,9 @@ local function ensureRegistered(self)
         family = "buy",
         enabled = function() return true end,
         describe = describeBuy,
-        -- Answers no price: an idle row must not become a way to read one.
-        dryRun = function(task)
-            if type(task) ~= "table" then return "no_task" end
-            local row = describeBuy()
-            if not row.available then return "unknown" end
-            return "ready"
-        end,
-        prepare = function(request) return BBB:AHBuyRevalidate(request) end,
         -- The buy is an ordinary call from our own click, so there is no secure button to set up.
         arm = function() return true end,
         commit = function(prepared) return BBB:AHBuyCommit(prepared) end,
-        observe = function() return BBB:AHBuyOutcome() end,
     })
 end
 
@@ -1269,6 +1278,13 @@ local function clientItemName(self, itemId)
 end
 
 local planInputs, localInputs, sharedChecks
+
+-- The version a purchase is held to, from the stored line or the task alone; the row is compared with it and never
+-- trusted.
+local function versionFor(self, itemId, suffix)
+    if callable(self.ShoppingHouseSuffix) then suffix = self:ShoppingHouseSuffix(itemId, suffix) end
+    return suffix ~= nil and { suffix = suffix } or nil
+end
 
 -- Every check before a purchase; the first that fails stops it, and nothing is changed. The click
 -- runs it again. Two parts of `request` are easy to misread:
@@ -1397,6 +1413,7 @@ planInputs = function(self, request, uid)
         planSequence = stamps.planSequence,
         deviceRef = stamps.deviceRef,
         remaining = remaining,
+        version = versionFor(self, (parseItemKey(action.itemKey))),
     }
 end
 
@@ -1405,7 +1422,11 @@ end
 -- and on Retail and WoW Forever any line, may have none and is then bound by the price the press
 -- showed. L2: every check of `WorkflowActionTask` that is not about the plan. The website is never
 -- needed, and no market price is read here (tests/support/price_fence.lua).
+
+-- The checker bounds an amount by the most that a website or a player may name. A price the listing itself asks may be
+-- higher, so it goes in at that bound, and localInputs puts it back on the action.
 local function localBuyBlock(self, line, listName, offerCopper, ceiling)
+    local most = tonumber(BBB.LOCAL_MAX_MONEY_COPPER) or 50000000000
     local stamp = tonumber(line.capSetAt)
     if not stamp or stamp <= 0 then
         local okNow, now = guarded(self.ServerNow, self)
@@ -1418,8 +1439,8 @@ local function localBuyBlock(self, line, listName, offerCopper, ceiling)
         mode = "buyout",
         sourcing = "ah",
         listName = name,
-        maxUnitCopper = { copper = offerCopper or line.capCopper, source = 0 },
-        maxTotalCopper = ceiling and { copper = ceiling, source = 0 } or nil,
+        maxUnitCopper = { copper = offerCopper and math.min(offerCopper, most) or line.capCopper, source = 0 },
+        maxTotalCopper = ceiling and { copper = math.min(ceiling, most), source = 0 } or nil,
         srcs = { { name = offerCopper and "the listing's price" or "your max price",
             asOf = stamp } },
     }
@@ -1805,6 +1826,8 @@ localInputs = function(self, request, uid)
             { blocked = blocked, lane = "local" }
     end
     if family ~= "buy" then return nil, "client_error", { blocked = "wrong_family" } end
+    if offerCopper ~= nil then action.maxUnitCopper.copper = offerCopper end
+    if ceiling ~= nil then action.maxTotalCopper.copper = ceiling end
 
     return {
         lane = "local",
@@ -1814,8 +1837,7 @@ localInputs = function(self, request, uid)
         taskRevision = line.rev,
         remaining = line.remaining,
         requestedQty = line.qty,
-        -- From the stored line alone; the row is compared with it and never trusted.
-        version = line.suffix ~= nil and { suffix = line.suffix } or nil,
+        version = versionFor(self, line.itemId, line.suffix),
         offerCopper = offerCopper,
         deal = deal,
         ceiling = ceiling,
@@ -1967,8 +1989,8 @@ sharedChecks = function(self, request, uid, row, inputs)
         okRead, fresh = pcall(reader, self, row.indexOnPage, row, version)
         if not okRead or type(fresh) ~= "table" then return nil, "listing_moved" end
 
-        -- Check 6. On a mismatch stop and show the difference. Never look for the same listing one
-        -- row over: after a round trip an index may point at anything.
+        -- Check 6. On a mismatch stop and show the difference. Never look for one that only looks the
+        -- same: after a round trip an index may point at anything.
         for _, field in ipairs(IDENTITY_FIELDS) do
             local was, now = row[field], fresh[field]
             if was ~= nil and was ~= now then
@@ -2236,7 +2258,6 @@ sharedChecks = function(self, request, uid, row, inputs)
         -- Set where the bound is the price on screen, not a max price of the player's.
         offerCopper = inputs.offerCopper,
         maxTotalCopper = ceiling,
-        capAsOf = asOf,
         remaining = remaining,
         overDelivery = overDelivery,
         mode = action.mode,
@@ -2244,7 +2265,6 @@ sharedChecks = function(self, request, uid, row, inputs)
         -- click. The second pays the server's quote, and a higher one stops and shows both first.
         commodity = commodity,
         quantity = commodity and count or nil,
-        eligibleUnits = fill and fill.eligible or nil,
         marginalUnitCopper = fill and fill.marginalUnitCopper or nil,
         cheapestUnitCopper = fill and fill.cheapestUnitCopper or nil,
         -- Whether the game's quote may complete this press. A dear unit always waits for a press of
@@ -3014,7 +3034,7 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
         done = false,
     }
     armObserver(self, watch)
-    if updatedClient(self) and callable(self.AddEventListener) then
+    if callable(self.AddEventListener) then
         pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnAHBuyLogout")
     end
 
@@ -4085,7 +4105,7 @@ local function pruneClaims(rows, now)
             table.remove(rows, index)
         end
     end
-    local cap = math.max(1, math.floor(BBB.StoredBound(BBB.AH_BUY_PENDING_MAX, 200)))
+    local cap = math.max(1, math.floor(BBB.StoredBound(BBB.AH_BUY_CLAIMS_MAX, 1000)))
     while #rows > cap do table.remove(rows, 1) end
 end
 

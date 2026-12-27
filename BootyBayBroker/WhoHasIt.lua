@@ -126,6 +126,12 @@ local function letter(byte)
     return byte ~= nil and (byte >= 128 or (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122))
 end
 
+-- A line as it reads: a colour or an icon beside a name is no letter of it.
+local function asRead(text)
+    return (text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[^:|]*:", ""):gsub("|r", "")
+        :gsub("|T.-|t", " "):gsub("|A.-|a", " "))
+end
+
 -- Matches a whole word: "Al" is not in "Alchemy".
 local function says(text, name)
     local from = 1
@@ -142,8 +148,17 @@ function BBB:CallOwnCharacters(list) nameThem(list) end
 
 local function textOf(line) return line:GetText() end
 
+-- Whether the game filled the tooltip with this line: an item's name, or who made it, may be a holder's.
+local function gamesOwn(data, text)
+    for _, line in ipairs(data.lines) do
+        if BBB.PlainValue(line.leftText) == text or BBB.PlainValue(line.rightText) == text then return true end
+    end
+    return false
+end
+
 -- Whether another addon's line, above ours, already names a holder.
-local function namedAlready(tooltip, lines, list)
+local function namedAlready(tooltip, fill, list)
+    local lines = fill.lines
     if type(lines) ~= "number" then return false end
     local ok, name = pcall(tooltip.GetName, tooltip)
     name = ok and BBB.PlainValue(name) or nil
@@ -153,8 +168,12 @@ local function namedAlready(tooltip, lines, list)
             local okText, text = pcall(textOf, rawget(_G, name .. side .. i))
             text = okText and BBB.PlainValue(text) or nil
             if type(text) == "string" and text ~= "" then
+                local read = asRead(text)
                 for _, who in ipairs(list) do
-                    if who.name and says(text, firstOf(who.name)) then return true end
+                    if who.name and says(read, firstOf(who.name)) then
+                        local known, own = pcall(gamesOwn, fill.data, text)
+                        if not (known and own) then return true end
+                    end
                 end
             end
         end
@@ -219,7 +238,7 @@ end
 local function whoRows(tooltip, itemId, write, fill)
     if not BBB:TooltipWhoOffered() or not BBB:TooltipNewLineOn("who") or not oneThing(itemId) then return end
     local list = holders(itemId, fill.bag)
-    if #list == 0 or namedAlready(tooltip, fill.lines, list) then return end
+    if #list == 0 or namedAlready(tooltip, fill, list) then return end
     nameThem(list)
     write.foldsOut()
     if not fill.long then

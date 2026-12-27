@@ -12,11 +12,6 @@ end
 local D = {}
 BBB.DestroyLocal = D
 
--- In the order the page names them; `heldReasons` keeps the same order.
-BBB.DESTROY_LOCAL_HELD = { "rare", "epic", "trinket", "use", "equip", "enchant", "item_set", "worn" }
-BBB.DESTROY_LOCAL_OUT = { "player_locked", "unread", "locked", "quest", "equipment_set", "kept", "skipped", "tool",
-    "cosmetic", "refundable", "refused", "short", "class", "quality", "count", "route" }
-
 D.METHODS = {
     { method = "disenchant", spellId = 13262, minStack = 1 },
     { method = "prospect", spellId = 31252, minStack = 5 },
@@ -44,15 +39,10 @@ local function number(raw)
     return value
 end
 
-local function fn(namespace, member, global)
-    local ns = namespace and rawget(_G, namespace)
-    if type(ns) == "table" then
-        local found = rawget(ns, member)
-        if callable(found) then return found end
-    end
-    local found = global and rawget(_G, global)
-    if callable(found) then return found end
-    return nil
+local function fn(namespace, member)
+    local ns = rawget(_G, namespace)
+    local found = type(ns) == "table" and rawget(ns, member) or nil
+    return callable(found) and found or nil
 end
 
 -- ── The rule ────────────────────────────────────────────────────────────────
@@ -69,7 +59,8 @@ local function underWorn(piece, wornLevel)
     return true
 end
 
--- Anything but a plain false holds the piece back, so a fact that could not be read does too.
+-- In the order the page names them. Anything but a plain false holds the piece back, so a fact that
+-- could not be read does too.
 local function heldReasons(piece, wornLevel)
     local reasons = {}
     if piece.quality == 3 then
@@ -221,7 +212,7 @@ end
 
 -- Whether a refund is still open: nil when unread. A client with neither read has no refunds.
 local function refundOpen(bag, slot, location)
-    local read = fn("C_Container", "GetContainerItemPurchaseInfo", "GetContainerItemPurchaseInfo")
+    local read = fn("C_Container", "GetContainerItemPurchaseInfo")
     if read ~= nil then
         local ok, info, _, seconds = pcall(read, bag, slot, false)
         if not ok then return nil end
@@ -561,7 +552,7 @@ local function stackSize(itemId)
         size = ok and number(raw) or nil
     end
     if size ~= nil then return size end
-    local info = fn("C_Item", "GetItemInfo", "GetItemInfo")
+    local info = fn("C_Item", "GetItemInfo")
     if info == nil then return nil end
     local ok, _, _, _, _, _, _, _, raw = pcall(info, itemId)
     return ok and number(raw) or nil
@@ -585,7 +576,7 @@ end
 
 -- Retail names no materials, so there a free slot in a bag that takes Strange Dust is asked for.
 function D.room(row)
-    local api, free, takes = readApi(), fn("C_Container", "GetContainerNumFreeSlots", "GetContainerNumFreeSlots"),
+    local api, free, takes = readApi(), fn("C_Container", "GetContainerNumFreeSlots"),
         BBB.MoveBagTakes
     if api == nil or free == nil or not callable(takes) then return false end
     local parts = type(row.parts) == "table" and #row.parts > 0 and row.parts
@@ -642,10 +633,6 @@ function BBB:DestroyLocalMethods()
         end
     end
     return out
-end
-
-function BBB:DestroyLocalActive()
-    return #self:DestroyLocalMethods() > 0
 end
 
 -- ── Who the page is for (WoW Forever) ───────────────────────────────────────
@@ -746,9 +733,6 @@ function BBB:DestroyLocalCheck(target)
     if piece == nil then return nil, "item_absent", { field = "slot", was = target.link } end
     if piece.link ~= target.link then
         return nil, "slot_changed", { field = "link", was = target.link, now = piece.link }
-    end
-    if piece.key ~= target.key then
-        return nil, "slot_changed", { field = "key", was = target.key, now = piece.key }
     end
     if piece.count ~= target.count then
         return nil, "count_changed", { field = "count", was = target.count, now = piece.count }

@@ -242,7 +242,8 @@ end
 -- Whether the character can hold a two-hander in the off hand. Nil where the read raises or answers
 -- a secret.
 local function titansGrip()
-    local known = rawget(_G, "IsPlayerSpell")
+    -- The bare call is a stand-in a client may load without.
+    local known = fn("C_SpellBook", "IsSpellKnown", "IsPlayerSpell")
     if not callable(known) then return false end
     local ok, raw = pcall(known, TITANS_GRIP)
     if not ok then return nil end

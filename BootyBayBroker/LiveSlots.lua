@@ -351,7 +351,6 @@ end
 -- The login read `AppData.lua` itself, so it counts as the first load. Priority 38 loads before the
 -- dock paints at 40.
 function BBB:InitLiveSlots()
-    if type(self.TakeLiveArrivals) == "function" then pcall(self.TakeLiveArrivals, self) end
     if state.lastAt == nil then
         state.lastAt = serverNow(self)
         state.triggerAt = state.lastAt

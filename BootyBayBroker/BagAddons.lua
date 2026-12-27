@@ -17,9 +17,8 @@ local A = {
     done = {},          -- per adapter or root: which registration or hook landed, once each
     frames = {},        -- feature id -> adapter -> { [their button] = our frame, or false }
     anchor = weak(),    -- our frame -> the rectangle its art is laid against
-    kind = weak(),      -- our frame -> the adapter that painted it
+    kind = weak(),      -- our frame -> the adapter that painted it, none for Baganator's widgets
     holder = weak(),    -- our frame -> what that adapter re-reads its slot from
-    bagAt = weak(), slotAt = weak(),   -- our frame -> the slot it was painted for
     claimed = weak(),   -- a frame of theirs an adapter draws on -> that adapter's name
     asked = {},         -- the features the next repaint is asked for
     pending = false,    -- it is asked for the next frame
@@ -151,7 +150,7 @@ function A.draw(id, key, parent, anchor, bag, slot, kind, holder)
         A.anchor[frame] = anchor
         pcall(spec.move, frame, anchor)
     end
-    A.kind[frame], A.holder[frame], A.bagAt[frame], A.slotAt[frame] = kind, holder, bag, slot
+    A.kind[frame], A.holder[frame] = kind, holder
     local ok, shown = pcall(spec.paint, frame, anchor, bag, slot, kind == "found")
     if ok and shown == true then pcall(frame.Show, frame) else pcall(frame.Hide, frame) end
 end
@@ -223,13 +222,9 @@ end
 function A.baganator.shows(id, widget, details)
     local where = A.field(details, "itemLocation")
     local bag, slot = A.slot(A.field(where, "bagID"), A.field(where, "slotIndex"))
-    A.kind[widget], A.holder[widget], A.bagAt[widget], A.slotAt[widget] = "baganator", nil,
-        bag, slot
     if bag == nil then return false end
     return A.features[id].paint(widget, A.anchor[widget], bag, slot) == true
 end
-
-function A.baganator.slotOf(_, frame) return A.bagAt[frame], A.slotAt[frame] end
 
 function A.baganator.refresh()
     local ask = A.field(A.baganator.api(), "RequestItemButtonsRefresh")
@@ -717,7 +712,7 @@ function A.slotOf(frame)
     local kind = A.kind[frame]
     local adapter = kind and A[kind]
     if not adapter then return nil end
-    local bag, slot = adapter.slotOf(A.holder[frame], frame)
+    local bag, slot = adapter.slotOf(A.holder[frame])
     return A.slot(bag, slot)
 end
 
