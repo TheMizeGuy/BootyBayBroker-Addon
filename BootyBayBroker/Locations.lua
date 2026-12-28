@@ -798,6 +798,7 @@ local function publish(self, key, region, generation, blocks, settings)
     if type(self.ConfirmRulesetKey) == "function" and not self:ConfirmRulesetKey(region) then
         return false
     end
+    if self:RegionUnsettled() then return false end
     local stored = self:GlobalTable("locations")
     if not stored then return false end
     local at = serverNow(self)

@@ -2009,6 +2009,13 @@ function S.planStateModel(self, sectionId, state, detail, total)
             }
         end
         local _, info = ask(self, "WarehouseLocalMoves")
+        if type(info) == "table" and info.warbandUnread then
+            return "empty", {
+                titleResolver = function() return ask(self, "WarehouseText", "warband") end,
+                becauseResolver = function() return ask(self, "WarehouseText", "openWarband") end,
+                action = editRules,
+            }
+        end
         if type(info) == "table" and not info.bankOpen and (info.pullsWaiting or 0) > 0 then
             return "empty", {
                 titleResolver = S.closedTitle.warehouse,
@@ -2422,8 +2429,9 @@ local function makeProvider(sectionId)
             memo(cache, i, "find", find)
             memo(cache, i, "qty", row.qty)
             if sectionId == "warehouse" then
-                memo(cache, i, "from", wordFor(PLACE_TEXT, row.from))
-                memo(cache, i, "to", wordFor(PLACE_TEXT, row.to))
+                local short = row.manual and label("WAREHOUSE_WARBAND_SHORT", "Warband")
+                memo(cache, i, "from", row.from == "warband_bank" and short or wordFor(PLACE_TEXT, row.from))
+                memo(cache, i, "to", row.to == "warband_bank" and short or wordFor(PLACE_TEXT, row.to))
             elseif sectionId == "mail" then
                 memo(cache, i, "for", row.recipient)
                 named[#named + 1] = S.drawn(row.recipient)
@@ -3015,7 +3023,7 @@ local function rowStateOf(self, row, sequence, view)
         end
         return "blocked", S.rowReason[row.reason] and row.reason or nil
     end
-    if row.handOnly ~= nil then return "handOnly" end
+    if row.manual or row.handOnly ~= nil then return "handOnly" end
     local refused = view and view.refused and view.refused[row.key] or nil
     if refused == "in_combat" then return "waiting", "in_combat" end
     -- Combining stacks in the bags is the player's move, not a fault.
@@ -4084,6 +4092,13 @@ function S.paintBarNow(self, view, row, sequence)
         return
     end
 
+    if row.manual then
+        dropHandoff()
+        bar:SetContext(contextFor(self, view, row, nil, family))
+        standDown(view, primary, "guided", function() return ask(self, "WarehouseText", "byHand") end)
+        return
+    end
+
     if row.handOnly ~= nil and not row.blocked then
         dropHandoff()
         bar:SetContext(contextFor(self, view, row, nil, family))
@@ -4767,7 +4782,10 @@ function BBB:RefreshLogisticsSection(sectionId)
     end
     local text = self:LogisticsStateText(sectionId, state, detail, total)
     local own = nil
-    if sectionId == "warehouse" then own = warehouseBanner(self, state, detail, runSteps) end
+    if sectionId == "warehouse" then
+        own = warehouseBanner(self, state, detail, runSteps)
+        if not own and runSteps().manual then own = ask(self, "WarehouseText", "byHand") end
+    end
     -- The lists below it show what there is.
     if sectionId == "mail" and STATE_VARIANT[state] ~= nil then
         own = false
@@ -5062,6 +5080,13 @@ local EVENT_SECTION = {
     SECURE_TRANSFER_CONFIRM_SEND_MAIL = "mail", SECURE_TRANSFER_CANCEL = "mail",
     SECURE_TRANSFER_CONFIRM_TAKE_MAIL_MONEY = "mail", CURRENT_SPELL_CAST_CHANGED = "destroy",
 }
+
+if BBB.Warband then
+    for _, event in ipairs({ "BANK_TABS_CHANGED", "PLAYER_ACCOUNT_BANK_TAB_SLOTS_CHANGED" }) do
+        OBSERVED_EVENTS[#OBSERVED_EVENTS + 1] = event
+        EVENT_SECTION[event] = "warehouse"
+    end
+end
 
 local observePending = false
 local observeFn

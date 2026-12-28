@@ -411,7 +411,7 @@ end
 
 -- How many different items, not units, the queue lacks for this recipe; nil where the count failed.
 local function toBuy(record)
-    local mark = record.key .. "|" .. N.bags .. "|" .. waysMark() .. "|" .. queueMark()
+    local mark = record.key .. "|" .. (record.allocation and record.allocation.token or "") .. "|" .. N.bags .. "|" .. waysMark() .. "|" .. queueMark()
     if N.buy.mark ~= mark then
         local short, queue, carried, unread = shortfall()
         local mine, count = short ~= nil and drawsOn(record, queue, carried) or {}, 0
@@ -458,20 +458,22 @@ function BBB:CraftOverlayShop(record)
 end
 
 --- Set how many of `record` the queue holds (0 takes it off) and put what its crafts then lack on
---- the shopping list. Answers true, or nil and the reason where there is one.
+--- the shopping list. A third answer of true drops the count when the form changed.
 function BBB:CraftOverlayShopSet(record, count)
     count = tonumber(count)
     if type(record) ~= "table" or count == nil or count ~= count then return nil end
+    if record.matchesForm and ask(record.matchesForm) ~= true then return nil, nil, true end
     count = math.max(0, math.floor(count))
     local held = tonumber((ask(self.CraftQueueQty, self, record.key))) or 0
     if count == 0 and held == 0 then return true end
     local done, code, said
+    local allocation = record.allocation and record.allocation.token
     if count == 0 then
         done, code, said = self:CraftQueueRemove(record.key)
     elseif held > 0 then
-        done, code, said = self:CraftQueueSet(record.key, count)
+        done, code, said = self:CraftQueueSet(record.key, count, allocation)
     else
-        done, code, said = self:CraftQueueAdd(record.key, count, (ask(self.CraftOpenLine, self)))
+        done, code, said = self:CraftQueueAdd(record.key, count, (ask(self.CraftOpenLine, self)), nil, allocation)
     end
     if done == nil then return nil, said or self:CraftQueueRefusalText(code) end
     local listed, refused, why = self:CraftShopQueue(record.key)

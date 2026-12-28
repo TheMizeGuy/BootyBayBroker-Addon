@@ -127,9 +127,9 @@ function own.textRows(listId)
     for _, task in ipairs(tasks) do open = open or own.wants(task) end
     for _, task in ipairs(tasks) do
         if not open or own.wants(task) then
-            rows[#rows + 1] = { itemId = task.itemId, suffix = task.suffix,
+            rows[#rows + 1] = { itemId = task.itemId, suffix = task.suffix, retailKey = task.retailKey,
                 qty = open and own.leftOf(task) or task.requestedQty,
-                name = (own.versionName(task.itemId, task.suffix)) }
+                name = (own.versionName(task.itemId, task.suffix, task.retailKey)) }
         end
     end
     return rows
@@ -156,17 +156,19 @@ function own.takeList(list)
     local most = tonumber(BBB.SHOPPING_LOCAL_MAX_QTY) or 99999
     for _, row in ipairs(list.rows) do
         local suffix, word = nil, nil
+        local retailKey = row.retailKey or own.retailPick(row.itemId, row.link)
         if row.qty > most then
             word = "qty_invalid"
         elseif own.versionLines() then
             suffix, word = own.versionOfPick(row.itemId, row.link, row.suffix)
-        elseif row.link ~= nil and own.linkNamesSuffix(row.link) then
+        elseif (row.link ~= nil and own.linkNamesSuffix(row.link))
+            or (BBB.RetailShopping and row.itemId == 82800 and not retailKey) then
             word = "ambiguous"
         end
         if word ~= nil then
             missing[#missing + 1] = row.text
         elseif row.qty > 0 then
-            rows[#rows + 1] = { itemId = row.itemId, qty = row.qty, suffix = suffix }
+            rows[#rows + 1] = { itemId = row.itemId, qty = row.qty, suffix = suffix, retailKey = retailKey }
         end
     end
     local shown = own.listById(own.filterListId(own.filter))
@@ -256,32 +258,39 @@ end
 
 -- ── The game's own menu on an auction row ───────────────────────────────────
 
--- The item an auction row or the item page above it stands for, and its version, or nil: a caged pet
--- names no item a list can hold.
+-- A cage or piece of Retail gear needs the listing link as well as the house key.
 function own.houseItem(owner)
-    local key = nil
+    local key, link
     if type(owner) == "table" then
         if type(owner.GetItemKey) == "function" then
-            key = call(owner, "GetItemKey")
-        elseif type(owner.GetRowData) == "function" then
-            local row = call(owner, "GetRowData")
-            key = type(row) == "table" and row.itemKey or nil
+            key = BBB.PlainValue(call(owner, "GetItemKey"))
+        end
+        if (key == nil or BBB.RetailShopping) and type(owner.GetRowData) == "function" then
+            local row = BBB.PlainValue(call(owner, "GetRowData"))
+            if type(row) == "table" then
+                key, link = key or BBB.PlainValue(row.itemKey), BBB.PlainValue(row.itemLink)
+            end
         end
     end
     if type(key) ~= "table" then return nil end
     local function number(value) return tonumber((BBB.PlainValue(value))) or 0 end
-    if number(key.battlePetSpeciesID) > 0 then return nil end
     local itemId, suffix = number(key.itemID), number(key.itemSuffix)
     if itemId <= 0 then return nil end
+    if BBB.RetailShopping and type(BBB.RetailVariantKey) == "function" and link then
+        local retailKey = BBB.RetailVariantKey(link, key)
+        if retailKey then return itemId, nil, retailKey end
+    end
+    if number(key.battlePetSpeciesID) > 0 then return nil end
     return itemId, own.versionLines() and suffix > 0 and suffix or nil
 end
 
 -- One of the item goes on the list an add fills, a line that still wants some of it left as it is; the player
 -- stays on the game's page, so the answer is one short chat line: why, where the list took none of it.
-function own.addFromHouse(itemId, suffix)
-    local key, held, why = BBB:ShoppingAddItem(itemId, 1, nil, nil, suffix, { keep = true, notDeals = true })
+function own.addFromHouse(itemId, suffix, retailKey)
+    local key, held, why = BBB:ShoppingAddItem(itemId, 1, nil, nil, suffix,
+        { keep = true, notDeals = true, retailKey = retailKey })
     local said = key == nil and TEXT.houseRefused or held == "held" and TEXT.houseHeld or TEXT.houseAdded
-    call(BBB, "Print", key == nil and why or said(own.versionName(itemId, suffix)))
+    call(BBB, "Print", key == nil and why or said(own.versionName(itemId, suffix, retailKey)))
     return key
 end
 
@@ -289,9 +298,9 @@ do
     local menu = rawget(_G, "Menu")
     if type(menu) == "table" and type(menu.ModifyMenu) == "function" then
         pcall(menu.ModifyMenu, "MENU_AUCTION_HOUSE_FAVORITE", function(owner, root)
-            local itemId, suffix = own.houseItem(owner)
+            local itemId, suffix, retailKey = own.houseItem(owner)
             if itemId == nil or type(root) ~= "table" then return end
-            root:CreateButton(TEXT.addToList(), function() own.addFromHouse(itemId, suffix) end)
+            root:CreateButton(TEXT.addToList(), function() own.addFromHouse(itemId, suffix, retailKey) end)
         end)
     end
 end

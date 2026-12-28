@@ -2247,6 +2247,18 @@ local function drilledName()
     return safe
 end
 
+-- The Holdings total contains inline coins. The header normally measures words alone.
+function view.fitHoldingsSum()
+    local header = view.header
+    if view.holdShown ~= "holdings" or not BBB.Warband or not header or not header.meta then return end
+    local ok, width = call(header, "GetWidth")
+    if not ok or type(width) ~= "number" or width <= 0 then return end
+    local room = width - (UI.SECTION_TITLE_MIN or 120) - themeSpace("md", 8)
+    local extra = math.ceil(3 * UI.CoinSize() * ((UI.LIST_FIGURES_COIN_ROOM or 1.35) - 1))
+    local need = math.ceil(textWidth(header.meta))
+    if need > 0 and need + extra <= room then call(header.meta, "SetWidth", need + extra + 2) end
+end
+
 local function paintMeta()
     local header = view.header
     if header == nil then return false end
@@ -2255,6 +2267,7 @@ local function paintMeta()
             "MetaText")
         said = ok and type(said) == "string" and said or nil
         header:SetMeta(said and function() return said end or nil)
+        view.fitHoldingsSum()
         return true
     end
     local range = RANGE_BY_ID[view.range] or RANGE_BY_ID[DEFAULT_RANGE]
@@ -2526,6 +2539,7 @@ local function layoutHeader(width)
         end
     end
     call(header, "Layout")
+    view.fitHoldingsSum()
 end
 
 -- Tiles stand in one row where every figure fits, else two by two. A figure is never shortened.

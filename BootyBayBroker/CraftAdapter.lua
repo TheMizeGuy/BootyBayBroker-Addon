@@ -140,7 +140,13 @@ local STOP_TEXT = {
             "an enchant goes on an item you choose: cast it from the profession window,"
                 .. " then click the item.")
     end,
-    [8] = function()
+    [8] = function(diff)
+        if diff.field == "concentration" then
+            return label("CRAFT_QUALITY_LOW", "Not enough Concentration.")
+        end
+        if diff.field == "allocation" then
+            return label("CRAFT_QUALITY_CHANGED", "Check quality and materials again.")
+        end
         return label("CRAFT_BLOCKED_UNPINNED_SLOT",
             "this recipe has a material choice (a quality or an optional material); craft"
                 .. " it in the profession window.")
@@ -218,7 +224,7 @@ local function clientRead(fn, ...)
     if not callable(fn) then return nil end
     local ok, value = pcall(fn, ...)
     if not ok then return nil end
-    return value
+    return BBB.PlainValue(value)
 end
 
 local function guarded(fn, ...)
@@ -653,9 +659,7 @@ local function cooldownSeconds(spellId, index)
     return clientRead(BBB.ProfessionCooldownSeconds, BBB, spellId, index)
 end
 
--- The first slot with a quality tier or an optional material. The craft call is made without
--- `craftingReagents`, which is safe only because such recipes are refused. The second answer says
--- whether the client answered.
+-- A choice requires an explicit allocation. The second answer says whether the client answered.
 local function unpinnedSlot(spellId)
     local ns = rawget(_G, "C_TradeSkillUI")
     if type(ns) ~= "table" or not callable(ns.GetRecipeSchematic) or spellId == nil then
@@ -663,13 +667,14 @@ local function unpinnedSlot(spellId)
     end
     local schematic = clientRead(ns.GetRecipeSchematic, spellId, false)
     if type(schematic) ~= "table" then return nil, false end
-    local slots = schematic.reagentSlotSchematics
+    local slots = BBB.PlainValue(schematic.reagentSlotSchematics)
     if type(slots) ~= "table" then return nil, false end
     for index = 1, #slots do
-        local slot = slots[index]
-        local allowed = type(slot) == "table" and slot.reagents or nil
-        if type(allowed) ~= "table" or #allowed ~= 1 then return index, true end
-        if type(slot) == "table" and slot.required == false then return index, true end
+        local slot = BBB.PlainValue(slots[index])
+        local allowed = type(slot) == "table" and BBB.PlainValue(slot.reagents) or nil
+        if type(allowed) ~= "table" or #allowed ~= 1 or BBB.PlainValue(slot.required) == false
+            or (callable(BBB.CraftQualityRead) and (BBB.PlainValue(slot.dataSlotType) == 2
+                or secret(slot.required) or secret(slot.dataSlotType))) then return index, true end
     end
     return nil, true
 end
@@ -980,6 +985,7 @@ local function planInputs(self, request)
     local stamps = self:WorkflowReceiptStamps(uid, live or shown) or {}
     return {
         lane = "plan",
+        action = action, allocation = request.allocation,
         taskUid = uid,
         taskRevision = live or shown,
         planSequence = stamps.planSequence,
@@ -1040,6 +1046,7 @@ local function localInputs(self, request)
         lane = "local",
         -- Kept so the click checks the same row again.
         request = request,
+        allocation = request.allocation, applyConcentration = request.applyConcentration == true,
         wantedProfession = type(profession) == "string" and profession or nil,
         recipeName = type(request.recipeName) == "string" and request.recipeName or nil,
         spellId = spellId,
@@ -1207,7 +1214,7 @@ local function revalidate(self, request)
     end
 
     local info = modernRecipeInfo(spellId)
-    if info ~= nil and info.learned == false then
+    if info ~= nil and BBB.PlainValue(info.learned) == false then
         return stop("recipe_unavailable", { condition = 6, field = "recipe" })
     end
 
@@ -1239,15 +1246,21 @@ local function revalidate(self, request)
         end
     end
 
-    local slot = unpinnedSlot(spellId)
-    if slot ~= nil then
-        return stop("revalidation_diff",
-            { condition = 8, field = "slot", now = slot })
+    local allocation, slot = nil, unpinnedSlot(spellId)
+    if inputs.allocation ~= nil then
+        local why
+        if writeFamily == "modern" and callable(self.CraftQualityValidate) then
+            allocation, why = self:CraftQualityValidate(inputs)
+        end
+        if not allocation then
+            return stop("revalidation_diff", { condition = 8, field = why or "allocation" })
+        end
+    elseif slot ~= nil or (writeFamily == "modern" and callable(self.CraftQualityRead)
+        and (BBB.PlainValue(info.supportsQualities) == true or secret(info.supportsQualities))) then
+        return stop("revalidation_diff", { condition = 8, field = "slot", now = slot })
     end
 
-    -- Neither craft call accepts concentration or an item target, so such a task would become a
-    -- different craft.
-    if inputs.applyConcentration == true then
+    if inputs.applyConcentration == true and not allocation then
         return stop("validation_failed",
             { condition = "8b", field = "applyConcentration", was = true })
     end
@@ -1262,12 +1275,23 @@ local function revalidate(self, request)
     local casts, remaining, batchDiff = batchOf(self, inputs)
     if casts == nil then return stop(remaining, batchDiff) end
 
-    -- Checks the request's materials and the client's own list.
-    local reagents = inputs.reagents
+    local reagents, client, whole = inputs.reagents
+    if allocation then
+        if casts ~= 1 then return stop("validation_failed") end
+        -- Selected finishing materials count too. Combine repeated items before checking stock.
+        reagents, client, whole = {}, {}, true
+        for i, part in ipairs(allocation.reagents) do
+            reagents[i] = { k = "i:" .. part.itemId, q = part.qty }
+            client[i] = { id = part.itemId, qty = part.qty }
+        end
+        if inputs.lane == "local" and not sameMaterials(inputs.reagents, client) then
+            return stop("revalidation_diff", { condition = 8, field = "allocation" })
+        end
+    else
+        client, whole = clientReagents(self, writeFamily, writeFamily == "modern" and spellId or index)
+    end
     reason, diff = lockedStop(reagents, writeFamily)
     if reason ~= nil then return stop(reason, diff) end
-    local client, whole = clientReagents(self, writeFamily,
-        writeFamily == "modern" and spellId or index)
     for _, entry in ipairs(client or {}) do
         local ids = { entry.id }
         for _, other in ipairs(type(entry.alternatives) == "table" and entry.alternatives or {}) do
@@ -1281,6 +1305,9 @@ local function revalidate(self, request)
     end
 
     local shot = self:CraftContainerSnapshot()
+    if allocation and not shot.readable then
+        return stop("revalidation_diff", { condition = "9b", field = "unread" })
+    end
     reason, diff = shortStop(self, reagents, casts, shot)
     if reason ~= nil then return stop(reason, diff) end
 
@@ -1341,6 +1368,8 @@ local function revalidate(self, request)
         castLimit = inputs.castLimit,
         reagents = reagents,
         clientReagents = client,
+        allocation = allocation and allocation.token, payload = allocation and allocation.payload,
+        concentrate = allocation and allocation.apply,
         snapshot = shot,
         asOf = frameClock(),
     }, nil, nil
@@ -1599,6 +1628,23 @@ local function windowLapsed()
     return now ~= nil and pending.deadline ~= nil and now >= pending.deadline
 end
 
+-- The recipe, queue and ledger listeners may hear the same successful cast in any order.
+local landed = {}
+
+if callable(BBB.CraftQualitySaved) then
+    function BBB:CraftAllocationForCast(spell, guid)
+        guid = BBB.PlainValue(guid)
+        if landed.spell == spell and ((guid and guid == landed.guid)
+            or (not guid and landed.at and landed.at == frameClock())) then
+            return landed.token
+        end
+        if pending and pending.allocation and pending.spellId == spell and pending.completed == 0
+            and not windowLapsed() and (not pending.castGUID or pending.castGUID == guid) then
+            return pending.allocation
+        end
+    end
+end
+
 local followStopped
 
 -- A cast the game stopped moves nothing in the bags, which is what a surface repaints on, and the
@@ -1645,6 +1691,12 @@ local function onObserveEvent(_, event, a1, a2, a3)
     end
     if event == "UNIT_SPELLCAST_SUCCEEDED" then
         if not castIsOurs(a1, a3) then return end
+        if pending.allocation then
+            if BBB.PlainValue(a3) ~= pending.spellId
+                or (pending.castGUID and BBB.PlainValue(a2) ~= pending.castGUID) then return end
+            landed = { spell = pending.spellId, token = pending.allocation,
+                guid = BBB.PlainValue(a2), at = frameClock() }
+        end
         pending.completed = pending.completed + 1
         -- A stop before the next START means the next cast failed to begin.
         pending.castGUID = nil
@@ -1758,7 +1810,7 @@ function BBB:CraftTaskCanRun(task)
     local ok, enabled = pcall(self.ActionFamilyEnabled, self, FAMILY)
     if not ok or enabled ~= true then return false, "adapter_disabled" end
     local resolved, reason, diff = revalidate(self, { taskUid = uid, taskRevision = revision,
-        castLimit = limit })
+        castLimit = limit, allocation = type(task) == "table" and task.allocation or nil })
     if resolved == nil then return false, reason, nil, diff end
     return true, nil, resolved
 end
@@ -1812,9 +1864,8 @@ local function performCraft(family, resolved)
     if family == "modern" then
         local ns = rawget(_G, "C_TradeSkillUI")
         if type(ns) ~= "table" or not callable(ns.CraftRecipe) then return true end
-        -- `craftingReagents` is left out, which is safe only because condition 8 refused every
-        -- recipe with a choice of material.
-        return not pcall(ns.CraftRecipe, resolved.spellId, resolved.casts)
+        local args = { resolved.spellId, resolved.casts, resolved.payload, nil, nil, resolved.concentrate }
+        return not pcall(ns.CraftRecipe, unpack(args, 1, resolved.allocation and 6 or 2))
     end
     return not (callable(_G.DoTradeSkill)
         and pcall(_G.DoTradeSkill, resolved.index, resolved.casts))
@@ -1858,7 +1909,7 @@ local function commit(self, prepared)
     else
         resolved, reason, diff = revalidate(self, {
             taskUid = prepared.taskUid, taskRevision = prepared.taskRevision,
-            castLimit = prepared.castLimit,
+            castLimit = prepared.castLimit, allocation = prepared.allocation,
         })
     end
     if resolved == nil then return commitRefusal(self, prepared, reason, diff) end
@@ -1895,7 +1946,7 @@ local function commit(self, prepared)
     pending = {
         serial = batchSerial,
         -- Read by `CraftCastIsPlanLane`.
-        lane = resolved.lane,
+        lane = resolved.lane, allocation = resolved.allocation,
         perCast = castTime or perCastSeconds(),
         bagRounds = 0,
         taskUid = resolved.taskUid,
@@ -2191,7 +2242,7 @@ local function pressFigures(record, ctx)
     local request = record.hooks ~= nil and type(ctx) == "table" and ctx.request or nil
     if type(request) ~= "table" then return nil end
     return table.concat({ tostring(request.key), tostring(request.qty), tostring(request.castLimit),
-        tostring(request.profession) }, "|")
+        tostring(request.profession), tostring(request.allocation) }, "|")
 end
 
 local function followWatching(record)
@@ -2419,14 +2470,14 @@ function BBB:CraftArmConfirm(row)
     -- The row's limit goes to both the batch line and the press, so they state one number.
     local limit = positiveInt(row.casts)
     local ok, reason, resolved, diff = self:CraftTaskCanRun({ taskUid = row.taskUid,
-        taskRevision = row.revision, castLimit = limit })
+        taskRevision = row.revision, castLimit = limit, allocation = row.allocation and row.allocation.token })
     setReasonText(confirm, not ok and self:CraftStopText(reason, diff) or nil)
     setBatchText(confirm, ok and resolved and batchLine(resolved.casts) or nil)
     if not callable(confirm.button.SetContext) then return false end
     local armed = pcall(confirm.button.SetContext, confirm.button, {
         taskUid = row.taskUid,
         request = { taskUid = row.taskUid, taskRevision = row.revision,
-            castLimit = limit },
+            castLimit = limit, allocation = row.allocation and row.allocation.token },
     })
     return armed and true or false
 end

@@ -65,7 +65,7 @@ end
 -- `{ copper, at, other }`: `at` is nil for a list price, and `other` is true where another of the
 -- player's characters read it. Nil for one version of a piece of gear.
 function own.askMerchant(task)
-    if (tonumber(task.suffix) or 0) ~= 0 then return nil end
+    if task.retailKey or (tonumber(task.suffix) or 0) ~= 0 then return nil end
     local copper, at, _, other = ask("MerchantPriceFor", task.itemId)
     copper = tonumber(copper)
     if copper == nil or copper <= 0 then return nil end
@@ -128,7 +128,7 @@ function BBB:ShoppingAtMerchant(asks)
     end
     for _, list in ipairs(own.lists()) do
         for _, line in ipairs(not list.others and list.lines or {}) do
-            local copper = (tonumber(line.suffix) or 0) == 0 and tonumber(asks[line.itemId]) or nil
+            local copper = not line.retailKey and (tonumber(line.suffix) or 0) == 0 and tonumber(asks[line.itemId]) or nil
             local task = copper ~= nil and copper > 0 and shopping.taskByUid(line.key) or nil
             local wants = task ~= nil and own.leftOf(task) or 0
             if wants > 0 and not waiting[line.key] and not self:ShoppingIsSkipped(line.key) then
@@ -158,7 +158,7 @@ function own.dropYards() own.yards, own.stopsRead = {}, nil end
 -- the crafts it is for stop paying at (BBB:CraftStopsPaying): each read once, as the price held for the
 -- line is, and nil where nothing says.
 function own.craftFigures(task, units, total)
-    if not isLocal(task) or task.deal or (tonumber(task.suffix) or 0) ~= 0 then return nil, nil end
+    if not isLocal(task) or task.deal or task.retailKey or (tonumber(task.suffix) or 0) ~= 0 then return nil, nil end
     local yard = own.yardOf(task)
     if yard.stops == nil then
         yard.stops = false
@@ -500,7 +500,7 @@ end
 local function merchantLines(write, task)
     local sells = own.yardOf(task).merchant
     if sells == nil then
-        if isLocal(task) and not task.deal and (tonumber(task.suffix) or 0) == 0 then
+        if isLocal(task) and not task.deal and not task.retailKey and (tonumber(task.suffix) or 0) == 0 then
             write:Text((ask("SellerLine", task.itemId, own.hoverAgain)))
         end
         return
@@ -523,6 +523,7 @@ end
 function provider:hoverLines(_, index, write)
     local task = self.rows[index]
     if task == nil then return end
+    if task.retailKey then write:Text((own.versionName(task.itemId, nil, task.retailKey))) end
     local token, copper, dear, reading = own.costOf(task)
     houseLines(write, task, token, copper, dear, reading)
     if token ~= "bought" then merchantLines(write, task) end

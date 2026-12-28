@@ -263,7 +263,7 @@ end
 -- On WoW Forever `AHSellSlot.lua` says this under the price box instead.
 local function heldWords(frame)
     local C = BBB.Containers
-    if callable(BBB.InitAHSellSlot) or type(C) ~= "table"
+    if (callable(BBB.InitAHSellSlot) and not callable(BBB.RetailVariantName)) or type(C) ~= "table"
         or BBB.PlainValue(answer(frame, "IsVisible")) ~= true then
         return nil
     end

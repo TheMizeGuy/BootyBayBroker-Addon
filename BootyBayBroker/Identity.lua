@@ -22,8 +22,8 @@ local WIRE_FLAVOR = { retail = "mainline", forever = "forever" }
 local DISPUTE_ORIGINS = { client = true, guid = true, both = true }
 local EMPTY = {}
 
--- From ForeverRegion.lua, which only WoW Forever loads: Korea's and Taiwan's markets by ruleset, and
--- the one that fits the ruleset the game reports now.
+-- From ForeverRegion.lua, which only WoW Forever loads: Korea's, Taiwan's and Hardcore's markets by
+-- ruleset, and the one that fits the ruleset the game reports now.
 local MARKETS = type(shared.markets) == "table" and shared.markets or EMPTY
 local marketName = shared.marketName
 
@@ -46,6 +46,10 @@ end
 local function baseRegion(region)
     if type(region) ~= "string" then return nil end
     return region:match("^(%u%u)$") or region:match("^%a+%-(%u%u)$")
+end
+
+local function hardcoreRegion(region)
+    return type(region) == "string" and region:find("^HC%-%u%u$") ~= nil
 end
 
 local function wholeId(n)
@@ -117,8 +121,15 @@ end
 function rows.candidate(self, live, id)
     if live.version ~= "forever" or not live.region then return nil end
     local display = id and not live.rowsOff and rows.at(self, live.region, id) or nil
+    if live.hardcore then
+        -- A row names a normal world, and a Hardcore scan filed under it would set that world's prices.
+        display = nil
+    elseif BBB.IsHardcoreRealm(display) then
+        return nil
+    end
     local key = realmKey(display)
-    -- In Korea and Taiwan the ruleset names what no row does: each has one market for a ruleset.
+    -- In Korea and Taiwan, and on Hardcore, the ruleset names what no row does: each has one market
+    -- for a ruleset.
     local byRuleset = key == nil and live.market or nil
     if byRuleset then display, key = byRuleset, realmKey(byRuleset) end
     if not key then return nil end
@@ -127,7 +138,8 @@ function rows.candidate(self, live, id)
 end
 
 -- A shipped row counts even where a carried row spells its id differently: a carried row never
--- makes a known realm unknown. `switched` adds the names the rulesets of Korea and Taiwan give.
+-- makes a known realm unknown. `switched` adds the names that a ruleset gives, which are all that
+-- a Hardcore region has.
 function rows.name(self, region, key, except, switched)
     if not (region and key) then return false end
     for _, name in pairs(switched and MARKETS[region] or EMPTY) do
@@ -211,9 +223,10 @@ function record.parse(home)
     return parsed
 end
 
--- A live level below the recorded one means a new character under the old name.
+-- A live level below the recorded one means a new character under the old name. A Hardcore record
+-- (`HC-US`) never speaks for a normal realm, nor the reverse: a dead character can move there.
 function record.holds(parsed, live)
-    if parsed.region ~= live.region or parsed.version ~= live.version then return false end
+    if parsed.region ~= live.filed or parsed.version ~= live.version then return false end
     if live.name ~= nil and parsed.name ~= live.name then return false end
     return not (parsed.level and live.level and live.level < parsed.level)
 end
@@ -272,8 +285,8 @@ end
 
 -- For a file with no record: the realm the older stores name, and whether they are good enough to
 -- establish it. At least two must name one, and every one that does must agree with the others and
--- with the live name, region and version. On WoW Forever the gold series must also hold a balance
--- from before `CLIENT_NAMED_BEFORE`.
+-- with the live name, region, version and ruleset. On WoW Forever the gold series must also hold a
+-- balance from before `CLIENT_NAMED_BEFORE`.
 function record.legacy(db, live)
     local flavor = WIRE_FLAVOR[live.version]
     local name = live.name or record.storedName(db)
@@ -282,6 +295,9 @@ function record.legacy(db, live)
     local function vote(realm, agrees)
         local key = realmKey(realm)
         if not key then return end
+        if live.version == "forever" then
+            agrees = agrees and BBB.IsHardcoreRealm(key) == live.hardcore
+        end
         if not agrees then refused = true return end
         votes[#votes + 1] = { key = key, name = plausible(realm) }
     end
@@ -554,9 +570,17 @@ local function decide(self, inputs)
     local live = { region = baseRegion(inputs.regionKey), regionKey = inputs.regionKey,
         version = inputs.version, name = inputs.name, level = inputs.level,
         rowsOff = inputs.rowsOff, switched = inputs.switched, unsettled = inputs.unsettled,
-        market = inputs.market }
+        supposed = inputs.supposed, market = inputs.market }
+    live.hardcore = live.version == "forever" and hardcoreRegion(live.regionKey)
+    -- The region a record is filed under, and the one whose names a realm may have.
+    live.filed = live.hardcore and live.regionKey or live.region
     local pair, single = read.client(inputs.n, inputs.d, live.version)
     local res = { clientNamed = false }
+    if live.version == "forever" and not live.hardcore then
+        -- The game has not called this character Hardcore, so the realm's name is not believed.
+        if pair and BBB.IsHardcoreRealm(pair.key) then pair = nil end
+        if single and BBB.IsHardcoreRealm(single.key) then single = nil end
+    end
     if not (live.region and WIRE_FLAVOR[live.version]) then
         -- No row can be read and no record checked, so the client's own name is the known realm.
         local known = pair or single
@@ -566,6 +590,10 @@ local function decide(self, inputs)
         return res, live
     end
     local I, heldId = read.liveId(live, inputs.guid)
+    if live.hardcore then
+        local row = I and not live.rowsOff and plausible(rows.at(self, live.region, I)) or nil
+        res.before = pair and pair.name or row
+    end
     local G = rows.candidate(self, live, I)
     -- Taken before a held id is discarded below.
     local sessionId, sessionG = I, G
@@ -593,7 +621,7 @@ local function decide(self, inputs)
     end
     local C, mismatch = pair, false
     if C and live.version == "forever" and (G or (E and E.byG) or live.switched)
-        and not rows.name(self, live.region, C.key, nil, live.switched) then
+        and not rows.name(self, live.filed, C.key, nil, live.switched) then
         C, mismatch = nil, true
     end
     local now = clock.server(self)
@@ -613,8 +641,9 @@ local function decide(self, inputs)
         if not (C and G and C.key == G.key) then known = E or known end
         res.note = "unnamed"
     elseif live.unsettled then
-        -- The region is only supposed: the realm prices this game, keys no upload and is not saved.
-        upload = nil
+        -- The realm prices this game and keys nothing that is shared. In a region only supposed it
+        -- keys no record of the character either, and is not saved.
+        if live.supposed then upload = nil end
         if res.realm == "first-hand" then res.realm = "unresolved" end
         res.note = "region"
     elseif res.realm == "recalled" and not upload then
@@ -627,7 +656,7 @@ local function decide(self, inputs)
     -- In a region only supposed, the scan goes by the id until the record names the realm: an id key
     -- can still move to the other region.
     local established = known ~= nil and known ~= unestablished
-        and (not live.unsettled or (E ~= nil and E.key == known.key))
+        and (not live.supposed or (E ~= nil and E.key == known.key))
     res.scan = rule.scan(live, known, established, C, sessionId, sessionG)
     -- A scan stored under the id key moves to the upload realm only where the id names that realm.
     if res.scan and res.scan.id and upload then
@@ -648,7 +677,7 @@ local function decide(self, inputs)
     res.standIn = standIn or stores ~= nil
     res.due = clock.due(clock.due(nil, D, now), out.D, now)
     res.blind = now == nil and (D ~= nil or out.D ~= nil)
-    if live.name ~= nil and not live.unsettled and #live.name <= RECORD_NAME_MAX_BYTES then
+    if live.name ~= nil and not live.supposed and #live.name <= RECORD_NAME_MAX_BYTES then
         if not out.still and out.state ~= "recalled" then
             res.plan = { E = out.E, D = out.D, full = out.state == "first-hand", from = inputs.home,
                 kept = mine and parsed or nil }
@@ -679,7 +708,7 @@ end
 function writer.compose(live, plan)
     local level = live.level
     if not level and plan.kept then level = plan.kept.level end
-    local out = { v = RECORD_SHAPE, region = live.region, gameVersion = live.version,
+    local out = { v = RECORD_SHAPE, region = live.filed, gameVersion = live.version,
         name = live.name, level = level, by = {} }
     local E, D = plan.E, plan.D
     if E then
@@ -756,13 +785,13 @@ end
 -- A miss is held for `MISS_HOLD_SECONDS` without reading the inputs.
 local MISS_HOLD_SECONDS = 1
 local INPUTS = { "regionKey", "version", "name", "level", "rowsOff", "carried", "n", "d", "guid",
-    "file", "home", "switched", "unsettled", "market" }
+    "file", "home", "switched", "unsettled", "supposed", "market" }
 local hold = { inputs = {} }
 local missHold = {}
 local inputPool = {}
 local depth = 0
--- `lastUpload` is false once no upload realm was found; `lastNamed` is the last one named. A realm
--- that appears or changes is announced.
+-- `lastUpload` is false once no realm to share under was found; `lastNamed` is the last one named, and
+-- `lastNormal` the last that was no Hardcore one. A realm that appears or changes is announced.
 local edge = {}
 
 function hold.frameClock()
@@ -771,10 +800,20 @@ function hold.frameClock()
     return nil
 end
 
--- Korea or Taiwan, once the website has opened it.
+-- Where the ruleset can name the market: Korea or Taiwan once the website has opened it, and
+-- Hardcore always, since its characters keep records of their own while it is shut.
 function hold.switched(self, region)
-    return MARKETS[region or ""] ~= nil
-        and clientCall(self.ForeverRegionOpen, self, region) == true
+    if MARKETS[region or ""] == nil then return false end
+    return hardcoreRegion(region) or clientCall(self.ForeverRegionOpen, self, region) == true
+end
+
+-- Whether an unsettled region may still turn out to be another. Not on Hardcore in the Americas and
+-- Europe, nor once Battle.net has named Korea or Taiwan: there only the two witnesses do not agree
+-- yet, which matters to nothing but what is shared.
+function hold.supposed(self, region)
+    if not hardcoreRegion(region) then return true end
+    if region ~= "HC-KR" and region ~= "HC-TW" then return false end
+    return clientCall(self.RegionVia, self) ~= "battlenet"
 end
 
 function hold.read(self, into)
@@ -786,6 +825,7 @@ function hold.read(self, into)
     into.version = clientCall(self.GetGameVersion, self)
     into.switched = hold.switched(self, into.regionKey)
     into.unsettled = into.switched and clientCall(self.RegionUnsettled, self) == true
+    into.supposed = into.unsettled and hold.supposed(self, into.regionKey)
     into.market = into.switched and clientCall(marketName, into.regionKey) or nil
     into.name = nonEmpty(clientCall(self.GetPlayerName, self))
     into.rowsOff = clientCall(self.HelperRealmRowsOff, self) == true
@@ -879,10 +919,11 @@ local function resolve(self, fresh)
         missHold.res, missHold.at, missHold.live = res, now, live
         missHold.carried = inputs.carried
     end
-    local upload = res.upload and res.upload.name
+    local upload = not live.unsettled and res.upload and res.upload.name or nil
     local before, named = edge.lastUpload, edge.lastNamed
     edge.lastUpload = upload or false
     if upload ~= nil then edge.lastNamed = upload end
+    if upload ~= nil and not BBB.IsHardcoreRealm(upload) then edge.lastNormal = upload end
     if upload ~= nil and (before == false or (named ~= nil and named ~= upload)) then
         -- `Core.lua` settles again for a realm named late or anew; the argument says whether there
         -- was none before.
@@ -932,7 +973,7 @@ end
 
 local function missingParts(self, res, live)
     local missing = {}
-    if res.upload == nil then missing[#missing + 1] = "realm" end
+    if res.upload == nil or live.unsettled then missing[#missing + 1] = "realm" end
     if live.regionKey == nil then missing[#missing + 1] = "region" end
     if clientCall(self.GetUploadFaction, self) == nil then missing[#missing + 1] = "faction" end
     if live.name == nil then missing[#missing + 1] = "name" end
@@ -1015,6 +1056,20 @@ function BBB:OwnScanRealm(region)
     local ok, realm, kind, idKey = pcall(ladder.scan, self, region)
     if not ok then return nil end
     return realm, kind, idKey
+end
+
+--- WoW Forever can report Hardcore late. The realm that files this character while the ruleset reads
+--- the other way: its region's Hardcore market, or on Hardcore the realm that this session named
+--- before, else the one that the client or the realm id's row names. Nil where none is known.
+function BBB:OtherRulesetRealm()
+    local ok, res, live = pcall(resolve, self)
+    if not ok or live.version ~= "forever" or live.region == nil then return nil end
+    if live.hardcore then
+        local before = edge.lastNormal or res.before
+        return not BBB.IsHardcoreRealm(before) and before or nil
+    end
+    local names = MARKETS["HC-" .. live.region]
+    return names and plausible(names.hardcore) or nil
 end
 
 --- For `/bbb realm forget`. Answers whether there was a record to clear.

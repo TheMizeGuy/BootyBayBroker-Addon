@@ -311,6 +311,7 @@ end
 -- no price reads, so those stacks count together.
 local function countKey(itemId, link)
     if type(link) ~= "string" then return itemId end
+    if BBB.RetailRequiresVariant and BBB.RetailRequiresVariant(itemId) then return link end
     local parse = BBB.Containers.ParseItemLink
     if not callable(parse) then return link end
     local ok, id, variant, representable = pcall(parse, link)
@@ -483,6 +484,7 @@ end
 -- or its link could not be read, so it must not be known to come in versions.
 function outlet.own(id, link, figures)
     if figures.exact == true then return true end
+    if BBB.RetailRequiresVariant and BBB.RetailRequiresVariant(id) then return false end
     local rolls = outlet.rolls(id)
     return rolls == false or (link == nil and rolls ~= true)
 end

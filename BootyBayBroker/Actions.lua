@@ -146,6 +146,8 @@ for _, family in ipairs(EVIDENCE_WRITE_FAMILIES) do
     for _, flavor in ipairs(EVIDENCE_FLAVORS) do row[flavor] = false end
     EVIDENCE[family] = row
 end
+EVIDENCE.buy.Mainline = true
+EVIDENCE.post.Mainline = true
 do
     local row = {}
     for _, flavor in ipairs(SEARCH_GATED_FLAVORS) do row[flavor] = false end

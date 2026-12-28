@@ -392,7 +392,10 @@ declare({
             and (answers(self, "FarmsPageOffered") or answers(self, "ChestMarksOffered"))
     end,
     label = function() return label("PREF_FARMS_LABEL", "Farms") end,
-    text = function() return label("PREF_FARMS", "Routes and chests") end,
+    text = function()
+        if BBB.IS_RETAIL then return label("UI_NAV_FARM_ROUTES", "Farm routes") end
+        return label("PREF_FARMS", "Routes and chests")
+    end,
 }, cell("farms", "enabled"))
 
 -- The world map's chest menu writes these two cells too.
@@ -1242,6 +1245,9 @@ declare({
     end,
     label = function() return label("PREF_SELL_SLOT_LABEL", "Sell price") end,
     text = function()
+        if type(BBB.RetailVariantName) == "function" then
+            return label("PREF_RETAIL_SELL_SLOT", "Match the variant's min buyout")
+        end
         return label("PREF_SELL_SLOT", "Price gear at its variant's min buyout")
     end,
     hint = function()

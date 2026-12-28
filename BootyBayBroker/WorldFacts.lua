@@ -232,16 +232,16 @@ function S.armed()
     return ok and armed == true
 end
 
--- WoW Forever in a region the wire knows, asked again at every write, so that a Hardcore realm
+-- WoW Forever where something may be shared, asked again at every write, so that a Hardcore realm
 -- never writes into the normal market.
 function S.marketOk(self)
     local resolve = self.UploadFlavorAndRegion
     if not S.callable(resolve) then return false end
-    local ok, flavor, region = pcall(resolve, self)
+    local ok, flavor, region, key = pcall(resolve, self)
     if not ok or flavor ~= "forever" or type(region) ~= "string" then return false end
     local confirm = self.ConfirmRulesetKey
     if not S.callable(confirm) then return true end
-    local okConfirm, confirmed = pcall(confirm, self, region)
+    local okConfirm, confirmed = pcall(confirm, self, key or region)
     return okConfirm and confirmed == true
 end
 
@@ -1212,10 +1212,12 @@ function S.refuse(reason)
     return false, reason
 end
 
--- Lets a late Hardcore answer take this session's rows back.
+-- Where this session's rows start, and whether on a Hardcore realm: a late Hardcore answer takes back
+-- those of a normal one.
 function S.noteWritten(store, ordinal)
-    if S.written == nil or S.written.generation ~= store.generation then
-        S.written = { generation = store.generation, from = ordinal }
+    local hardcore, held = S.guarded(BBB, "ForeverRulesetHardcore") == true, S.written
+    if held == nil or held.generation ~= store.generation or held.hardcore ~= hardcore then
+        S.written = { generation = store.generation, from = ordinal, hardcore = hardcore }
     end
 end
 
@@ -1338,12 +1340,13 @@ function BBB:WorldFactsPolicyChanged()
     if store then S.maintain(self, store) end
 end
 
---- The client may report a Hardcore realm only later. The rows this session wrote as the normal
---- market's are then taken back.
+--- The client may report a Hardcore realm only later. The rows this session wrote as a normal
+--- realm's are then taken back.
 function BBB:RetractRulesetWorldFacts()
     if S.guarded(self, "ForeverRulesetHardcore") ~= true then return end
     S.early, S.held = nil, {}
     local written = S.written
+    if written ~= nil and written.hardcore then return end
     S.written = nil
     local store = S.peek()
     if written == nil or store == nil or store.generation ~= written.generation then return end

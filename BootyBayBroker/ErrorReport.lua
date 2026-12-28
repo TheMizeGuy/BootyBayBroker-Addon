@@ -130,8 +130,7 @@ local function facts()
     region = type(region) == "string" and region:match("(%u%u)$") or nil
     local rules = nil
     if ask("GetGameVersion") == "forever" then
-        rules = ask("ForeverRulesetHardcore") == true and "Hardcore rules"
-            or ask("ForeverRulesetUnreadable") == true and "rules not known" or "normal rules"
+        rules = ask("ForeverRulesetHardcore") == true and "Hardcore rules" or "normal rules"
     end
     if region or rules then
         out[#out + 1] = (region or "region not known") .. (rules and ", " .. rules or "")

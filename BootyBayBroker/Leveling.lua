@@ -842,6 +842,15 @@ function M.heldAt(item, carried, places)
     return at ~= nil, at ~= "bags" and at or nil
 end
 
+-- Neither shared trainer listings nor the books of players with the skill show these spells.
+M.UNTAUGHT = { [11452] = true, [22430] = true, [24266] = true, [1247741] = true,
+    [22967] = true, [19435] = true, [12900] = true, [12719] = true }
+
+-- The Gnomish Weather Machine has a schematic but the game marks its product unfinished.
+function M.needsWitness(r)
+    return r.spell == 1266939 or (r.scroll == nil and M.UNTAUGHT[r.spell])
+end
+
 -- How a recipe may be learned: its state, the first skill it serves at, its fee, and what the page
 -- says about it. With `ctx.ceiling`, an item learned above that skill is not priced.
 local function learnState(ctx, r)
@@ -861,7 +870,8 @@ local function learnState(ctx, r)
     end
     -- No item in the game teaches it, so only a trainer's listing could bring it in.
     if r.orphan then return "no_source" end
-    local scroll = r.scroll
+    local needsWitness = M.needsWitness(r)
+    local scroll = not needsWitness and r.scroll or nil
     if type(scroll) == "table" then
         if M.scrollShut(ctx, scroll) then return "other_side" end
         local from = scroll.skill > 1 and scroll.skill or 1
@@ -921,6 +931,7 @@ local function learnState(ctx, r)
         return "trainer", sSkill > 1 and sSkill or 1, ctx.priced and sFee or 0,
             { kind = "trainer", seen = true, skill = sSkill, fee = sFee, at = sAt, shared = true }
     end
+    if needsWitness then return "no_source" end
     -- A trainer window that listed every service, up to a skill past this guess, and not
     -- this recipe: no trainer met teaches it.
     if ctx.visitFull and ctx.trainerTop ~= nil and from <= ctx.trainerTop then
@@ -4324,7 +4335,7 @@ function M.bookEntry(ctx, r)
         local guess = scroll and scroll.skill or r.minSkill or r.yellow
         from = guess > 1 and guess or 1
     end
-    if learn == nil and state ~= "known" and scroll ~= nil then
+    if learn == nil and state ~= "known" and state ~= "no_source" and scroll ~= nil then
         local held, place = M.heldAt(scroll.item, ctx.carried, ctx.places)
         learn = { kind = "scroll", item = scroll.item, bop = scroll.bop == true,
             rep = scroll.rep == true, level = scroll.level, held = held or nil, place = place }
@@ -5484,7 +5495,7 @@ function M.keepOneOffs(line, spell, known, need, lineId, name, once, lacking)
     local r = type(line.bySpell) == "table" and line.bySpell[spell] or nil
     if r == nil then return end
     local items = {}
-    if not known and type(r.scroll) == "table" then items[#items + 1] = r.scroll.item end
+    if not known and type(r.scroll) == "table" and not M.needsWitness(r) then items[#items + 1] = r.scroll.item end
     if r.station ~= nil then
         local entry = ask(BBB.LevelingBookStation, BBB, r.station)
         if type(entry) == "table" then items[#items + 1] = entry.item end
@@ -5662,6 +5673,12 @@ function M.keepReagents(r, count, makers, need, made, lineId, name, depth, craft
     end
 end
 
+-- The banner and the goods kept for a saved route can be read before the solver checks its steps.
+function M.untaughtStep(r, known)
+    return M.needsWitness(r) and not known[r.spell] and ask(BBB.LevelingTrainerFact, BBB, r.spell) == nil
+        and ask(BBB.LevelingTrainerFeeSeenElsewhere, BBB, r.spell) == nil
+end
+
 -- Used before any paint. A recipe whose known state was never read keeps its teaching item.
 function M.keepStored(line, lineId, name, spans, own)
     local need, known = own.need, M.keepKnown(name)
@@ -5669,7 +5686,7 @@ function M.keepStored(line, lineId, name, spans, own)
     local made, once = {}, {}
     for _, span in ipairs(spans) do
         local r = type(line.bySpell) == "table" and line.bySpell[span.recipe] or nil
-        if r ~= nil then
+        if r ~= nil and not M.untaughtStep(r, known) then
             local shown = roundHalf(stepCrafts(r, span.from, span.to))
             if shown < span.to - span.from then shown = span.to - span.from end
             M.keepReagents(r, shown, makers, need, made, lineId, name, M.KEEP_SIDE_DEPTH, own.crafts)
@@ -6071,6 +6088,7 @@ function M.bannerStored(line, lineName, skill, maxRank, target, spans)
             step = { key = "gap:" .. span.to, gap = true, from = span.from, to = span.to }
         else
             local r = type(line.bySpell) == "table" and line.bySpell[span.recipe] or nil
+            if r ~= nil and M.untaughtStep(r, known) then return steps end
             local shown = r and roundHalf(stepCrafts(r, span.from, span.to)) or 0
             if shown < span.to - span.from then shown = span.to - span.from end
             step = { key = "s:" .. span.recipe .. ":" .. span.to, recipe = span.recipe,
@@ -6083,7 +6101,7 @@ function M.bannerStored(line, lineName, skill, maxRank, target, spans)
             end
             if read and not step.known and r ~= nil and not learned[span.recipe] then
                 learned[span.recipe] = true
-                local scroll = type(r.scroll) == "table" and r.scroll or nil
+                local scroll = type(r.scroll) == "table" and not M.needsWitness(r) and r.scroll or nil
                 step.learn = scroll ~= nil and { kind = "scroll", item = scroll.item } or { kind = "trainer" }
                 step.marks[1] = "learn"
             end

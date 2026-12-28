@@ -122,8 +122,8 @@ end
 
 function F.nameArrived() F.paint() end
 
-function F.name(entry)
-    local name = F.seam().name(entry, F.nameArrived)
+function F.name(entry, brief)
+    local name = F.seam().name(entry, F.nameArrived, brief)
     if type(name) == "string" and name ~= "" then
         local ok, safe = pcall(BBB.SafeEcho, name, F.NAME_BYTES)
         if ok and type(safe) == "string" and safe ~= "" then return safe end
@@ -398,7 +398,12 @@ function F.paint()
     frame.title:SetResolver(function() return F.title(#F.pending) end)
     F.call(frame.icon, "SetItem", entry.itemId)
     F.call(frame.hover, "SetItem", entry.itemId)
-    frame.name:SetUntrusted(F.name(entry))
+    local name = F.name(entry)
+    frame.name:SetUntrusted(name)
+    if type(entry.variant) == "string" and (UI.TextWidth(frame.name, 0) + 2 * F.PAD + F.ICON + F.ICON_GAP
+        > F.WIDTH_MAX or #name >= F.NAME_BYTES) then
+        frame.name:SetUntrusted(F.name(entry, true))
+    end
     if F.kind == "cooldown" then
         F.paintCooldown(frame, entry)
     else

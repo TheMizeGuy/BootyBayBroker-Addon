@@ -80,11 +80,20 @@ local function heldReasons(piece, wornLevel)
 end
 
 local function methodOf(piece)
+    if piece.recipe then return piece.recipe.method end
     local known = type(piece.known) == "table" and piece.known or {}
     if known.mill and piece.millable == true then return "mill" end
     if known.prospect and piece.prospectable == true then return "prospect" end
     if known.disenchant then return "disenchant" end
     return nil
+end
+
+local function batchOf(piece, method)
+    local recipe = piece.recipe or piece.known[method]
+    if type(recipe) == "table" then return number(recipe.minStack) end
+    for _, entry in ipairs(D.METHODS) do
+        if entry.method == method then return entry.minStack end
+    end
 end
 
 local function identityUnread(piece)
@@ -96,13 +105,14 @@ end
 function D.judge(piece, wornLevel)
     if type(piece) ~= "table" or piece.raised then return "out", "unread" end
     if piece.playerHeld then return "out", "player_locked" end
+    if piece.recipeUnread then return "out", "unread" end
     local method = methodOf(piece)
     if method == nil then return "out", "class" end
     -- A nil `route` means the character's need for the stack could not be read.
     if identityUnread(piece) or piece.route == nil then return "out", "unread" end
-    -- Milling and prospecting take five units a cast, so a needed stack may be listed while five
-    -- units past the need are carried.
-    if piece.route and (method == "disenchant" or (tonumber(piece.spare) or 0) < 5) then
+    local batch = batchOf(piece, method)
+    if not batch or batch < 1 or batch > 1000 or batch % 1 ~= 0 then return "out", "unread" end
+    if piece.route and (method == "disenchant" or (number(piece.spare) or 0) < batch) then
         return "out", "route"
     end
     if method ~= "disenchant" then
@@ -116,7 +126,7 @@ function D.judge(piece, wornLevel)
         if piece.skipped ~= false then return "out", "skipped" end
         if piece.refundable ~= false then return "out", "refundable" end
         if piece.refusedThisSession then return "out", "refused" end
-        if piece.count < 5 then return "out", "short" end
+        if piece.count < batch then return "out", "short" end
         return "listed"
     end
     -- A fact that could not be read leaves the piece out.
@@ -151,6 +161,7 @@ end
 --- Whether a stack the rule left out still counts in the line at the foot of the page.
 function D.candidate(piece)
     if type(piece) ~= "table" then return false end
+    if piece.recipe then return true end
     local known = type(piece.known) == "table" and piece.known or {}
     if known.mill and piece.millable == true then return true end
     if known.prospect and piece.prospectable == true then return true end
@@ -335,12 +346,27 @@ local function nameOf(link)
     return name
 end
 
+local function ask(name, ...)
+    local read = BBB[name]
+    if not callable(read) then return nil end
+    local ok, a, b = pcall(read, BBB, ...)
+    if not ok then return nil end
+    return a, b
+end
+
 --- What one walk of the bags reads once. `oldest` and `newest` hold the price dates behind each
 --- view.
 function D.newMemo(methods)
-    local known = {}
-    for _, entry in ipairs(methods or {}) do known[entry.method] = entry end
-    return { known = known, gear = BBB.BoundGear.newMemo(), materials = {}, oldest = {}, newest = {} }
+    local known, modern = {}, {}
+    for _, entry in ipairs(methods or {}) do
+        if entry.inputs then
+            for id in pairs(entry.inputs) do modern[id] = true end
+        else
+            known[entry.method] = entry
+        end
+    end
+    return { known = known, gear = BBB.BoundGear.newMemo(), materials = {}, oldest = {}, newest = {},
+        recipes = methods, modern = modern, estimates = ask("RetailDestroyAvailable") == true }
 end
 
 -- Whether the character still needs the stack (nil when unread), and how many units of that item
@@ -396,6 +422,16 @@ function D.piece(api, bag, slot, memo)
     if type(never) == "table" and never[piece.itemId or 0] then piece.refusedByGame = true end
     piece.millable = hasLine(texts, "ITEM_MILLABLE")
     piece.prospectable = hasLine(texts, "ITEM_PROSPECTABLE")
+    if piece.classId ~= D.WEAPON and piece.classId ~= D.ARMOR then
+        local unread = memo.recipes and memo.recipes.unread
+        if memo.modern[piece.itemId] then
+            piece.recipe = ask("RetailDestroyRecipe", piece, memo.recipes)
+            piece.recipeUnread = piece.recipe == nil
+        elseif unread and (unread == true or unread[piece.itemId]) then
+            -- An unread recipe cannot fall back to the tooltip's five.
+            piece.recipeUnread = true
+        end
+    end
     piece.skipped = skippedOf(piece.key, piece.itemId)
     local guid = piece.guid
     piece.refusedThisSession = guid ~= nil and D.state.refused[guid] == true
@@ -407,14 +443,6 @@ end
 --- Only WoW Forever ships tables of what a piece disenchants into.
 function D.yields() return callable(BBB.DisenchantFigures) end
 
-local function ask(name, ...)
-    local read = BBB[name]
-    if not callable(read) then return nil end
-    local ok, a, b = pcall(read, BBB, ...)
-    if not ok then return nil end
-    return a, b
-end
-
 -- Returns the vendor figure, the auction figure after the cut (min buyout, else market value), its
 -- quote, and "market" when the second one was used.
 local function sale(itemId, link, count)
@@ -424,11 +452,33 @@ local function sale(itemId, link, count)
     return vendor, figures.marketNet, figures.quote, "market"
 end
 
--- Fills in what the whole stack brings each way, in copper after the auction cut; nil where nothing
--- prices that way.
+-- Only an exact, still priced sample belongs beside this recipe. Its average never proves
+-- that an item is worth breaking down or that the bags can hold every possible outcome.
+local function estimate(row, memo)
+    if not memo.estimates then return end
+    local recipes = memo.recipes
+    if memo.checking then recipes = nil end
+    local measured = ask("RetailDestroyFigures", row, recipes)
+    if type(measured) ~= "table" or measured.spellId ~= row.spellId
+        or measured.inputQuantity ~= row.minStack then return end
+    local now = ask("ServerNow")
+    if not now or not measured.expiresAt or now >= measured.expiresAt then return end
+    -- Prices can have more significant digits than tostring keeps. Preserve them all.
+    local key = { ("%.0f"):format(measured.net), measured.cost and ("%.0f"):format(measured.cost) or "-",
+        measured.variant or "-", measured.grade, measured.skillLineId, measured.skill, measured.toolId,
+        measured.playerLevel, measured.expansion, measured.casts, measured.generated, measured.oldest,
+        measured.newest, measured.expiresAt, measured.oldestSource, measured.newestSource }
+    for _, part in ipairs(measured.materials) do
+        key[#key + 1] = table.concat({ part.id, part.grade, part.hits, part.units }, ":")
+    end
+    row.estimateKey = table.concat(key, ",")
+    row.estimate = measured
+end
+
+-- All figures compare the same units, after the auction cut.
 local function weigh(row)
     if row.method ~= "disenchant" then
-        local vendor, auction = sale(row.itemId, row.link, row.count)
+        local vendor, auction = sale(row.itemId, row.link, row.batch or row.count)
         row.vendor = type(vendor) == "number" and vendor > 0 and vendor or nil
         row.auction = row.bound == false and auction or nil
         local word = ask("StackSellAdvice", row.itemId, row.bag, row.slot)
@@ -438,8 +488,7 @@ local function weigh(row)
     local out = ask("GearOutlets", row.itemId, row.link, row.bag, row.slot) or {}
     row.vendor, row.auction, row.disenchant = out.vendor, out.auction, out.disenchant
     row.best, row.why = out.best, out.why
-    -- Retail prices no version apart, so a link with bonus ids takes its item's figure, as on the
-    -- tooltip.
+    -- StackSaleFigures applies Retail's exact variant check.
     if row.auction == nil and row.bound == false and not D.yields()
         and ask("SlotNeverListable", row.bag, row.slot, row.itemId, false, {}) ~= true then
         row.auction = select(2, sale(row.itemId, row.link, row.count))
@@ -503,10 +552,16 @@ local function date(memo, view, quote, basis)
 end
 
 local function dateRow(memo, view, row)
+    if row.estimate then
+        local measured = row.estimate
+        date(memo, view, { asOf = measured.oldest, source = measured.oldestSource })
+        date(memo, view, { asOf = measured.newest, source = measured.newestSource })
+        memo.expiresAt = math.min(memo.expiresAt or measured.expiresAt, measured.expiresAt)
+    end
     local auction, disenchant = row.auction ~= nil, row.disenchant ~= nil
     if view == "held" then auction, disenchant = row.way == "auction", row.way == "disenchant" end
     if auction then
-        local _, _, quote, basis = sale(row.itemId, row.link, row.count)
+        local _, _, quote, basis = sale(row.itemId, row.link, row.batch or row.count)
         date(memo, view, quote, basis)
     end
     if not disenchant then return end
@@ -523,14 +578,16 @@ end
 
 local function rowOf(piece, verdict, reasons, memo)
     local method = methodOf(piece)
-    local entry = memo.known[method] or {}
+    local entry = piece.recipe or memo.known[method] or {}
     local row = {
         guid = piece.guid, bag = piece.bag, slot = piece.slot, link = piece.link, key = piece.key,
         itemId = piece.itemId, name = piece.name, count = piece.count, quality = piece.quality,
         bound = piece.bound, method = method, spellId = entry.spellId, minStack = entry.minStack,
-        reasons = reasons,
+        reasons = reasons, recipe = piece.recipe and (entry.name or true),
+        batch = method ~= "disenchant" and next(memo.modern) and entry.minStack or nil,
     }
     weigh(row)
+    estimate(row, memo)
     if verdict == "held" then
         row.way, row.noPrice = wayOf(row)
     else
@@ -632,6 +689,19 @@ function BBB:DestroyLocalMethods()
             out[#out + 1] = { method = entry.method, spellId = entry.spellId, minStack = entry.minStack }
         end
     end
+    if callable(BBB.RetailDestroyRecipes) and (on.mill == true or on.prospect == true) then
+        local recipes = ask("RetailDestroyRecipes", true)
+        if type(recipes) == "table" then
+            out.unread = recipes.unread
+            for _, entry in ipairs(recipes) do
+                if (entry.method == "mill" or entry.method == "prospect") and on[entry.method] == true then
+                    out[#out + 1] = entry
+                end
+            end
+        else
+            out.unread = true
+        end
+    end
     return out
 end
 
@@ -658,7 +728,7 @@ end
 --- `D.candidate` accepts. `age` words the oldest price behind each view, and `ages` is true where
 --- that view also has newer ones.
 function BBB:DestroyLocalRows(flown)
-    local result = { loading = false, listed = {}, held = {}, out = {}, age = {}, ages = {} }
+    local result = { loading = false, listed = {}, held = {}, out = {}, short = {}, age = {}, ages = {} }
     result.priced = ask("HasPrices") ~= false
     result.methods = self:DestroyLocalMethods()
     if #result.methods == 0 then return result end
@@ -668,6 +738,13 @@ function BBB:DestroyLocalRows(flown)
         return result
     end
     local memo = D.newMemo(result.methods)
+    if flown and flown.estimate then
+        -- Keep the pending row's place, but never retain its estimate through a withdrawal.
+        local pending = {}
+        for key, value in pairs(flown) do pending[key] = value end
+        pending.estimate, pending.estimateKey = nil, nil
+        flown = pending
+    end
     local ceiling = BBB.DESTROY_MAX_SLOTS_SCANNED
     for _, bag in ipairs(BBB.Containers.carriedBags()) do
         for slot = 1, BBB.Containers.slotCountOf(api, bag, ceiling) do
@@ -683,10 +760,15 @@ function BBB:DestroyLocalRows(flown)
                     result[verdict][#result[verdict] + 1] = rowOf(piece, verdict, why, memo)
                 elseif D.candidate(piece) then
                     result.out[why] = (result.out[why] or 0) + 1
+                    if why == "short" then
+                        local n = batchOf(piece, methodOf(piece))
+                        result.short[n] = (result.short[n] or 0) + 1
+                    end
                 end
             end
         end
     end
+    result.expiresAt = memo.expiresAt
     table.sort(result.listed, before)
     for view, oldest in pairs(memo.oldest) do
         local newest = memo.newest[view]
@@ -726,6 +808,7 @@ function BBB:DestroyLocalCheck(target)
     local api = readApi()
     if api == nil then return nil, "identity_unreadable", { field = "slot" } end
     local memo = D.newMemo(methods)
+    memo.checking = true
     local ok, piece, wornLevel = pcall(D.piece, api, target.bag, target.slot, memo)
     if not ok or (piece ~= nil and piece.raised) then
         return nil, "identity_unreadable", { field = "slot" }
@@ -750,6 +833,13 @@ function BBB:DestroyLocalCheck(target)
         return nil, "left_out", { field = "rule", reason = reason }
     end
     local fresh = rowOf(piece, verdict, why, memo)
+    if fresh.spellId ~= target.spellId or fresh.minStack ~= target.minStack
+        or fresh.batch ~= target.batch or fresh.recipe ~= target.recipe then
+        return nil, "left_out", { field = "recipe" }
+    end
+    if target.estimateKey ~= fresh.estimateKey then
+        return nil, "price_changed", { field = "estimate" }
+    end
     for _, way in ipairs(WAYS) do
         if target[way] ~= fresh[way] then
             return nil, "price_changed", { field = way, was = target[way], now = fresh[way] }

@@ -19,6 +19,9 @@ Call each with a dot, not a colon. A colon call raises nothing: `IsPlayerLocked`
 the dot call, and the other calls answer it with nil or false. No call raises an error, prints to
 chat or changes saved data. The table is read-only: assigning to it raises an error.
 
+The game can hide values from addons. Check `issecretvalue` before comparing a value or using
+it in arithmetic.
+
 ## Finding the table
 
 The table exists once BootyBayBroker's files have loaded. List BootyBayBroker in your TOC and
@@ -72,9 +75,9 @@ It answers three values:
   its tooltip can lead with another figure: the cheapest listing as the auction house showed
   it, or one another player shared.
 - `source`: where the figure came from, one of two words:
-  - `"delivered"`: the prices the BootyBayBroker desktop app delivers into the game, and on
-    WoW Forever, where the desktop app holds no current prices for the realm, the prices that
-    came with BootyBayBroker Data, an addon of ours installed beside BootyBayBroker. Its age is the
+  - `"delivered"`: the prices the BootyBayBroker desktop app delivers into the game, and where
+    the desktop app holds no current prices for the realm, the prices that came with
+    BootyBayBroker Data, an addon of ours installed beside BootyBayBroker. Its age is the
     reading's own, often a day or more. A market value is always this word.
   - `"scan"`: a reading of this realm's auction house taken in this game client:
     BootyBayBroker's own scan, or another auction addon's whole-market scan that
@@ -142,7 +145,7 @@ The callback is called after:
 - BootyBayBroker reads its prices for the session, soon after login, and again whenever the
   realm or its ruleset is read again;
 - prices arrive from the desktop app while you play, or are taken away;
-- BootyBayBroker Data's prices are read, soon after login, on WoW Forever;
+- BootyBayBroker Data's prices are read, soon after login;
 - an auction house scan is read: the player's own, or another addon's whole-market scan;
 - a price's time runs out: on Retail, and on WoW Forever about a week after BootyBayBroker
   Data's prices were built;

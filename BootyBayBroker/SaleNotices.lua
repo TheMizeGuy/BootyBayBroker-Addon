@@ -865,7 +865,7 @@ local function recordOf(list, at)
         if id and qty and name then
             -- A listing with a bid can end at that bid, so it has no price here. A sold row's
             -- bidder is its buyer.
-            local unit = whole(row.buyoutAmount, 0, N.COPPER_MAX) or 0
+            local unit = BBB.OwnedAuctionUnitPrice(row, qty)
             if whole(row.bidAmount, 1) ~= nil
                 or (status ~= 1 and BBB.PlainValue(row.bidder) ~= nil) then
                 unit = 0

@@ -40,8 +40,9 @@ local scanPricePoolEligible = false
 -- Kept once it is known, because it is asked for every priced slot.
 local scanKeyMemo = nil
 -- On a WoW Forever market that only the player's own scan prices, the key can change during the
--- session, so it is held for KEY_HOLD_SECONDS instead. `built` is the key the snapshot was last
--- built for, `rebuilding` guards that build, and `telling` its one notice.
+-- session, so it is held for KEY_HOLD_SECONDS instead. `built` is the held key that the snapshot was
+-- last built for, nil after a build for a kept one, `rebuilding` guards that build, and `telling` its
+-- one notice.
 local heldKey = { key = nil, at = nil, built = nil, rebuilding = false, telling = false }
 local KEY_HOLD_SECONDS = 1
 
@@ -255,7 +256,10 @@ end
 local function installScanPrices(map, key, envelope, owned)
     scanPriceMap, scanPriceKey, scanPriceAt, scanPriceEnvelope = nil, nil, nil, nil
     scanLevelMap, scanGoods, scanStanding = nil, nil, nil
-    if type(map) ~= "table" or next(map) == nil then return end
+    if type(map) ~= "table" or next(map) == nil then
+        if not shared.retail or not shared.retail.held(envelope) then return end
+        map = {}
+    end
     if type(key) ~= "string" or type(envelope) ~= "table" then return end
     local held = map
     if not owned then
@@ -285,7 +289,7 @@ local function adoptScanPrices(holder, stored, writtenKey, writtenEnvelope)
         envelope = currentEnvelope(key, localStoreOnly() and LOCAL_SCAN_STORE or nil)
     end
     installScanPrices(holder and holder.priceMap, key, envelope, holder and holder.owned)
-    if key ~= scanKeyMemo then heldKey.built = key end
+    heldKey.built = key ~= scanKeyMemo and key or nil
     notifyScanSnapshotChanged(scanPriceMap and key or nil)
 end
 
@@ -338,7 +342,7 @@ local function rebuildScanPrices(armRetry)
         return
     end
     scanRebuildPending = false
-    if key ~= scanKeyMemo then heldKey.built = key end
+    heldKey.built = key ~= scanKeyMemo and key or nil
     -- The newer of the uploaded and the local scan. A corrupt time sorts oldest.
     local envelope = currentEnvelope(key)
     local held = currentEnvelope(key, LOCAL_SCAN_STORE)
@@ -410,10 +414,10 @@ end
 -- when it stops pricing.
 local function openScanPrices()
     if scanRebuildPending then rebuildScanPrices() end
-    -- The held key has changed, so the snapshot is rebuilt once for the new one.
+    -- The held key has changed, or given way to a kept one, so the snapshot is rebuilt once for it.
     if (heldKey.built ~= nil or heldKey.at ~= nil) and not heldKey.rebuilding then
         local key = scanExportKey()
-        if key ~= nil and key ~= scanKeyMemo and key ~= heldKey.built then
+        if key ~= nil and key ~= heldKey.built and (key ~= scanKeyMemo or heldKey.built ~= nil) then
             local before = scanPriceEnvelope
             heldKey.rebuilding = true
             pcall(rebuildScanPrices)
@@ -446,6 +450,10 @@ local function openScanPrices()
     if scanPriceAt ~= envelope.scannedAt then return nil end
     local at, endsAt, continuous = envelopeWindow(envelope)
     if not at then return nil end
+    if shared.retail and next(scanPriceMap) == nil then
+        endsAt = shared.retail.expiry(envelope, endsAt)
+        if not endsAt then return nil end
+    end
     return scanPriceMap, at, endsAt, true, continuous
 end
 
@@ -592,10 +600,13 @@ function BBB:ScanSnapshotForPeers(stampOnly)
 end
 
 local FACTION_HOUSES = { "Alliance", "Horde" }
--- Where a scan may have been filed under its id while the region was shut or only supposed.
-local ID_REGIONS = { KR = { "KR", "TW" }, TW = { "TW", "KR" } }
+-- Where a scan may have been filed under its id while the region was shut or only supposed, or before the
+-- game said Hardcore.
+local ID_REGIONS = { KR = { "KR", "TW" }, TW = { "TW", "KR" }, ["HC-US"] = { "HC-US" },
+    ["HC-EU"] = { "HC-EU" }, ["HC-KR"] = { "HC-KR", "HC-TW", "KR", "TW" },
+    ["HC-TW"] = { "HC-TW", "HC-KR", "TW", "KR" } }
 
--- WoW Forever's Korea or Taiwan, once the website has opened it.
+-- WoW Forever's Korea, Taiwan or Hardcore, once it is open.
 local function switchedRegion()
     local region = BBB:GetUploadRegionKey()
     return ID_REGIONS[region or ""] ~= nil and BBB:GetGameVersion() == "forever"
@@ -604,8 +615,8 @@ end
 
 --- Moves this computer's scans from an id-based realm key to the realm's own key, once the session
 --- knows it, and rebuilds the prices. WoW Forever only, on a market that only the player's own scan
---- prices and in Korea and Taiwan. Without `ctx` it only forgets the held key. Answers how many
---- moved.
+--- prices, in Korea and Taiwan and on Hardcore. Without `ctx` it only forgets the held key. Answers
+--- how many moved.
 function BBB:ScanStoreRepairRealmKey(ctx)
     if type(BBB.OwnScanRealm) ~= "function" then return 0 end
     if not keyHeldHere() and not switchedRegion() then return 0 end
@@ -638,6 +649,25 @@ end
 shared.noteScanPrice = noteScanPrice
 shared.adoptScanPrices = adoptScanPrices
 shared.notifyScanSnapshotChanged = notifyScanSnapshotChanged
+
+-- Exact prices follow the same market, generation and expiry checks as the generic scan.
+function shared.openRetail()
+    local prices, at, ends = openScanPrices()
+    if prices and ends and scanPriceEnvelope.gameVersion == "retail"
+        and rawequal(scanPriceEnvelope, currentEnvelope(scanPriceKey, LOCAL_SCAN_STORE)) then
+        return scanPriceEnvelope, at, ends
+    end
+end
+
+-- A past sighting can outlive the scan window, but cannot move to another realm.
+function shared.previousRetail()
+    local held = currentEnvelope(scanExportKey(), LOCAL_SCAN_STORE)
+    if held and held.gameVersion == "retail" and held.complete == true
+        and type(held.retailPrices) == "table" and shared.madeAt(held) > 0
+        and type(held.scannedAt) == "number" and held.scannedAt == math.floor(held.scannedAt) then
+        return held
+    end
+end
 
 -- The priced items, whose data ReplicateScan.lua has the game load.
 function shared.openScanItems()

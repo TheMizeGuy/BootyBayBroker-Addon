@@ -211,20 +211,20 @@ function S.armed()
     return ok and armed == true
 end
 
--- Read once per finished window. Only WoW Forever with a known region passes, and the ruleset is
--- confirmed again because a Hardcore row must never enter the normal market.
+-- Read once per finished window. Only WoW Forever where something may be shared passes, and the
+-- ruleset is confirmed again because a Hardcore row must never enter the normal market.
 function S.marketOk(self)
     local memo = S.finalising
     if memo and memo.market ~= nil then return memo.market end
     local answer = false
     local resolve = self.UploadFlavorAndRegion
     if S.callable(resolve) then
-        local ok, flavor, region = pcall(resolve, self)
+        local ok, flavor, region, key = pcall(resolve, self)
         if ok and flavor == "forever" and type(region) == "string" then
             local confirm = self.ConfirmRulesetKey
             answer = true
             if S.callable(confirm) then
-                local okConfirm, confirmed = pcall(confirm, self, region)
+                local okConfirm, confirmed = pcall(confirm, self, key or region)
                 answer = okConfirm and confirmed == true
             end
         end
@@ -1250,11 +1250,12 @@ function S.refuse(reason)
     return false, reason
 end
 
--- Remembers where this session's rows start, so they can be taken back if the realm turns out to be
--- Hardcore.
+-- Where this session's rows start, and whether on a Hardcore realm: a late Hardcore answer takes back
+-- those of a normal one.
 function S.noteWritten(store, ordinal)
-    if S.written == nil or S.written.generation ~= store.generation then
-        S.written = { generation = store.generation, from = ordinal }
+    local hardcore, held = S.guarded(BBB, "ForeverRulesetHardcore") == true, S.written
+    if held == nil or held.generation ~= store.generation or held.hardcore ~= hardcore then
+        S.written = { generation = store.generation, from = ordinal, hardcore = hardcore }
     end
 end
 
@@ -1343,6 +1344,7 @@ function BBB:RetractRulesetSightings()
     if S.guarded(self, "ForeverRulesetHardcore") ~= true then return end
     S.window = nil
     local written = S.written
+    if written ~= nil and written.hardcore then return end
     S.written = nil
     local store = S.peek()
     if written == nil or store == nil or store.generation ~= written.generation then return end

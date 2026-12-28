@@ -22,8 +22,7 @@ local function claimHeldFor(key)
 end
 
 -- Nil, never 0, for a failed read. The desktop app drops a record whose copper is not a whole
--- number from 0 to under 2^53. Warband bank gold is left out: it belongs to the account and would
--- count once per character.
+-- number from 0 to under 2^53. Warband.lua keeps the account's balance apart.
 local function readCopper()
     local copper = tonumber((BBB.PlainValue(BBB.ClientCall(_G.GetMoney))))
     if not copper or copper ~= copper or copper < 0 or copper >= math.huge

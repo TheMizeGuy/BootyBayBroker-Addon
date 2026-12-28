@@ -3,6 +3,8 @@
 -- WorkflowPlan.lua's.
 
 local _, BBB = ...
+local retailBook = BBB._retailVariants
+BBB._retailVariants = nil
 
 -- Prices by data key ("US/Atiesh-Alliance"), then item id. File-local because any addon can read
 -- `BBB` through AceAddon, and a read that skips `currentBucket` would answer expired prices.
@@ -92,9 +94,9 @@ function BBB:RetractRulesetRealms()
     if type(self.RulesetAgrees) ~= "function" then return end
     local g = self.db and self.db.global
     local realms = type(g) == "table" and g.realms or nil
+    local hardcore = self:ForeverRulesetHardcore()
     for key, prior in pairs(sessionRealmPrior) do
-        local _, contradicted = self:RulesetAgrees(key)
-        if contradicted and not key:find("^HC%-") then
+        if not self:RulesetAgrees(key) and (hardcore or not key:find("^HC%-")) then
             if type(realms) == "table" then realms[key] = prior or nil end
             sessionRealmPrior[key] = nil
         end
@@ -109,20 +111,13 @@ function BBB:ResetPriceIdentity()
     pricesSettled = false
 end
 
--- Check before writing any saved key: `key` may be stale, and so may the session's memo. A
--- contradiction resets the session's identity; an unreadable ruleset only refuses. Returns whether
--- the write may proceed, then whether a refusal was a contradiction.
+-- Check before writing any saved key: `key` may be stale, and so may the session's memo. Returns
+-- whether the write may proceed; a refusal has reset the session's identity.
 function BBB:ConfirmRulesetKey(key)
-    if type(self.RulesetAgrees) ~= "function" then return true, false end
-    local agrees, contradicted = self:RulesetAgrees(key)
-    if agrees and sessionDataKey then
-        agrees, contradicted = self:RulesetAgrees(sessionDataKey)
-    end
-    if agrees then return true, false end
-    if contradicted and type(self.ResetRulesetIdentity) == "function" then
-        self:ResetRulesetIdentity()
-    end
-    return false, contradicted and true or false
+    if type(self.RulesetAgrees) ~= "function" then return true end
+    if self:RulesetAgrees(key) and self:RulesetAgrees(sessionDataKey) then return true end
+    if type(self.ResetRulesetIdentity) == "function" then self:ResetRulesetIdentity() end
+    return false
 end
 
 BBB._loadDataFaults = BBB._loadDataFaults or {}
@@ -194,7 +189,7 @@ end
 -- The columns a quote reads. Where a name comes twice the last one wins, as in the bucket's
 -- `fieldCol`, so that two surfaces cannot read different cells.
 local QUOTE_COLUMNS = { minBuyout = true, marketValue = true, numAuctions = true, confidence = true,
-    valueFlags = true, lastSeenBuyout = true }
+    valueFlags = true, lastSeenBuyout = true, usualBuyout = true }
 local TREND_COLUMNS = { soldPerDay = true, soldPerDayLow = true, soldPerDayHigh = true,
     soldPerDayTier = true, trend1d = true, trend3d = true, trend7d = true }
 
@@ -226,22 +221,31 @@ local function priceBucket(payload, resident, text)
         if type(name) == "string" then fieldCol[name] = i end
     end
     local itemIdCol = fieldCol.itemId or 1
+    local dated = retailBook and payload.gameVersion == "retail" and payload.deliveryMode == nil
+        and fieldCol.valueFlags and type(payload.itemObservedAt) == "table"
     local index = {}
     for _, row in ipairs(rows) do
         local itemId = type(row) == "table" and row[itemIdCol] or nil
         -- A 0/0 id in the file would raise "table index is NaN".
-        if itemId and itemId == itemId then index[itemId] = row end
+        if itemId and itemId == itemId and (not dated or retailBook.accept(payload, row, itemId, fieldCol)) then
+            index[itemId] = row
+        end
     end
     columnsOf[fields] = quoteColumns(fields)
     local variants, variantMemo, lastSeen, lastSeenMemo = nil, nil, nil, nil
     local byDay, byDayEnd, carried = nil, nil, false
-    if payload.deliveryMode == "continuous" and payload.gameVersion == "forever" then
+    local forever = payload.deliveryMode == "continuous" and payload.gameVersion == "forever"
+    local modern = retailBook and payload.gameVersion == "retail" and payload.deliveryMode == nil
+        and validSafeInteger(payload.observedAt)
+    if forever or (modern and type(payload.itemObservedAt) == "table") then
         if type(payload.marketByDay) == "table" then
             byDay, byDayEnd = payload.marketByDay, payload.marketByDayEnd
-        elseif payload.marketByDay == nil and resident then
+        elseif payload.marketByDay == nil and resident and resident.gameVersion == payload.gameVersion then
             -- Live slots never carry this table, so keep the one already held.
             byDay, byDayEnd = resident.marketByDay, resident.marketByDayEnd
         end
+    end
+    if forever then
         if type(payload.variants) == "table" then
             variants, variantMemo = payload.variants, {}
             if type(payload.variantsLastSeen) == "table" then
@@ -267,7 +271,10 @@ local function priceBucket(payload, resident, text)
         deliveryMode = payload.deliveryMode,
         -- Observation time by numeric item id. Untrusted until read.
         itemObservedAt = type(payload.itemObservedAt) == "table" and payload.itemObservedAt or nil,
-        -- One packed string per item id, decoded when a link first asks.
+        retailAbsentAt = modern and payload.retailAbsentAt,
+        -- One packed string per exact gear or pet key.
+        retailVariants = modern and type(payload.retailVariants) == "table" and payload.retailVariants or nil,
+        retailVariantsAt = modern and payload.retailVariantsAt or nil,
         variants = variants,
         variantMemo = variantMemo,
         -- Last-seen variants may raise a tooltip or vendor warning, never clear one.
@@ -345,6 +352,13 @@ local function appInfoStore(self)
     return nil
 end
 
+-- A helper withholding the entire Retail extension can add it once the install is readable.
+local function hasRetailPolicyFields(payload)
+    return BBB.IS_RETAIL and (payload.maxRetailSightingsSchema ~= nil or payload.maxRetailScanSchema ~= nil
+        or payload.retailSightingsSyncEnabled ~= nil or payload.retailSightingsCaptureFloor ~= nil
+        or payload.retailScanCaptureFloor ~= nil)
+end
+
 -- What the policy says, saved beside its sequence. At an equal sequence any difference refuses the
 -- whole payload, so the `*UploadedThrough` stamps and `foreverRegions`, which may change, stay out.
 -- Do not raise `tupleVersion` for a new lane: an older addon build would refuse the saved policy
@@ -362,6 +376,12 @@ local function appInfoSemanticTuple(payload)
         tupleVersion = "v1",
         rule = 6,
     }
+    if hasRetailPolicyFields(payload) then
+        tuple.rule = 7
+        tuple.retailSightingsSyncEnabled = payload.retailSightingsSyncEnabled
+        tuple.retailSightingsCaptureFloor = payload.retailSightingsCaptureFloor
+        tuple.retailScanCaptureFloor = payload.retailScanCaptureFloor
+    end
     if payload.taskSyncEnabled ~= nil then
         tuple.tupleVersion = "v2"
         tuple.taskSyncEnabled = payload.taskSyncEnabled
@@ -405,21 +425,25 @@ local function sameAppInfoTuple(a, b)
         and a.itemHistorySyncEnabled == b.itemHistorySyncEnabled
         and a.sightingsSyncEnabled == b.sightingsSyncEnabled
         and a.worldFactsSyncEnabled == b.worldFactsSyncEnabled
+        and a.retailSightingsSyncEnabled == b.retailSightingsSyncEnabled
+        and a.retailSightingsCaptureFloor == b.retailSightingsCaptureFloor
+        and a.retailScanCaptureFloor == b.retailScanCaptureFloor
 end
 
--- An older addon build may have recorded this same sequence without the keys it did not know. Drop
--- those keys and compare again: no `rule` means it knew neither the item-history key nor the two
--- after it, 4 neither of those two, 5 all but the world-facts key. Without a `rule`, its version
--- tells which earlier keys it knew.
+-- Project onto the keys an earlier rule understood. An unnumbered recording also needs its
+-- tuple version to tell us which earlier fields the addon read.
 local function sameAsOlderRecording(payload, stored)
     if type(stored) ~= "table"
-        or (stored.rule ~= nil and stored.rule ~= 4 and stored.rule ~= 5) then
+        or (stored.rule ~= nil and stored.rule ~= 4 and stored.rule ~= 5 and stored.rule ~= 6) then
         return false
     end
     local older = {}
     for key, value in pairs(payload) do older[key] = value end
-    older.worldFactsSyncEnabled = nil
-    if stored.rule ~= 5 then older.sightingsSyncEnabled = nil end
+    older.retailSightingsSyncEnabled = nil
+    older.retailSightingsCaptureFloor = nil
+    older.retailScanCaptureFloor = nil
+    if stored.rule ~= 6 then older.worldFactsSyncEnabled = nil end
+    if stored.rule ~= 6 and stored.rule ~= 5 then older.sightingsSyncEnabled = nil end
     if stored.rule == nil then
         older.itemHistorySyncEnabled = nil
         local version = stored.tupleVersion or "v1"
@@ -469,6 +493,7 @@ end
 -- the map. A store ref is 16 lowercase hex characters, as Ledger.lua writes it.
 local ledgerStoreWatermarks = nil
 local sightingStoreWatermarks = nil
+local retailSightingStoreWatermarks = nil
 local worldFactStoreWatermarks = nil
 
 local function storeStampMap(raw)
@@ -514,6 +539,7 @@ local function applyAppInfoWatermarks(payload)
     end
     ledgerStoreWatermarks = storeStampMap(payload.ledgerStoresUploadedThrough)
     sightingStoreWatermarks = storeStampMap(payload.sightingStoresUploadedThrough)
+    retailSightingStoreWatermarks = BBB.IS_RETAIL and storeStampMap(payload.retailSightingsUploadedThrough) or nil
     worldFactStoreWatermarks = storeStampMap(payload.worldFactStoresUploadedThrough)
 end
 
@@ -560,6 +586,14 @@ function BBB:SightingStoreUploadedThrough(storeRef)
     return { captureOrdinal = ordinal, generation = held.generation }
 end
 
+function BBB:RetailSightingStoreUploadedThrough(storeRef)
+    local held = retailSightingStoreWatermarks
+    if type(held) ~= "table" or type(storeRef) ~= "string" then return nil end
+    local ordinal = held.stores[storeRef]
+    if ordinal == nil then return nil end
+    return { captureOrdinal = ordinal, generation = held.generation }
+end
+
 function BBB:WorldFactStoreUploadedThrough(storeRef)
     local held = worldFactStoreWatermarks
     if type(held) ~= "table" or type(storeRef) ~= "string" then return nil end
@@ -599,7 +633,7 @@ local function appInfoAccepted(self)
     local g = appInfoStore(self)
     if g then g.appDataReplacedSaid = nil end
     for _, name in ipairs({ "ItemFlowPolicyChanged", "SightingsPolicyChanged",
-        "WorldFactsPolicyChanged", "ReplicateLaneMoved", "BrowseWalkLaneMoved",
+        "RetailSightingsPolicyChanged", "WorldFactsPolicyChanged", "ReplicateLaneMoved", "BrowseWalkLaneMoved",
         "ScanLaneMoved" }) do
         local changed = self[name]
         if type(changed) == "function" then pcall(changed, self) end
@@ -703,7 +737,9 @@ local function applyAppInfo(self, payload)
     local rerecord = false
     if orders then
         if sequence < floor then return refuseAppInfo("sequence_regression") end
-        if sequence == floor and not sameAppInfoTuple(tuple, g.appDataPolicySemanticTuple) then
+        if sequence == floor and sameAppInfoTuple(tuple, g.appDataPolicySemanticTuple) then
+            rerecord = tuple.rule == 7 and g.appDataPolicySemanticTuple.rule == 6
+        elseif sequence == floor then
             if not sameAsOlderRecording(payload, g.appDataPolicySemanticTuple) then
                 return refuseAppInfo("sequence_conflict")
             end
@@ -747,6 +783,10 @@ BBB._planBridge = planBridge
 --   was accepted.
 local live = { receive = nil }
 
+-- What a slot can open or shut in WoW Forever. The Americas are always open, so their Hardcore
+-- stands for the word on Hardcore alone.
+live.SWITCHED = { "KR", "TW", "HC-US" }
+
 -- API.lua takes this table at load and may set `moved`, which hears when prices change. Never
 -- publish `live` itself: `receive` holds undecoded prices.
 live.api = { moved = nil }
@@ -774,7 +814,10 @@ function live.headOf(chunk)
     local expires, rows = head:match("^expiresAt=(%d+),()", at)
     expires = tonumber(expires)
     if rows then
-        if not validSafeInteger(expires) or not head:find("^fields={", rows) then return nil end
+        local timed = head:find("^fields={", rows)
+            or retailBook and (head:find('^gameVersion="retail",itemObservedAt={', rows)
+                or head:find('^gameVersion="retail",fields={', rows))
+        if not validSafeInteger(expires) or not timed then return nil end
     elseif not head:find('^deliveryMode="continuous",', at) then
         return nil
     end
@@ -841,6 +884,10 @@ local function takeFarmDocument(dataType, key, chunk)
 end
 
 local function applyData(self, dataType, key, chunk)
+    if dataType == "RETAIL_FARMS" then
+        if not live.receive and farm.retail then farm.retail(key, chunk) end
+        return
+    end
     if farm.caps[dataType] ~= nil then
         takeFarmDocument(dataType, key, chunk)
         return
@@ -955,7 +1002,8 @@ function BBB:EndLiveReceive(discard)
     if not refused and #held.APP_INFO == 0 then refused = "unsequenced" end
     local store = appInfoStore(self)
     local floor = store and store.appDataPolicySequenceFloor
-    local korea, taiwan = self:ForeverRegionOpen("KR"), self:ForeverRegionOpen("TW")
+    local opened = {}
+    for _, region in ipairs(live.SWITCHED) do opened[region] = self:ForeverRegionOpen(region) end
     local accepted, moved = false, not validSafeInteger(floor)
     for _, payload in ipairs(held.APP_INFO) do
         if refused then
@@ -967,9 +1015,9 @@ function BBB:EndLiveReceive(discard)
             if payload.policySequence ~= floor then moved = true end
         end
     end
-    -- The regions are no part of the policy's number, yet every price and lane there hangs on them.
-    if self:ForeverRegionOpen("KR") ~= korea or self:ForeverRegionOpen("TW") ~= taiwan then
-        moved = true
+    -- What is open is no part of the policy's number, yet every price and lane there hangs on it.
+    for region, before in pairs(opened) do
+        if self:ForeverRegionOpen(region) ~= before then moved = true end
     end
     if refused then
         appInfoRefusal, unsequencedBare = held.priorRefusal, held.priorBare
@@ -1293,12 +1341,17 @@ local function lists(listed, wanted)
 end
 
 --- Whether WoW Forever has its lanes in `region`: always in US and EU, in KR and TW while the
---- website has opened them (`APP_INFO.foreverRegions`), and in no other. Read at each call, so a
---- live slot can switch one without a /reload.
+--- website has opened them (`APP_INFO.foreverRegions`), on Hardcore (`HC-US`) where its region is
+--- open and the desktop app says that it carries Hardcore (`APP_INFO.foreverHardcore`), and in no
+--- other. Read at each call, so a live slot can switch one without a /reload.
 function BBB:ForeverRegionOpen(region)
     if region == "US" or region == "EU" then return true end
-    if region ~= "KR" and region ~= "TW" then return false end
     local p = policy(self)
+    local hardcore = type(region) == "string" and region:match("^HC%-(%u%u)$")
+    if hardcore then
+        return p ~= nil and p.foreverHardcore == true and self:ForeverRegionOpen(hardcore)
+    end
+    if region ~= "KR" and region ~= "TW" then return false end
     local listed = p and p.foreverRegions
     if type(listed) ~= "table" then return false end
     local ok, open = pcall(lists, listed, region)
@@ -1622,6 +1675,38 @@ function BBB:SightingsCaptureFloor()
     return 0
 end
 
+function BBB:HelperMaxRetailSightingsSchema()
+    local p = policy(self)
+    local schema = p and p.maxRetailSightingsSchema
+    if BBB.IS_RETAIL and validSafeInteger(schema) then return schema end
+    return 0
+end
+
+-- The two notices authorize only newer captures under the signed-in generation.
+function BBB:RetailSightingsCaptureFloor()
+    local p = policy(self)
+    if p and p.retailSightingsSyncEnabled == true and self:HelperMaxRetailSightingsSchema() >= 1
+        and validSafeInteger(p.policySequence) and (self:CollectionGeneration() or 0) > 1
+        and validSafeInteger(p.retailSightingsCaptureFloor) then
+        return p.retailSightingsCaptureFloor
+    end
+    return nil
+end
+
+function BBB:RetailSightingsSyncAllowed()
+    return self:RetailSightingsCaptureFloor() ~= nil
+end
+
+function BBB:RetailScanCaptureFloor()
+    local p = policy(self)
+    if BBB.IS_RETAIL and p and self:MarketCollectionConsented()
+        and validSafeInteger(p.maxRetailScanSchema) and validSafeInteger(p.policySequence)
+        and p.collectionGeneration > 1 and validSafeInteger(p.retailScanCaptureFloor) then
+        return p.retailScanCaptureFloor
+    end
+    return nil
+end
+
 -- Gates capture too, not only the upload.
 function BBB:WorldFactsSyncAllowed()
     local p = policy(self)
@@ -1750,6 +1835,10 @@ local function observedStamp(self, stamp, now)
 end
 
 local function deliveredItemStamp(self, bucket, itemId, now)
+    if bucket and bucket.packaged and bucket.gameVersion == "retail" then
+        local row = bucket.rows[itemId]
+        return observedStamp(self, row and row[5], now)
+    end
     local stamps = type(bucket) == "table" and bucket.itemObservedAt or nil
     return observedStamp(self, type(stamps) == "table" and stamps[itemId] or nil, now)
 end
@@ -1775,6 +1864,10 @@ end
 
 -- The row's min buyout in copper, or nil. A zero counts as no price, as in `marketCopper`.
 local function deliveredCopper(bucket, row)
+    local flags = bucket.fieldCol.valueFlags
+    if row and flags and retailBook and bucket.gameVersion == "retail" and notListedFlags(row[flags]) then
+        return nil
+    end
     local col = bucket.fieldCol.minBuyout
     local copper = row and col and drawableCopper(row[col]) or nil
     if copper == 0 then return nil end
@@ -1782,26 +1875,36 @@ local function deliveredCopper(bucket, row)
 end
 
 -- The delivered buyout, its stamp, and whether the delivery withholds a buyout on purpose. A
--- continuous row without one is a verdict and competes like a price. "Not listed" comes from the
--- newest complete sweep, so it takes the chunk's stamp; any other verdict takes the item's own.
+-- continuous row without one is a verdict and competes like a price. Retail has separate clocks
+-- for the character's realm and the regional commodity market.
 local function deliveredReading(self, bucket, itemId)
     if not bucket then return nil, nil, false end
     local row = bucket.rows[itemId]
     local delivered = deliveredCopper(bucket, row)
     if not delivered then
-        if not (row and bucket.fieldCol.minBuyout and continuousDelivery(self, bucket)) then
-            return nil, nil, false
-        end
+        if not (row and bucket.fieldCol.minBuyout) then return nil, nil, false end
         local flagsCol = bucket.fieldCol.valueFlags
+        local absent = notListedFlags(flagsCol and row[flagsCol])
+        if not (absent and bucket.gameVersion == "retail" and self:GetGameVersion() == "retail")
+            and not continuousDelivery(self, bucket) then return nil, nil, false end
         local stamp
-        if notListedFlags(flagsCol and row[flagsCol]) then
+        if absent then
+            if retailBook and bucket.gameVersion == "retail" and bucket.retailAbsentAt ~= nil then
+                local at = retailBook.absentAt(bucket, itemId, self:ServerNow())
+                return nil, at, at ~= nil
+            end
             local sweptAt, now = deliveredStamp(self, bucket), self:ServerNow()
             if sweptAt and type(now) == "number" and sweptAt <= now then stamp = sweptAt end
         end
         return nil, stamp or deliveredItemStamp(self, bucket, itemId), true
     end
-    if continuousDelivery(self, bucket) then
+    if bucket.packaged or continuousDelivery(self, bucket) then
         return delivered, deliveredItemStamp(self, bucket, itemId), false
+    end
+    if bucket.gameVersion == "retail" and bucket.itemObservedAt
+        and self:GetGameVersion() == "retail" then
+        local at = deliveredItemStamp(self, bucket, itemId)
+        if at then return delivered, at, false end
     end
     return delivered, deliveredStamp(self, bucket), false
 end
@@ -1869,7 +1972,7 @@ local function arbitrateWithPeer(self, bucket, itemId, scanBuyout, scanAt, peerB
     return peer, false, true, buyout, fromScan
 end
 
--- ── BootyBayBroker Data (WoW Forever) ──
+-- ── BootyBayBroker Data ──
 --   Each region's folder loads once, out of combat, while no fresh delivery is held.
 --   - asked: true once the folder ran, or the character's two raw faction houses in KR and TW
 --   - due, fight: the load waits for the next frame, or for combat to end
@@ -1954,9 +2057,28 @@ function BBB:FreshDeliveryHeld()
     return not packagedPrices.unserved(self, key)
 end
 
+-- The region folder holds prices for goods that stack, and maps the player's realm id to its
+-- shared auction house. Realm names change with the language of the client.
+function packagedPrices.retail(key)
+    local region = type(key) == "string" and key:match("^(%u%u)/.+$")
+    if region ~= "US" and region ~= "EU" and region ~= "KR" and region ~= "TW" then return end
+    local guid = BBB.PlainValue(BBB.ClientCall(_G.UnitGUID, "player"))
+    local id = type(guid) == "string" and tonumber(guid:match("^Player%-(%d+)%-%x+$"))
+    if validSafeInteger(id) and id < 2 ^ 31 then
+        return "BootyBayBrokerData_Retail_" .. region, id
+    end
+end
+
 function packagedPrices.wanted(self, key)
     if not priceDeliveryEnabled(self) then return nil end
     local okVersion, version = pcall(self.GetGameVersion, self)
+    if okVersion and version == "retail" then
+        local folder, id = packagedPrices.retail(key)
+        if folder and not packagedPrices.asked[folder] and packagedPrices.unserved(self, key) then
+            return folder, id
+        end
+        return nil
+    end
     if not okVersion or version ~= "forever" then return nil end
     local _, _, folder = packagedPrices.world(key)
     if folder == nil or key == packagedPrices.key then return nil end
@@ -1994,7 +2116,10 @@ end
 
 -- A Taiwanese client can call itself Korean. Ask Battle.net only if a file is installed.
 function packagedPrices.market(self, key)
-    if not priceDeliveryEnabled(self) or self:GetGameVersion() ~= "forever" then return nil end
+    if not priceDeliveryEnabled(self) then return nil end
+    local version = self:GetGameVersion()
+    if version == "retail" then return key end
+    if version ~= "forever" then return nil end
     local region = key and key:match("^([^/]+)/") or self:GetUploadRegionKey()
     if region ~= "KR" and region ~= "TW" then return key end
     if packagedPrices.present("BootyBayBrokerData_KR") or packagedPrices.present("BootyBayBrokerData_TW") then
@@ -2040,15 +2165,16 @@ function packagedPrices.fault(self, err)
         .. BBB.LocaleLabel("CMD_FAULT_REPORT", " — please report it at bootybaybroker.com."))
 end
 
-function packagedPrices.read(folder)
+function packagedPrices.read(folder, region, expectedHouse)
     local load = packagedPrices.api("LoadAddOn")
     if load == nil then return nil end
     packagedPrices.asked[folder] = true
-    packagedPrices.receiving, packagedPrices.held = folder:sub(-2):lower(), nil
+    packagedPrices.receiving, packagedPrices.held = region or folder:sub(-2):lower(), nil
+    packagedPrices.expectedHouse = expectedHouse
     local ok, loaded = pcall(load, folder)
     if ok then loaded = BBB.PlainValue(loaded) end
     local held = packagedPrices.held
-    packagedPrices.receiving, packagedPrices.held = nil, nil
+    packagedPrices.receiving, packagedPrices.held, packagedPrices.expectedHouse = nil, nil, nil
     if ok and loaded and type(held) == "table" then return held end
     return nil
 end
@@ -2104,11 +2230,63 @@ function packagedPrices.keep(self, folder, key, other)
     return true
 end
 
+-- Never mix builds. If both books list an item, take the newer reading, the realm on a tie,
+-- as the desktop feed does.
+function packagedPrices.keepRetail(self, folder, key, realmId)
+    local held = packagedPrices.read(folder, nil, 0)
+    if not held then return false end
+    local now = self:ServerNow()
+    if not packagedPrices.dated(held.builtAt, now) then return false end
+    -- A realm with no local auctions still shares the region's goods.
+    local books = { held.data }
+    local house = held.realms[realmId]
+    if house ~= nil then
+        if not validSafeInteger(house) or house >= 2 ^ 31 then return false end
+        local name = folder .. "_" .. tostring(house)
+        if not packagedPrices.present(name) or BBB.ClientInCombat() then return false end
+        local realm = packagedPrices.read(name, held.region, house)
+        if not realm or realm.builtAt ~= held.builtAt then return false end
+        books[2] = realm.data
+    end
+    local bucket = priceBucket({
+        gameVersion = "retail", downloadTime = held.builtAt, observedAt = 0,
+        -- A build a few seconds ahead of the client must still fit its maximum price window.
+        expiresAt = packagedPrices.ceiling(math.min(now, held.builtAt)),
+        fields = { "itemId", "minBuyout", "marketValue", "numAuctions", "observedAt" },
+    }, nil, false)
+    if not windowIsOpen(self, bucket, now) then return false end
+    for _, book in ipairs(books) do
+        if #book < 1 or #book > 45000 then return false end
+        local oldest, newest, previous = math.huge, 0, 0
+        for i = 1, #book do
+            local row = book[i]
+            if type(row) ~= "table" then return false end
+            local id, buy, market, count, at = row[1], row[2], row[3], row[4], row[5]
+            if not validSafeInteger(id) or id >= 2 ^ 31 or id <= previous or row[6] ~= nil
+                or (buy == nil and market == nil)
+                or (buy ~= nil and (not validSafeInteger(buy) or buy > MAX_COPPER))
+                or (market ~= nil and (not validSafeInteger(market) or market > MAX_COPPER))
+                or not validSafeInteger(count) or count >= 2 ^ 31 or not validSafeInteger(at)
+                or at > held.builtAt + MAX_DELIVERY_LEAD_SECONDS then return false end
+            oldest, newest = math.min(oldest, at), math.max(newest, at)
+            previous = id
+            if not bucket.rows[id] or at >= bucket.rows[id][5] then bucket.rows[id] = row end
+        end
+        if newest - oldest > 3 * 3600 or held.builtAt - newest > packagedPrices.FRESH_SECONDS then
+            return false
+        end
+        bucket.observedAt = math.max(bucket.observedAt, newest)
+    end
+    bucket.packaged = true
+    packagedPrices.bucket, packagedPrices.key, packagedPrices.builtAt = bucket, key, held.builtAt
+    return true
+end
+
 -- In combat the load waits for the fight to end.
 function packagedPrices.load(self)
     packagedPrices.due = false
     local key = snapshotKey
-    local folder = packagedPrices.wanted(self, key)
+    local folder, realmId = packagedPrices.wanted(self, key)
     if not folder then return end
     if BBB.ClientInCombat() then
         if not packagedPrices.listening and type(self.AddEventListener) == "function" then
@@ -2118,7 +2296,8 @@ function packagedPrices.load(self)
         packagedPrices.fight = packagedPrices.listening
         return
     end
-    local okKeep, kept = pcall(packagedPrices.keep, self, folder, key, packagedPrices.other)
+    local keep = realmId and packagedPrices.keepRetail or packagedPrices.keep
+    local okKeep, kept = pcall(keep, self, folder, key, realmId or packagedPrices.other)
     if okKeep and kept then
         self:NotifyPriceSourcesChanged()
     else
@@ -2140,6 +2319,7 @@ function packagedPrices.open(self, key, delivered)
     end
     local bucket = packagedPrices.bucket
     if bucket == nil or key ~= snapshotKey or key ~= packagedPrices.key then return nil end
+    if bucket.gameVersion == "retail" and self:GetGameVersion() ~= "retail" then return nil end
     local now = self:ServerNow()
     if not packagedPrices.dated(packagedPrices.builtAt, now) then return nil end
     local open, _, continuous = windowIsOpen(self, bucket, now)
@@ -2216,8 +2396,9 @@ function BBB:PricedItemIds(into)
     local okBucket, bucket = pcall(currentBucket, self)
     local rows = okBucket and type(bucket) == "table" and bucket.rows or nil
     local deliveredOpen = rows ~= nil
-    local deliveredAt = rows and not continuousDelivery(self, bucket)
-        and deliveredStamp(self, bucket) or nil
+    local perItem = rows and bucket.gameVersion == "retail" and bucket.itemObservedAt
+    local deliveredAt = rows and not bucket.packaged and not perItem
+        and not continuousDelivery(self, bucket) and deliveredStamp(self, bucket) or nil
     local col = deliveredAt and type(bucket.fieldCol) == "table" and bucket.fieldCol.minBuyout
         or nil
     local n = 0
@@ -2259,6 +2440,9 @@ function BBB:PricedItemIds(into)
             if n > scanFrom then scanLeads = true end
         end
     end
+    if retailBook and retailBook.localBook and retailBook.localBook(self) then
+        scanOpen, scanLeads = true, true
+    end
     local map, peerAt, _, peerFrom = openPeer(self)
     local peerLeads = false
     if map then
@@ -2293,6 +2477,17 @@ function BBB:PricedItemIds(into)
     return n, deliveredOpen, scanOpen, map ~= nil, scanLeads, peerLeads, map and peerFrom or nil
 end
 
+-- The key that would price this WoW Forever character if the ruleset read the other way, or nil.
+local function otherRulesetKey(self, key)
+    if self:GetGameVersion() ~= "forever" or type(self.OtherRulesetRealm) ~= "function" then
+        return nil
+    end
+    local realm = self:OtherRulesetRealm()
+    local region, faction = key:match("^([^/]+)/.+%-(%a+)$")
+    if not (realm and region) then return nil end
+    return (region:match("^HC%-(.+)$") or "HC-" .. region) .. "/" .. realm .. "-" .. faction
+end
+
 -- Decode this realm's prices and release every other realm's. Core.lua calls it at PLAYER_LOGIN,
 -- the first moment the key can match the desktop app's.
 function BBB:SettlePrices()
@@ -2306,11 +2501,9 @@ function BBB:SettlePrices()
     if first then live.api.tell() end
     -- WoW Forever may correct its ruleset after login and settle again under the other key, so keep
     -- that one's chunk.
-    local twin, held, login
-    if self:GetGameVersion() == "forever" then
-        twin = key:match("^HC%-(.+)$") or ("HC-" .. key)
-        held, login = pendingPrices[twin], loginPrices[twin]
-    end
+    local held, login
+    local twin = otherRulesetKey(self, key)
+    if twin then held, login = pendingPrices[twin], loginPrices[twin] end
     pendingPrices, loginPrices = {}, {}
     if held ~= nil then pendingPrices[twin] = held end
     if held ~= nil and login ~= nil and self.IN_GAME_PRICE_DELIVERY_ENABLED then
@@ -2579,6 +2772,142 @@ local function handedOut(row, fields)
     return refilled(handedRow, row), refilled(handedFields, fields)
 end
 
+-- Exact versions carry a usual buyout (a median of daily lows), never an item-wide market value.
+if retailBook then
+    local fields = { "itemId", "minBuyout", "numAuctions", "usualBuyout" }
+    columnsOf[fields] = quoteColumns(fields)
+    function retailBook.open(self, bucket, now)
+        if not priceDeliveryEnabled(self) or not retailBook.delivery(self, bucket)
+            or not bucket.retailVariants then return nil end
+        local at, fetched = bucket.retailVariantsAt, bucket.downloadTime
+        if not validSafeInteger(at) or not validSafeInteger(fetched)
+            or fetched > now + MAX_DELIVERY_LEAD_SECONDS or at > fetched
+            or fetched - at > 3 * 3600 or now >= fetched + BBB.HELD_VERDICT_MAX_AGE_SECONDS then
+            return nil
+        end
+        return bucket.retailVariants
+    end
+
+    function retailBook.localBook(self)
+        if priceDeliveryEnabled(self) and retailBook.scan.open and self:GetGameVersion() == "retail" then
+            return retailBook.scan.open()
+        end
+    end
+
+    -- The delivery may omit individual versions. Only a dated absence of the whole item
+    -- answers a listing that has no counterpart in that delivery.
+    function retailBook.localStands(self, bucket, id, at)
+        if not retailBook.delivery(self, bucket) then return true end
+        local _, absentAt, absent = deliveredReading(self, bucket, id)
+        if not absent or not absentAt then return true end
+        return at and at > absentAt, absentAt
+    end
+
+    function retailBook.row(self, itemId, key, own, bucket, now)
+        if not itemId or BBB.RetailVariantItemId(key) ~= itemId then return nil end
+        local map = retailBook.open(self, bucket, now)
+        local unit, usual, auctions, stamp = retailBook.read(map and rawget(map, key), bucket, now)
+        local at = stamp and observedStamp(self, stamp, now)
+        local ends = stamp and math.min(bucket.expiresAt, stamp + BBB.HELD_VERDICT_MAX_AGE_SECONDS)
+        local chunks, scanAt, scanEnds = retailBook.localBook(self)
+        local scanOpen, fromScan = chunks ~= nil, false
+        if not scanOpen then scanOpen, scanEnds = scanSourceState(self) end
+        local stands, absentAt
+        if not unit or (chunks and scanAt > at) then
+            stands, absentAt = retailBook.localStands(self, bucket, itemId, scanAt)
+        end
+        if chunks and stands then
+            local low, count = retailBook.scan.price(chunks, key)
+            if low then unit, auctions, fromScan = low, count, true end
+        end
+        if not bucket and not scanOpen then return nil end
+        local row = unit and { itemId, unit, auctions, usual } or nil
+        local names = fields
+        if own ~= OWN_READ then row, names = handedOut(row, fields) end
+        return row, names, ends or (bucket and bucket.expiresAt), bucket and bucket.downloadTime,
+            at, unit, fromScan, scanAt, scanEnds, bucket ~= nil, scanOpen, at, false, false, false, nil,
+            nil, false, nil, unit, fromScan, unit ~= nil, nil, nil, fromScan and auctions or nil,
+            nil, nil, not unit and absentAt or nil
+    end
+
+    function BBB.GetRetailVariantPrice(key)
+        key = BBB.PlainValue(key)
+        local id = BBB.RetailVariantItemId(key)
+        if not id then return nil end
+        local quote = BBB:ItemPriceQuote(id, nil, key)
+        if not quote or not quote.variantExact or not quote.buyout then return nil end
+        return quote.buyout, quote.asOf, quote.usualBuyout, quote.auctions
+    end
+
+    -- Only listing views need this index. No reference to it escapes the bridge.
+    function retailBook.lists(self, bucket, now)
+        local map = retailBook.open(self, bucket, now)
+        if not map then return nil end
+        if not bucket.retailKeys then
+            bucket.retailKeys, bucket.retailDates = retailBook.index(map, bucket)
+        end
+        return bucket.retailKeys, bucket.retailDates
+    end
+
+    function BBB:RetailVariantItemIds(into)
+        if type(into) ~= "table" then return 0 end
+        emptied(into)
+        local bucket, now = currentBucket(self)
+        local byItem = retailBook.lists(self, bucket, now)
+        local chunks, at = retailBook.localBook(self)
+        local scanned = chunks and retailBook.scan.lists(chunks)
+        if byItem then
+            for id, list in pairs(byItem) do
+                if now < list.latest + BBB.HELD_VERDICT_MAX_AGE_SECONDS then into[#into + 1] = id end
+            end
+        end
+        if scanned then
+            for id in pairs(scanned) do
+                local list = byItem and byItem[id]
+                if (not list or now >= list.latest + BBB.HELD_VERDICT_MAX_AGE_SECONDS)
+                    and retailBook.localStands(self, bucket, id, at) then
+                    into[#into + 1] = id
+                end
+            end
+        end
+        table.sort(into)
+        return #into
+    end
+
+    function BBB:RetailVariantKeys(itemId, into)
+        if type(into) ~= "table" then return 0 end
+        emptied(into)
+        if not validSafeInteger(itemId) then return 0 end
+        local bucket, now = currentBucket(self)
+        local byItem = retailBook.lists(self, bucket, now)
+        local list = byItem and byItem[itemId]
+        if list then
+            for key, stamp in pairs(list.keys) do
+                if now < stamp + BBB.HELD_VERDICT_MAX_AGE_SECONDS then into[#into + 1] = key end
+            end
+        end
+        local chunks, at = retailBook.localBook(self)
+        if chunks and retailBook.localStands(self, bucket, itemId, at) then
+            local scanned = retailBook.scan.lists(chunks)[itemId]
+            if scanned then
+                for _, key in ipairs(scanned) do
+                    local stamp = list and list.keys[key]
+                    if not stamp or now >= stamp + BBB.HELD_VERDICT_MAX_AGE_SECONDS then
+                        into[#into + 1] = key
+                    end
+                end
+            end
+        end
+        table.sort(into)
+        return #into
+    end
+
+    function BBB:RetailSoldTiersHeld()
+        local bucket = currentBucket(self)
+        return retailBook.delivery(self, bucket) and bucket.fieldCol.soldPerDayTier ~= nil
+    end
+end
+
 -- Every source's answer for one item. Draw `buyout`: it is the chosen price, and the row's own may
 -- not be. `ownBuyout` leaves shared scans out, for money decisions. `downloadTime` and `observedAt`
 -- come from the file unchecked. With no row the stamps still come back, since "no prices" differs
@@ -2587,6 +2916,9 @@ end
 -- call.
 function BBB:GetPriceRow(itemId, variant, own)
     local bucket, now, deliveredContinuous = currentBucket(self)
+    if retailBook and type(variant) == "string" then
+        return retailBook.row(self, itemId, variant, own, bucket, now)
+    end
     local scanBuyout, scanAt, scanEndsAt, scanOpen, scanContinuous, scanLevel, scanGood,
         scanUnits = scanSource(self, itemId)
     local peerBuyout, peerAt, peerEndsAt, peerOpen, peerFrom = peerSource(self, itemId)
@@ -2637,7 +2969,7 @@ function BBB:GetPriceRow(itemId, variant, own)
             buyout, fromScan, fromPeer, ownBuyout, ownFromScan = arbitrateWithPeer(self, bucket,
                 itemId, scanBuyout, scanAt, peerBuyout, peerAt)
         end
-        if deliveredContinuous then
+        if deliveredContinuous or (retailBook and retailBook.delivery(self, bucket)) then
             itemObservedAt = deliveredItemStamp(self, bucket, itemId, now)
         end
     end
@@ -2645,8 +2977,13 @@ function BBB:GetPriceRow(itemId, variant, own)
     if not deliveredContinuous then expiresAt = bucket.expiresAt end
     local fields = bucket.fields
     if own ~= OWN_READ then row, fields = handedOut(row, fields) end
+    local observedAt = bucket.observedAt
+    if bucket.packaged and not deliveredContinuous and row then
+        itemObservedAt = deliveredItemStamp(self, bucket, itemId, now)
+        observedAt = itemObservedAt
+    end
     return row, fields, expiresAt, bucket.downloadTime,
-        bucket.observedAt, buyout, fromScan, scanAt, scanEndsAt, true,
+        observedAt, buyout, fromScan, scanAt, scanEndsAt, true,
         scanOpen and true or false, itemObservedAt, deliveredContinuous,
         scanContinuous and true or false, fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom,
         ownBuyout, ownFromScan, false, scanLevel, bucket.packaged == true or nil, nil, scanGood,
@@ -2694,9 +3031,22 @@ end
 --- player's own scan saw it. Nil when it has a current price. For display only; it may raise the
 --- vendor warning, never clear it.
 function BBB:PriceVariantLastSeen(itemId, variant)
+    if retailBook and type(variant) == "string" then
+        if not priceDeliveryEnabled(self) or not retailBook.scan.lastSeen or self:GetGameVersion() ~= "retail"
+            or not itemId or BBB.RetailVariantItemId(variant) ~= itemId then return nil end
+        local quote = self:ItemPriceQuote(itemId, nil, variant)
+        if quote and quote.buyout then return nil end
+        return retailBook.scan.lastSeen(variant)
+    end
     if not listableItemId(itemId) or not priceDeliveryEnabled(self)
         or (variant ~= nil and not priceVariantId(variant)) then
         return nil
+    end
+    if retailBook and not variant then
+        local quote = self:ItemPriceQuote(itemId)
+        if quote and quote.lastSeen and not quote.buyout then
+            return quote.lastSeen, quote.rowAsOf, false
+        end
     end
     local seen, seenAt, exact, own = nil, nil, false, nil
     if variant ~= nil then
@@ -2775,7 +3125,7 @@ function BBB:PriceMarketByDay(itemId, into)
     if not listableItemId(itemId) then return nil end
     local ok, bucket = pcall(currentBucket, self)
     if not ok or type(bucket) ~= "table" or bucket.rows[itemId] == nil
-        or not continuousDelivery(self, bucket) then
+        or not (continuousDelivery(self, bucket) or (retailBook and retailBook.delivery(self, bucket))) then
         return nil
     end
     local lines, endDay = bucket.marketByDay, bucket.marketByDayEnd
@@ -2807,7 +3157,8 @@ end
 
 function BBB:PriceMarketByDayHeld()
     local ok, bucket = pcall(currentBucket, self)
-    if not ok or type(bucket) ~= "table" or not continuousDelivery(self, bucket) then
+    if not ok or type(bucket) ~= "table"
+        or not (continuousDelivery(self, bucket) or (retailBook and retailBook.delivery(self, bucket))) then
         return false
     end
     local lines = bucket.marketByDay
@@ -2828,15 +3179,20 @@ function BBB:PackagedPricesOpen()
     return true, deliveredStamp(self, bucket)
 end
 
---- BootyBayBroker Data calls this with `{ v = 1, region = "us", builtAt = <seconds>, worlds = {
---- ["us/<world>"] = { <Alliance house>, <Horde house> } }, houses = { "<chunk>", ... } }`. Only the
---- first call during the load we asked for counts.
+--- Only the first call during the requested load counts. WoW Forever hands in a region of
+--- faction houses (v1). Retail hands in shared goods or one connected realm (v2).
 function BBB:HoldPriceSnapshot(snapshot)
     local region = packagedPrices.receiving
     if region == nil or packagedPrices.held ~= nil then return end
     packagedPrices.held = false
-    if type(snapshot) == "table" and snapshot.v == 1 and snapshot.region == region
-        and validSafeInteger(snapshot.builtAt) and type(snapshot.worlds) == "table"
+    if type(snapshot) ~= "table" or snapshot.region ~= region
+        or not validSafeInteger(snapshot.builtAt) then return end
+    if packagedPrices.expectedHouse ~= nil then
+        if snapshot.v == 2 and snapshot.house == packagedPrices.expectedHouse
+            and type(snapshot.realms) == "table" and type(snapshot.data) == "table" then
+            packagedPrices.held = snapshot
+        end
+    elseif snapshot.v == 1 and type(snapshot.worlds) == "table"
         and type(snapshot.houses) == "table" then
         packagedPrices.held = snapshot
     end
@@ -2928,7 +3284,17 @@ function BBB:PriceSurfaceExpiresAt()
             delivered = packagedPrices.ceiling(packagedPrices.builtAt)
         end
     end
+    if retailBook and delivered then
+        local held, now = currentBucket(self)
+        local map = retailBook.open(self, held, now)
+        local ends = map and retailBook.deadline(map, held, now)
+        if ends then delivered = math.min(delivered, ends) end
+    end
     local scanOpen, scanned, scanContinuous = scanSourceState(self)
+    if retailBook and scanOpen then
+        local _, _, ends = retailBook.localBook(self)
+        if ends then scanned = math.min(scanned or ends, ends) end
+    end
     local _, _, peerEnds, peerOpen = peerSource(self, nil)
     local openEnded = continuousDelivery(self, bucket) or (scanOpen and scanContinuous)
     openEnded = openEnded and true or false
@@ -3105,7 +3471,7 @@ end
 -- Never `downloadTime`: it says when the prices were fetched, not when they were seen.
 local function deliveredQuoteStamp(self, continuous, itemObservedAt, observedAt)
     if continuous then return quoteStamp(itemObservedAt) end
-    return pastQuoteStamp(self, observedAt)
+    return pastQuoteStamp(self, itemObservedAt) or pastQuoteStamp(self, observedAt)
 end
 
 --- One item's price for the menus, or nil exactly when no source is open.
@@ -3121,7 +3487,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
     local row, fields, _, downloadTime, observedAt, buyout, fromScan, scanAt, _,
         deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous,
         fromPeer, peerAt, _, peerOpen, peerFrom, ownBuyout, ownFromScan, variantExact,
-        scanLevel, packaged, scanAuctions, scanGood, scanUnits =
+        scanLevel, packaged, scanAuctions, scanGood, scanUnits, retailAbsentAt =
             self:GetPriceRow(itemId, variant, OWN_READ)
     if not (deliveredOpen or scanOpen or peerOpen) then return nil end
     if type(buyout) ~= "number" or buyout ~= buyout or buyout <= 0 then buyout = nil end
@@ -3141,6 +3507,9 @@ function BBB:ItemPriceQuote(itemId, into, variant)
             notListed = notListedFlags(flags) or false
             boundFloor, disagrees = rowVerdict(confidence, flags, auctions)
             sure = columns.confidence and (auctionCount(confidence) or 0) or nil
+        elseif retailBook and not packaged and itemObservedAt and notListedFlags(flags) then
+            notListed = not buyout
+            market = nil
         end
     end
     local source, asOf, scanLeads, peerLeads = nil, nil, false, false
@@ -3217,6 +3586,10 @@ function BBB:ItemPriceQuote(itemId, into, variant)
             ownBuyoutFarUnder = false,
         }
     end
+    quote.retailAbsentAt = retailAbsentAt
+    quote.usualBuyout = variantExact and columns and columns.usualBuyout
+        and marketCopper(row[columns.usualBuyout]) or nil
+    quote.usualAsOf = quote.usualBuyout and deliveredAt or nil
     if packaged == true then quote.packaged = true end
     if peerLeads and peerFrom ~= nil then quote.peerFrom = peerFrom end
     if columns and columns.trend then
@@ -3284,8 +3657,16 @@ function BBB:ItemPriceQuote(itemId, into, variant)
     elseif deliveredContinuous and farUnder(self, itemId, quote, buyout, confidence, flags) then
         quote.buyoutFarUnder, quote.ownBuyoutFarUnder = true, true
     end
-    -- The same rule as `addLastSeenLine` in Tooltip.lua; a test holds them equal.
-    if notListed and buyout == nil and market and itemObservedAt ~= nil then
+    -- Retail carries a last sighting without any current market value or confidence.
+    if notListed and not buyout and itemObservedAt and retailBook and not deliveredContinuous then
+        local seen = columns.lastSeenBuyout and row[columns.lastSeenBuyout]
+        if validSafeInteger(seen) and seen <= MAX_COPPER and validSafeInteger(observedAt)
+            and itemObservedAt <= observedAt and auctions == 0 and not fromScan
+            and (not columns.minBuyout or not marketCopper(row[columns.minBuyout]))
+            and (not columns.marketValue or not marketCopper(row[columns.marketValue])) then
+            quote.lastSeen = seen
+        end
+    elseif notListed and buyout == nil and market and itemObservedAt ~= nil then
         local seen = columns.lastSeenBuyout and drawableCopper(row[columns.lastSeenBuyout])
         if type(confidence) == "number" and confidence > 0 and seen and seen >= 1 then
             quote.lastSeen = seen
@@ -3385,6 +3766,9 @@ end
 function BBB:ItemUnitValue(itemId, into, variant, basis)
     local quote = self:ItemPriceQuote(itemId, into, variant)
     if not quote then return nil end
+    if retailBook and type(variant) == "string" and self:QuoteOfOneSeller(quote) then
+        return nil, nil, quote
+    end
     if basis == "market" and quote.market and not quote.marketUnsupported then
         return quote.market, "market", quote
     end
@@ -3428,6 +3812,9 @@ function BBB._unitWalk(self)
         if row == nil then return nil end
         local buyout = deliveredCopper(bucket, row)
         local market = columns.marketValue and marketCopper(row[columns.marketValue]) or nil
+        if retailBook and columns.valueFlags and notListedFlags(row[columns.valueFlags]) then
+            return whole(itemId, basis)
+        end
         if continuous then
             -- Rows that `rowVerdict` or `farUnder` could judge go to the full reader, so these
             -- tests must stay at least as wide as theirs.
@@ -3736,6 +4123,8 @@ function BBB:RecordRealm()
     if type(self.RecordIdentityWitness) == "function" then
         pcall(self.RecordIdentityWitness, self)
     end
+    -- Before a trade is booked beside those of a dead Hardcore character (Ledger.lua).
+    if type(self.SealHardcoreFile) == "function" then pcall(self.SealHardcoreFile, self) end
     if not (self.db and self.db.global) then return end
     -- Before `primeDataKey` replaces the ruleset this session was keyed under. On a contradiction
     -- the reset runs this function again.

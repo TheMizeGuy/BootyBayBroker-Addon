@@ -101,13 +101,24 @@ function BBB.OwnedAuctionTimeLeftBand(info)
     return band + 1
 end
 
--- On the modern house `buyoutAmount` is the price of one unit, so the stack total is that times
--- `quantity`.
+-- On the modern house `buyoutAmount` is the price of one unit while an auction is up, and on a sold
+-- row what the buyer paid for all of it. Both functions answer 0 where the price is not known.
+local function ownedPrice(info, quantity)
+    local count = type(info) == "table" and ownedCount(quantity) or nil
+    if not count then return 0, 1, false end
+    return ownedCopper(BBB.PlainValue(info.buyoutAmount)), count,
+        tonumber(BBB.PlainValue(info.status)) == 1
+end
+
 function BBB.OwnedAuctionStackTotal(info, quantity)
-    if type(info) ~= "table" then return 0 end
-    local count = ownedCount(quantity)
-    if not count then return 0 end
-    return ownedCopper(ownedCopper(info.buyoutAmount) * count)
+    local price, count, sold = ownedPrice(info, quantity)
+    return sold and price or ownedCopper(price * count)
+end
+
+function BBB.OwnedAuctionUnitPrice(info, quantity)
+    local price, count, sold = ownedPrice(info, quantity)
+    if not sold then return price end
+    return price % count == 0 and price / count or 0
 end
 
 --- When an auction ends, in `ServerNow` seconds. Nil for a sold row, whose seconds count down to

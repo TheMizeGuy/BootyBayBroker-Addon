@@ -230,6 +230,54 @@ local function wholeCount(value)
         and value == math.floor(value)
 end
 
+-- How many units of an item one letter holds where `units` do not fit in one, else nil. Asked and
+-- kept at the purchase: at the mailbox the client may not have loaded the item yet.
+function stand.room(item, units)
+    local read = type(_G.C_Item) == "table" and _G.C_Item.GetItemMaxStackSizeByID or nil
+    local stack = callable(read) and item ~= nil and BBB.PlainValue(BBB.ClientCall(read, item)) or nil
+    if not wholeCount(stack) or stack < 1 then return nil end
+    local slots = tonumber(_G.ATTACHMENTS_MAX_RECEIVE)
+    local room = stack * (wholeCount(slots) and slots >= 1 and slots or 16)
+    return (tonumber(units) or 0) > room and room or nil
+end
+
+-- Whether an invoice of `count` units for `paid` is of what is still to come of the purchase `held`:
+-- of all of it, or, by the second answer, of one of the letters it comes in. All but the last are full
+-- and state their share of the price, rounded; the last states the rest. `whole` and `total` are the
+-- purchase's own from its first letter on, because what is left drifts by every rounding.
+function stand.fits(held, count, paid)
+    local left, owed = tonumber(held.count), tonumber(held.buyoutCopper)
+    local whole, total = tonumber(held.whole) or left, tonumber(held.total) or owed
+    if left == count and whole == left then return owed == paid, false end
+    if not wholeCount(left) or not wholeCount(whole) or total == nil or left < count then
+        return false, false
+    end
+    local room = tonumber(held.room) or stand.room(held.itemId or held.itemName, whole)
+    if not room or whole <= room then return false, false end
+    local last, off = whole % room, math.ceil(whole / room)
+    if last > 0 and count == room then
+        off = 1
+    elseif count ~= (last > 0 and last or room) or (last > 0 and left % room ~= last) then
+        return false, false
+    end
+    return math.abs(total * count / whole - paid) <= off, true
+end
+
+-- Takes a letter off the booked purchase it is of, which goes with its last one. Answers whether more
+-- of it is to come, and whether it comes in several.
+function stand.spend(booked, held, cells)
+    local left = tonumber(held.count) - cells.count
+    if left > 0 then
+        held.whole, held.total = held.whole or held.count, held.total or held.buyoutCopper
+        held.count, held.buyoutCopper = left, tonumber(held.buyoutCopper) - cells.paid
+        return true, true
+    end
+    for index = #booked, 1, -1 do
+        if booked[index] == held then table.remove(booked, index) end
+    end
+    return false, held.whole ~= nil
+end
+
 local function productSafe(a, b)
     local ceiling = tonumber(BBB.MAX_EXACT_PRODUCT) or 2 ^ 53
     local left, right = tonumber(a) or 0, tonumber(b) or 0
@@ -462,7 +510,7 @@ local function readModernItemRow(self, indexOnPage, row, version)
     local key
     if version ~= nil then
         key = version.key
-        if key == nil and callable(self.AHSearchVersionKey) then
+        if key == nil and version.retailKey == nil and callable(self.AHSearchVersionKey) then
             local okKey, built = pcall(self.AHSearchVersionKey, self, tonumber(row.itemId),
                 version.suffix)
             key = okKey and built or nil
@@ -473,6 +521,10 @@ local function readModernItemRow(self, indexOnPage, row, version)
     if not key then return nil end
     rowReads = rowReads + 1
     local ok, info = guarded(ns.GetItemSearchResultInfo, key, index)
+    if version and version.retailKey then
+        info = ok and self.RetailShopping.row(info) or nil
+        if not info or info.auctionID ~= row.auctionId then return nil end
+    end
     info = ok and type(info) == "table" and info or nil
     local auctionId = tonumber(row.auctionId)
     if auctionId ~= nil and (info == nil or tonumber(info.auctionID) ~= auctionId) then
@@ -1838,7 +1890,7 @@ localInputs = function(self, request, uid)
         taskRevision = line.rev,
         remaining = line.remaining,
         requestedQty = line.qty,
-        version = versionFor(self, line.itemId, line.suffix),
+        version = line.retailKey and { retailKey = line.retailKey } or versionFor(self, line.itemId, line.suffix),
         offerCopper = offerCopper,
         deal = deal,
         ceiling = ceiling,
@@ -1859,16 +1911,16 @@ sharedChecks = function(self, request, uid, row, inputs)
         return nil, "adapter_unsupported", { field = "mode", was = action.mode }
     end
 
-    -- Check 4a. The item comes from the task's own key, not from the search. A key that names a
-    -- version, a caged pet or another id that many versions share is refused, because no read here
-    -- can tell them apart.
+    -- Check 4a. Only a local line naming an exact Retail version can buy a cage or Retail gear.
     local taskItemId, taskSuffix = parseItemKey(action.itemKey)
     if taskItemId == nil then
         return nil, "client_error", { field = "itemKey", now = action.itemKey }
     end
     local variants = BBB.AH_SEARCH_VARIANT_ITEM_IDS
+    local retailKey = inputs.version and inputs.version.retailKey
     if (taskSuffix ~= nil and taskSuffix ~= 0)
-        or (type(variants) == "table" and variants[taskItemId]) then
+        or (not retailKey and ((type(variants) == "table" and variants[taskItemId])
+            or (callable(self.RetailRequiresVariant) and self.RetailRequiresVariant(taskItemId) == true))) then
         return nil, "item_key_ambiguous", { field = "itemKey", was = action.itemKey }
     end
     -- A client without this function cannot vouch for a variant, so a task that names one is
@@ -1906,12 +1958,24 @@ sharedChecks = function(self, request, uid, row, inputs)
         if generation ~= "modern" or row.commodity == true or action.commodity == true then
             return nil, "item_key_ambiguous", { field = "version" }
         end
-        if tonumber(row.houseSuffix) ~= version.suffix then
-            return nil, "listing_moved", { field = "version", unread = false }
+        if retailKey then
+            local shop = self.RetailShopping
+            if not shop or row.houseSuffix ~= nil or not shop.current(row, uid, taskItemId, retailKey)
+                or request.taskRevision ~= inputs.taskRevision or not okReady or ready ~= true then
+                return nil, "listing_moved", { field = "version", unread = true }
+            end
+            version.key = shop.key(taskItemId, retailKey)
+            if not shop.matches(row.itemKey, version.key) or not shop.listable(version.key) then
+                return nil, "item_key_ambiguous", { field = "version" }
+            end
+        else
+            if row.retailKey ~= nil or tonumber(row.houseSuffix) ~= version.suffix then
+                return nil, "listing_moved", { field = "version", unread = false }
+            end
+            local okKey, key = guarded(self.AHSearchVersionKey, self, taskItemId, version.suffix)
+            version = { suffix = version.suffix, key = okKey and key or nil }
         end
-        local okKey, key = guarded(self.AHSearchVersionKey, self, taskItemId, version.suffix)
-        version = { suffix = version.suffix, key = okKey and key or nil }
-    elseif row.houseSuffix ~= nil then
+    elseif row.houseSuffix ~= nil or row.retailKey ~= nil or row.retailRead ~= nil then
         return nil, "listing_moved", { field = "version", unread = false }
     end
 
@@ -1945,6 +2009,8 @@ sharedChecks = function(self, request, uid, row, inputs)
         local live
         if version == nil then
             live = clientCommodityVerdict(row.itemId)
+        elseif retailKey then
+            live = false
         elseif version.key ~= nil then
             live = clientCommodityVerdict(row.itemId, version.key)
         end
@@ -2003,8 +2069,9 @@ sharedChecks = function(self, request, uid, row, inputs)
         -- whatever the shown row says.
         if version ~= nil then
             local okProof, proven, unread = pcall(self.AHSearchVersionProven, self, fresh,
-                fresh.keySent, taskItemId, version.suffix)
-            if not okProof or proven ~= true then
+                fresh.keySent, taskItemId, version.suffix, retailKey)
+            if not okProof or proven ~= true or (retailKey and (fresh.itemLink ~= row.itemLink
+                or fresh.perAuctionCopper ~= row.perAuctionCopper)) then
                 return nil, "listing_moved", { field = "version", unread = unread == true }
             end
         elseif generation == "modern" and not commodity and callable(self.ItemSuffixOfBonus)
@@ -2656,6 +2723,7 @@ local function bookConfirmed(self, row)
             baseName = row.baseName,
             count = count,
             buyoutCopper = total,
+            room = stand.room(row.itemId, count),
             realmFaction = realmKey,
             character = (type(who) == "string" and who ~= "") and who or nil,
             at = (okNow and type(now) == "number") and math.floor(now) or row.at,
@@ -2689,6 +2757,7 @@ local function pendingRow(self, row, failedOnError)
         baseName = row.baseName,
         count = row.count,
         buyoutCopper = row.totalCopper,
+        room = stand.room(row.itemId, row.count),
         press = row.press,
         at = row.at,
         -- Only this character's mailbox at this market may confirm the purchase; the store is
@@ -3952,6 +4021,7 @@ local function commitPress(self, request)
         -- guess.
         local auctionId = tonumber(prepared.auctionId)
         if auctionId == nil then return false, "unsupported_client" end
+        if request.row.retailKey then self.RetailShopping.forget(request.row.itemId) end
         return issueMoneyCall(self, prepared, MODERN_BID_CALL,
             ns.PlaceBid, auctionId, prepared.totalCopper)
     end
@@ -4140,7 +4210,8 @@ local inboxRead = {}
 -- - `consumed`: invoices already booked. `digest` keeps the mail's text out of the saved file, and
 --   a mail's index is never stored because it shifts when another mail is taken.
 -- - `booked`: purchases booked from their own window, whose invoice is still to come.
---   `buyoutCopper` is the total paid, compared with the invoice's `bid`.
+--   `buyoutCopper` is the total paid, compared with the invoice's `bid`. Where it comes in several
+--   letters of `room` units, `count` and `buyoutCopper` are what is still to come (`stand.fits`).
 local function claimTables(self)
     local store = shoppingStore(self)
     if not store then return nil, nil end
@@ -4224,9 +4295,12 @@ local function sentSinceAttempt(at, expiry)
 end
 
 -- Whether a stored claim and a mail are the same: same text, expiry within the tolerance, same
--- mailbox. A field either side lacks counts as a match.
+-- mailbox. A field either side lacks counts as a match. One whose letter has left (`gone`) answers no
+-- other with goods in it.
 local function markAnswers(row, mail, tolerance)
-    if type(row) ~= "table" or row.digest ~= mail.digest then return false end
+    if type(row) ~= "table" or row.digest ~= mail.digest or (row.gone and not mail.empty) then
+        return false
+    end
     local key = stand.named(row.realmFaction)
     if key ~= nil and mail.realmKey ~= nil and mail.realmKey ~= stand.anywhere
         and key ~= mail.realmKey
@@ -4259,7 +4333,8 @@ local function consumedMark(self, mail, used, peek)
     return best
 end
 
-local function markConsumed(self, mail, now, boughtAt)
+-- `part`: one of several letters of its purchase.
+local function markConsumed(self, mail, now, boughtAt, part)
     local consumed = claimTables(self)
     if not consumed then return nil end
     local row = {
@@ -4269,6 +4344,7 @@ local function markConsumed(self, mail, now, boughtAt)
         character = mail.character,
         at = now,
         boughtAt = tonumber(boughtAt),
+        part = part or nil,
     }
     if mail.realmKey == stand.anywhere then stand.unkeyed[row] = true end
     consumed[#consumed + 1] = row
@@ -4297,15 +4373,15 @@ end
 
 -- Seconds between when `held` was bought and when the mail was sent, or nil where the mail cannot
 -- be its invoice: item, count, price paid, character and market must agree, and the dates must fit.
--- `claim` also accepts the same house under another realm's name.
-local function invoiceGap(held, cells, expiry, notBefore, claim)
-    if type(held) ~= "table"
-        or tonumber(held.count) ~= cells.count
-        or tonumber(held.buyoutCopper) ~= cells.paid
+-- `claim` also accepts the same house under another realm's name, and like `parts` a letter that
+-- brings a part of it.
+local function invoiceGap(held, cells, expiry, notBefore, claim, parts)
+    if type(held) ~= "table" or not sameItem(held, cells, claim) then return nil end
+    local fits, part = stand.fits(held, cells.count, cells.paid)
+    if not fits or (part and not claim and not parts)
         or not (pendingIsHere(held, cells.realmKey, cells.who) or (claim and stand.sameHouse(
             stand.named(held.realmFaction), cells.realmKey, held.character, cells.who)))
-        or not sentForBooking(held.at, expiry) or not notBefore(held.at, expiry)
-        or not sameItem(held, cells, claim) then
+        or not sentForBooking(held.at, expiry) or not notBefore(held.at, expiry) then
         return nil
     end
     local at = tonumber(held.at)
@@ -4315,7 +4391,8 @@ local function invoiceGap(held, cells, expiry, notBefore, claim)
 end
 
 -- Takes the purchase made nearest to when the mail was sent, so identical purchases a day apart
--- each keep their own invoice. `peek` leaves it on the list.
+-- each keep their own invoice. `peek` leaves it on the list. The second answer is `markConsumed`'s
+-- `part`.
 local function takeBooked(self, cells, expiry, peek)
     local _, booked = claimTables(self)
     if not booked then return false end
@@ -4327,8 +4404,8 @@ local function takeBooked(self, cells, expiry, peek)
     end
     if best == nil then return false end
     local held = booked[best]
-    if not peek then table.remove(booked, best) end
-    return held
+    if peek then return held end
+    return held, select(2, stand.spend(booked, held, cells))
 end
 
 -- Nil where a part is missing, since a shorter key would match every mail that lacks it. Identical
@@ -4401,13 +4478,13 @@ local function sharedBaseName(rows, held, cells, expiry)
 end
 
 -- The attempt made nearest to when the mail was sent, unless the ledger already holds that mail.
--- `peek` skips the ledger.
+-- `peek` skips the ledger, and also finds one this may be a letter of (`stand.prove`).
 local function matchPending(self, cells, expiry, peek)
     local rows = livePending(self, cells.now)
     if not rows then return nil, nil end
     local best, bestGap
     for index = 1, #rows do
-        local gap = invoiceGap(rows[index], cells, expiry, sentSinceAttempt)
+        local gap = invoiceGap(rows[index], cells, expiry, sentSinceAttempt, nil, peek)
         if gap and (best == nil or gap < bestGap) then best, bestGap = index, gap end
     end
     if best == nil then return nil, nil end
@@ -4419,10 +4496,11 @@ local function matchPending(self, cells, expiry, peek)
     return rows[best], best
 end
 
--- Answers whether the ledger holds it now; where not, the invoice is left to the mail code.
-local function confirmFromInvoice(self, held, index, count, paid)
+-- Answers whether the ledger holds it now; where not, its invoices are left to the mail code.
+local function confirmFromInvoice(self, held, index)
     local rows = pendingRowsIfAny(self)
     if type(rows) == "table" and rows[index] == held then table.remove(rows, index) end
+    local count, paid = tonumber(held.count), tonumber(held.buyoutCopper)
     -- The goods are in this mailbox, so they no longer count as still to be bought.
     if callable(self.BoughtProved) then pcall(self.BoughtProved, self, held.itemId, count) end
 
@@ -4486,7 +4564,7 @@ local function inboxCensus(now)
         math.max(0, BBB.StoredBound(BBB.MAIL_MAX_MAILS, 100)))
     local census = {}
     for i = 1, walk do
-        local headerOk, _, _, sender, subject, _, _, daysLeft =
+        local headerOk, _, _, sender, subject, _, _, daysLeft, attached =
             BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
         local invoice = headerOk and callable(BBB.ReadInboxInvoice)
             and BBB.ReadInboxInvoice(i) or nil
@@ -4497,6 +4575,8 @@ local function inboxCensus(now)
             if key then
                 local S = INVOICE_KEY_SEPARATOR
                 census[#census + 1] = { index = i, digest = digestOf(key),
+                    itemName = invoice.itemName, count = count, paid = paid,
+                    empty = (tonumber(BBB.PlainValue(attached)) or 0) < 1,
                     reading = tonumber(daysLeft), expiry = invoiceExpiry(now, daysLeft),
                     mailCells = tostring(invoice.buyout) .. S .. tostring(invoice.deposit)
                         .. S .. tostring(invoice.consignment) }
@@ -4532,21 +4612,22 @@ local function locateMail(read, digest, reading, index)
     return first
 end
 
--- A claim that is taken or written here is spent for the rest of the read.
+-- For a mail the open inbox does not show, whose goods may be taken by now. A claim that is taken or
+-- written here is spent for the rest of the read.
 local function claimMail(self, used, cells, expiry, claimsOnly)
     local mail = { digest = cells.digest, expiry = expiry, realmKey = cells.realmKey,
-        character = cells.who }
+        character = cells.who, empty = true }
     if not claimsOnly and consumedMark(self, mail, used) then return true end
-    local booking = takeBooked(self, cells, expiry)
+    local booking, part = takeBooked(self, cells, expiry)
     if booking then
-        local row = markConsumed(self, mail, cells.now, booking.at)
+        local row = markConsumed(self, mail, cells.now, booking.at, part)
         if row then used[row] = true end
         return true
     end
     local held, index = matchPending(self, cells, expiry)
     if held then
         invoiceMatches = invoiceMatches + 1
-        if not confirmFromInvoice(self, held, index, cells.count, cells.paid) then return false end
+        if not confirmFromInvoice(self, held, index) then return false end
         local row = markConsumed(self, mail, cells.now, held.at)
         if row then used[row] = true end
         return true
@@ -4576,10 +4657,10 @@ end
 -- Mail.lua cannot tell apart identical mails in one of its 300-second buckets. A claimed one walked
 -- first would take the identity its twin was booked under, and the twin would be booked again. So
 -- the claims go to the last of them.
-local function claimsLast(read, twins)
+local function claimsLast(read, digest)
     local groups, keys = {}, {}
-    for _, entry in ipairs(twins) do
-        if entry.expiry then
+    for _, entry in ipairs(read.census) do
+        if entry.digest == digest and entry.expiry then
             local key = entry.mailCells .. INVOICE_KEY_SEPARATOR
                 .. tostring(math.floor(entry.expiry / 300))
             if not groups[key] then
@@ -4600,51 +4681,47 @@ local function claimsLast(read, twins)
     end
 end
 
--- Answers all identical mails at once, or an older purchase that Mail.lua already booked could take
--- a later one's claim. Order: invoices already booked, then booked purchases, then open attempts,
--- which the ledger must still allow.
-local function assignTwins(self, read, cells)
+-- Of all identical mails at once, or an older purchase that Mail.lua already booked could take a later
+-- one's claim, those that the claims answer: invoices already booked, then the letters of booked
+-- purchases. Answers the mails left over.
+function stand.claimed(self, read, cells)
     local twins = {}
     for _, entry in ipairs(read.census) do
         if entry.digest == cells.digest and read.assigned[entry.index] == nil then
             twins[#twins + 1] = entry
         end
     end
-    local function mailOf(entry)
-        return { digest = cells.digest, expiry = entry.expiry, realmKey = cells.realmKey,
-            character = cells.who }
-    end
-    local function markTaken(option)
-        local row = markConsumed(self, mailOf(option.entry), cells.now, option.row.at)
-        if row then read.used[row] = true end
-    end
     local consumed, booked = claimTables(self)
-    if consumed then
-        local tolerance = math.max(0,
-            BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
-        local lifetime = BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 24 * 60 * 60)
-        local options = {}
-        for _, entry in ipairs(twins) do
-            local mail = mailOf(entry)
-            for order, row in ipairs(consumed) do
-                if not read.used[row] and markAnswers(row, mail, tolerance) then
-                    local held = tonumber(row.expiry)
-                    local bought = tonumber(row.boughtAt)
-                    local gap = math.huge
-                    if bought and entry.expiry then
-                        gap = math.abs(entry.expiry - lifetime - bought)
-                    elseif held and entry.expiry then
-                        gap = math.abs(held - entry.expiry)
-                    end
-                    options[#options + 1] = { entry = entry, row = row, order = order,
-                        gap = gap }
+    if not consumed then return twins end
+    local tolerance = math.max(0,
+        BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
+    local lifetime = BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 24 * 60 * 60)
+    local options = {}
+    for _, entry in ipairs(twins) do
+        local mail = stand.mail(cells, entry)
+        for order, row in ipairs(consumed) do
+            if not read.used[row] and markAnswers(row, mail, tolerance) then
+                local held = tonumber(row.expiry)
+                local bought = tonumber(row.boughtAt)
+                local gap = math.huge
+                if bought and entry.expiry then
+                    gap = math.abs(entry.expiry - lifetime - bought)
+                elseif held and entry.expiry then
+                    gap = math.abs(held - entry.expiry)
                 end
+                -- An emptied letter leaves the claims that still wait to its twins.
+                options[#options + 1] = { entry = entry, row = row, order = order,
+                    gap = row.gone and -1 or gap }
             end
         end
-        bindNearest(read, options, function(option) read.used[option.row] = true end)
+    end
+    bindNearest(read, options, function(option) read.used[option.row] = true end)
 
-        pruneClaims(booked, cells.now)
-        options = {}
+    pruneClaims(booked, cells.now)
+    -- One purchase may have several letters alike, and a pass gives it one of them.
+    local more
+    repeat
+        more, options = false, {}
         for _, entry in ipairs(twins) do
             if read.assigned[entry.index] == nil then
                 for order, held in ipairs(booked) do
@@ -4656,29 +4733,108 @@ local function assignTwins(self, read, cells)
                 end
             end
         end
-        local taken = bindNearest(read, options, markTaken)
-        for index = #booked, 1, -1 do
-            if taken[booked[index]] then table.remove(booked, index) end
+        bindNearest(read, options, function(option)
+            local rest, part = stand.spend(booked, option.row, cells)
+            more = more or rest
+            stand.taken(self, read, cells, option.entry, option.row.at, part)
+        end)
+    until not more
+    local left = {}
+    for _, entry in ipairs(twins) do
+        if read.assigned[entry.index] == nil then left[#left + 1] = entry end
+    end
+    return left
+end
+
+function stand.mail(cells, entry)
+    return { digest = entry.digest, expiry = entry.expiry, realmKey = cells.realmKey,
+        character = cells.who, empty = entry.empty }
+end
+
+function stand.taken(self, read, cells, entry, boughtAt, part)
+    local row = markConsumed(self, stand.mail(cells, entry), cells.now, boughtAt, part)
+    if row then read.used[row] = true end
+    read.assigned[entry.index] = true
+end
+
+function stand.cells(cells, entry)
+    return { digest = entry.digest, itemName = entry.itemName, count = entry.count,
+        paid = entry.paid, now = cells.now, realmKey = cells.realmKey, who = cells.who }
+end
+
+-- The letters that bring all of the open attempt `held`, or nil. One of them proves nothing: another
+-- purchase of as many units at that price reads the same.
+function stand.letters(self, read, held, cells)
+    local rest, set, taken = {}, {}, {}
+    for key, value in pairs(held) do rest[key] = value end
+    rest.whole, rest.total = tonumber(held.count), tonumber(held.buyoutCopper)
+    if stand.unkeyed[held] then stand.unkeyed[rest] = true end
+    repeat
+        local best, bestGap
+        for _, entry in ipairs(read.census) do
+            if not taken[entry] and read.assigned[entry.index] == nil then
+                local gap = invoiceGap(rest, stand.cells(cells, entry), entry.expiry,
+                    sentSinceAttempt, nil, true)
+                if gap and (best == nil or gap <= bestGap) then best, bestGap = entry, gap end
+            end
+        end
+        if best == nil or ledgerHoldsMail(self, best.itemName, best.count, best.paid, best.expiry) then
+            return nil
+        end
+        taken[best], set[#set + 1] = true, best
+        rest.count, rest.buyoutCopper = rest.count - best.count, rest.buyoutCopper - best.paid
+    until rest.count <= 0
+    return rest.buyoutCopper == 0 and set or nil
+end
+
+-- Books the open attempts whose letters are all here, `cells` among them.
+function stand.prove(self, read, cells, rows)
+    local others = {}
+    for index = #rows, 1, -1 do
+        local held = rows[index]
+        if sameItem(held, cells) and select(2, stand.fits(held, cells.count, cells.paid)) then
+            -- What a claim answers proves nothing more.
+            for _, entry in ipairs(read.census) do
+                if entry.itemName == cells.itemName and entry.digest ~= cells.digest then
+                    others[entry.digest] = stand.cells(cells, entry)
+                    stand.claimed(self, read, others[entry.digest])
+                end
+            end
+            local set = stand.letters(self, read, held, cells)
+            if set then
+                invoiceMatches = invoiceMatches + 1
+                local booked = confirmFromInvoice(self, held, index)
+                for _, entry in ipairs(set) do
+                    if booked then
+                        stand.taken(self, read, cells, entry, held.at, true)
+                    else
+                        read.assigned[entry.index] = false
+                    end
+                end
+            end
         end
     end
+    return others
+end
 
-    local rows = livePending(self, cells.now)
+-- Then the open attempts, which the ledger must still allow.
+local function assignTwins(self, read, cells)
+    local twins = stand.claimed(self, read, cells)
+    local rows, others = livePending(self, cells.now), {}
     if rows then
         local options = {}
         for _, entry in ipairs(twins) do
-            if read.assigned[entry.index] == nil then
-                local open
-                for order, held in ipairs(rows) do
-                    local gap = invoiceGap(held, cells, entry.expiry, sentSinceAttempt)
-                    if gap and sharedBaseName(rows, held, cells, entry.expiry) then gap = nil end
-                    if gap and open == nil then
-                        open = not ledgerHoldsMail(self, cells.itemName, cells.count,
-                            cells.paid, entry.expiry)
-                    end
-                    if gap and open then
-                        options[#options + 1] = { entry = entry, row = held, order = order,
-                            gap = gap }
-                    end
+            local open
+            for order, held in ipairs(rows) do
+                local gap = invoiceGap(held, cells, entry.expiry, sentSinceAttempt)
+                if gap and sharedBaseName(rows, held, cells, entry.expiry) then gap = nil end
+                if gap and open == nil then
+                    open = not ledgerHoldsMail(self, cells.itemName, cells.count,
+                        cells.paid, entry.expiry)
+                end
+                if gap and open then
+                    options[#options + 1] = { entry = entry, row = held, order = order,
+                        gap = gap }
                 end
             end
         end
@@ -4686,8 +4842,8 @@ local function assignTwins(self, read, cells)
             invoiceMatches = invoiceMatches + 1
             for index, held in ipairs(rows) do
                 if held == option.row then
-                    if confirmFromInvoice(self, held, index, cells.count, cells.paid) then
-                        markTaken(option)
+                    if confirmFromInvoice(self, held, index) then
+                        stand.taken(self, read, cells, option.entry, held.at)
                     else
                         read.assigned[option.entry.index] = false
                     end
@@ -4695,20 +4851,33 @@ local function assignTwins(self, read, cells)
                 end
             end
         end)
+        others = stand.prove(self, read, cells, rows)
     end
 
     for _, entry in ipairs(twins) do
         if read.assigned[entry.index] == nil then read.assigned[entry.index] = false end
     end
-    claimsLast(read, twins)
+    claimsLast(read, cells.digest)
+    -- A letter taken as proof may have twins, and is given its place among them before it is asked of.
+    for _, other in pairs(others) do
+        for _, entry in ipairs(read.census) do
+            if entry.digest == other.digest and read.assigned[entry.index] == nil then
+                assignTwins(self, read, other)
+                break
+            end
+        end
+        claimsLast(read, other.digest)
+    end
 end
 
 -- The invoice of an attempt still in its window is here before the client's answer: the window closes
 -- now, so that the mail proves it and nothing heard later books it again.
-local function closeForMail(self, itemName, count, paid)
+local function closeForMail(self, cells, expiry)
     local row = attempt
-    if row == nil or row.done or tonumber(row.count) ~= count or tonumber(row.totalCopper) ~= paid
-        or (row.itemName ~= nil and row.itemName ~= itemName and row.baseName ~= itemName) then
+    if row == nil or row.done or not sentSinceAttempt(row.at, expiry)
+        or (row.itemName ~= nil and row.itemName ~= cells.itemName and row.baseName ~= cells.itemName)
+        or not stand.fits({ itemId = row.itemId, count = row.count, buyoutCopper = row.totalCopper },
+            cells.count, cells.paid) then
         return
     end
     settleAttempt(self)
@@ -4726,7 +4895,6 @@ local function claimInvoice(self, invoiceType, sender, subject, itemName, count,
     if not count or not paid then return false end
     local key = invoiceKey(sender, subject, itemName, count, paid)
     if not key then return false end
-    closeForMail(self, itemName, count, paid)
 
     local realmKey, unnamed = stand.key(self)
     local who = BBB:GetPlayerName()
@@ -4737,8 +4905,9 @@ local function claimInvoice(self, invoiceType, sender, subject, itemName, count,
     local cells = { digest = digestOf(key), itemName = itemName, count = count, paid = paid,
         now = now, realmKey = unnamed and stand.anywhere or realmKey, who = who }
     local expiry = invoiceExpiry(now, daysLeft)
+    closeForMail(self, cells, expiry)
     local mail = { digest = cells.digest, expiry = expiry, realmKey = cells.realmKey,
-        character = who }
+        character = who, empty = true }
     -- Nothing could own it, so the inbox is not read a second time.
     if (claimsOnly or not consumedMark(self, mail, used or {}, true))
         and not takeBooked(self, cells, expiry, true)
@@ -4776,6 +4945,55 @@ function BBB:AHBuyClaimsInvoice(invoice)
         invoice.subject, invoice.itemName, invoice.count, invoice.bid, invoice.daysLeft, nil,
         used, invoice.claimsOnly == true)
     return ok and claimed == true
+end
+
+--- The words by which `AHBuyLetterLeft` knows the letter at `index` of the open inbox, where it is one of
+--- several of a purchase of ours, else nil. MailHistory.lua asks as it is opened, which may be before the
+--- mail code has read it, so it is claimed here.
+function BBB:AHBuyOwnsLetter(index)
+    local ok, _, _, sender, subject, _, _, daysLeft = BBB.ClientCallAll(_G.GetInboxHeaderInfo, index)
+    local invoiceType, itemName, count, paid = readInvoice(index)
+    count, paid = tonumber(count), tonumber(paid)
+    if not ok or invoiceType ~= "buyer" or not count or not paid then return nil end
+    local claimed, ours = pcall(claimInvoice, self, invoiceType, sender, subject, itemName, count, paid,
+        daysLeft, index)
+    if not claimed or ours ~= true then return nil end
+    local realmKey, unnamed = stand.key(self)
+    local okNow, now = guarded(self.ServerNow, self)
+    now = (okNow and type(now) == "number" and now > 0) and math.floor(now) or nil
+    local who = BBB:GetPlayerName()
+    local letter = { digest = digestOf(invoiceKey(sender, subject, itemName, count, paid)),
+        expiry = invoiceExpiry(now, daysLeft), realmKey = unnamed and stand.anywhere or realmKey,
+        character = type(who) == "string" and who or nil }
+    local mark = consumedMark(self, letter, {}, true)
+    return mark ~= nil and mark.part and letter or nil
+end
+
+--- Which of the letters `AHBuyOwnsLetter` told of has left, or nil: the open inbox lists fewer like it,
+--- with goods in them, than there are claims. One such claim then answers no later letter like it, since
+--- a second purchase soon after the first has the same words. One alone, because one letter has left and
+--- the list may leave others out.
+function BBB:AHBuyLetterLeft(letters)
+    local consumed = claimTables(self)
+    if type(letters) ~= "table" or not consumed then return nil end
+    -- Read anew, because this frame's reading may be older than the take.
+    local census = inboxCensus() or {}
+    local tolerance = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
+    for _, letter in ipairs(letters) do
+        local listed, claims = 0, 0
+        for _, entry in ipairs(census) do
+            if entry.digest == letter.digest and not entry.empty then listed = listed + 1 end
+        end
+        for _, row in ipairs(consumed) do
+            if row.part and markAnswers(row, letter, tolerance) then claims = claims + 1 end
+        end
+        local mark = listed < claims and consumedMark(self, letter, {}, true) or nil
+        if mark ~= nil and mark.part then
+            mark.gone = true
+            return letter
+        end
+    end
+    return nil
 end
 
 --- IdentityRepair.lua calls this once the upload realm is known. Rows of this session that named no

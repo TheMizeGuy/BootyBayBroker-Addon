@@ -111,6 +111,8 @@ TEXT.anyVariant = function() return label("MARKET_ANY_VARIANT", "any variant") e
 TEXT.variantNoPrice = function(words)
     return BBB.FormatLabel("MARKET_VARIANT_NO_PRICE", "%s: no price", words)
 end
+TEXT.chooseVariant = function() return label("MARKET_RETAIL_VARIANTS", "Choose a variant") end
+TEXT.noExact = function() return label("MARKET_ITEM_NO_PRICE", "no price") end
 TEXT.thisVariant = function() return label("TOOLTIP_VARIANT_UNPRICED_LABEL", "this variant") end
 TEXT.colBuyout = function() return label("MARKET_COL_BUYOUT", "Min buyout") end
 TEXT.colMarket = function() return label("MARKET_COL_MARKET", "Market value") end
@@ -152,6 +154,7 @@ TEXT.showShopping = function() return label("MARKET_SHOW_SHOPPING", "Show in Sho
 TEXT.showAuctioning = function() return label("MARKET_SHOW_AUCTIONING", "Show in Auctioning") end
 TEXT.showFarms = function() return label("MARKET_SHOW_FARMS", "Show in Farm routes") end
 TEXT.notListed = function()
+    if type(BBB.RetailVariantName) == "function" then return label("CRAFT_STATUS_NOT_LISTED", "Not listed") end
     return UI.OpenOnCapital(label("TOOLTIP_NOT_IN_NEWEST_SCAN", "not in the newest scan"))
 end
 
@@ -448,6 +451,7 @@ function F.itemCounts(id)
     if type(count) ~= "function" then return 0, 0 end
     local okBags, bags = pcall(count, id)
     local okAll, all = pcall(count, id, true)
+    bags, all = BBB.PlainValue(bags), BBB.PlainValue(all)
     bags = (okBags and type(bags) == "number" and bags == bags and bags > 0) and math.floor(bags)
         or 0
     all = (okAll and type(all) == "number" and all == all and all > bags) and math.floor(all)
@@ -999,7 +1003,7 @@ function F.buildBand(view, root)
     band.primary = UI.Button(band, { kind = "secondary", fit = true, height = F.control(),
         onClick = function() F.onPrimary(view) end })
     band.auctioning = UI.Button(band, { kind = "secondary", fit = true, height = F.control(),
-        onClick = function() F.showInAuctioning(view.selectedId or view.goneId) end })
+        onClick = function() F.showInAuctioning(view, view.selectedId or view.goneId) end })
     if band.auctioning then band.auctioning:SetWords(TEXT.showAuctioning) end
     band.presses = { band.primary, band.auctioning }
     -- `still`: the model's age tick repaints the band, so no chip runs a clock of its own.
@@ -1009,6 +1013,10 @@ function F.buildBand(view, root)
         figures:AddRow("buyout", { labelResolver = TEXT.colBuyout, kind = "money", chip = true })
         figures:AddRow("market", { labelResolver = TEXT.colMarket, kind = "money", chip = true,
             figure = "market" })
+        if type(BBB.RetailVariantName) == "function" then
+            figures:AddRow("usual", { labelResolver = TEXT.usualPrice, kind = "money", chip = true, figure = "row" })
+            figures:ShowRow("usual", false)
+        end
         figures:AddRow("lastSeen", { labelResolver = TEXT.lastSeen, kind = "money", chip = true,
             figure = "row" })
     end
@@ -1247,6 +1255,7 @@ function F.releaseHidden(view)
     if F.visible(view) then return end
     view.dirty = true
     view.shownAt, view.said = nil, nil
+    if view.root.token then view.root.token:Close() end
     F.closeMenu(view)
     F.closeFilterMenu(view)
     F.clearBand(view)
@@ -1934,11 +1943,11 @@ function F.gridFill(most)
     return seen, auctions, have, share, sold, change
 end
 
--- The last-seen buyout is the third row; only a continuous delivery's rows carry one.
+-- Reserve the third row before a pick on any market with a last-seen buyout.
 function F.figureRows()
     if market.state() ~= "open" then return 2 end
     local _, _, _, perSource = market.counts()
-    return (type(perSource) == "table" and F.holds(perSource.continuous)) and 3 or 2
+    return (type(perSource) == "table" and (F.holds(perSource.continuous) or perSource.withLastSeen)) and 3 or 2
 end
 
 -- Typical sales and change figures, to measure the rows before a pick.
@@ -1976,14 +1985,16 @@ function F.measures(view)
         return math.min(UI.FIELD_LABEL_MAX or 180, math.max(least, math.ceil(w)))
     end
     m = { trendRows = trendRows, trendSpan = trendSpan }
-    m.primary = math.max(press(TEXT.add()), press(TEXT.showShopping()), press(TEXT.shopThis()))
+    m.primary = math.max(press(TEXT.add()), press(TEXT.showShopping()), press(TEXT.shopThis()),
+        type(BBB.RetailVariantName) == "function" and press(TEXT.chooseVariant()) or 0)
     m.auctioning = press(TEXT.showAuctioning())
     local inset = tonumber(F.call(view.band and view.band.item, "NameInset")) or F.ONE_ROW
     m.name = math.ceil(inset + F.measure(view, F.NAME_SAMPLE, "head") + 2)
     m.short = math.ceil(inset + F.measure(view, F.NAME_SAMPLE:sub(1, 9), "head") + 2)
     local chip = F.widestWidth(view, F.UPD.chips, "small")
     local rowChip = F.widestWidth(view, F.UPD.rowChips, "small")
-    local figLabel = labels(96, TEXT.colBuyout(), TEXT.colMarket(), TEXT.lastSeen())
+    local figLabel = labels(96, TEXT.colBuyout(), TEXT.colMarket(), TEXT.lastSeen(),
+        type(BBB.RetailVariantName) == "function" and TEXT.usualPrice() or "")
     local cntLabel
     if F.shareInFigures() then
         -- The share's label may run on across the money column, so it widens the label column only
@@ -2077,13 +2088,13 @@ end
 F.AUCTION_COUNT_WIDTH = 44
 
 -- What stands before each row's source, for F.gridNeed. The zeros are filled in at each layout.
-F.FIG_TAKEN = { buyout = 0, market = 0, lastSeen = 0, percent = 0 }
+F.FIG_TAKEN = { buyout = 0, market = 0, usual = 0, lastSeen = 0, percent = 0 }
 F.CNT_TAKEN = { auctions = F.AUCTION_COUNT_WIDTH, sold = 0, change = 0, have = 0, percent = 0 }
-F.FIGURE_IDS = { "buyout", "market", "lastSeen" }
+F.FIGURE_IDS = { "buyout", "market", "usual", "lastSeen" }
 -- Each grid's figures in display order, with the basis that dates each (F.shareAges).
 F.AGE_RUNS = {
-    { grid = "figures", ids = { "buyout", "market", "lastSeen" },
-        basis = { buyout = false, market = "market", lastSeen = "row" } },
+    { grid = "figures", ids = F.FIGURE_IDS,
+        basis = { buyout = false, market = "market", usual = "row", lastSeen = "row" } },
     { grid = "counts", ids = { "auctions", "sold", "change" },
         basis = { auctions = "row", sold = "row", change = "row" } },
 }
@@ -2157,7 +2168,7 @@ function F.placeGrids(view, width)
         local gap = 2 * md
         local money = F.moneyWidth()
         local figTaken = F.FIG_TAKEN
-        figTaken.buyout, figTaken.market, figTaken.lastSeen = money, money, money
+        figTaken.buyout, figTaken.market, figTaken.usual, figTaken.lastSeen = money, money, money, money
         F.CNT_TAKEN.sold = F.trendWidth(band.soldValue)
         F.CNT_TAKEN.change = F.trendWidth(band.changeValue)
         local fNeed = F.gridNeed(band.figures, figTaken)
@@ -2368,28 +2379,43 @@ function F.clearBand(view)
     F.clearByDay(view)
 end
 
--- The version of item `id` the panel shows (WoW Forever), as its prices and its line name it: the
+-- In Deals and Starred, two rows of one Retail item keep separate selections.
+function F.itemId(id)
+    if type(id) == "string" and type(BBB.RetailVariantItemId) == "function" then
+        return BBB.RetailVariantItemId(id)
+    end
+    return id
+end
+
+-- The version of item `id` the panel shows, as its prices and its line name it: the
 -- one a deal's or a star's row stands on, or the one the link the player gave the Market names.
 -- nil: the item.
 function F.versionFor(view, id)
+    if type(id) == "string" then return id, nil, id end
     if view.mode ~= "all" and view.mode ~= nil then
         local p = F.activeList(view)
         local row = p ~= nil and F.dealRow(p, id) or nil
         if row == nil or row.variant == nil then return nil end
         return row.variant, row.suffix
     end
+    if view.browseKey and F.itemId(view.browseKey) == id then return view.browseKey, nil, view.browseKey end
     if view.linkId ~= id then return nil end
     local variant = F.variantOf(view.linked or view.raw)
+    if type(variant) == "string" then
+        if F.itemId(variant) == id then return variant, nil, variant end
+        return nil
+    end
     if variant == nil then return nil end
     return variant, F.ask("ItemSuffixOfBonus", variant)
 end
 
--- The version a link names, as its prices are kept by (WoW Forever), or nil.
+-- The version a link names, or nil.
 function F.variantOf(link)
-    local read = type(BBB.Containers) == "table" and BBB.Containers.PriceVariantOf or nil
+    local read = BBB.RetailVariantKey or (type(BBB.Containers) == "table" and BBB.Containers.PriceVariantOf)
     if type(read) ~= "function" then return nil end
     local ok, variant = pcall(read, link)
     variant = ok and BBB.PlainValue(variant) or nil
+    if type(variant) == "string" and F.itemId(variant) then return variant end
     return type(variant) == "number" and variant or nil
 end
 
@@ -2400,6 +2426,7 @@ function F.versionMeta(id, variant, own)
     if own or not market.anyVariant(id) then return nil end
     local any = TEXT.anyVariant()
     if variant == nil then return { any } end
+    if type(variant) == "string" then return { TEXT.variantNoPrice(TEXT.thisVariant()) } end
     local suffix = F.ask("ItemSuffixOfBonus", variant)
     local words = suffix ~= nil and F.ask("ItemSuffixName", suffix) or nil
     local none = TEXT.variantNoPrice(words or TEXT.thisVariant())
@@ -2433,6 +2460,10 @@ end
 
 -- The item in `cell`, or its version by its own name: the game's, else the link's.
 function F.bindName(cell, id, variant, link)
+    if type(variant) == "string" then
+        return F.bindItem(cell, { itemId = id, retailKey = variant,
+            link = F.variantOf(link) == variant and link or nil })
+    end
     local suffix = variant ~= nil and F.ask("ItemSuffixOfBonus", variant) or nil
     if variant ~= nil and suffix == nil and type(cell) == "table" and type(cell.BindItem) == "function" then
         local _, name, whole = F.linkParts(link)
@@ -2453,8 +2484,8 @@ end
 
 -- Where the player's lists still want the item, or its version `suffix` (BBB:ShoppingListsHolding), or nil;
 -- how many lists there are is kept for F.targetList.
-function F.listsHolding(id, suffix)
-    local held, count = F.askShopping("ShoppingListsHolding", id, suffix)
+function F.listsHolding(id, suffix, retailKey)
+    local held, count = F.askShopping("ShoppingListsHolding", F.itemId(id), suffix, retailKey)
     F.listCount = count
     return held
 end
@@ -2488,14 +2519,16 @@ function F.paintBand(view)
         return
     end
     view.bandOpened = true
-    local variant, suffix = F.versionFor(view, id)
+    local selected = id
+    local variant, suffix, retailKey = F.versionFor(view, id)
+    id = F.itemId(id)
     local q = market.detailQuote(id, view.quote, variant)
-    local priced = q ~= nil and (q.buyout ~= nil or q.market ~= nil)
+    local priced = q ~= nil and (q.buyout ~= nil or q.market ~= nil or market.pastListing(q))
     -- A version's own price leads: what the item alone has (its two weeks, its sales, what of
     -- any version is carried) stays out.
     local own = priced and variant ~= nil and q.variantExact == true
     local refusal = view.refusal
-    view.refused = refusal ~= nil and refusal.id == id
+    view.refused = refusal ~= nil and refusal.id == selected
     if view.refused then
         F.call(F.ensureRefusal(band), "SetUntrusted", refusal.text)
     else
@@ -2508,13 +2541,26 @@ function F.paintBand(view)
     elseif not priced then
         F.clearBand(view)
         view.bandState = "gone"
-        F.call(band.idle, "SetResolver", TEXT.gone)
+        local words = TEXT.gone
+        if retailKey then words = TEXT.noExact
+        elseif type(BBB.RetailRequiresVariant) == "function" and BBB.RetailRequiresVariant(id) then
+            words = TEXT.chooseVariant
+        end
+        F.call(band.idle, "SetResolver", words)
     else
         view.bandState = "priced"
         F.call(figures, "SetMoney", "buyout", q.buyout)
         F.call(figures, "SetQuote", "buyout", q.buyout ~= nil and q or nil)
         F.call(figures, "SetMoney", "market", q.market)
         F.call(figures, "SetQuote", "market", q.market ~= nil and q or nil, "market")
+        if figures.usual then
+            local usual = retailKey and q.usualBuyout or nil
+            F.call(figures, "SetMoney", "usual", usual)
+            F.call(figures, "SetQuote", "usual", usual and F.ageQuote(q, "usual") or nil, "row")
+            F.call(figures, "ShowRow", "usual", usual ~= nil)
+            F.call(figures, "ShowRow", "market", retailKey == nil and not market.pastListing(q))
+            F.call(figures, "ShowRow", "buyout", not market.pastListing(q))
+        end
         F.call(figures, "SetMoney", "lastSeen", q.lastSeen)
         F.call(figures, "SetQuote", "lastSeen", q.lastSeen ~= nil and q or nil, "row")
         F.call(figures, "ShowRow", "lastSeen", q.lastSeen ~= nil)
@@ -2545,22 +2591,23 @@ function F.paintBand(view)
         F.shareAges(view, q)
         F.paintByDay(view, not own and id or nil)
     end
-    F.bindName(band.item, id, own and variant or nil, view.linked or view.raw)
-    F.paintMetaParts(view, id, priced and q or nil, suffix, F.versionMeta(id, variant, own))
+    F.bindName(band.item, id, retailKey or own and variant or nil, view.linked or view.raw)
+    F.paintMetaParts(view, id, priced and q or nil, suffix, F.versionMeta(id, variant, own), retailKey)
     -- The presses: the item onto the player's list, then to it (and there after a
     -- refusal Shopping is where the remedy lies); and to Auctioning while the player
     -- carries some. A deal is added by Shop these alone.
-    local held = F.listsHolding(id, suffix)
+    local held = F.listsHolding(id, suffix, retailKey)
     local onward = held ~= nil or (view.refused and F.SHOPPING_REMEDY[refusal.code] == true)
     view.shopsHere = not view.refused and view.mode ~= "deals" and F.shopsHere()
-    F.call(band.primary, "SetWords", view.shopsHere and TEXT.shopThis or onward and TEXT.showShopping or TEXT.add)
+    F.call(band.primary, "SetWords", F.needsVariant(view, selected) and TEXT.chooseVariant
+        or view.shopsHere and TEXT.shopThis or onward and TEXT.showShopping or TEXT.add)
     if onward and type(UI.SectionPress) == "function" then
         UI.SectionPress(band.primary, "shopping")
     else
         F.call(band.primary, "SetReason", nil)
     end
     F.shown(band.primary, onward or view.mode ~= "deals")
-    local carried = F.itemCounts(id) > 0 and F.canGo("auctioning")
+    local carried = F.carried(id, retailKey) and F.canGo("auctioning")
     F.shown(band.auctioning, carried)
 end
 
@@ -2936,6 +2983,14 @@ function F.setTrendRow(band, id, region, text, q)
     F.call(band.counts, "ShowRow", id, text ~= nil)
 end
 
+-- A local scan updates the listing and auction count, never the delivered usual price.
+function F.ageQuote(q, id)
+    if id == "usual" and q and q.fromScan then
+        return { rowAsOf = q.usualAsOf, rowSource = "delivered" }
+    end
+    return q
+end
+
 function F.figureDate(q, basis)
     local source
     if basis == "market" then
@@ -2971,7 +3026,7 @@ function F.shareRun(grid, run, q, last)
             local basis = run.basis[id]
             local text = F.call(row.chip, "Text")
             local key = type(text) == "string" and text ~= ""
-                and (F.figureDate(q, basis) .. "\0" .. text) or nil
+                and (F.figureDate(F.ageQuote(q, id), basis) .. "\0" .. text) or nil
             if key ~= nil and key == last then
                 F.call(grid, "SetQuote", id, nil)
             else
@@ -2983,8 +3038,8 @@ function F.shareRun(grid, run, q, last)
 end
 
 -- The item page's column of figures, which says an age once the same way.
-F.PAGE_RUN = { ids = { "buyout", "market", "lastSeen", "auctions", "sold", "change" },
-    basis = { buyout = false, market = "market", lastSeen = "row", auctions = "row", sold = "row",
+F.PAGE_RUN = { ids = { "buyout", "market", "usual", "lastSeen", "auctions", "sold", "change" },
+    basis = { buyout = false, market = "market", usual = "row", lastSeen = "row", auctions = "row", sold = "row",
         change = "row" } }
 
 function F.qualityOf(id)
@@ -3006,13 +3061,13 @@ F.SHOPPING_REMEDY = { list_full = true, lines_full = true, lists_full = true }
 -- refused add has its own line. The layout says what has room (F.sayMeta).
 F.PARTS = {}
 
-function F.paintMetaParts(view, id, q, suffix, versions)
+function F.paintMetaParts(view, id, q, suffix, versions, retailKey)
     local parts = F.PARTS
     for k = #parts, 1, -1 do parts[k] = nil end
     if q ~= nil and q.notListed and q.buyout == nil then
         parts[#parts + 1] = TEXT.notListed()
     end
-    local held = F.listsHolding(id, suffix)
+    local held = F.listsHolding(id, suffix, retailKey)
     if held ~= nil then
         parts[#parts + 1] = held.count > 1 and TEXT.onLists(held.count) or TEXT.onList(held.name)
     elseif q ~= nil and not view.refused and view.mode ~= "deals" then
@@ -3033,8 +3088,9 @@ F.ADD_SETTLE_SECONDS = 0.5
 function F.onPrimary(view)
     local id = view.selectedId or view.goneId
     if id == nil then return end
+    if F.needsVariant(view, id) then return F.openPage(view, id) end
     if view.shopsHere and F.shopsHere() then return F.shopThis(view, id) end
-    local held = F.listsHolding(id, (select(2, F.versionFor(view, id))))
+    local held = F.listsHolding(id, select(2, F.versionFor(view, id)))
     local refusal = view.refusal
     local remedy = refusal ~= nil and refusal.id == id and F.SHOPPING_REMEDY[refusal.code]
     if held ~= nil or remedy then
@@ -3065,10 +3121,17 @@ end
 
 -- The item onto the list an add fills, never the deals list, whose lines are Shop these'; a list
 -- that will not take it says why on the band, until another pick.
+function F.needsVariant(view, id)
+    return type(BBB.RetailRequiresVariant) == "function" and F.versionFor(view, id) == nil
+        and BBB.RetailRequiresVariant(id) == true
+end
+
 function F.addToList(view, id)
+    if F.needsVariant(view, id) then return F.openPage(view, id) end
     view.addedAt = F.frameNow()
-    local suffix = select(2, F.versionFor(view, id))
-    local _, code, sentence = F.askShopping("ShoppingAddItem", id, 1, nil, nil, suffix, { notDeals = true })
+    local _, suffix, retailKey = F.versionFor(view, id)
+    local _, code, sentence = F.askShopping("ShoppingAddItem", F.itemId(id), 1, nil, nil, suffix,
+        { notDeals = true, retailKey = retailKey })
     F.refused(view, id, code, sentence)
 end
 
@@ -3083,7 +3146,8 @@ end
 -- into view.
 function F.shopThis(view, id)
     view.addedAt = F.frameNow()
-    local key, code, sentence = F.askShopping("ShoppingShopItem", id, (select(2, F.versionFor(view, id))))
+    local _, suffix, retailKey = F.versionFor(view, id)
+    local key, code, sentence = F.askShopping("ShoppingShopItem", F.itemId(id), suffix, retailKey)
     if key ~= nil then
         view.refusal = nil
         return UI.ShowSection("shopping")
@@ -3102,6 +3166,9 @@ end
 -- shown there by its versions instead, for the player to pick one.
 function F.refused(view, id, code, sentence)
     view.refusal = nil
+    if code == "needs_version" and type(BBB.RetailVariantName) == "function" and view.mode == "all" then
+        if market.versionIds(id, {}) > 0 then return F.openPage(view, id) end
+    end
     if code == "needs_version" and F.canGo("shopping") and F.ask("ShoppingShowVersions", id) == true then
         return UI.ShowSection("shopping")
     end
@@ -3129,8 +3196,20 @@ function F.canGo(id)
         and not (type(UI.SectionHidden) == "function" and UI.SectionHidden(id))
 end
 
-function F.showInAuctioning(id)
+function F.carried(id, key)
+    if F.itemCounts(id) == 0 then return false end
+    if key == nil then return true end
+    local page = UI.MarketItemPage
+    return id ~= 82800 and page ~= nil and page.carriedVersions(id)[key] ~= nil
+end
+
+function F.showInAuctioning(view, id)
     if not F.canGo("auctioning") then return end
+    local _, _, retailKey = F.versionFor(view, id)
+    if retailKey then
+        if F.ask("AuctioningShowItem", F.itemId(id), retailKey) == true then UI.ShowSection("auctioning") end
+        return
+    end
     UI.ShowSection("auctioning")
     F.ask("AuctioningShowItem", id)
 end
@@ -3156,6 +3235,7 @@ function F.plainWords(text)
 end
 
 function F.onQuery(view, query, link)
+    view.browseKey = nil
     query = type(query) == "string" and query or ""
     local raw = F.call(view.search, "GetContents")
     raw = type(raw) == "string" and raw or ""
@@ -3235,8 +3315,10 @@ function F.onLink(view, link, name)
     if F.picksTyped() and view.mode ~= "all" then
         local p, list = F.activeList(view)
         local id = F.linkParts(link)
+        local variant = F.variantOf(link)
+        if type(variant) == "string" then id = variant end
         local row = id ~= nil and p ~= nil and p:indexOfId(id) ~= nil and F.dealRow(p, id) or nil
-        if row ~= nil and row.variant == F.variantOf(link) then
+        if row ~= nil and row.variant == variant then
             F.call(list, "SetSelection", { id })
             F.call(list, "RevealId", id)
             return
@@ -3326,7 +3408,7 @@ function F.onSelect(view, announced)
     if (view.mode or "all") ~= "all" then return end
     local selection = F.call(announced or view.list, "Selection")
     local id = type(selection) == "table" and selection[1] or nil
-    if id ~= view.selectedId then view.addedAt = nil end
+    if id ~= view.selectedId then view.addedAt, view.browseKey = nil, nil end
     if view.menuFor ~= nil and view.menuFor ~= id then F.closeMenu(view) end
     view.selectedId = id
     if id ~= nil then view.goneId, view.goneFresh, view.unpicked = nil, false, false end
@@ -4277,23 +4359,25 @@ function F.menuEntries(view, id)
         view.menuFarms = { onPress = function() F.menuPress(view, "farms") end, text = TEXT.showFarms }
     end
     for k = #entries, 1, -1 do entries[k] = nil end
-    local held = F.listsHolding(id, (select(2, F.versionFor(view, id))))
+    local held = F.listsHolding(id, select(2, F.versionFor(view, id)))
     local target, fills = F.targetList(), F.ask("ShoppingTargetListName", true)
     local onTarget = held ~= nil and fills ~= nil and held.names[fills] == true
     if not onTarget and view.mode ~= "deals" then
-        view.menuAdd.text = target ~= nil and TEXT.menuAddTo(target) or TEXT.add
+        view.menuAdd.text = F.needsVariant(view, id) and TEXT.chooseVariant
+            or target ~= nil and TEXT.menuAddTo(target) or TEXT.add
         entries[#entries + 1] = view.menuAdd
     end
     if held ~= nil and F.canGo("shopping") then entries[#entries + 1] = view.menuShop end
-    if F.itemCounts(id) > 0 and F.canGo("auctioning") then
+    if F.carried(F.itemId(id), select(3, F.versionFor(view, id))) and F.canGo("auctioning") then
         entries[#entries + 1] = view.menuGo
     end
     if type(BBB.FarmsLeadTo) == "function" and BBB:FarmsLeadTo(id) then
         entries[#entries + 1] = view.menuFarms
     end
-    if view.chips ~= nil and F.starOffered(id) then
+    local variant = F.versionFor(view, id)
+    if view.chips ~= nil and F.starOffered(F.itemId(id), variant) then
         view.menuStar = view.menuStar or { onPress = function() F.menuPress(view, "star") end }
-        view.menuStar.text = F.isStarred(id) and TEXT.unstar or TEXT.star
+        view.menuStar.text = F.isStarred(id, variant) and TEXT.unstar or TEXT.star
         entries[#entries + 1] = view.menuStar
         view.menuAlert = view.menuAlert or { onPress = function() F.menuPress(view, "alert") end,
             text = TEXT.setAlert }
@@ -4309,18 +4393,19 @@ function F.menuPress(view, what)
     if what == "add" then
         F.addToList(view, id)
     elseif what == "star" then
-        local ok, why = F.setStar(id, not F.isStarred(id))
+        local variant = F.versionFor(view, id)
+        local ok, why = F.setStar(id, not F.isStarred(id, variant), variant)
         view.refusal = not ok and type(why) == "string" and { id = id, text = why, code = "star" } or nil
         F.onAlerts(view)
     elseif what == "alert" then
         F.openPage(view, id)
         F.call(view.itemPage, "FocusAlert")
     elseif what == "shopping" then
-        F.showInShopping(F.listsHolding(id, (select(2, F.versionFor(view, id)))))
+        F.showInShopping(F.listsHolding(id, select(2, F.versionFor(view, id))))
     elseif what == "farms" then
         BBB:FarmsShowItem(id)
     else
-        F.showInAuctioning(id)
+        F.showInAuctioning(view, id)
     end
 end
 
@@ -4697,6 +4782,7 @@ function F.stampBody(view, tip)
         local from = type(stamp.peerFrom) == "string" and BBB.SafeEcho(stamp.peerFrom, 48) or ""
         if from ~= "" then F.tipSource(tip, TEXT.sourcePeer(from), peer.rows, F.sourceAge(peer)) end
     end
+    if view.root.token then view.root.token:Tip(tip) end
     if (unpriced or 0) > 0 then F.tipLine(tip, TEXT.unpriced(unpriced), "note") end
     local pending = F.pending(view)
     if pending > 0 then F.tipLine(tip, TEXT.filterPending(pending), "note") end
@@ -4757,6 +4843,14 @@ function F.paint(view)
     view.byDayHeld = F.askByDay(view)
     F.paintBand(view)
     F.paintPresses(view)
+    local token = view.root.token
+    if token then
+        if state == "open" and view.mode == "all" and not view.page and market.counts(view.p) > 0 then
+            token:Open()
+        else
+            token:Close()
+        end
+    end
     if view.page ~= nil then F.call(view.itemPage, "Refresh") end
     pcall(F.layout, view)
     F.armRetraction(view)
@@ -4985,7 +5079,7 @@ TEXT.materials = function() return label("MARKET_DEAL_MATERIALS", "Materials") e
 -- scan, which no other page shows.
 TEXT.marketValue = function() return label("SHOP_MARKET_VALUE", "Market value") end
 TEXT.usualPrice = function() return label("MARKET_DEAL_USUAL", "Usual price") end
-TEXT.worth = function(row) return row.marketFromScan and TEXT.usualPrice or TEXT.marketValue end
+TEXT.worth = function(row) return (row.marketFromScan or row.retailKey) and TEXT.usualPrice or TEXT.marketValue end
 TEXT.flipScanHint = function()
     return label("MARKET_DEAL_FLIP_SCAN_HINT", "Usual price after the house's cut, less the min buyout.")
 end
@@ -5127,6 +5221,7 @@ function F.buildViews(view, root)
         onSelect = function(id) F.setMode(view, id) end })
     if chips == nil then return end
     view.chips, root.views = chips, chips
+    if UI.MarketToken then root.token = UI.MarketToken(root, market.tokenStamp) end
     chips:Select("all", true)
     if type(UI.AttachTooltip) == "function" and chips:Chip("deals") ~= nil then
         pcall(UI.AttachTooltip, chips:Chip("deals"), { bodyFn = TEXT.chipDealsHint })
@@ -5205,7 +5300,8 @@ end
 
 -- The name a row of Deals or Starred draws, which its search reads: its version's, else the item's
 -- from the client's own cache.
-function F.rowName(id, suffix)
+function F.rowName(id, suffix, retailKey)
+    if retailKey then return (BBB.RetailVariantName(retailKey)) end
     local named = (suffix or 0) > 0 and F.ask("ItemVersionName", id, suffix) or nil
     if type(named) == "string" and named ~= "" then return named end
     local ns = _G.C_Item
@@ -5226,17 +5322,17 @@ function F.dealProvider()
     -- Its search reads the name alone (F.DEAL_FIELDS).
     local function field(i)
         local row = p.rows[i]
-        return row and F.rowName(row.itemId, row.suffix)
+        return row and F.rowName(row.itemId, row.suffix, row.retailKey)
     end
     function p:count() return #self.index end
     function p:idFor(i)
         local row = self.rows[self.index[i]]
-        return row and row.itemId or nil
+        return row and (row.retailKey or row.itemId) or nil
     end
     function p:indexOfId(id)
         for k = 1, #self.index do
             local row = self.rows[self.index[k]]
-            if row ~= nil and row.itemId == id then return k end
+            if row ~= nil and (row.retailKey or row.itemId) == id then return k end
         end
         return nil
     end
@@ -5310,7 +5406,7 @@ end
 -- place of its second line there, and `fold` is F.bindItem's.
 function F.drawDeal(row, model, word, fold)
     local cells = row.cells
-    local below = F.bindItem(cells.item, model, fold)
+    local below = F.bindItem(cells.item, model, fold, row.subline ~= nil)
     F.bindMoney(cells.profit, model.profit)
     F.bindMoney(cells.buyout, model.buyout)
     F.call(cells.percent, "SetUntrusted", F.dealPercent(model))
@@ -5327,9 +5423,29 @@ end
 
 -- The row's item, or the version of it the row names, in full with the version's words never cut. With
 -- `fold` those words are left out, for a list that says them elsewhere, and answered.
-function F.bindItem(cell, model, fold)
+function F.bindItem(cell, model, fold, canFold)
     if type(cell) ~= "table" or type(cell.SetItem) ~= "function" then return nil end
     local id, suffix, quality = model.itemId, model.suffix, model.quality or market.qualityOf(model.itemId)
+    if model.retailKey and type(cell.BindItem) == "function" then
+        local name, tail, compact = BBB.RetailVariantName(model.retailKey)
+        if name and tail then
+            local below = nil
+            if fold then
+                name, below, tail = name:sub(1, #name - #tail), compact, nil
+            end
+            cell:BindItem(id, name, quality, model.link, tail)
+            if tail and compact and (model.kind or model.place) and type(cell._cellWidth) == "number"
+                and F.nameWidth(cell, 0) > cell._cellWidth then
+                local head, brief = name:sub(1, #name - #tail), BBB.JoinSeparator() .. compact
+                cell:BindItem(id, head .. brief, quality, model.link, brief)
+                if canFold and F.nameWidth(cell, 0) > cell._cellWidth then
+                    cell:BindItem(id, head, quality, model.link)
+                    below = compact
+                end
+            end
+            return below
+        end
+    end
     if (suffix or 0) > 0 and type(cell.BindItem) == "function" and type(BBB.ItemVersionName) == "function" then
         local ok, name, _, tail = pcall(BBB.ItemVersionName, BBB, id, suffix)
         if ok and type(name) == "string" then
@@ -5347,7 +5463,7 @@ end
 
 function F.dealRow(p, id)
     for _, row in ipairs(p.rows) do
-        if row.itemId == id then return row end
+        if (row.retailKey or row.itemId) == id then return row end
     end
     return nil
 end
@@ -5359,6 +5475,7 @@ end
 
 -- `house`: on the auction house's own tab, where no Shop these stands.
 function F.hoverDeal(row, write, house)
+    if row.retailKey then write:Text((BBB.RetailVariantName(row.retailKey))) end
     local buyout = F.money(row.buyout)
     if buyout then
         write:Pair(label("SHOP_LOWEST_BUYOUT", "Min buyout"), buyout)
@@ -5382,7 +5499,7 @@ function F.hoverDeal(row, write, house)
         write:Pair(label("MARKET_COL_AUCTIONS", "Auctions"), count)
         write:Age(F.dealPhrase(row, "row", false))
     end
-    write:Text(row.marketFromScan and TEXT.flipScanHint() or TEXT.dealKinds[row.kind][2]())
+    write:Text((row.marketFromScan or row.retailKey) and TEXT.flipScanHint() or TEXT.dealKinds[row.kind][2]())
     if row.unconfirmed then write:Text(TEXT.oneCheapHint()) end
     if row.kind == "vendor" and not row.proven then
         write:Text(house and TEXT.unprovenHouse() or TEXT.unprovenHint())
@@ -5624,7 +5741,7 @@ function F.onDealSelect(view, list)
     if on == view.list or (list ~= nil and list ~= on) then return end
     local picked = F.call(on, "Selection")
     local id = type(picked) == "table" and picked[#picked] or nil
-    if id ~= view.selectedId then view.addedAt = nil end
+    if id ~= view.selectedId then view.addedAt, view.browseKey = nil, nil end
     if view.menuFor ~= nil and view.menuFor ~= id then F.closeMenu(view) end
     view.selectedId = id
     if id ~= nil then
@@ -5665,9 +5782,9 @@ end
 -- whose max price today is lower. A price the player typed is his, and so is one whose purchase still waits.
 function F.oldDeals(rule, rows)
     local picked, held, over, lower = {}, {}, {}, {}
-    for _, row in ipairs(rows) do picked[row.itemId .. ":" .. (row.suffix or 0)] = true end
+    for _, row in ipairs(rows) do picked[row.retailKey or row.itemId .. ":" .. (row.suffix or 0)] = true end
     for _, line in ipairs((F.dealsList() or {}).lines or {}) do
-        if line.remaining > 0 and not picked[line.itemId .. ":" .. (line.suffix or 0)]
+        if line.remaining > 0 and not picked[line.retailKey or line.itemId .. ":" .. (line.suffix or 0)]
             and F.ask("ShoppingCapFrom", line) == "deal"
             and F.ask("AHBuyRenderState", line.key) ~= "unconfirmed" then
             held[#held + 1] = line
@@ -5700,9 +5817,10 @@ function F.shopThese(view)
     local want, listed = {}, {}
     for _, id in ipairs(picked) do want[id] = true end
     for _, row in ipairs(p.rows) do
-        if want[row.itemId] then
+        local identity = row.retailKey or row.itemId
+        if want[identity] then
             listed[#listed + 1] = row
-            want[row.itemId] = nil
+            want[identity] = nil
         end
     end
     local rows, gone = market.dealsJudge(listed)
@@ -5742,7 +5860,7 @@ function F.shopThese(view)
     -- The last pick is the one the band's words are about.
     local keep, words, why = {}, nil, nil
     for _, id in ipairs(gone) do keep[#keep + 1] = id end
-    for _, row in ipairs(left) do keep[#keep + 1] = row.itemId end
+    for _, row in ipairs(left) do keep[#keep + 1] = row.retailKey or row.itemId end
     if #left > 0 then
         words, why = leftWords, "unproven"
     elseif #gone > 0 then
@@ -5818,11 +5936,11 @@ function F.starProvider()
     function p:count() return #self.index end
     function p:idFor(i)
         local row = self.rows[self.index[i]]
-        return row and row.itemId or nil
+        return row and (row.retailKey or row.itemId) or nil
     end
     function p:indexOfId(id)
         for k = 1, #self.index do
-            if self.rows[self.index[k]].itemId == id then return k end
+            if self:idFor(k) == id then return k end
         end
         return nil
     end
@@ -5867,17 +5985,18 @@ function F.fillStarred(view)
     local stars = F.closedState(view) == nil and F.ask("AlertRows") or nil
     for place, star in ipairs(type(stars) == "table" and stars or {}) do
         local id, variant = star.itemId, star.variant
-        if not seen[id] then
-            seen[id] = true
+        local retailKey = type(variant) == "string" and variant or nil
+        if not seen[retailKey or id] then
+            seen[retailKey or id] = true
             held[star.key] = p.held[star.key] or {}
             local q = market.detailQuote(id, held[star.key], variant)
             if variant ~= nil and q ~= nil and q.variantExact ~= true then q = nil end
             local suffix = variant and F.ask("ItemSuffixOfBonus", variant) or nil
-            local name = F.rowName(id, suffix)
+            local name = F.rowName(id, suffix, retailKey)
             p.old = p.old or name == ""
             -- `filed`: an accented name stands under its letter, as in Browse.
             rows[#rows + 1] = { itemId = id, place = place, q = q, name = name,
-                filed = UI.SearchFold(name), variant = variant, suffix = suffix,
+                filed = UI.SearchFold(name), variant = variant, suffix = suffix, retailKey = retailKey,
                 buyout = q and q.buyout, market = q and q.market, below = star.below,
                 above = star.above, reached = star.reached,
                 alert = star.reached == "above" and star.above or star.below or star.above }
@@ -5925,15 +6044,23 @@ end
 function F.starHover(p, id, write)
     local row = F.dealRow(p, id)
     if row == nil or type(write) ~= "table" then return end
-    market.hoverLines(id, write)
+    if row.retailKey then
+        if row.q and row.q.buyout then
+            write:Pair(label("SHOP_LOWEST_BUYOUT", "Min buyout"), F.money(row.q.buyout))
+            write:Age(BBB:PriceAgeText(row.q, nil, true))
+        end
+    else
+        market.hoverLines(id, write)
+    end
     if row.below ~= nil then write:Pair(TEXT.alertBelow(), F.money(row.below)) end
     if row.above ~= nil then write:Pair(TEXT.alertAbove(), F.money(row.above)) end
 end
 
 -- Not for an item whose versions have different prices: the held figure would describe none of
 -- them.
-function F.starOffered(id)
+function F.starOffered(id, variant)
     if not F.alertsOn() then return false end
+    if type(variant) == "string" then return F.itemId(variant) == id end
     local rule = BBB.MarketDeals
     if type(rule) == "table" and type(rule.versionsDiffer) == "function" then
         local ok, differ = pcall(rule.versionsDiffer, BBB, id)
@@ -5942,21 +6069,22 @@ function F.starOffered(id)
     return true
 end
 
-function F.starKey(id)
+function F.starKey(id, variant)
     if not F.alertsOn() then return nil end
-    local ok, key = pcall(BBB.AlertItemKey, BBB, id, nil)
+    local retail = type(variant) == "string" and variant or nil
+    local ok, key = pcall(BBB.AlertItemKey, BBB, F.itemId(id), retail)
     return ok and key or nil
 end
 
-function F.isStarred(id)
-    local key = F.starKey(id)
+function F.isStarred(id, variant)
+    local key = F.starKey(id, variant)
     if key == nil then return false end
     local ok, on = pcall(BBB.IsStarred, BBB, key)
     return ok and on == true
 end
 
-function F.setStar(id, on)
-    local key = F.starKey(id)
+function F.setStar(id, on, variant)
+    local key = F.starKey(id, variant)
     if key == nil then return false end
     local ok, saved, why = pcall(BBB.SetStarred, BBB, key, on == true)
     return ok and saved == true, why
@@ -5978,6 +6106,10 @@ end
 function F.pageSeam(view)
     return {
         quote = market.detailQuote, byDay = market.byDay, byDayHeld = market.byDayHeld,
+        pastListing = market.pastListing, pickVariant = function(key)
+            if view.mode == "all" then view.browseKey = key end
+            F.paint(view)
+        end,
         counts = F.itemCounts,
         versionIds = market.versionIds, versionMeta = F.versionMeta, bindName = F.bindName,
         blackwater = market.blackwater,
@@ -6010,10 +6142,10 @@ function F.openPage(view, id)
     local variant, suffix = F.versionFor(view, id)
     local text = view.linked or view.raw
     -- A deal's row names its version by number alone: the game gives the link of it.
-    if view.mode ~= "all" and variant ~= nil and type(UI.WholeItemLink) == "function" then
+    if view.mode ~= "all" and type(variant) == "number" and type(UI.WholeItemLink) == "function" then
         text = UI.WholeItemLink(F.ask("ItemVersionString", id, suffix))
     end
-    F.call(view.itemPage, "ShowItem", id, text, variant)
+    F.call(view.itemPage, "ShowItem", F.itemId(id), text, variant)
     F.paint(view)
 end
 
@@ -6083,6 +6215,7 @@ function F.placeChips(view, x, top, width)
             right = right - sm
         end
     end
+    if root.token then root.token:Place(x + chipsW + sm, right, top, ctrl, sm) end
     return chipsW
 end
 

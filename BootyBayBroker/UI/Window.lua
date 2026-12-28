@@ -159,6 +159,7 @@ local NAV_HINT = {
             "The cheapest route to the skill you choose, counting your crafting time, at your prices.")
     end,
     routes = function()
+        if BBB.IS_RETAIL then return label("RF_HINT", "Compare gold per hour or per solo run.") end
         return label("UI_NAV_HINT_FARM_ROUTES",
             "Farms and mining routes, ranked by gold an active hour.")
     end,

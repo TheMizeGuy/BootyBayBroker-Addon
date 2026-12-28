@@ -377,6 +377,10 @@ end
 -- (`shopping.lists.byId[id].who`). Item names are many and hold no key.
 local REKEY_DEPTH, REKEY_SKIP = 5, { itemNames = true }
 
+local function regionOf(key)
+    return key:match("^HC%-%u%u") or key:match("^%u%u")
+end
+
 -- Respells the keys and words of `t` that `to` answers a new one for. A key already taken keeps what
 -- it holds, and the old one stays. Answers how many changed.
 local function rekey(t, to, depth)
@@ -396,8 +400,8 @@ local function rekey(t, to, depth)
         if t[new] == nil then
             t[new], t[key], count = t[key], nil, count + 1
             local record = t[new]
-            if type(record) == "table" and record.region == key:match("^%u%u") then
-                record.region = new:match("^%u%u")
+            if type(record) == "table" and record.region == regionOf(key) then
+                record.region = regionOf(new)
             end
         end
     end
@@ -454,7 +458,7 @@ local function repairSupposed(self, ctx)
     if twin == nil or not ctx.character then return 0 end
     local realm, named = ctx.realm:gsub("^CAMWOW" .. twin[1], "CAMWOW" .. twin[3])
     if named == 0 or not ctx.name then return 0 end
-    local supposed = twin[2] .. "/" .. realm .. "/" .. ctx.name
+    local supposed = (ctx.regionKey:match("^HC%-") or "") .. twin[2] .. "/" .. realm .. "/" .. ctx.name
     if (globalTable(self, "characters") or {})[supposed] ~= nil then return 0 end
     return rekeySaved(self, function(value)
         local word, key = value:match("^(%l* ?)(%u.*)$")

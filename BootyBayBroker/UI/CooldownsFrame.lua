@@ -54,12 +54,15 @@ function F.who(row)
 end
 
 function F.when(row)
+    if row.resource and row.ready then return label("CRAFT_RESOURCE_FULL", "Full") end
+    if row.resource and not row.readyAt then return nil end
     if row.ready then return F.TEXT.ready() end
     local now = BBB:ServerNow()
     return type(now) == "number" and BBB.AgeSpanText(math.max(60, row.readyAt - now), { units = 2 }) or nil
 end
 
 function F.mats(row)
+    if row.resource then return row.resource.amount end
     if row.mats ~= nil then return F.TEXT[row.mats]() end
     if row.held then return F.TEXT.held() end
     return row.short
@@ -106,6 +109,29 @@ F.COLUMNS = {
     { key = "profit", titleKey = "CRAFT_COL_PROFIT", titleFallback = "Profit each", cell = "money",
         figures = F.most, sortable = false },
 }
+
+function F.columns(rows)
+    local hasCraft, hasCurrency = false, false
+    for _, row in ipairs(rows) do
+        hasCraft, hasCurrency = hasCraft or row.resource == nil, hasCurrency or row.resource ~= nil
+    end
+    if not hasCurrency then return F.COLUMNS end
+    local columns = {}
+    for i, column in ipairs(F.COLUMNS) do
+        if column.key == "mats" or column.key == "name" then
+            local copy = column.key == "mats"
+                and { titleKey = "CRAFT_RESOURCE_AMOUNT", titleFallback = "Stock" }
+                or { titleKey = "CRAFT_RESOURCE_NAME", titleFallback = "Craft or resource" }
+            for k, v in pairs(column) do
+                if k ~= "titleId" and copy[k] == nil then copy[k] = v end
+            end
+            columns[i] = copy
+        elseif hasCraft or (column.key ~= "profit" and column.key ~= "age") then
+            columns[i] = column
+        end
+    end
+    return columns
+end
 
 -- ── The list ────────────────────────────────────────────────────────────────
 
@@ -164,6 +190,9 @@ function F.makeProvider()
             if dated ~= nil then write:Pair(label("CRAFT_COL_PROFIT", "Profit each"), dated) end
         end
         if #row.others > 0 then write:Text(F.TEXT.shares(table.concat(row.others, ", "))) end
+        if row.resource and row.resource.at then
+            write:Pair(label("UI_DASH_COL_SEEN", "Last seen"), BBB:AgeSinceText(row.resource.at))
+        end
         if row.hides and not row.muted then write:Text(F.TEXT.menu()) end
     end
 
@@ -248,7 +277,7 @@ function F.turn(rows)
         if at ~= nil and (soonest == nil or at < soonest) then soonest = at end
     end
     for _, row in ipairs(rows) do
-        local left = row.ready and 0 or row.readyAt - now
+        local left = row.readyAt and not row.ready and row.readyAt - now or 0
         -- The last two minutes read "1 m" until the end, which Cooldowns.lua tells of.
         if left >= 120 then by(now + left % (left >= 86400 and 3600 or 60) + 1) end
         if F.ago(row) ~= nil then by(BBB:ScanAgeChangesAt(row.seen)) end
@@ -287,6 +316,7 @@ function F.paint(self, shown, carried)
         asks, priced = asks or row.priced ~= nil, priced or row.priced == true
     end
     F.rows = rows
+    F.provider.columns = F.columns(rows)
     F.provider:Fill()
     F.list:SetProvider(F.provider)
     F.follow(rows)

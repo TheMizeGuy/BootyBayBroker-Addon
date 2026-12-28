@@ -286,8 +286,12 @@ local function shownLink(tooltip)
     return ok and readableString(link) or nil
 end
 
--- Nil on every client but WoW Forever.
 local function priceVariantOf(link, itemId)
+    if type(BBB.RetailVariantKey) == "function" then
+        local key, id = BBB.RetailVariantKey(link)
+        if id == itemId then return key end
+        return nil
+    end
     local containers = BBB.Containers
     local read = type(containers) == "table" and containers.PriceVariantOf or nil
     if not link or type(read) ~= "function" then return nil end
@@ -669,9 +673,10 @@ function layout.homeSide()
     return readableString(rawget(_G, "FACTION_" .. side:upper())) or side
 end
 
---- Only WoW Forever's deliveries say how sure each sales estimate is.
+--- A Retail app can still deliver sales without a confidence column.
 function BBB:TooltipSoldTiersOffered()
-    return gameVersion(self) == "forever"
+    local game = gameVersion(self)
+    return game == "forever" or (game == "retail" and answersTrue("RetailSoldTiersHeld"))
 end
 
 -- On Retail and WoW Forever the min buyout and market rows each have a plain switch. Elsewhere the
@@ -693,8 +698,8 @@ local function readSwitches(addon)
     if not preference or not preference.enabled then return end
     local version = gameVersion(addon)
     local plain = version == "retail" or version == "forever"
-    local untiered = version ~= "forever"
-    switch.plain, switch.forever, switch.span = plain, not untiered, preference.change
+    local untiered = version ~= "forever" and not (version == "retail" and answersTrue("RetailSoldTiersHeld"))
+    switch.plain, switch.forever, switch.span = plain, version == "forever", preference.change
     switch.stack, switch.market = preference.stack ~= false, preference.market ~= false
     switch.trend = preference.trend ~= false
     if preference.sold == nil then
@@ -1171,7 +1176,7 @@ local function soldCellText(addon, quote)
     if type(preference) ~= "table" then return nil end
     local sold = preference.sold
     if sold == nil then sold = preference.trend ~= false end
-    local untiered = gameVersion(addon) ~= "forever"
+    local untiered = not addon:TooltipSoldTiersOffered()
     if sold ~= true or not soldTierShown(quote.soldPerDayTier,
         untiered or preference.soldLow ~= false, untiered or preference.soldMedium ~= false,
         untiered or preference.soldHigh ~= false) then
@@ -1841,6 +1846,13 @@ local function addPriceLine(tooltip, itemId, slotOf)
         itemObservedAt, deliveredContinuous, scanContinuous,
         fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom, _, _, variantExact, _, _, ownAuctions =
         BBB:GetPriceRow(itemId, draw.variant)
+    -- A base row may describe other versions for comparison only. Keep it out of quotes.
+    if type(draw.variant) == "string" and not variantExact then
+        row, fields, expiresAt, downloadTime, observedAt, buyout, fromScan, scanAt, scanEndsAt,
+            deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous, fromPeer,
+            peerAt, peerEndsAt, peerOpen, peerFrom = BBB:GetPriceRow(itemId)
+    end
+    if not deliveredContinuous and itemObservedAt then observedAt = itemObservedAt end
     -- A market value only ever comes delivered, since one scan cannot produce it. A zero is no
     -- price, here as in Bridge.lua, so the bag total agrees with this block.
     local minBuyout = type(buyout) == "number" and buyout >= 1 and BBB:FormatMoneyIcons(buyout) or nil
@@ -1848,6 +1860,9 @@ local function addPriceLine(tooltip, itemId, slotOf)
     local marketValue = marketCol and BBB:FormatMoneyIcons(row[marketCol]) or nil
     local marketUnit = marketValue and math.floor(tonumber(row[marketCol]) or 0)
     if not (marketUnit and marketUnit >= 1) then marketValue = nil end
+    if not deliveredContinuous and BBB.RetailVariantKey and row and fields and notListedNow(fields, row) then
+        marketValue = nil
+    end
     local priced = minBuyout ~= nil or marketValue ~= nil
     -- What the item costs at auction says nothing of a copy no listing can take.
     local known = priced
@@ -2214,7 +2229,9 @@ end
 local function listLineFor(lines, itemId, variant)
     for _, line in ipairs(lines) do
         local suffix = tonumber(line.suffix)
-        if suffix == nil or suffix == 0 then
+        if line.retailKey then
+            if line.retailKey == variant then return line end
+        elseif suffix == nil or suffix == 0 then
             if variant == nil then return line end
         elseif variant ~= nil and type(BBB.ItemSuffixBonus) == "function"
             and BBB:ItemSuffixBonus(itemId, suffix) == variant then
@@ -2282,10 +2299,11 @@ local function onTooltipItem_Modern(tooltip, data)
     -- The item this call is about. `GetDisplayedItem` reads the tooltip's primary info and costs
     -- more, so it is only the fallback. A secret id counts as none, because comparing it raises.
     local itemId, secretId = nil, false
+    data = plainValue(data)
     if type(data) == "table" then
         local okId, id = pcall(fieldOf, data, "id")
         itemId = okId and plainValue(id) or nil
-        secretId = okId and id ~= nil and itemId == nil
+        secretId = okId and type(id) ~= "nil" and itemId == nil
     end
     -- Behind a secret id the primary info may be another item, so it is not asked.
     if not itemId and not secretId and TooltipUtil and TooltipUtil.GetDisplayedItem then
@@ -2475,6 +2493,82 @@ local function listen()
     pcall(register, frame, "PLAYER_LOGIN")
 end
 
+-- Blizzard draws cages in a separate frame. Its six pet parameters identify the species, level,
+-- quality and sometimes a stat pair, never the exact breed. This comparison is display only.
+function layout.petText(state)
+    if not (BBB.IN_GAME_PRICE_DELIVERY_ENABLED and switchedOn() and switch.buyout
+        and (switch.kept or BBB:TooltipKeyHeld())) then return nil end
+    local best, at
+    for breed = state.first, state.last, state.step do
+        local key = BBB.RetailPetKey(state.species, state.level, state.quality, breed)
+        local unit, stamp = BBB.GetRetailVariantPrice(key)
+        if unit and (not best or unit < best) then best, at = unit, stamp end
+    end
+    local money, age = best and BBB:FormatMoneyIcons(best), at and shortAge(at)
+    if not money or not age then return nil end
+    local price = label("SHOP_ANY_VARIANT_MIN_BUYOUT", "Min buyout, any variant")
+    return layout.named(age) .. "\n" .. price .. BBB.JoinSeparator() .. money, at
+end
+
+-- Repaint only our own line. The client returns it to a pool when the pet changes.
+function layout.refreshPet(state)
+    local frame, line = state.frame, state.line
+    if not line then return end
+    if not plainValue(frame:IsShown()) or plainValue(frame.speciesID) ~= state.species
+        or plainValue(line:GetText()) ~= state.text then
+        state.line = nil
+        return
+    end
+    local text, at = layout.petText(state)
+    local now, deadline = BBB:ServerNow(), BBB:PriceSurfaceExpiresAt()
+    local due = at and itemAgeChangesAt(at, now)
+    if due and type(deadline) == "number" then due = math.min(due, deadline) end
+    if not due or due <= now then text = nil end
+    if text ~= state.text then line:SetText(text or "") state.text = text end
+    if not text then state.line = nil return end
+    if state.due and state.due <= due then return end
+    state.due = due
+    if not BBB.ClientAfter(due - now, function()
+        if state.due ~= due then return end
+        state.due = nil
+        pcall(layout.refreshPet, state)
+    end) then
+        state.line, state.due = nil, nil
+        line:SetText("")
+    end
+end
+
+function layout.petShown(state, species, level, quality, health, power, speed)
+    state.line = nil
+    species, level, quality = plainValue(species), plainValue(level), plainValue(quality)
+    health, power, speed = plainValue(health), plainValue(power), plainValue(speed)
+    local frame = state.frame
+    if not readableInteger(species, 1, 4294967295) or not readableInteger(level, 1, 25)
+        or not readableInteger(quality, 0, 6) or not readableInteger(health, 1, 65535)
+        or not readableInteger(power, 1, 65535) or not readableInteger(speed, 1, 65535)
+        or not plainValue(frame:IsShown()) or plainValue(frame.speciesID) ~= species then return end
+    local first, last = BBB.RetailPetStatPair(species, level, quality, health, power, speed)
+    state.species, state.level, state.quality = species, level, quality
+    state.first, state.last, state.step = first or 3, last or 22, first and 10 or 1
+    local text = layout.petText(state)
+    if not text then return end
+    local r, g, b = layout.labelColor()
+    frame:AddLine(text, r, g, b, true)
+    state.text, state.line = text, plainValue(frame.textLineAnchor)
+    layout.refreshPet(state)
+end
+
+function layout.hookPet(name, frameName)
+    local hook, frame = rawget(_G, "hooksecurefunc"), rawget(_G, frameName)
+    if not BBB.RetailPetStatPair or type(hook) ~= "function" or type(rawget(_G, name)) ~= "function"
+        or not methodOf(frame, "AddLine") or not methodOf(frame, "IsShown") then return end
+    local state = { frame = frame }
+    if not pcall(hook, name, function(...) pcall(layout.petShown, state, ...) end) then return end
+    local function refresh() pcall(layout.refreshPet, state) end
+    BBB:RegisterPriceSourcesListener(refresh)
+    if BBB.RegisterScanSnapshotListener then BBB:RegisterScanSnapshotListener(refresh) end
+end
+
 function BBB:InitTooltip()
     -- `OnEnable` can run again, and a second registration would double every line.
     if self._tooltipInited then return end
@@ -2490,6 +2584,8 @@ function BBB:InitTooltip()
         end
         recordBuilds(GameTooltip)
         recordBuilds(ItemRefTooltip)
+        layout.hookPet("BattlePetToolTip_Show", "BattlePetTooltip")
+        layout.hookPet("FloatingBattlePet_Show", "FloatingBattlePetTooltip")
         listen()
     else
         hookScript(GameTooltip, "OnTooltipSetItem", onTooltipItem_Legacy)

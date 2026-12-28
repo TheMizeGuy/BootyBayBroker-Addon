@@ -432,6 +432,9 @@ local function layRow(kit, row, width)
     end
     local left = room()
     local detailed = detailW > 0 and nameW + D.GAP + detailW <= left
+    local spare = left - nameW - (detailed and D.GAP + detailW or 0)
+    local extra = math.min(kit.coinRoom(line.copper), math.max(0, spare))
+    countW, left = countW + extra, left - extra
     row.cut = nameW > left or (detailW > 0 and not detailed)
     local edge = width - D.EDGE
     kit.middle(row.unit, row, edge - unitW, math.max(1, unitW))

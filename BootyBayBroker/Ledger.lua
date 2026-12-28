@@ -312,7 +312,7 @@ end
 --
 -- The one place that turns the addon's version and region token (`SoD-US`) into the website's
 -- flavour and region. Returns nil where the client cannot be placed, and callers must then send
--- nothing.
+-- nothing. The third result is the token itself, by which the addon keys and confirms what it saves.
 function BBB:UploadFlavorAndRegion()
     -- An unknown build would read as Classic Era, which is a guess.
     if guardedSelf(self, "UnmappedInterface") then return nil end
@@ -326,9 +326,8 @@ function BBB:UploadFlavorAndRegion()
 
     local flavor = WIRE_FLAVOR_BY_GAME_VERSION[guardedSelf(self, "GetGameVersion")]
     if not flavor then return nil end
-    -- Must run before the prefix is dropped: WoW Forever uploads only where its lanes are open, and a
-    -- Hardcore character (`HC-US`) would otherwise pass as a normal one. A region only supposed
-    -- places nobody.
+    -- Must run before the prefix is dropped: WoW Forever uploads only where its lanes are open, and
+    -- those of Hardcore (`HC-US`) open by themselves. A region only supposed places nobody.
     if flavor == "forever"
         and (guardedSelf(self, "IsCharacterUploadSupported", regionKey) ~= true
             or guardedSelf(self, "RegionUnsettled") == true) then
@@ -337,7 +336,7 @@ function BBB:UploadFlavorAndRegion()
     if flavor == "classic_era" then
         flavor = WIRE_FLAVOR_BY_SPECIAL_MODE[prefix] or flavor
     end
-    return flavor, region
+    return flavor, region, regionKey
 end
 
 local function wireFlavorAndRegion(self)
@@ -374,28 +373,32 @@ local function sameMarket(a, b)
         and a.regionCertain == b.regionCertain and a.realm == b.realm and a.faction == b.faction
 end
 
--- True where Bridge.lua has no such check; false where the check fails.
-local function rulesetConfirms(self, region)
+-- Whether `market` is of the ruleset and the region the client reports now. True where Bridge.lua
+-- has no such check; false where the check fails.
+local function rulesetConfirms(self, market)
     local confirm = self.ConfirmRulesetKey
     if type(confirm) ~= "function" then return true end
-    local ok, confirmed = pcall(confirm, self, region)
+    local ok, confirmed = pcall(confirm, self, BBB.ForeverRegionKey(market.region, market.realm))
     return ok and confirmed == true
 end
 
 -- Read again on every touch, because a character can change faction and Classic houses are split by
 -- faction. A reading that fails keeps the market held. On WoW Forever the market is cleared, and
 -- none is set, while the live ruleset does not confirm it, so Hardcore sales never go out under the
--- normal market.
+-- normal market, nor the reverse. Hardcore's is cleared, too, once the desktop app no longer carries
+-- it; the rows wait.
 local function refreshMarket(self, store)
     local held = store.market
-    if type(held) == "table" and held.gameVersion == "forever"
-        and not rulesetConfirms(self, held.region) then
+    if type(held) == "table" and held.gameVersion == "forever" and (not rulesetConfirms(self, held)
+        or BBB.IsHardcoreRealm(held.realm)
+            and not self:ForeverRegionOpen(BBB.ForeverRegionKey(held.region, held.realm))) then
         store.market = nil
     end
     local market = marketFor(self)
     if market == nil then return end
-    if market.gameVersion == "forever" and not rulesetConfirms(self, market.region) then
-        return
+    if market.gameVersion == "forever" then
+        if RC.undecided(self, market) then store.market = nil return end
+        if not rulesetConfirms(self, market) then return end
     end
     held = store.market
     if type(held) == "table" then
@@ -484,23 +487,27 @@ local function peekStore(self)
     return store, false
 end
 
--- Once the client says Hardcore, clear the normal WoW Forever market, so that a session recording
--- nothing cannot save it over the rows already there.
-function BBB:ReleaseRulesetLedgerBinding()
+-- Clears the normal WoW Forever market of `store` once the client says Hardcore.
+local function releaseBinding(self, store)
     if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
         return
     end
-    local store = peekStore(self)
-    if not store then return end
-    local held = store.market
-    if type(held) == "table" and held.gameVersion == "forever" then store.market = nil end
+    local held = store and store.market
+    if type(held) == "table" and held.gameVersion == "forever"
+        and not BBB.IsHardcoreRealm(held.realm) then
+        store.market = nil
+    end
 end
+
+-- So that a session recording nothing cannot save it over the rows already there.
+function BBB:ReleaseRulesetLedgerBinding() releaseBinding(self, peekStore(self)) end
 
 -- ── The previous era's rows ─────────────────────────────────────────────────
 --
--- After a sign-out or a change of account the older rows are never uploaded, but the player keeps
--- them: they move to `store.prior.rows` as `{ ordinal, at, packed, preImage }` and are the first to
--- go when the store is full. They use the same `chars` and `names` tables.
+-- After a sign-out, a change of account or a move from Hardcore to a normal realm the older rows are
+-- never uploaded, but the player keeps them: they move to `store.prior.rows` as `{ ordinal, at,
+-- packed, preImage }` and are the first to go when the store is full. They use the same `chars` and
+-- `names` tables.
 
 local function priorList(store)
     local prior = store.prior
@@ -643,9 +650,42 @@ local function ensureStoreIdentity(self, store)
     reidentify(self, store, owner)
 end
 
--- The writable store, made on first use; a new account moves its rows to `store.prior`. Damage to
--- `nextOrdinal`, `rows` or `keys` refuses the write, because they carry the evidence and its
--- identity. Everything else is reset, and the website drops the repeats that can cause.
+-- The store starts over and its rows move to `store.prior`.
+local function startEra(store, generation)
+    local carried = outgoingRows(store)
+    local seen = store.seen
+    GONE.signIn(store, carried)
+    store.generation = generation
+    store.nextOrdinal = 1
+    store.uploadedThru = 0
+    store.overflowSent = 0
+    store.overflowLost = 0
+    store.overflowAt = nil
+    store.rows = {}
+    store.keys = {}
+    if #carried > 0 then
+        -- The carried rows still point into the name tables, so those stay.
+        store.prior = { rows = carried }
+    else
+        store.prior = nil
+        store.chars = {}
+        store.names = {}
+    end
+    store.seen = {}
+    store.seenOrder = {}
+    store.retired = nil
+    if type(seen) == "table" then
+        for preImage, at in pairs(seen) do RC.unseen(store, preImage, at) end
+    end
+    store.market = nil
+    -- Row numbers restart at 1, so the store needs a new name (`ensureStoreIdentity`).
+    store.storeRef = nil
+    store.legacyUploadedThru = nil
+end
+
+-- The writable store, made on first use; a new account starts a new era. Damage to `nextOrdinal`,
+-- `rows` or `keys` refuses the write, because they carry the evidence and its identity. Everything
+-- else is reset, and the website drops the repeats that can cause.
 local function ledgerStore(self)
     if not laneEnabled() then return nil end
     local generation = self:CollectionGeneration()
@@ -657,37 +697,7 @@ local function ledgerStore(self)
         store = {}
         db.ledger = store
     end
-    if store.generation ~= generation then
-        local carried = outgoingRows(store)
-        local seen = store.seen
-        GONE.signIn(store, carried)
-        store.generation = generation
-        store.nextOrdinal = 1
-        store.uploadedThru = 0
-        store.overflowSent = 0
-        store.overflowLost = 0
-        store.overflowAt = nil
-        store.rows = {}
-        store.keys = {}
-        if #carried > 0 then
-            -- The carried rows still point into the name tables, so those stay.
-            store.prior = { rows = carried }
-        else
-            store.prior = nil
-            store.chars = {}
-            store.names = {}
-        end
-        store.seen = {}
-        store.seenOrder = {}
-        store.retired = nil
-        if type(seen) == "table" then
-            for preImage, at in pairs(seen) do RC.unseen(store, preImage, at) end
-        end
-        store.market = nil
-        -- Row numbers restart at 1, so the store needs a new name (`ensureStoreIdentity`).
-        store.storeRef = nil
-        store.legacyUploadedThru = nil
-    end
+    if store.generation ~= generation then startEra(store, generation) end
     if not validSafeInteger(store.nextOrdinal) then return nil end
     if type(store.rows) ~= "table" then return nil end
     if type(store.keys) ~= "table" then return nil end
@@ -1249,7 +1259,8 @@ end
 -- ── Retired observations ────────────────────────────────────────────────────
 --
 -- Identities whose mail has left the inbox, kept across a reload. The next identical sale then
--- counts as new.
+-- counts as new. `true` is a mail that was collected; `false` one that a list only left out, which takes
+-- its identity back when it is listed again.
 local MAX_LEDGER_RETIRED = 128
 
 -- Drops entries whose seen entry is gone and returns how many remain.
@@ -1257,7 +1268,7 @@ local function pruneRetired(store)
     local retired = store.retired
     local count = 0
     for preImage, value in pairs(retired) do
-        if value ~= true or store.seen[preImage] == nil then
+        if type(value) ~= "boolean" or store.seen[preImage] == nil then
             retired[preImage] = nil
         else
             count = count + 1
@@ -1266,8 +1277,9 @@ local function pruneRetired(store)
     return count
 end
 
--- Records that the mail with this identity has left the inbox; returns whether that is stored.
-function BBB:RetireLedgerObservation(preImage)
+-- Records that the mail with this identity has left the inbox, or with `lost` that a list only left it
+-- out; returns whether that is stored.
+function BBB:RetireLedgerObservation(preImage, lost)
     if type(preImage) ~= "string" then return false end
     local store, isLocal = peekStore(self)
     -- With no account in force, a sale the signed-in store booked is retired there.
@@ -1289,35 +1301,48 @@ function BBB:RetireLedgerObservation(preImage)
     end
     if type(store.retired) ~= "table" then store.retired = {} end
     local count = pruneRetired(store)
-    if store.retired[preImage] then return true end
+    if store.retired[preImage] ~= nil then
+        store.retired[preImage] = store.retired[preImage] or not lost
+        return true
+    end
     local order = store.seenOrder
     local index = 1
     while count >= MAX_LEDGER_RETIRED and index <= #order do
         local oldest = order[index]
-        if store.retired[oldest] then
+        if store.retired[oldest] ~= nil then
             store.retired[oldest] = nil
             count = count - 1
         end
         index = index + 1
     end
     if count >= MAX_LEDGER_RETIRED then return false end
-    store.retired[preImage] = true
+    store.retired[preImage] = not lost
     return true
 end
 
 local function retiredIn(store, preImage)
-    return type(store) == "table" and type(store.retired) == "table"
-        and type(store.seen) == "table" and store.retired[preImage] == true
-        and store.seen[preImage] ~= nil
+    if type(store) ~= "table" or type(store.retired) ~= "table" or type(store.seen) ~= "table"
+        or type(store.retired[preImage]) ~= "boolean" or store.seen[preImage] == nil then
+        return false
+    end
+    return store.retired[preImage] or "lost"
 end
 
--- Under an account the local store's answer counts too: an identity spent before the sign-in belongs to a row
--- that goes to the website as well.
+-- Whether this identity's mail has left the inbox: true, "lost" where a list only left it out, or false.
+-- A receipt already collected stays spent even before the first write under the new sign-in.
 function BBB:LedgerObservationRetired(preImage)
     if type(preImage) ~= "string" then return false end
-    if retiredIn(peekStore(self), preImage) then return true end
-    if self:CollectionGeneration() then return retiredIn(peekLocal(true), preImage) end
-    return retiredIn(bookedHistory(self), preImage)
+    local signedIn, before = retiredIn(readableStore(self), preImage), retiredIn(peekLocal(true), preImage)
+    return signedIn == true or before == true or signedIn or before
+end
+
+--- The mail of this identity, which a list had left out, is listed again.
+function BBB:ReviveLedgerObservation(preImage)
+    for _, store in pairs({ (readableStore(self)), (peekLocal(true)) }) do
+        if type(store.retired) == "table" and store.retired[preImage] == false then
+            store.retired[preImage] = nil
+        end
+    end
 end
 
 --- Whether an account is in force and this sale was booked before its sign-in, its letter still in the mailbox when
@@ -1330,13 +1355,14 @@ end
 
 --- Whether this sale, or one alike, is booked and has been forgotten since: a row still held, or the sums of those a
 --- full store gave up, know its letter. Until its first row under a new sign-in the store is the last one's.
-function BBB:LedgerObservationForgotten(preImage)
+function BBB:LedgerObservationForgotten(preImage, dated)
     local family, store = observationFamily(preImage), peekStore(self)
     local seen = store ~= nil and store.seen or {}
     store = store or readableStore(self)
     for occurrence = 1, family ~= nil and MAX_INVOICE_OCCURRENCE or 0 do
         local member = family .. occurrence
-        if seen[member] == nil and (RC.holds(store, member) or GONE.find(store, member) ~= nil) then return true end
+        if (not dated or not dated[occurrence]) and seen[member] == nil
+            and (RC.holds(store, member) or GONE.find(store, member) ~= nil) then return true end
     end
     return false
 end
@@ -1621,6 +1647,7 @@ end
 -- `again` says of each letter whose row went into the sums when that was booked: a hash of the letter's identity in
 -- eight digits and the time in ten, the newest last.
 GONE.AGAIN = 18
+GONE.CLOCK_BYTES = 20
 
 function GONE.mark(preImage)
     local n = 0
@@ -1638,6 +1665,16 @@ function GONE.give(store, row, preImage)
     local again = type(store.gone.again) == "string" and store.gone.again or ""
     again = again .. GONE.mark(preImage) .. ("%010.0f"):format(record.at)
     store.gone.again = again:sub(-GONE.AGAIN * MAX_LEDGER_SEEN_OBSERVATIONS)
+    -- Older files know only the booking time. Keep the family, occurrence and expiry separately
+    -- so even an older reader still understands every entry in `again`.
+    local family = observationFamily(preImage)
+    local occurrence = tonumber(preImage:match("(%d+)$"))
+    local expiry = family and decodeRow(store, row) and decoded[12]
+    if expiry and expiry < 1e10 and occurrence and occurrence >= 1 and occurrence <= MAX_INVOICE_OCCURRENCE then
+        local clocks = type(store.gone.clocks) == "string" and store.gone.clocks or ""
+        local note = GONE.mark(family) .. ("%02d%010.0f"):format(occurrence, expiry)
+        store.gone.clocks = (clocks .. note):sub(-GONE.CLOCK_BYTES * MAX_LEDGER_SEEN_OBSERVATIONS)
+    end
 end
 
 -- Where `again` names the letter, and `again` itself; nil where its row is in no sum.
@@ -1647,6 +1684,54 @@ function GONE.find(store, preImage)
     local mark, at = GONE.mark(preImage), 0
     repeat at = again:find(mark, at + 1, true) until at == nil or at % GONE.AGAIN == 1
     return at, again
+end
+
+-- A date alone is never evidence. Its full identity must still be in the sums.
+function GONE.invoiceDates(store, wanted, out)
+    local clocks = type(store.gone) == "table" and store.gone.clocks
+    if type(clocks) ~= "string" or #clocks % GONE.CLOCK_BYTES ~= 0 then return end
+    local names = {}
+    for family in pairs(wanted) do names[GONE.mark(family)] = family end
+    for i = 1, #clocks, GONE.CLOCK_BYTES do
+        local family = names[clocks:sub(i, i + 7)]
+        if family then
+            local n = tonumber(clocks:sub(i + 8, i + 9))
+            local expiry = tonumber(clocks:sub(i + 10, i + 19))
+            if n and n >= 1 and n <= MAX_INVOICE_OCCURRENCE and validSafeInteger(expiry)
+                and GONE.find(store, family .. n) then
+                out[family] = out[family] or {}
+                out[family][n] = expiry
+            end
+        end
+    end
+end
+
+--- The expiry by occurrence of each invoice family in this inbox. Read the ledger once per
+--- sweep, including the rows from before a sign-in. A row still present outranks the sums.
+function BBB:LedgerInvoiceExpiries(wanted)
+    local out = {}
+    local function read(store, rows, prior)
+        for _, row in ipairs(rows or {}) do
+            local key = type(row) == "table" and (prior and row[4] or not prior and store.keys[row[1]])
+            local family = observationFamily(key)
+            if wanted[family] and decodeRow(store, row) and decoded[12] then
+                local n = tonumber(key:match("(%d+)$"))
+                if n and n >= 1 and n <= MAX_INVOICE_OCCURRENCE then
+                    out[family] = out[family] or {}
+                    out[family][n] = decoded[12]
+                end
+            end
+        end
+    end
+    local store = readableStore(self)
+    if store then
+        GONE.invoiceDates(store, wanted, out)
+        read(store, priorList(store), true)
+        read(store, store.rows)
+    end
+    local before = peekLocal(true)
+    if before then read(before, before.rows) end
+    return out
 end
 
 -- The letter was booked again as `row`, so its first row leaves the sums.
@@ -2155,6 +2240,7 @@ function BBB:RecordLedgerObservation(kind, details)
         return false, "invalid_details"
     end
 
+    guardedSelf(self, "SealHardcoreFile")
     local store, isLocal = nil, false
     if self:CollectionGeneration() then
         store = ledgerStore(self)
@@ -2374,6 +2460,8 @@ end
 function BBB.KeptSameName(name, live)
     if type(name) ~= "string" or type(live) ~= "string" then return false end
     if name == live then return true end
+    -- The tag of a dead Hardcore character is no surname.
+    if RC.fallen(name) or RC.fallen(live) then return false end
     if guardedSelf(BBB, "GetGameVersion") ~= "forever" then return false end
     local constants = rawget(_G, "Constants")
     local separators = type(constants) == "table"
@@ -2681,7 +2769,9 @@ function BBB:MoveRecoveredInvoices()
         local row = store.rows[i]
         local details = RC.detailsOf(store, row)
         local ok, done = false, false
-        if details then ok, done = pcall(self.RecordLedgerObservation, self, RC.KIND, details) end
+        if details and not RC.fallen(details.character) then
+            ok, done = pcall(self.RecordLedgerObservation, self, RC.KIND, details)
+        end
         if ok and done then
             moved = moved + 1
             store.keys[row[1]] = nil
@@ -2958,14 +3048,16 @@ local function byProduct(row, names)
     return made
 end
 
---- Totals over the rows `filter` admits (`kind`, `character`, `since`). A `limit` is ignored,
---- because a total over part of the rows would be wrong. `classes` ignores the filter: it says what
---- this client has ever recorded. The records in `rows` are shared: read them, never write.
+--- Totals over the rows `filter` admits (`kind`, `character`, `since`, and `living` for all but a
+--- dead Hardcore character's). A `limit` is ignored, because a total over part of the rows would be
+--- wrong. `classes` ignores the filter: it says what this client has ever recorded. The records in
+--- `rows` are shared: read them, never write.
 function BBB:LedgerSummary(filter)
     if type(filter) ~= "table" then filter = nil end
     local kind = filter and filter.kind or nil
     local character = filter and filter.character or nil
     local since = filter and tonumber(filter.since) or nil
+    local living = filter and filter.living == true
 
     local out = {
         rows = {}, storedRows = 0,
@@ -2997,7 +3089,8 @@ function BBB:LedgerSummary(filter)
         if row.mailed > 0 then out.classes.mailed = true end
         if (kind == nil or row.kind == kind)
             and (character == nil or row.character == character)
-            and (since == nil or row.at >= since) then
+            and (since == nil or row.at >= since)
+            and not (living and RC.fallen(row.character)) then
             out.rows[#out.rows + 1] = row
             out.sales = out.sales + row.sale
             out.purchases = out.purchases + row.purchase
@@ -3476,15 +3569,7 @@ function IF.peek(self)
 end
 
 -- As `BBB:ReleaseRulesetLedgerBinding`, for this store's own market.
-function BBB:ReleaseRulesetItemFlowBinding()
-    if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
-        return
-    end
-    local store = IF.peek(self)
-    if not store then return end
-    local held = store.market
-    if type(held) == "table" and held.gameVersion == "forever" then store.market = nil end
-end
+function BBB:ReleaseRulesetItemFlowBinding() releaseBinding(self, IF.peek(self)) end
 
 -- Uploaded, or recorded before the player shared item history, so it will never be sent.
 function IF.spent(store, row, floor)
@@ -3747,11 +3832,12 @@ function BBB:RecordItemFlowObservation(kind, details)
     -- Before the store: a change of account keeps removals only while the character has a name.
     local character = playerName()
     if not character then return false, "store_unreadable" end
+    guardedSelf(self, "SealHardcoreFile")
     local store = IF.store(self)
     if not store then return false, "store_unreadable" end
     IF.maintain(self, store)
-    -- The desktop app could never send a row with no market (Hardcore on WoW Forever, or CN), so
-    -- none is written.
+    -- The desktop app could never send a row with no market (CN, or WoW Forever's Hardcore while it
+    -- is shut), so none is written.
     if type(store.market) ~= "table" then return false, "no_market" end
 
     local mergeKey = nil
@@ -3893,6 +3979,104 @@ function IF.leaves(live)
         end
     end
     return out
+end
+
+-- ── A Hardcore character on a normal realm ──────────────────────────────────
+--
+-- A dead Hardcore character can move to another ruleset, and this file with it. It starts a new record
+-- there, and what it traded before is never sent as that realm's (docs/game-versions.md). Those rows
+-- stay readable under the character's name with a tag, which makes them another's wherever a name is
+-- asked.
+RC.FALLEN = " (Hardcore)"
+
+function RC.fallen(name)
+    return type(name) == "string" and name:sub(-#RC.FALLEN) == RC.FALLEN
+end
+
+-- The mark this session found: the id of the Hardcore realm that the file was last saved on, or nil. What
+-- a logout writes is for the next one.
+function RC.marked()
+    local db = RC.mark == nil and characterDb() or nil
+    if db then RC.mark = type(db.hardcore) == "number" and db.hardcore end
+    return RC.mark or nil
+end
+
+--- Whether the character is still on the realm that was Hardcore when it last left.
+function BBB:WasHardcoreHere()
+    local id = RC.marked()
+    return id ~= nil and id == guardedSelf(self, "RegionRealmId")
+end
+
+-- Whether a marked file is on another realm, `market` is a normal one, and nothing has sealed it yet. Its
+-- rows may be a Hardcore character's, so they wait.
+function RC.undecided(self, market)
+    return RC.marked() ~= nil and not BBB.IsHardcoreRealm(market.realm) and not self:WasHardcoreHere()
+end
+
+-- A yes that is late comes within seconds of the login.
+RC.LATE_SECONDS = 60
+
+function RC.clock()
+    local now = BBB.PlainValue(BBB.ClientCall(_G.GetTime))
+    return type(now) == "number" and now or nil
+end
+
+--- At a logout. A yes first heard now marks nothing. A session that heard only no, and for longer than a
+--- yes is late, takes a wrong mark back.
+function BBB:NoteHardcoreFile()
+    local db, now = characterDb(), RC.clock()
+    if db == nil or (RC.heard == nil and not self:WasHardcoreHere()) then return end
+    local denied = guardedSelf(self, "ForeverRulesetNormal") == true
+    if RC.heard ~= nil then
+        if not denied and (now == nil or now ~= RC.heardAt) then db.hardcore = RC.heard end
+    elseif denied and now and RC.since and now - RC.since >= RC.LATE_SECONDS then
+        db.hardcore = nil
+    end
+end
+
+--- Asked at the login and before a trade is booked. The game can fail to say Hardcore for a moment, and
+--- a seal cannot be undone: only a plain no on another realm seals, in a session that heard no yes.
+--- `RC.heard` is the realm of that yes, `RC.heardAt` when it first came.
+function BBB:SealHardcoreFile()
+    local db, here, now = characterDb(), guardedSelf(self, "RegionRealmId"), RC.clock()
+    RC.since = RC.since or now
+    if guardedSelf(self, "ForeverRulesetHardcore") == true then
+        RC.heard, RC.heardAt = here or RC.heard, RC.heardAt or now
+        return
+    end
+    if RC.marked() == nil or RC.heard ~= nil or here == nil or self:WasHardcoreHere()
+        or guardedSelf(self, "ForeverRulesetNormal") ~= true then
+        return
+    end
+    -- The next capture says whose the recipes are.
+    if type(db.professions) == "table" then db.professions.identity = nil end
+    -- No page shows these, and they could never be sent.
+    db[IF.KEY] = nil
+    IF.forget(nil)
+    -- The second is Mail.lua's: another's is replaced, never booked.
+    for _, key in ipairs({ IF.LEFT_KEY, "heldInvoices" }) do
+        local held = db[key]
+        if type(held) == "table" and type(held.owner) == "string" and not RC.fallen(held.owner) then
+            held.owner = held.owner .. RC.FALLEN
+        end
+    end
+    for _, key in ipairs({ "ledger", LOCAL_LEDGER_KEY, RC.KEY }) do
+        local chars = type(db[key]) == "table" and db[key].chars or nil
+        for i, who in pairs(type(chars) == "table" and chars or {}) do
+            if type(who) == "string" and not RC.fallen(who) then chars[i] = who .. RC.FALLEN end
+        end
+    end
+    local store = db.ledger
+    if type(store) == "table" then
+        startEra(store, store.generation)
+        -- The Dashboard's month begins again as well.
+        if type(store.gone) == "table" then store.gone.sums, store.gone.before = "", nil end
+    end
+    RC.mark, db.hardcore = false, nil
+    -- Nor is any mail taken until now booked as a sale made here.
+    local at = addonClock(self)
+    if at then RC.bar(math.floor(at)) end
+    views.n = views.n + 1
 end
 
 -- For tests: the current item rows, decoded, oldest first.

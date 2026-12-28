@@ -135,7 +135,7 @@ end
 
 function L.first(fn, ...)
     local results = L.call(fn, ...)
-    return results and results[1] or nil
+    return results and BBB.PlainValue(results[1])
 end
 
 function L.now()
@@ -1407,7 +1407,7 @@ function L.kindOf(id, link)
     local held = L.kinds[id] or L.kinds[of]
     if held ~= nil then return held end
     local instant = L.call(L.itemCall("GetItemInfoInstant"), id)
-    local class = instant and L.int(instant[6], 0, 1000) or nil
+    local class = instant and L.int(instant[1], 1, L.MAX_ID) == id and L.int(instant[6], 0, 1000) or nil
     if L.GEAR[class or -1] then
         L.kinds[id] = "gear"
         return "gear"

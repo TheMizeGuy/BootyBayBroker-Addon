@@ -1,5 +1,5 @@
--- WoW Forever: the game's Sell slot fills in the cheapest listing of any variant of a piece of
--- gear. This puts in the price of the variant in the slot, and a line under the box gives its
+-- The game's Sell slot can suggest a different variant. Match only the variant in the slot.
+-- A line under the box gives its
 -- source and age or warns that a vendor pays more. Only post-hooks and `HookScript`, and no field
 -- on a Blizzard table. The one write is `PriceInput:SetAmount`, never over a price the player set
 -- or a stack they locked.
@@ -18,6 +18,8 @@ local BOXES = { "GoldBox", "SilverBox", "CopperBox" }
 -- and the Duration row, as wide as the sell frame's 363 less its padding of 11 and 10.
 local LINE = { DROP = -4, HEIGHT = 10, WIDTH = 342, FONT = "GameFontDisableSmall",
     LEVEL = 10 }
+-- Leave room for the taller Korean face above the Duration row.
+if type(BBB.RetailVariantName) == "function" then LINE.DROP, LINE.HEIGHT = -3, 11 end
 
 local function callable(value) return type(value) == "function" end
 
@@ -43,7 +45,7 @@ local function answer(object, method, ...)
 end
 
 local function copper(value)
-    value = tonumber(value)
+    value = tonumber(BBB.PlainValue(value))
     if not value or value ~= value or value < 1 or value >= 2 ^ 53
         or value ~= math.floor(value) then
         return nil
@@ -60,7 +62,9 @@ end
 -- Nil where the client answered a secret: a slot that cannot be read is never written.
 local function shown(object)
     local value = answer(object, "IsShown")
-    if value ~= nil and BBB.PlainValue(value) == nil then return nil end
+    if type(value) == "nil" then return false end
+    value = BBB.PlainValue(value)
+    if value == nil then return nil end
     return value == true
 end
 
@@ -137,21 +141,24 @@ local function linkOf(location)
     local read = api("C_Item", "GetItemLink")
     if read then
         local ok, link = pcall(read, location)
+        link = BBB.PlainValue(link)
         if ok and type(link) == "string" then return link end
     end
     local ok, bag, slot = call(location, "GetBagAndSlot")
+    bag, slot = BBB.PlainValue(bag), BBB.PlainValue(slot)
     local info = api("C_Container", "GetContainerItemInfo")
     if ok and type(bag) == "number" and type(slot) == "number" and info then
         local okInfo, record = pcall(info, bag, slot)
-        if okInfo and type(record) == "table" and type(record.hyperlink) == "string" then
-            return record.hyperlink
-        end
+        record = BBB.PlainValue(record)
+        local link = okInfo and type(record) == "table" and BBB.PlainValue(record.hyperlink) or nil
+        if type(link) == "string" then return link end
     end
     return nil
 end
 
 -- Returns the variant and the link's own item id, or nil, nil.
-local function variantOf(link)
+local function variantOf(link, key)
+    if callable(BBB.RetailVariantKey) then return BBB.RetailVariantKey(link, key) end
     local C = BBB.Containers
     local read = type(C) == "table" and C.PriceVariantOf or nil
     if not callable(read) or type(link) ~= "string" then return nil, nil end
@@ -170,11 +177,24 @@ end
 -- nil where the shipped table does not have it.
 local function slotVersion(frame)
     local ok, location = call(frame, "GetItem")
-    if not ok or type(location) ~= "table" or answer(location, "IsValid") ~= true then
+    location = BBB.PlainValue(location)
+    if not ok or type(location) ~= "table" or BBB.PlainValue(answer(location, "IsValid")) ~= true then
         return nil
     end
+    local key
+    if callable(BBB.RetailVariantKey) then
+        -- A broad equipment search can clear fields that still distinguish the held item.
+        local read = api("C_AuctionHouse", "GetItemKeyFromItem")
+        if not read then return nil end
+        local got, held = pcall(read, location)
+        key = got and BBB.PlainValue(held) or nil
+        if type(key) ~= "table" then return nil end
+    end
     local link = linkOf(location)
-    local variant, itemId = variantOf(link)
+    local variant, itemId = variantOf(link, key)
+    if type(variant) == "string" and itemId and BBB.RetailVariantItemId(variant) == itemId then
+        return { link = link, itemId = itemId, variant = variant, location = location, retail = true }
+    end
     if not variant or not itemId or ask("ItemVersionKind", itemId) ~= "versions" then
         return nil
     end
@@ -188,53 +208,68 @@ end
 
 -- A row without a link does not count.
 local function sameVersion(info, version)
-    if type(info) ~= "table" or type(info.itemLink) ~= "string" then return false end
-    local variant, id = variantOf(info.itemLink)
+    if type(info) ~= "table" then return false end
+    local link, key = BBB.PlainValue(info.itemLink), BBB.PlainValue(info.itemKey)
+    if type(link) ~= "string" or type(key) ~= "table" then return false end
+    local variant, id = variantOf(link, key)
     if id ~= version.itemId or variant ~= version.variant then return false end
-    local key = info.itemKey
-    local suffix = type(key) == "table" and tonumber(key.itemSuffix or 0) or nil
+    if version.retail then return BBB.PlainValue(info.quantity) == 1 end
+    local suffix = tonumber(BBB.PlainValue(key.itemSuffix) or 0)
     if suffix == nil then return false end
     return suffix == 0 or (version.suffix ~= nil and suffix == version.suffix)
 end
 
 local function keyIdentity(key)
     if type(key) ~= "table" then return nil end
-    return ("%s:%s:%s:%s"):format(tonumber(key.itemID) or 0, tonumber(key.itemLevel) or 0,
-        tonumber(key.itemSuffix) or 0, tonumber(key.battlePetSpeciesID) or 0)
+    local function part(name)
+        local raw = key[name]
+        if type(raw) == "nil" then return 0 end
+        return tonumber(BBB.PlainValue(raw)) or "?"
+    end
+    local identity = ("%s:%s:%s:%s:%s:%s"):format(part("itemID"), part("itemLevel"), part("itemSuffix"),
+        part("battlePetSpeciesID"), part("craftedSecondaryStat1"), part("craftedSecondaryStat2"))
+    if identity:find("?", 1, true) then return nil end
+    return identity
 end
 
 local function fullSet(key)
     local full = api("C_AuctionHouse", "HasFullItemSearchResults")
     if not full then return false end
     local ok, all = pcall(full, key)
-    return ok and all == true
+    return ok and BBB.PlainValue(all) == true
 end
 
 -- Whether the list is sorted by buyout, cheapest first, so its first page holds the cheapest rows.
 local function cheapestFirst(frame)
     local okContext, context = call(frame, "GetSearchContext")
+    context = BBB.PlainValue(context)
     if not okContext or context == nil then return false end
-    local sorts = answer(state.host, "GetSortsForContext", context)
-    local first = type(sorts) == "table" and field(sorts, 1) or nil
+    local sorts = BBB.PlainValue(answer(state.host, "GetSortsForContext", context))
+    local first = type(sorts) == "table" and BBB.PlainValue(field(sorts, 1)) or nil
     local enum = ns("Enum")
     local order = enum and field(enum, "AuctionHouseSortOrder") or nil
     local buyout = type(order) == "table" and field(order, "Buyout") or nil
-    return type(first) == "table" and buyout ~= nil and field(first, "sortOrder") == buyout
-        and field(first, "reverseSort") ~= true
+    local reverse = field(first, "reverseSort")
+    if type(reverse) ~= "nil" and BBB.PlainValue(reverse) ~= false then return false end
+    return type(first) == "table" and buyout ~= nil and BBB.PlainValue(field(first, "sortOrder")) == buyout
 end
 
 -- Returns the list's key, or nil where the list shows none.
 local function eachRow(frame, fn)
-    local key = field(frame, "listDisplayedItemKey")
+    local key = BBB.PlainValue(field(frame, "listDisplayedItemKey"))
     if type(key) ~= "table" then return nil end
     local count, info = api("C_AuctionHouse", "GetNumItemSearchResults"),
         api("C_AuctionHouse", "GetItemSearchResultInfo")
     if not count or not info then return nil end
     local ok, n = pcall(count, key)
-    n = ok and tonumber(n) or 0
+    n = ok and tonumber(BBB.PlainValue(n)) or 0
+    if callable(BBB.RetailVariantKey) and (n > 5000 or n ~= math.floor(n) or n < 0) then return nil end
     for i = 1, math.min(n, 5000) do
         local okRow, row = pcall(info, key, i)
-        if okRow and type(row) == "table" then fn(row) end
+        row = BBB.PlainValue(row)
+        if okRow and type(row) == "table" then
+            fn(row)
+        elseif callable(BBB.RetailVariantKey) then return nil end
     end
     return key
 end
@@ -262,7 +297,7 @@ local function rowsReading(frame, version, heard, fresh)
     local reading, ids, sum, first, last = { count = 0 }, 0, 0, 0, 0
     local key = eachRow(frame, function(row)
         reading.count = reading.count + 1
-        local id = tonumber(row.auctionID) or 0
+        local id = tonumber(BBB.PlainValue(row.auctionID)) or 0
         local buyout = copper(row.buyoutAmount)
         ids, sum, last = ids + id, sum + (buyout or 0), id
         if reading.count == 1 then first = id end
@@ -274,8 +309,9 @@ local function rowsReading(frame, version, heard, fresh)
         end
     end)
     if key == nil then return nil end
-    if version ~= nil and tonumber(key.itemID) ~= version.itemId then return nil end
+    if version ~= nil and tonumber(BBB.PlainValue(key.itemID)) ~= version.itemId then return nil end
     local identity = keyIdentity(key)
+    if identity == nil then return nil end
     -- `%.0f`, never `%d`: the client refuses an integer conversion from 2^31 up, and a few dozen
     -- auction ids add up to more.
     local print = ("%.0f:%.0f:%.0f:%.0f:%.0f"):format(reading.count, ids, sum, first, last)
@@ -293,8 +329,8 @@ local function priorIsAnotherVariant(frame, version, prior)
         if copper(row.buyoutAmount) ~= prior then return end
         if sameVersion(row, version) then
             own = true
-        elseif type(row.itemLink) == "string" then
-            local variant, id = variantOf(row.itemLink)
+        elseif type(BBB.PlainValue(row.itemLink)) == "string" then
+            local variant, id = variantOf(BBB.PlainValue(row.itemLink), BBB.PlainValue(row.itemKey))
             if id == version.itemId and variant ~= nil and variant ~= version.variant then
                 other = true
             end
@@ -326,13 +362,26 @@ local function heldFigure(version)
     if not figure or quote.buyoutUnsupported then return nil end
     local at, now = ask("QuoteFigureStamp", quote), ask("ServerNow")
     local maxAge = tonumber(BBB.HELD_VERDICT_MAX_AGE_SECONDS)
+    if version.retail then
+        local scan = quote.source == "scan" and quote.rowFromScan and quote.fromScan
+            and quote.rowSource == "scan" and quote.rowAsOf == at
+        if quote.notListed or quote.packaged or quote.fromPeer or quote.peerLed or quote.buyout ~= figure
+            or (quote.source ~= "delivered" and not scan)
+            or quote.asOf ~= at or (tonumber(quote.auctions) or 0) < 2
+            or not now or not at or at > now then return nil end
+        maxAge = math.min(maxAge or 0, 3600)
+    end
     if type(at) ~= "number" or type(now) ~= "number" or not maxAge or now - at > maxAge then
         return nil
     end
     -- Read before the player's own last post or cancel of this version, it may be that very listing's
     -- price (as steps.heldStands in AHPost.lua).
     local suffix = 0
-    if version.variant ~= nil then suffix = ask("ItemSuffixOfBonus", version.variant) end
+    if version.retail then
+        suffix = nil
+    elseif version.variant ~= nil then
+        suffix = ask("ItemSuffixOfBonus", version.variant)
+    end
     for _, act in ipairs({ "AHPostLastPostedAt", "AHPostLastCancelledAt" }) do
         local acted = ask(act, version.itemId, suffix)
         if type(acted) == "number" and acted >= at then return nil end
@@ -364,7 +413,7 @@ local function grain(value)
     local supports = api("C_AuctionHouse", "SupportsCopperValues")
     local ok, copperValues = false, false
     if supports then ok, copperValues = pcall(supports) end
-    if ok and copperValues == true then return value end
+    if ok and BBB.PlainValue(copperValues) == true then return value end
     return math.max(COPPER_PER_SILVER, math.floor(value / COPPER_PER_SILVER) * COPPER_PER_SILVER)
 end
 
@@ -488,7 +537,7 @@ end
 
 local function enabled()
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
-    if ask("GetGameVersion") ~= "forever" then return false end
+    if not ask("AHSellSlotOffered") then return false end
     return ask("Preference", PREFERENCE) == true
 end
 
@@ -514,7 +563,7 @@ local function vendorPays(location)
     local _, bag, slot = call(location, "GetBagAndSlot")
     if ask("MerchantRefuses", id, BBB.PlainValue(bag), BBB.PlainValue(slot)) then return 0 end
     local price = sellPriceOf(get, link)
-    if price == nil then price = id and sellPriceOf(get, id) or nil end
+    if price == nil and not callable(BBB.RetailVariantName) then price = id and sellPriceOf(get, id) or nil end
     return price
 end
 
@@ -626,7 +675,14 @@ end
 -- replaces any other words. A line under another frame's box is left alone.
 local function redraw(frame)
     if frame == nil then return end
-    local held, own = heldWords(frame)
+    local held, own
+    -- Retail's lock notice already stands under the Create Auction button in AHSellBait.
+    if not callable(BBB.RetailVariantName) then
+        held, own = heldWords(frame)
+    elseif ownHeld(frame) then
+        if state.lineOn == frame then hideLine() end
+        return
+    end
     if own then return showLine(frame, nil, held) end
     local words, warning, whole, ours, short = nil, nil, nil, false, nil
     if enabled() and BBB.PlainValue(answer(frame, "IsVisible")) == true then
@@ -685,7 +741,7 @@ local function autoPopulates()
     local auto = api("C_AuctionHouse", "ShouldAutoPopulatePrice")
     if not auto then return false end
     local ok, populates = pcall(auto)
-    return ok and populates == true
+    return ok and BBB.PlainValue(populates) == true
 end
 
 local function write(input, value)
@@ -730,7 +786,7 @@ local function evaluate(frame, pass)
     -- Who set the box since the last look, noted even while this file may not write.
     if amount ~= slot.box then
         local pick = pass and copper(answer(frame, "GetSearchResultPrice")) or nil
-        local default = tonumber(answer(frame, "GetDefaultPrice"))
+        local default = tonumber(BBB.PlainValue(answer(frame, "GetDefaultPrice")))
         if amount ~= default and amount ~= pick then
             playerOwns(version.location)
             return
@@ -755,8 +811,13 @@ local function evaluate(frame, pass)
         return
     end
     local rows = rowsReading(frame, version, false, false)
+    if rows and version.retail then
+        local now = serverNow()
+        if not now or not rows.at or now < rows.at or now - rows.at > 60 then rows = nil end
+    end
     local held, heldQuote = nil, nil
-    if rows ~= nil and not (rows.own ~= nil and (rows.full or rows.cheapestFirst)) then
+    if rows ~= nil and not (rows.own ~= nil and (rows.full or rows.cheapestFirst))
+        and not (version.retail and rows.full and not rows.own) then
         held, heldQuote = heldFigure(version)
     end
     local figure, kind = decide(rows, held)
@@ -795,7 +856,7 @@ local function toldLate(slot, userInput)
 end
 
 local function onBoxChanged(_, userInput)
-    if state.writing or state.inPass or toldLate(state.slot, userInput) then return end
+    if state.writing or state.inPass or toldLate(state.slot, BBB.PlainValue(userInput)) then return end
     contained(boxChanged)
 end
 
@@ -839,7 +900,9 @@ local function onResults(event, payload)
     local listKey = field(frame, "listDisplayedItemKey")
     local identity = keyIdentity(listKey)
     if identity == nil then return end
-    rowsReading(frame, nil, true, keyIdentity(payload) == identity)
+    local same = keyIdentity(BBB.PlainValue(payload)) == identity
+    if callable(BBB.RetailVariantName) and not same then return end
+    rowsReading(frame, nil, true, same)
     if state.slot == nil or not shown(frame) then return end
     local after = api("C_Timer", "After")
     if event ~= "ITEM_SEARCH_RESULTS_UPDATED" or not after then return lookNow() end
@@ -922,7 +985,7 @@ end
 
 local function onWatcherEvent(_, event, payload)
     if event == "ADDON_LOADED" then
-        if payload == BLIZZARD_ADDON then install() end
+        if BBB.PlainValue(payload) == BLIZZARD_ADDON then install() end
     elseif event == "ITEM_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_ADDED" then
         onResults(event, payload)
     end
@@ -973,5 +1036,5 @@ end
 function BBB:AHSellSlotOffered()
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
     local ok, version = pcall(self.GetGameVersion, self)
-    return ok and version == "forever"
+    return ok and (version == "forever" or version == "retail")
 end

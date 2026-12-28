@@ -342,7 +342,7 @@ function BBB:GoldSourcesNote()
             if index < oldest then held[scale][index] = nil end
         end
     end
-    local summary = ask("LedgerSummary", { since = now - (S.DAYS + 1) * S.DAY })
+    local summary = ask("LedgerSummary", { since = now - (S.DAYS + 1) * S.DAY, living = true })
     for _, row in ipairs(type(summary) == "table" and type(summary.rows) == "table" and summary.rows or {}) do
         local at = S.whole(row.at)
         for scale, oldest in pairs(at ~= nil and first or {}) do

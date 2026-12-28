@@ -112,7 +112,7 @@ local function replicateLaneSupported()
     -- own proof.
     if version == "retail" then
         local own = BBB.RetailOwnScanMarket
-        if type(own) ~= "function" then return false end
+        if type(own) ~= "function" or not shared.retail then return false end
         local read, market = pcall(own, BBB)
         if not read or market ~= true then return false end
     end
@@ -152,7 +152,7 @@ local function throttleReady()
     if not f then return nil end
     local ok, ready = pcall(f)
     if not ok then return nil end
-    return ready and true or false
+    return BBB.PlainValue(ready) == true
 end
 
 local function answersTrue(method, ...)
@@ -598,15 +598,19 @@ local function extractRow(index, info, timeLeftAt, linkAt)
     return row, true, itemID
 end
 
+local function keepLow(scan, id, unit)
+    local held = scan.priceMap[id]
+    if not held or unit < held then scan.priceMap[id] = unit end
+end
+
+if shared.retail then shared.retail.keepLow = keepLow end
+
 -- The price is noted even for a row past the export's limit: the list is in no price order, so a
 -- part of it proves no item's cheapest.
 local function bankRow(row)
     local itemID, unit = row[1], row[3]
     -- A bid alone prices nothing.
-    if unit > 0 then
-        local held = visit.priceMap[itemID]
-        if held == nil or unit < held then visit.priceMap[itemID] = unit end
-    end
+    if unit > 0 then keepLow(visit, itemID, unit) end
     local rows = visit.rows
     -- Checked before the append, so a market that exactly fills the limit stays whole. Where whole
     -- items are exported, the rows past it are still held, for that choice and for the store's
@@ -1302,12 +1306,10 @@ local function settleRead()
     settle("replicate-complete", true)
 end
 
--- ── The price-only read (a Retail visit) ────────────────────────────────────
+-- ── The Retail read ─────────────────────────────────────────────────────────
 --
--- One lowest unit price per item id and no rows, since a Retail scan is never uploaded. Item id,
--- count and buyout answer before the item's data loads, so nothing waits. The buyout is the whole
--- row's, commodities included. Only a whole read is published: a listing with no item id withholds
--- every price, one with impossible values its own item's.
+-- Item id, count and buyout answer before item data loads. Only a whole read can be shared.
+-- An unnamed listing withholds every price. An unreadable version withholds its own item's.
 
 -- The client drops its item answers past about 2,000 rows in one frame, so a setting may lower this
 -- and never raise it.
@@ -1316,31 +1318,28 @@ local PRICE_ROWS_PER_TURN_MAX = 2000
 local PRICE_TURN_MS_MAX = 4
 -- As many as one stored chunk holds.
 local PRICE_PAIRS_PER_TURN = 2000
--- The highest price ScanPrices.lua accepts.
-local PRICE_MAX_COPPER = 10 ^ 12
 -- A list seen to grow must keep its count this long before the read is whole.
 local PRICE_SETTLE_SECONDS = 0.5
 
--- Rows, milliseconds, and the clock that measures them, nil where there is none.
+-- Rows and time budget for one frame.
 local function priceTurnBounds()
     local rows = BBB.StoredBound(BBB.SCAN_PRICE_ROWS_PER_TICK, PRICE_ROWS_PER_TURN_MAX)
     if rows > PRICE_ROWS_PER_TURN_MAX then rows = PRICE_ROWS_PER_TURN_MAX end
     if rows < 1 then rows = 1 end
     local ms = BBB.StoredBound(BBB.SCAN_WORK_BUDGET_MS, 2)
     if ms > PRICE_TURN_MS_MAX then ms = PRICE_TURN_MS_MAX end
-    local clock = rawget(_G, "debugprofilestop")
-    if type(clock) ~= "function" then clock = nil end
-    return floor(rows), ms, clock
+    return floor(rows), ms
 end
 
 local storePrices
 
 local function packPriceTurn(forGeneration)
     if not visit or visit.generation ~= forGeneration or not visit.packing then return end
-    local _, budgetMs, clock = priceTurnBounds()
-    local startedAt = clock and clock()
+    shared.retail.checkCapture(visit)
+    local _, budgetMs = priceTurnBounds()
+    local startedAt = profileNow()
     local done = visit.packing:step(PRICE_PAIRS_PER_TURN,
-        clock and function() return clock() - startedAt >= budgetMs end)
+        startedAt and function() return (profileNow() or startedAt) - startedAt >= budgetMs end)
     noteWork(startedAt, true)
     if not done then
         if BBB.ClientAfter and BBB.ClientAfter(0, function() packPriceTurn(forGeneration) end) then
@@ -1365,10 +1364,10 @@ settlePrices = function(stopReason, complete)
     if complete then
         for itemID in pairs(visit.withheld) do visit.priceMap[itemID] = nil end
         -- Another addon's answer that prices nothing replaces nothing.
-        if visit.foreign and next(visit.priceMap) == nil then complete = false end
+        if visit.foreign and next(visit.priceMap) == nil and visit.retail.keys == 0 then complete = false end
     end
     if complete then
-        visit.packing = records.newSummaryPacker(visit.priceMap)
+        visit.packing = shared.retail.packer(visit, records.newSummaryPacker(visit.priceMap))
         visit.priceStop = stopReason
         local forGeneration = visit.generation
         if not (BBB.ClientAfter and BBB.ClientAfter(0, function() packPriceTurn(forGeneration) end))
@@ -1414,6 +1413,10 @@ storePrices = function()
     visit = nil
     generation = generation + 1
     local stopReason, rows = current.priceStop, current.readCursor or 0
+    if current.foreign and not next(current.priceMap) and (current.retail.priced or 0) == 0 then
+        settleRecord(current, false)
+        return stopReason
+    end
     local record = current.record
     if record then
         record.listingsSeen = current.listingsSeen
@@ -1433,8 +1436,13 @@ storePrices = function()
         settleRecord(current, false)
         return "no-consent"
     end
+    -- The list may have grown again while the local summaries were packing.
+    if current.retail.capture then
+        local total = listCountNow()
+        if total and total > 0 and total ~= rows then current.retail.capture = nil end
+    end
     local storeStartedAt = profileNow()
-    local stored = records.store({}, {
+    local stored, _, sharedRows = records.store({}, {
         region = current.region,
         scanType = "getAll",
         startedAt = current.startedAt,
@@ -1442,6 +1450,8 @@ storePrices = function()
         manual = current.manual,
         priceMap = current.priceMap,
         ownedPrices = true,
+        versions = current.retail,
+        retailVisit = current,
         localOnly = current.foreign or current.dest == "kept" or current.dest == "local",
         origin = current.foreign and "foreign" or current.dest == "kept" and "kept" or nil,
         summaryPacked = current.packing:chunks(),
@@ -1456,8 +1466,7 @@ storePrices = function()
         },
     })
     if stored and record and type(record.key) == "string" and not current.foreign then
-        -- A Retail scan is never uploaded, whatever its destination says.
-        noteUnsaved(record, true)
+        noteUnsaved(record, not sharedRows)
         notifyScanState()
     end
     settleRecord(current, stored)
@@ -1485,7 +1494,7 @@ local function listStillAnswers()
     local count = houseCall("GetNumReplicateItems")
     if not count then return false end
     local ok, n = pcall(count)
-    n = ok and boundedInteger(tonumber(n), 0, INT4_MAX)
+    n = ok and boundedInteger(tonumber(BBB.PlainValue(n)), 0, INT4_MAX)
     if not n then return false end
     if n > visit.listingsSeen then
         visit.listingsSeen, visit.readLast = n, n - 1
@@ -1500,57 +1509,63 @@ end
 local function readPriceRows()
     local info = houseCall("GetReplicateItemInfo")
     if not info or not listStillAnswers() then return "gone" end
-    local rowBudget, budgetMs, clock = priceTurnBounds()
+    local rowBudget, budgetMs = priceTurnBounds()
     local exists, classes = existenceReader(), records.itemClassReader()
-    local priceable = records.ownScanPriceable
-    local prices, verdicts, withheld = visit.priceMap, visit.verdicts, visit.withheld
+    local linkAt = variantRead.reads()
+    local plain, scan = BBB.PlainValue, visit.retail
+    local timeLeftAt = shared.retail.checkCapture(visit) and houseCall("GetReplicateItemTimeLeft")
+    local verdicts, withheld = visit.verdicts, visit.withheld
     local cursor, last = visit.readCursor, visit.readLast
-    local unnamed = visit.unnamed
-    local startedAt = clock and clock()
-    local processed = 0
-    while cursor <= last and processed < rowBudget do
-        if clock and processed > 0 and processed % 8 == 0
-            and clock() - startedAt >= budgetMs
-        then
-            break
+    local unnamed, startedAt, processed = visit.unnamed, profileNow(), 0
+    while processed < rowBudget do
+        if startedAt and processed > 0 and processed % 8 == 0
+            and (profileNow() or startedAt) - startedAt >= budgetMs then break end
+        if cursor > last then
+            if scan.waiting == 0 and (not scan.capture or scan.cursor > #scan.indexes) then break end
+            -- Leave at least one frame between the first and last read of an unloaded link.
+            if cursor ~= visit.readCursor then break end
+            shared.retail.retry(visit, linkAt)
+        else
+            local _, _, count, _, _, _, _, minBid, _, buyout, _, _, _, _, _, _, itemID, loaded = info(cursor)
+            itemID = boundedInteger(plain(itemID), 1, INT4_MAX)
+            count = boundedInteger(plain(count), 0, INT4_MAX)
+            local absent = type(buyout) == "nil"
+            buyout = boundedInteger(plain(buyout), 0, JS_SAFE_INTEGER_MAX)
+            minBid = boundedInteger(plain(minBid), 0, JS_SAFE_INTEGER_MAX)
+            local simple, version, waiting
+            if not itemID then
+                unnamed = unnamed + 1
+            elseif not count or (not buyout and not absent)
+                or (count > 0 and (buyout or 0) == 0 and (minBid or 0) == 0) then
+                shared.retail.withhold(visit, itemID)
+            elseif count > 0 and (not withheld[itemID] or scan.capture) then
+                local kind = verdicts[itemID]
+                if kind == nil then
+                    local base, exact = records.ownScanPriceable(itemID, classes)
+                    kind = base or (exact and "version") or false
+                    if kind and exists then
+                        local read, answer = pcall(exists, itemID)
+                        if read and plain(answer) == false then kind = false end
+                    end
+                    verdicts[itemID] = kind
+                end
+                if kind then
+                    simple = kind == true
+                    version, waiting = shared.retail.listing(visit, cursor, itemID, count,
+                        buyout or 0, minBid, simple, linkAt, plain(loaded))
+                end
+            end
+            if scan.capture then
+                shared.retail.captureLot(scan, timeLeftAt, cursor, itemID, count, absent and 0 or buyout,
+                    minBid, simple, version, waiting)
+            end
+            cursor = cursor + 1
         end
-        local _, _, count, _, _, _, _, minBid, _, buyout, _, _, _, _, _, _, itemID = info(cursor)
-        cursor = cursor + 1
         processed = processed + 1
-        if type(itemID) ~= "number" or itemID < 1 or itemID > INT4_MAX
-            or itemID ~= floor(itemID)
-        then
-            unnamed = unnamed + 1
-        elseif type(count) ~= "number" or count ~= floor(count)
-            or (buyout ~= nil and (type(buyout) ~= "number" or buyout ~= buyout))
-            or (count >= 1 and (buyout == nil or buyout == 0)
-                and not (type(minBid) == "number" and minBid > 0))
-        then
-            withheld[itemID] = true
-        elseif count >= 1 and buyout ~= nil and buyout >= 1 and buyout <= JS_SAFE_INTEGER_MAX
-        then
-            local priced = verdicts[itemID]
-            if priced == nil then
-                priced = true
-                if exists then
-                    local read, answer = pcall(exists, itemID)
-                    priced = not (read and answer == false)
-                end
-                priced = priced and priceable(itemID, classes)
-                verdicts[itemID] = priced
-            end
-            if priced then
-                local unit = floor(buyout / count)
-                if unit >= 1 and unit <= PRICE_MAX_COPPER then
-                    local held = prices[itemID]
-                    if held == nil or unit < held then prices[itemID] = unit end
-                end
-            end
-        end
     end
     visit.readCursor, visit.unnamed = cursor, unnamed
-    if cursor <= last then return false end
-    -- Another part may have landed during this turn.
+    if cursor <= last or scan.waiting > 0
+        or (scan.capture and scan.cursor <= #scan.indexes) then return false end
     if processed > 0 then
         if not listStillAnswers() then return "gone" end
         if cursor <= visit.readLast then return false end
@@ -2152,7 +2167,11 @@ local function readMarket()
     local total = 0
     if count then
         local ok, n = pcall(count)
-        total = wholeCount((ok and tonumber(n)) or 0)
+        total = wholeCount((ok and tonumber(BBB.PlainValue(n))) or 0)
+    end
+    -- The client can fire an update on an old list. A matching count alone cannot date it.
+    if visit.retail and (not visit.ownRequestSeen or visit.before == nil or visit.before == total) then
+        visit.retail.capture = nil
     end
     visit.listingsSeen = total
     visit.readCursor = 0
@@ -2364,7 +2383,16 @@ end
 -- allowance window, so only one outside it is noted. WoW Forever keeps one slot: requests to two
 -- markets make a "mixed" note, which holds every visit until its window ends and is never read.
 local function noteForeignRequest()
-    if sendingOwn or not replicateLaneSupported() or allowanceWait() then return end
+    if sendingOwn then
+        if visit and visit.retail and visit.retail.capture then
+            if visit.ownRequestSeen then visit.retail.capture = nil end
+            visit.ownRequestSeen = true
+        end
+        return
+    end
+    -- The answer identifies no sender, even if the competing request was to this same house.
+    if visit and visit.retail then visit.retail.capture = nil end
+    if not replicateLaneSupported() or allowanceWait() then return end
     local region = BBB.ClientCall(BBB.GetUploadRegionKey, BBB)
     local atOpen = answersTrue("IsAuctionHouseOpen")
     local asked = noteAsked(region, houseTag())
@@ -2530,6 +2558,7 @@ requestMarket = function(announce)
     visit.sentOpen = gate == true and retailOrForever()
     -- The list loaded now, which an event may still find before the answer comes (`oldListStands`).
     visit.before = retailOrForever() and listCountNow() or nil
+    if visit.retail then shared.retail.checkCapture(visit) end
     sendingOwn = true
     local ok = pcall(replicate)
     sendingOwn = false
@@ -2564,13 +2593,7 @@ beginVisit = function(manual, foreign)
     end
     if not region or not BBB:ScanSweepAllowed(region) then
         if manual then
-            if not region and type(BBB.ForeverRulesetUnreadable) == "function"
-                and BBB:ForeverRulesetUnreadable() then
-                -- The same sentence as in /bbb status.
-                BBB:Print(BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE",
-                    "Collection is off because the game does not say whether this WoW"
-                    .. " Forever realm is hardcore") .. ".")
-            elseif not region or not BBB:HasSweepLane(region) then
+            if not region or not BBB:HasSweepLane(region) then
                 BBB:Print(BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
                     "Auction scan sharing is not available for this game version or region")
                     .. ".")
@@ -2646,6 +2669,7 @@ beginVisit = function(manual, foreign)
         -- buyout, items with an impossible listing, and listings that named no item.
         verdicts = priceOnly and {} or nil,
         withheld = priceOnly and {} or nil,
+        retail = priceOnly and shared.retail.begin() or nil,
         unnamed = 0,
         -- "Neutral" for a goblin house filed as its own market, else nil. Read again only while the
         -- request is unsent.
@@ -2700,6 +2724,11 @@ beginVisit = function(manual, foreign)
         unresolved = 0,
         resolveStartedAt = nil,
     }
+    if priceOnly and manual and not foreign and replicateHooked
+        and not (ownAsked and askedWait(ownAsked) > 0)
+        and not (foreignAsked and askedWait(foreignAsked) > 0) then
+        shared.retail.startCapture(visit)
+    end
     visit.record = beginVisitRecord()
     return visit
 end
@@ -2879,6 +2908,7 @@ function BBB:OnReplicateAuctionHouseClosed()
 end
 
 function BBB:OnReplicatePlayerLogout()
+    if shared.retail then shared.retail.checkStore() end
     if not replicateLaneSupported() then return end
     finishVisitNow()
 end
@@ -3004,6 +3034,7 @@ end
 
 -- Both listeners check the house themselves, because it may be known only after login.
 function BBB:InitReplicateScan()
+    if shared.retail then shared.retail.checkStore() end
     -- `RegisterEvent` would replace another module's handler for the same event.
     if type(self.AddEventListener) == "function" then
         self:AddEventListener("AUCTION_HOUSE_SHOW", "OnReplicateAuctionHouseShow", 10)
@@ -3025,6 +3056,10 @@ end
 
 -- The desktop app's policy changed during the session.
 function BBB:ReplicateLaneMoved()
+    if shared.retail then
+        if not shared.retail.checkStore() then unsavedKeys = {} end
+        if visit then shared.retail.checkCapture(visit) end
+    end
     if not visit then return end
     -- A withdrawal ends the visit at once, unless it was already in force when the visit began.
     if marketRevoked() then

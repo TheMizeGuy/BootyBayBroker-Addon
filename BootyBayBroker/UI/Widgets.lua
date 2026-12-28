@@ -10690,7 +10690,7 @@ end
 -- ── UI.SourceAgeChip — where a figure came from, and how old it is ──────────
 --
 -- Reads no price: `SetQuote` takes a quote the surface has read, `SetLegend(name, asOf)` a task
--- list's own. opts: point, width, font, color, figure ("market" for the market value's age), still
+-- list's own, `SetRead(asOf)` a figure just read at the auction house. opts: point, width, font, color, figure ("market" for the market value's age), still
 -- (the age does not count on by itself), bare (without the verb: "2 m ago"), lead (a resolver for
 -- whose figure it is, said first).
 UI.SOURCE_AGE_COARSE_SECONDS = 60
@@ -10716,6 +10716,11 @@ function UI.SourceAgeChip(parent, opts)
             local ok, t, builtIn = pcall(BBB.SourceAttributionText, BBB, self._legendName,
                 self._legendAsOf)
             if ok and type(t) == "string" then text, trusted = t, builtIn == true end
+        elseif self._readAt ~= nil then
+            local ok, age = call(BBB, "AgeSinceText", self._readAt)
+            if ok and type(age) == "string" then
+                text = self._bare and age or BBB.FormatLabel("UI_DASH_AUC_READ", "read %s", age)
+            end
         end
         if text ~= nil and self._lead ~= nil then
             local ok, lead = pcall(self._lead)
@@ -10766,7 +10771,7 @@ function UI.SourceAgeChip(parent, opts)
     -- Hooked on the parent, because a font string runs no scripts of its own.
     if type(parent) == "table" and type(parent.HookScript) == "function" then
         call(parent, "HookScript", "OnShow", function()
-            if chip._quote ~= nil or chip._legendName ~= nil then reread(chip) end
+            if chip._quote ~= nil or chip._legendName ~= nil or chip._readAt ~= nil then reread(chip) end
         end)
     end
 
@@ -10774,18 +10779,25 @@ function UI.SourceAgeChip(parent, opts)
     function chip:SetQuote(quote, figure)
         if figure ~= nil then self._figure = figure end
         self._quote = quote
-        self._legendName, self._legendAsOf = nil, nil
+        self._legendName, self._legendAsOf, self._readAt = nil, nil, nil
         return reread(self)
     end
 
     --- `asOf` is in epoch seconds; a nil `name` clears the chip. Answers the text shown.
     function chip:SetLegend(name, asOf)
-        self._quote = nil
+        self._quote, self._readAt = nil, nil
         if type(name) ~= "string" then
             self._legendName, self._legendAsOf = nil, nil
         else
             self._legendName, self._legendAsOf = name, asOf
         end
+        return reread(self)
+    end
+
+    --- `asOf` is in epoch seconds. Answers the text shown.
+    function chip:SetRead(asOf)
+        self._quote, self._legendName, self._legendAsOf = nil, nil, nil
+        self._readAt = asOf
         return reread(self)
     end
 
@@ -11186,7 +11198,7 @@ function UI.FieldRows(parent, opts)
         local kind = spec.kind == "text" and "text"
             or (spec.kind == "control" and "control") or "money"
         local row = { id = id, kind = kind, shown = true }
-        row.label = UI.Label(self, { font = "body", color = "text.mid" })
+        row.label = UI.Label(self, { font = "body", color = "text.mid", cell = spec.labelCell == true })
         if row.label then
             call(row.label, "SetWordWrap", false)
             if type(spec.labelResolver) == "function" then

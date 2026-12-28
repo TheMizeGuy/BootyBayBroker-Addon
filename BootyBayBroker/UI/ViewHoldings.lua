@@ -226,17 +226,22 @@ end
 -- ── Holdings: the list ──────────────────────────────────────────────────────
 
 -- Each drops first in a narrow window, then Where; the row's hover says both whatever it drops. Of
--- the room to spare Where takes two parts to a name's one: it is the longer.
+-- the room to spare Where takes two parts to a name's one, since it is the longer: four on Retail,
+-- whose wider coins leave less of it.
 H.COLUMNS = {
-    { key = "item", titleId = "ITEM", cell = "item", flex = 1, sample = H.NAME_SAMPLE, priority = 1 },
+    { key = "item", titleId = "ITEM", cell = "item", flex = 1, priority = 1,
+        sample = function() return H.most and H.most.version or H.NAME_SAMPLE end, maxWidth = 300 },
     { key = "held", titleKey = "UI_LEDGER_COL_HELD", titleFallback = "Held", cell = "num",
         justify = "RIGHT", sample = function() return grouped(H.most and H.most.held or 0) end, priority = 1 },
-    { key = "where", titleKey = "UI_HOLDINGS_COL_WHERE", titleFallback = "Where", cell = "text", flex = 2,
+    { key = "where", titleKey = "UI_HOLDINGS_COL_WHERE", titleFallback = "Where", cell = "text",
+        flex = BBB.Warband and 4 or 2,
         sample = function(measure) return H.longestHolder(measure) end, priority = 2 },
     { key = "each", titleKey = "CRAFT_COL_UNIT", titleFallback = "Each", cell = "money",
-        figures = function() return H.most and H.most.each end, coinRoom = 1, priority = 3 },
+        figures = function() return H.most and H.most.each end,
+        coinRoom = BBB.Warband and UI.LIST_FIGURES_COIN_ROOM or 1, priority = 3 },
     { key = "worth", titleKey = "UI_HOLDINGS_COL_WORTH", titleFallback = "Worth", cell = "money",
-        figures = function() return H.most and H.most.worth end, coinRoom = 1, priority = 1 },
+        figures = function() return H.most and H.most.worth end,
+        coinRoom = BBB.Warband and UI.LIST_FIGURES_COIN_ROOM or 1, priority = 1 },
 }
 
 -- An item's quality, asked of the client as its row is drawn where the item is not loaded yet: goods
@@ -355,6 +360,12 @@ function H.makeProvider()
         for i, row in ipairs(rows) do
             self.index[i] = i
             self.cache:Set(i, "item", BBB.Holdings.nameOf(row))
+            if row.item.retailKey and row.name then
+                local size = BBB.LettersWide(row.name)
+                if size > (most.length or BBB.LettersWide(H.NAME_SAMPLE)) then
+                    most.length, most.version = size, row.name
+                end
+            end
             for _, key in ipairs({ "held", "each", "worth" }) do
                 if row[key] ~= nil and row[key] > (most[key] or 0) then most[key] = row[key] end
             end
@@ -551,7 +562,7 @@ function H.unreadState()
     return model
 end
 
--- Item data a bound copy's figure still waits for is heard only while one does.
+-- Wait only for missing item figures and regional stack sizes.
 function H.await(pending)
     if (H.pending ~= nil) ~= (pending ~= nil) then
         call(H.pane, pending and "RegisterEvent" or "UnregisterEvent", "GET_ITEM_INFO_RECEIVED")

@@ -145,27 +145,12 @@ local function keeping()
     return version
 end
 
--- Weapons, armor, battle pets and profession equipment: their Retail listings differ by level,
--- bonus or species, so one price describes none of them. Must match `records.ownScanPriceable` in
--- ScanStore.lua.
-local BLENDED_CLASSES = { [2] = true, [4] = true, [17] = true, [19] = true }
-
-local function itemClassOf(itemId)
-    local items = rawget(_G, "C_Item")
-    local read = type(items) == "table" and field(items, "GetItemInfoInstant") or nil
-    if not callable(read) then read = rawget(_G, "GetItemInfoInstant") end
-    if not callable(read) then return nil end
-    local ok, _, _, _, _, _, classId = pcall(read, itemId)
-    return ok and count(classId) or nil
-end
-
 -- Whether one price can describe the item. A caged pet never qualifies.
 local function describable(version, itemId)
     local variants = BBB.AH_SEARCH_VARIANT_ITEM_IDS
     if type(variants) == "table" and variants[itemId] then return false end
     if version ~= "retail" then return true end
-    local classId = itemClassOf(itemId)
-    return classId ~= nil and not BLENDED_CLASSES[classId]
+    return callable(BBB.RetailItemHasOnePrice) and BBB:RetailItemHasOnePrice(itemId)
 end
 
 -- 0 for the item itself, the bonus list a WoW Forever suffix stands for, or nil when the suffix is

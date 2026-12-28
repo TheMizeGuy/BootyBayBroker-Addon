@@ -327,6 +327,16 @@ function Paint:Math(record)
     if type(record) ~= "table" or not callable(BBB.CraftMathForRecord) then return nil end
     -- What a crafter's book lists, its crafter can make.
     if self.book then record.learned = true end
+    if not self.book and record.qualityRecipe and record.learned and callable(BBB.CraftQualityRead) then
+        local plan = BBB:CraftQualityRead(record.key, self.memo, nil, record.form, record.recipeLevel)
+        if plan then
+            record.reagents, record.optionalSlot, record.allocation = plan.reagents, false, plan
+            record.outputItemId, record.outputQty, record.readable = plan.output, plan.makes, true
+        else
+            -- An incomplete transaction cannot quote a different set of materials as the current craft.
+            record.outputItemId, record.readable = nil, false
+        end
+    end
     local ok, result = pcall(BBB.CraftMathForRecord, BBB, record, self.memo)
     if not ok or type(result) ~= "table" then return nil end
     if not self.ticking and mathTicks(result) then self.ticking = true end
@@ -618,11 +628,14 @@ function Paint:Detail(record, result)
         end
     end
 
+    if record.allocation then
+        lines[#lines + 1] = noteLine(BBB:CraftQualityText(record.allocation))
+    end
     if costsTiers(record, result) then
         lines[#lines + 1] = noteLine(label("CRAFT_OVERLAY_CHEAPEST_TIER",
             "Cost uses the cheapest quality of each material."))
     end
-    -- Optional and finishing reagents are never costed, so a craft that uses one costs more.
+    -- A book without an allocation can show only the required slots.
     if record.optionalSlot == true and type(result.cost) == "number" then
         lines[#lines + 1] = noteLine(label("CRAFT_OVERLAY_OPTIONAL_UNCOSTED",
             "Cost leaves out optional materials."))
@@ -661,6 +674,9 @@ function Paint:Detail(record, result)
         if not self.book and callable(BBB.CraftOverlayShop) then
             local ok, shop = pcall(BBB.CraftOverlayShop, BBB, record)
             if ok and type(shop) == "table" then
+                shop.matchesForm = record.matchesForm
+                shop.token = record.allocation and record.allocation.token
+                shop.recipeLevel = record.recipeLevel
                 shop.set = function(count) return BBB:CraftOverlayShopSet(record, count) end
                 detail.shop = shop
             end
@@ -1379,7 +1395,11 @@ local function shopOpen(control)
     local shop = control.shop
     if shop == nil or control.open then return end
     shopHush(control)
-    control.open = shop.key
+    if shop.matchesForm then
+        local ok, matches = pcall(shop.matchesForm)
+        if not ok or not matches then return BBB:CraftOverlayRepaint("form") end
+    end
+    control.open = shop
     -- The queue's number now, not the last paint's.
     local queued = tonumber((BBB:CraftQueueQty(shop.key))) or 0
     call(control.box, "SetText", tostring(math.max(1, queued)))
@@ -1392,12 +1412,13 @@ local function shopOpen(control)
 end
 
 local function shopTake(control)
+    if not control.open then return end
     local shop = control.shop
     local ok, text = call(control.box, "GetText")
-    local count = ok and tonumber(text) or nil
+    local count = ok and tonumber(BBB.PlainValue(text)) or nil
     if shop == nil or count == nil then return shopClose(control) end
-    local okSet, done, why = pcall(shop.set, count)
-    if okSet and done == true then
+    local okSet, done, why, changed = pcall(shop.set, count)
+    if okSet and (done == true or changed) then
         shopClose(control)
     else
         call(control.box, "HighlightText")
@@ -1458,12 +1479,13 @@ local function shopControl(block)
     return control
 end
 
--- A box open for this recipe keeps what was typed; one open for another recipe closes. Nil with no
--- press to lay.
+-- Keep the typed count across repaints only while it still belongs to the same quote.
 local function shopWidth(block, shop)
     local control = shop ~= nil and shopControl(block) or block.shop or nil
     if not control then return nil end
-    if shop == nil or (control.open and control.open ~= shop.key) then shopClose(control) end
+    local opened = control.open
+    if shop == nil or (opened and (opened.key ~= shop.key or opened.token ~= shop.token
+        or opened.recipeLevel ~= shop.recipeLevel)) then shopClose(control) end
     control.shop = shop
     if shop == nil then
         shopHush(control)

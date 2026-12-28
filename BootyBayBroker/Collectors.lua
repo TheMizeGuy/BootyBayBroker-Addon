@@ -70,7 +70,8 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
         and not self:ConfirmRulesetKey(region) then
         return nil
     end
-    local fullCollection = self:CharacterCollectionAllowed(region)
+    -- Until the region is proven, only the gold that stays on this computer.
+    local fullCollection = self:CharacterCollectionAllowed(region) and not self:RegionUnsettled()
     local allowed = fullCollection
         or (allowLocalOnly and self:LocalGoldCaptureAllowed(region))
     if not region or not allowed then return nil end
@@ -143,17 +144,25 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
     return entry
 end
 
--- Removes this character's records from the normal WoW Forever key once the client says that the
--- realm is Hardcore. A name is unique in its region across rulesets and no character moves into
--- Hardcore, so both records are this one's.
-function BBB:RetractRulesetCharacter()
+--- The key under which this character's records stood before the client said that the realm is
+--- Hardcore, or nil. A name is unique in its region across rulesets and no character moves into
+--- Hardcore, so what stands there is this one's.
+function BBB:KeyBeforeHardcore()
     if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
-        return
+        return nil
     end
     local region = self:GetUploadRegionKey()
     local base = type(region) == "string" and region:match("^HC%-(%u%u)$") or nil
-    if not base then return end
-    local key = self:GetCharacterKey(base)
+    local realm = BBB.ClientCall(self.OtherRulesetRealm, self)
+    local name = playerName()
+    if not (base and realm and name) then return nil end
+    return base .. "/" .. realm .. "/" .. name
+end
+
+-- Removes this character's records from the normal WoW Forever key once the client says that the
+-- realm is Hardcore.
+function BBB:RetractRulesetCharacter()
+    local key = self:KeyBeforeHardcore()
     if not key then return end
     local g = self.db and self.db.global
     if type(g) ~= "table" then return end
@@ -585,13 +594,7 @@ function BBB:PrintCharacterStatus()
     -- No record for this character: name what is really closed, region and realm first. The game
     -- version is never the reason, because gold is kept on every one.
     local region = self:GetUploadRegionKey()
-    local rulesetUnreadable = not region
-        and type(self.ForeverRulesetUnreadable) == "function" and self:ForeverRulesetUnreadable()
-    if rulesetUnreadable then
-        self:Print(BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE",
-            "Collection is off because the game does not say whether this WoW Forever realm"
-            .. " is hardcore") .. ".")
-    elseif not region then
+    if not region then
         self:Print(BBB.LocaleLabel("CMD_CHAR_REGION_UNKNOWN",
             "Couldn't tell this realm's region, so no character data can be collected."))
     elseif not self:GetUploadRealmName() then

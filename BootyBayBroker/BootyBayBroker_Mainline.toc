@@ -1,4 +1,4 @@
-## Interface: 120100, 120105, 120107, 16001, 16002, 16100
+## Interface: 120100, 120105, 120107, 120200, 16001, 16002, 16100
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting and mail. Type /bbb.
 ## Notes-deDE: Hilft im Auktionshaus: Gegenstandspreise in deinen Tooltips, Einkaufslisten, Auktionen und Post. Gib /bbb ein.
@@ -10,7 +10,7 @@
 ## Notes-ptBR: Sua ajuda na Casa de Leilões: preços nas dicas de itens, listas de compras, leilões e correio. Digite /bbb.
 ## Notes-ruRU: Помощник на аукционе: цены в подсказках предметов, списки покупок, выставление лотов и почта. Введите /bbb.
 ## Author: Meipath LLC
-## Version: 0.102.1
+## Version: 0.103.1
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen
@@ -49,12 +49,15 @@ Libs\LibAHTab\LibAHTab.xml
 
 Constants.lua
 Pack.lua
-# WoW Forever only: tells Korea from Taiwan for Constants.lua's region accessors. Before Identity.lua,
-# which takes the table the three share off the addon.
+# WoW Forever only: tells Korea from Taiwan and proves a Hardcore region for Constants.lua's region
+# accessors. Before Identity.lua, which takes the table the three share off the addon.
 ForeverRegion.lua [AllowLoadGameType camelot]
 # Retail and WoW Forever only: the realm ladder Constants.lua's realm accessors answer through.
 Identity.lua
 Core.lua
+# Retail version keys, before the price reader that takes their private decoders.
+RetailPetStats_Mainline.lua [AllowLoadGameType standard]
+RetailVariants.lua [AllowLoadGameType standard]
 Bridge.lua
 # After Bridge.lua, whose ProfileTable every entry reads through.
 Preferences.lua
@@ -89,6 +92,7 @@ Dashboard.lua
 # Retail and WoW Forever only: which stored characters are the player's on this side, over the
 # Dashboard's stores.
 OwnCharacters.lua
+Warband.lua [AllowLoadGameType standard]
 # Retail and WoW Forever only: what the player mailed to one of those characters, counted as its.
 MailOnWay.lua
 # WoW Forever only: what each of those characters wore and could use when it was last played.
@@ -136,6 +140,8 @@ BoundGear.lua
 # Gear Check's weights as data, then the rule, which takes them at load.
 UpgradeWeights_Camelot.lua [AllowLoadGameType camelot]
 Upgrades.lua [AllowLoadGameType camelot]
+# Retail only: higher item levels in the slots this character wears.
+RetailUpgrades.lua [AllowLoadGameType standard]
 # Retail and WoW Forever only: no other manifest lists it.
 LootSession.lua
 # Retail and WoW Forever only: its finished runs, after it, whose seam it adds to at load.
@@ -161,6 +167,7 @@ UI\DashboardTodo.lua
 UI\ViewLedger.lua
 UI\ViewTasks.lua
 UI\Surface.lua
+UI\RetailVariantName.lua [AllowLoadGameType standard]
 UI\Shopping.lua
 # Retail and WoW Forever only, as the next: what the page says of a line a press of ours wrote.
 UI\ShoppingRoute.lua
@@ -183,6 +190,7 @@ UI\MarketFilters.lua
 # Retail and WoW Forever only: no other manifest lists it.
 UI\PriceLine.lua
 MarketDeals.lua
+UI\MarketToken.lua [AllowLoadGameType standard]
 UI\MarketFrames.lua
 UI\MarketItem.lua
 # Retail and WoW Forever only: the item finder, Watch's and the Warehouse rule box's (decisions 21 and 51).
@@ -206,8 +214,15 @@ UI\DestroyLocalFrame.lua
 UI\MailLocalFrame.lua
 # Retail and WoW Forever only: the Recipes tab's overview band (CraftOverview.lua's model).
 UI\CraftOverviewBand.lua
+UI\CraftQualityFrame.lua [AllowLoadGameType standard]
+# Retail only. Leveling_Mainline.lua takes the tab at load.
+UI\LevelingFrame_Mainline.lua [AllowLoadGameType standard]
 # WoW Forever only: Crafting's Favor tab, which CraftFavor.lua takes at load.
 UI\FavorFrame.lua [AllowLoadGameType camelot]
+UI\OrdersFrame.lua [AllowLoadGameType standard]
+# Retail's priced farms and optional flight loops come only from the desktop app.
+RetailFarms.lua [AllowLoadGameType standard]
+UI\RetailFarms.lua [AllowLoadGameType standard]
 # Retail and WoW Forever only: Crafting's Cooldowns tab, which Cooldowns.lua takes at load.
 UI\CooldownsFrame.lua
 Locales\enUS.lua
@@ -236,13 +251,14 @@ PriceSteps.lua
 AHPost.lua
 AHCancel.lua
 AHBuy.lua
+RetailShopping.lua [AllowLoadGameType standard]
 ShoppingLists.lua
 # Retail and WoW Forever: a shopping list as text, read and written in one form.
 ListText.lua
 AHWatch.lua [AllowLoadGameType camelot]
 # WoW Forever only: Watch's Deals mode, the categories the player ticks read for listings under vendor price.
 AHWatchDeals.lua [AllowLoadGameType camelot]
-AHSellSlot.lua [AllowLoadGameType camelot]
+AHSellSlot.lua
 AHSellBait.lua
 # ScanStore.lua starts the table of private functions that the scan files share, and ScanPrices.lua adds to it. So
 # both stand before Scanner.lua and ReplicateScan.lua, which read it while they load. The scan files name both games
@@ -254,6 +270,7 @@ ScanPrices.lua [AllowLoadGameType standard, camelot]
 Undercuts.lua
 # WoW Forever only: each version's price and the last prices seen, kept with the sweep.
 ScanVersions.lua [AllowLoadGameType camelot]
+RetailScan.lua [AllowLoadGameType standard]
 # WoW Forever only: what the goblin auction house asked, for one row of the Market's item page.
 Blackwater.lua [AllowLoadGameType camelot]
 # The legacy crawl stands down on both; ScanStore.lua owns the record writer both lanes use.
@@ -276,6 +293,7 @@ Verify.lua
 ErrorReport.lua
 Recorder.lua
 Logistics.lua
+CraftQuality.lua [AllowLoadGameType standard]
 Crafting.lua
 CraftQueue.lua
 CraftOverlay.lua
@@ -291,6 +309,9 @@ CraftOverview.lua
 CraftStation.lua
 CraftRows.lua
 CraftPlan.lua
+# Retail only. The bands feed the guide, then its tab joins Crafting.
+LevelingData_Mainline.lua [AllowLoadGameType standard]
+Leveling_Mainline.lua [AllowLoadGameType standard]
 # The leveling route. Its order matters where a file uses an earlier one of these while it loads: Leveling.lua uses
 # LevelingSolver.lua and LevelingObserve.lua, TrainerPress.lua uses Leveling.lua, and LevelingBanner.lua uses
 # LevelingView.lua.
@@ -351,8 +372,8 @@ MailAdapter.lua
 # characters, which the send lane above sends.
 MailLocal.lua
 VendorAdapter.lua
-# WoW Forever only: the goods with a sell price that no merchant buys, the client's own item
-# table as data, for VendorHistory.lua's one read of it.
+# Each client's own goods with a sell price that no merchant buys.
+NoVendorData_Mainline.lua [AllowLoadGameType standard]
 NoVendorData_Camelot.lua [AllowLoadGameType camelot]
 MerchantRepairs.lua
 VendorHistory.lua
@@ -399,8 +420,11 @@ ListAlerts.lua
 # Retail and WoW Forever only: which alerts make a sound, after the settings its ticks join
 # (Preferences.lua) and AHWatch.lua, whose tick they stand beside.
 AlertSounds.lua
+# Retail only. Register the Orders tab before Cooldowns.
+CraftOrders.lua [AllowLoadGameType standard]
 # Retail and WoW Forever only: crafts that cool down for 20 hours or more, on every character,
 # after the price alerts, whose card it shares.
+CraftResources.lua [AllowLoadGameType standard]
 Cooldowns.lua
 # The coin on the quest reward worth the most. It has to stand after Bridge.lua, ScanPrices.lua and Preferences.lua,
 # because it registers with all three while it loads.
@@ -411,6 +435,10 @@ EarnNow.lua
 # Retail and WoW Forever only: where the gold came from and went, for the Dashboard's Change tile,
 # after LootSession.lua, which tells it of looted coin.
 GoldSources.lua
+# Retail only. Load the evidence readers before their shared consent gate.
+RetailCompletion.lua [AllowLoadGameType standard]
+RetailSalvage.lua [AllowLoadGameType standard]
+RetailSightings.lua [AllowLoadGameType standard]
 # WoW Forever only: loot sightings, after the files it reads (Ledger.lua, Containers.lua, Bags.lua).
 Sightings.lua [AllowLoadGameType camelot]
 # WoW Forever only: where services stand and what vendors offer, after Ledger.lua (CharacterDb).

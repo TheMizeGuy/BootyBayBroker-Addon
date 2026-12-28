@@ -141,8 +141,8 @@ end
 
 -- ── Goods no merchant buys ──────────────────────────────────────────────────
 --
--- The item data lists a price for some goods that every merchant turns down. WoW Forever's shipped
--- list (NoVendorData_Camelot.lua) names them, and so does a carried stack's "no value" flag, which
+-- The client lists a price for some goods that every merchant turns down. Each edition's list
+-- names them, and so does a carried stack's "no value" flag, which
 -- `global.merchantRefused` keeps (ids, newest last) until a stack has a value again.
 BBB.MERCHANT_REFUSED_MAX = 64
 local refusals = { ids = nil, order = nil }
@@ -247,7 +247,7 @@ function BBB:MerchantRefuses(itemId, bag, slot, noValue)
     return refusals.of(id, noValue)
 end
 
---- Where the list ships (WoW Forever), the game's own sell price can be trusted for every item not
+--- Where the list ships, the game's own sell price can be trusted for every item not
 --- on it.
 function BBB:MerchantRefusalsListed()
     return type(BBB.NoVendor) == "table"
@@ -650,12 +650,28 @@ local function snapshotBags()
     return out
 end
 
--- Nil unless every stack names the same WoW Forever version: only then is a stack that left known
--- to be that version.
+local variantRule = {}
+
+-- A Retail price key belongs only to this check. The sale history and buyback book keep their
+-- numeric item versions. No price by item id can clear a sale of unresolved gear.
+function variantRule.quoted(self, id, link)
+    if not self.RetailVariantKey then return linkPriceVariant(self, id, link) end
+    local key, item = self.RetailVariantKey(link)
+    if item == id and key then return key end
+    -- A failed class read cannot establish that the item-wide price applies.
+    return nil, self.RetailRequiresVariant(id) ~= false
+end
+
+function variantRule.stack(slot, itemId)
+    if not BBB.RetailVariantKey then return slotVariant(slot, itemId) end
+    return variantRule.quoted(BBB, itemId or slot.id, slot.link)
+end
+
+-- Without an entry link, every stack that could have left must agree on the price key.
 local function versionLink(held)
     local link, variant = nil, nil
     for _, slot in ipairs(held.slots) do
-        local named = slotVariant(slot, held.id)
+        local named = variantRule.stack(slot, held.id)
         if named == nil or (variant ~= nil and named ~= variant) then return nil end
         link, variant = slot.link, named
     end
@@ -692,10 +708,10 @@ local function readBuyback(partly)
         link = okLink and readable(link) or nil
         -- For a buyback whose sale no row or record holds.
         entry.linkId = link and tonumber(link:match("item:(%d+)")) or nil
-        -- The link is kept only where it names a WoW Forever version, which the sale is then
-        -- judged on. A readable link naming none makes the entry a plain item.
-        local version = link and linkPriceVariant(BBB, entry.itemId or entry.linkId, link) or nil
-        if version then
+        local version = link and variantRule.quoted(BBB, entry.itemId or entry.linkId, link) or nil
+        if type(version) == "string" then
+            entry.link, entry.retailKey = link, version
+        elseif version then
             entry.link, entry.version = link, version
         elseif link then
             entry.plain = true
@@ -710,6 +726,7 @@ local function sameEntry(a, b)
     if a.qty ~= b.qty or a.price ~= b.price then return false end
     -- Two versions of one item at the same count and price are two entries.
     if a.version ~= nil and b.version ~= nil and a.version ~= b.version then return false end
+    if a.retailKey and b.retailKey and a.retailKey ~= b.retailKey then return false end
     if a.itemId ~= nil and b.itemId ~= nil then return a.itemId == b.itemId end
     return a.name == b.name
 end
@@ -722,6 +739,28 @@ local function noneRead(list)
     return list ~= nil and #list > 0
 end
 
+-- A pending sale and its later buyback must see the same entry even if its link arrives late.
+function variantRule.carry(prev, cur, drop, skip)
+    if not BBB.RetailVariantKey then return end
+    local j = 1
+    for i = drop + 1, #prev do
+        if i ~= skip then
+            local old, fresh = prev[i], cur[j]
+            if not old.unread then
+                old.itemId, old.name = fresh.itemId or old.itemId, fresh.name or old.name
+                if fresh.retailKey then
+                    old.link, old.linkId = fresh.link, fresh.linkId
+                    old.retailKey, old.plain = fresh.retailKey, nil
+                elseif fresh.plain and not old.retailKey then
+                    old.plain = true
+                end
+                cur[j] = old
+            end
+            j = j + 1
+        end
+    end
+end
+
 -- Returns the entries added (sales) and removed (buybacks), or nil where the change is unclear. An
 -- entry the visit's opening could not read is any that stands in its place. A full list that keeps
 -- nothing of the last reading in place is not twelve new sales: a client that replaces a slot in place
@@ -730,15 +769,33 @@ local function diffBuyback(prev, cur)
     local n, m = #prev, #cur
     local function stands(a, b) return a.unread or sameEntry(a, b) end
     if m == n - 1 then
+        local best, removed, ambiguous = -1
         for skip = 1, n do
-            local match, j = true, 1
+            local match, j, score = true, 1, 0
             for i = 1, n do
                 if i ~= skip then
                     if not stands(prev[i], cur[j]) then match = false break end
+                    if prev[i].retailKey and cur[j].retailKey then score = score + 1 end
                     j = j + 1
                 end
             end
-            if match then return {}, { prev[skip] } end
+            if match then
+                if score > best then
+                    best, removed, ambiguous = score, skip, false
+                elseif score == best then
+                    if prev[skip].retailKey ~= prev[removed].retailKey then
+                        ambiguous = true
+                    elseif prev[skip].receipt then
+                        -- The session matches indistinguishable sales newest first.
+                        removed = skip
+                    end
+                end
+            end
+        end
+        if ambiguous then return nil, nil, true end
+        if removed then
+            variantRule.carry(prev, cur, 0, removed)
+            return {}, { prev[removed] }
         end
     end
     for drop = 0, n do
@@ -752,6 +809,7 @@ local function diffBuyback(prev, cur)
             -- survive to prove a shift.
             if match and (drop == 0 or (m >= BUYBACK_WINDOW and keep > 0)) then
                 local added = {}
+                variantRule.carry(prev, cur, drop)
                 for i = keep + 1, m do added[#added + 1] = cur[i] end
                 return added, {}
             end
@@ -920,14 +978,15 @@ local function recordSale(self, sale)
     local index, why = writeRow(self, sale)
     -- The same version `writeRow` stores.
     local version = linkPriceVariant(self, sale.itemId, sale.link) or sale.variant or 0
+    local retailKey = self.RetailVariantKey and sale.link and variantRule.quoted(self, sale.itemId, sale.link)
     if index ~= nil then
         session[#session + 1] = { index = index, itemId = sale.itemId, name = sale.name,
             entryName = sale.entryName, qty = sale.qty, total = sale.total, visit = visit,
-            version = version }
+            version = version, retailKey = retailKey, receipt = sale.receipt }
         while #session > BUYBACK_WINDOW do table.remove(session, 1) end
     end
     local made = { index = index, itemId = sale.itemId, variant = sale.variant or 0,
-        version = version,
+        version = version, retailKey = retailKey, receipt = sale.receipt,
         qty = sale.qty, total = sale.total, bound = sale.bound, quality = sale.quality,
         name = linkName(sale.link) or sale.name, entryName = sale.entryName,
         byItemValue = sale.byItemValue }
@@ -1041,6 +1100,8 @@ end
 -- By the client's id where the entry carries one, else by name. Versions are compared only where
 -- both name one.
 local function entryNamesItem(entry, sale, version)
+    if entry.receipt and sale.receipt and entry.receipt ~= sale.receipt then return false end
+    if entry.retailKey and sale.retailKey and entry.retailKey ~= sale.retailKey then return false end
     if (version or 0) ~= 0 and (sale.version or 0) ~= 0 and sale.version ~= version then return false end
     if entry.itemId ~= nil then return sale.itemId == entry.itemId end
     return entry.name ~= nil and (sale.name == entry.name or sale.entryName == entry.name)
@@ -1564,12 +1625,17 @@ local function takeEntry(self, entry)
     local held = visit.seen[key]
     local id = held and held.id or tonumber(key:match("^i:(%d+)"))
     if id == nil or entry.price <= 0 then return true end
+    local link = entry.link or (not entry.plain and leftLink(key)) or nil
+    if self.RetailVariantKey and (entry.retailKey or self.RetailRequiresVariant(id)) then
+        entry.retailKey = entry.retailKey or (link and variantRule.quoted(self, id, link))
+        entry.receipt = {}
+    end
     recordSale(self, {
         key = key, itemId = id, variant = held and held.variant or 0, qty = entry.qty,
         total = entry.price, quality = held and held.quality or nil,
         bound = saleBound(key, held), name = (held and held.name) or entry.name,
         entryName = entry.name,
-        link = entry.link or (not entry.plain and leftLink(key)) or nil,
+        link = link, receipt = entry.receipt,
     })
     visit.recorded = visit.recorded + entry.price
     return true
@@ -1655,7 +1721,7 @@ local function noteDrops(before, after)
                 local link, variant = versionLink(prev)
                 local was = visit.left[key]
                 if (visit.pending[key] or 0) > 0 and (link == nil or type(was) ~= "string"
-                    or linkPriceVariant(BBB, prev.id, was) ~= variant) then
+                    or variantRule.quoted(BBB, prev.id, was) ~= variant) then
                     link = nil
                 end
                 visit.left[key] = link or false
@@ -1702,7 +1768,8 @@ local function settle(self, final, bagsMoved)
     local added, removed = nil, nil
     if buyback ~= nil then
         if #buyback >= BUYBACK_WINDOW and noneRead(visit.buyback) then visit.buyback = nil end
-        added, removed = diffBuyback(visit.buyback or {}, buyback)
+        local ambiguous
+        added, removed, ambiguous = diffBuyback(visit.buyback or {}, buyback)
         -- Which of these he sold on this visit only the stacks that leave can tell.
         for _, entry in ipairs(visit.buyback == nil and added or {}) do entry.unsure = true end
         if added ~= nil then
@@ -1733,7 +1800,8 @@ local function settle(self, final, bagsMoved)
             end
         end
         listed = true
-        visit.buyback = buyback
+        -- Keep both candidates until a later reading can identify the surviving level.
+        if not ambiguous then visit.buyback = buyback end
     end
     if listed then
         -- Older waiting entries first, then this reading's.
@@ -1931,9 +1999,6 @@ end
 local looked = nil      -- the weighedKeys valued at the merchant open now, or nil
 local toldInChat = {}   -- the stackKeys this session's chat has already warned about
 local worthMore         -- assigned with the reads below
--- How a WoW Forever piece without a price of its own is judged; members are attached below.
-local variantRule = {}
-
 local function chatKey(warning)
     return stackKey(warning.itemId, warning.variant)
 end
@@ -2441,7 +2506,11 @@ local function judgeSale(self, itemId, qty, vendorTotal, bps, minGain, link, var
     local id = tonumber(itemId)
     qty = math.max(1, math.floor(tonumber(qty) or 1))
     if id == nil then return nil end
-    if variant == nil then variant = linkPriceVariant(self, id, link) end
+    if variant == nil then
+        local unresolved
+        variant, unresolved = variantRule.quoted(self, id, link)
+        if unresolved then return nil, true end
+    end
     if vendorTotal == nil then
         local unit = stackSellValue(id, link, false)
         vendorTotal = unit and unit * qty or nil
@@ -2460,6 +2529,10 @@ local function judgeSale(self, itemId, qty, vendorTotal, bps, minGain, link, var
             if variant ~= nil then warning.link, warning.variant = link, variant end
             return warning
         end
+    end
+    if type(variant) == "string" then
+        if not quote or not quote.variantExact or self:QuoteOfOneSeller(quote) then return nil, true end
+        return nil
     end
     -- What one seller asks for a version may raise a warning, and clears none.
     if variant == nil or poor or type(quote) ~= "table"
@@ -2500,7 +2573,7 @@ end
 
 --- `total, net, vendor` for `count`, from the player's own sources: the auction figure, the same
 --- after the cut, and what a vendor pays. Nil where any of them is unknown. `link` picks the
---- stack's own vendor price and WoW Forever version.
+--- stack's own vendor price and auction version.
 function BBB:AuctionOverVendor(itemId, link, count, noValue)
     local id = tonumber(itemId)
     if id == nil then return nil end
@@ -2509,7 +2582,9 @@ function BBB:AuctionOverVendor(itemId, link, count, noValue)
     qty = math.floor(qty)
     local vendor = stackSellValue(id, link, noValue)
     if vendor == nil then return nil end
-    local total = auctionValue(self, id, qty, true, linkPriceVariant(self, id, link))
+    local variant, unresolved = variantRule.quoted(self, id, link)
+    if unresolved then return nil end
+    local total = auctionValue(self, id, qty, true, variant)
     if total == nil then return nil end
     return total, total - math.floor(total * cutBps(self) / 10000), vendor * qty
 end
@@ -2545,7 +2620,9 @@ function BBB:StackSaleFigures(itemId, link, count, noValue)
     local unit = stackSellValue(id, link, noValue)
     local vendor = unit and unit * qty or nil
     if not callable(self.ItemUnitValue) then return vendor, nil end
-    local _, _, quote = ownUnitValue(self, id, linkPriceVariant(self, id, link))
+    local variant, unresolved = variantRule.quoted(self, id, link)
+    if unresolved then return vendor, nil end
+    local _, _, quote = ownUnitValue(self, id, variant)
     if type(quote) ~= "table" then return vendor, nil end
     local bps = cutBps(self)
     local buyout, market = tonumber(quote.buyout), tonumber(quote.market)
@@ -2594,7 +2671,7 @@ local function carriedSellable(seen, bags, lockedOnly, withKept, memo)
         local kept = not lockedOnly and sell.keptKnown(BBB, held.id, memo)
         -- Stack by stack: one bound stack says nothing about the others.
         for _, slot in ipairs(sell.boughtHere(held.id) and {} or held.slots) do
-            local variant = slotVariant(slot, held.id)
+            local variant = variantRule.stack(slot, held.id)
             local key = stackKey(held.id, variant)
             if slot.quality == 0 then poor[key] = true end
             local unit = not slot.bound and stackSellValue(held.id, slot.link, slot.noValue) or nil
@@ -2865,6 +2942,7 @@ end
 -- the same, but only Retail and WoW Forever load it.
 function sell.key(itemId, link)
     if type(link) ~= "string" then return itemId end
+    if BBB.RetailRequiresVariant and BBB.RetailRequiresVariant(itemId) then return link end
     local parse = BBB.Containers and BBB.Containers.ParseItemLink
     if not callable(parse) then return link end
     local ok, id, variant, representable = pcall(parse, link)
@@ -3033,9 +3111,16 @@ function sell.sale(self, slot, memo, vendorUnit)
     sale = {}
     memo.sales[key] = sale
     if memo.bps == nil then memo.bps = cutBps(self) end
-    local bps, variant = memo.bps, slotVariant(slot)
+    local bps = memo.bps
+    local variant, unresolved = variantRule.stack(slot)
+    if unresolved then sale.undated = true return sale end
     local unit, basis, quote, market = sell.figures(self, id, variant)
-    if unit == nil then return sale end
+    if unit == nil then
+        if type(variant) == "string" or (BBB.RetailVariantKey and quote and quote.notListed) then
+            sale.undated = true
+        end
+        return sale
+    end
     if figureAge(self, quote, basis) == nil then
         sale.undated = true
         return sale
@@ -3138,7 +3223,12 @@ function sell.judge(self, slot, memo, want)
     if vendorUnit == nil or vendorUnit <= 0 then return nil end
     local rule, unit, basis, quote, kept = sell.ruleOf(self, slot, memo, want, vendorUnit)
     local why = unit
-    if rule ~= nil then why = sell.heldOff(self, slot, memo) end
+    if rule ~= nil then
+        why = sell.heldOff(self, slot, memo)
+    elseif why == "unpriced" and self.RetailRequiresVariant and self.RetailRequiresVariant(slot.id) then
+        -- A malformed enchant also hides the price key. Report what keeps the piece off at any price.
+        why = sell.heldOff(self, slot, memo) or why
+    end
     -- A locked stack is never listed; `memo.held` counts those the list would otherwise hold.
     if BBB.Containers.playerHeld(slot.bag, slot.slot) then
         if rule ~= nil and why == nil then memo.held = (memo.held or 0) + 1 end
@@ -3232,7 +3322,7 @@ function BBB:VendorSellListCarried(bags)
         if row == nil then
             row = { id = id, rule = hit.rule, itemId = slot.id,
                 link = version and slot.link or nil,
-                variant = version and slotVariant(slot) or nil,
+                variant = version and variantRule.stack(slot) or nil,
                 name = version and (slot.linkName or slot.name) or slot.name or itemFacts(slot.id),
                 quality = slot.quality, qty = 0, vendorTotal = 0, auctionUnit = hit.unit, basis = hit.basis,
                 quote = hit.quote, slots = {} }
@@ -3324,7 +3414,7 @@ function BBB:VendorLeftOut(left, bags)
     local open, locked = sell.worthKeys(self, bags), sell.worthKeys(self, bags, true)
     for _, entry in ipairs(left) do
         local slot, why = entry.slot, entry.why
-        local key = weighedKey(slot.id, slotVariant(slot), stackSellValue(slot.id, slot.link, slot.noValue))
+        local key = weighedKey(slot.id, variantRule.stack(slot), stackSellValue(slot.id, slot.link, slot.noValue))
         local there = false
         if not slot.bound and why == "player_locked" then
             there = locked[key] ~= nil
@@ -3342,7 +3432,7 @@ function BBB:VendorLeftOut(left, bags)
                 byWhy[why], out[#out + 1] = group, group
             end
             group.n, out.n = group.n + 1, out.n + 1
-            local name = slotVariant(slot) and slot.linkName or slot.name or slot.linkName
+            local name = variantRule.stack(slot) and slot.linkName or slot.name or slot.linkName
             if name ~= nil and not group.named[name] then
                 group.named[name] = true
                 group.names[#group.names + 1] = name
@@ -5642,7 +5732,8 @@ function saleBar.build(owner, container)
     local stack = container.stack
     -- `figureRow`: a long name is cut on a row of its own, so the figure beside the presses, which
     -- the line is for, always fits.
-    local bar = UI.ActionBar(stack:Host(), { family = "vendor_sell", figureRow = true })
+    local bar = UI.ActionBar(stack:Host(), { family = "vendor_sell", figureRow = true,
+        coinRoom = BBB.Warband and UI.LIST_FIGURES_COIN_ROOM or nil })
     if bar == nil then return nil end
     container.bar = bar
     stack:Add(bar, { measure = true })

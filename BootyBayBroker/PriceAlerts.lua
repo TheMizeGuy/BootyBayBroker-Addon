@@ -66,7 +66,7 @@ end
 
 -- ── Keys ────────────────────────────────────────────────────────────────────
 --
--- `<id>`, or `<id>:<variant>` for a WoW Forever price variant, whose number is a bonus list id.
+-- An item number, a WoW Forever item and bonus, or a canonical Retail gear or pet key.
 
 function A.keyOf(id, variant)
     if variant == nil then return ("%d"):format(id) end
@@ -76,6 +76,11 @@ end
 -- A key's item id and variant, or nil for anything AlertItemKey would not have made.
 function A.parseKey(key)
     if type(key) ~= "string" then return nil end
+    if key:match("^[gp]:") then
+        local itemId = A.callable(BBB.RetailVariantItemId) and BBB.RetailVariantItemId(key) or nil
+        if itemId then return itemId, key end
+        return nil
+    end
     local id, variant = key:match("^(%d+):(%d+)$")
     if id == nil then id = key:match("^(%d+)$") end
     id = A.whole(id, 1, A.ITEM_MAX)
@@ -91,7 +96,11 @@ end
 function BBB:AlertItemKey(itemId, variant)
     local id = A.whole(itemId, 1, A.ITEM_MAX)
     if id == nil then return nil end
+    if type(variant) ~= "nil" and BBB.PlainValue(variant) == nil then return nil end
     variant = BBB.PlainValue(variant)
+    if type(variant) == "string" and variant:match("^[gp]:") then
+        return A.parseKey(variant) == id and variant or nil
+    end
     if variant == nil or variant == 0 then return A.keyOf(id, nil) end
     variant = A.whole(variant, 1, A.VARIANT_MAX)
     if variant == nil then return nil end
@@ -107,7 +116,7 @@ end
 
 function A.parse(raw)
     if type(raw) ~= "string" then return nil end
-    local key, below, above, sb, sa, at = raw:match("^([%d:]+),(%d*),(%d*),([unc])([unc]),(%d*)$")
+    local key, below, above, sb, sa, at = raw:match("^([gp%d:]+),(%d*),(%d*),([unc])([unc]),(%d*)$")
     local id, variant = A.parseKey(key)
     if id == nil then return nil end
     local entry = { key = key, id = id, variant = variant, sb = sb, sa = sa }
@@ -408,6 +417,20 @@ function A.own(self, id, variant)
     if not A.callable(read) then return nil end
     local ok, copper, basis, quote = pcall(read, self, id, A.scratch, variant)
     if not ok or type(quote) ~= "table" then return nil end
+    if type(variant) == "string" then
+        if quote.packaged or quote.fromPeer or quote.ownBuyout ~= quote.buyout then return nil end
+        local at, now = A.stamp(quote.ownAsOf), A.stamp(self:ServerNow())
+        if quote.buyout == nil then at = A.stamp(quote.retailAbsentAt) end
+        if not at or not now or at > now or now - at > A.DAY then return nil end
+        if quote.buyout == nil then return { at = at } end
+        local scan = quote.ownSource == "scan" and quote.rowFromScan and quote.ownFromScan
+            and quote.rowSource == "scan" and quote.rowAsOf == at
+        if not quote.variantExact or quote.notListed
+            or (quote.ownSource ~= "delivered" and not scan) then return nil end
+        local listing = A.listing(self, quote)
+        if listing == nil or (tonumber(quote.auctions) or 0) < 2 then return listing end
+        return listing, A.worth(quote, quote.ownBuyout, "buyout")
+    end
     if variant ~= nil and quote.variantExact ~= true then
         local none = quote.ownBuyout == nil and quote.notListed and A.listing(self, quote) or nil
         return none, nil, none == nil and A.lacks(self, quote, variant) or nil
@@ -423,6 +446,7 @@ end
 -- The same two from what the auction house showed this session. The line over skips a bait listing,
 -- and a version's only one; the line under takes both.
 function A.seen(self, id, variant)
+    if type(variant) == "string" then return nil end
     local read = self.AHSeenPrice
     if not A.callable(read) then return nil end
     local ok, unit, at, cheapest, single = pcall(read, self, id, variant)
@@ -494,6 +518,7 @@ end
 -- An item whose versions differ in price has only the cheapest figure of any version, so it is not
 -- judged and no purchase is offered at it.
 function A.mixed(id, variant)
+    if type(variant) == "string" then return A.parseKey(variant) ~= id end
     if variant ~= nil then return false end
     local rule = BBB.MarketDeals
     if type(rule) ~= "table" or not A.callable(rule.versionsDiffer) then return false end
@@ -797,8 +822,11 @@ function shared.stillAlerted(crossing)
 end
 
 -- Nil until the client knows the name; `onArrive` runs when it does.
-function shared.name(crossing, onArrive)
+function shared.name(crossing, onArrive, brief)
     local UI = BBB.UI
+    if type(crossing.variant) == "string" and A.callable(BBB.RetailVariantName) then
+        return (BBB.RetailVariantName(crossing.variant, UI.ItemName(crossing.itemId, onArrive), brief))
+    end
     if crossing.variant ~= nil and A.callable(BBB.ItemVersionName)
         and A.callable(BBB.ItemSuffixOfBonus) then
         local okSuffix, suffix = pcall(BBB.ItemSuffixOfBonus, BBB, crossing.variant)
@@ -823,7 +851,7 @@ function shared.canShop(crossing)
         or not A.callable(BBB.ShoppingAddItem) or A.mixed(crossing.itemId, crossing.variant) then
         return false
     end
-    return crossing.variant == nil or A.suffix(crossing.variant) ~= nil
+    return crossing.variant == nil or type(crossing.variant) == "string" or A.suffix(crossing.variant) ~= nil
 end
 
 function A.suffix(variant)
@@ -839,9 +867,11 @@ end
 -- there already, or nil and the list's own refusal.
 function shared.shop(crossing)
     if not shared.canShop(crossing) or not shared.stillAlerted(crossing) then return nil end
-    local suffix = crossing.variant ~= nil and A.suffix(crossing.variant) or nil
+    local retail = type(crossing.variant) == "string" and crossing.variant or nil
+    if retail and not shared.stillPriced(crossing) then return nil end
+    local suffix = not retail and crossing.variant ~= nil and A.suffix(crossing.variant) or nil
     local ok, key, held, sentence = pcall(BBB.ShoppingAddItem, BBB, crossing.itemId, 1,
-        crossing.line, "manual", suffix, { keep = true, notDeals = true })
+        crossing.line, "manual", suffix, { keep = true, notDeals = true, retailKey = retail })
     if ok and key ~= nil then return key, held == "held" end
     return nil, nil, ok and sentence or nil
 end

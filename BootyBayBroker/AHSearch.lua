@@ -187,19 +187,25 @@ end
 -- which reads as 0.
 local CRAFTED_CELLS = { "craftedSecondaryStat1", "craftedSecondaryStat2" }
 
+local function keyNumber(value)
+    if type(value) == "nil" then return 0 end
+    return tonumber((BBB.PlainValue(value)))
+end
+
 -- A clean copy of the house key of an item the player holds, or nil where it names another item or
 -- a pet. A search by such a key finds one version; a key with the id alone finds them all.
 function BBB:AHSearchHouseKey(key, itemId)
-    if type(key) ~= "table" or tonumber(key.itemID) ~= itemId then return nil end
-    local level, suffix = tonumber(key.itemLevel or 0), tonumber(key.itemSuffix or 0)
+    key = BBB.PlainValue(key)
+    if type(key) ~= "table" or keyNumber(key.itemID) ~= itemId then return nil end
+    local level, suffix = keyNumber(key.itemLevel), keyNumber(key.itemSuffix)
     if not level or not suffix or level < 0 or level ~= math.floor(level)
         or suffix ~= math.floor(suffix) then
         return nil
     end
-    if (tonumber(key.battlePetSpeciesID or 0) or 1) ~= 0 then return nil end
+    if keyNumber(key.battlePetSpeciesID) ~= 0 then return nil end
     local clean = { itemID = itemId, itemLevel = level, itemSuffix = suffix }
     for _, cell in ipairs(CRAFTED_CELLS) do
-        local stat = tonumber(key[cell] or 0)
+        local stat = keyNumber(key[cell])
         if not stat or stat ~= math.floor(stat) then return nil end
         if stat ~= 0 then clean[cell] = stat end
     end
@@ -234,8 +240,20 @@ function BBB:AHSearchIdentityRefusal(request)
             return false, "item_key_ambiguous"
         end
     end
+    if request.retailKey ~= nil then
+        if not self.RetailShopping or not self.RetailShopping.valid(itemId, request.retailKey)
+            or request.houseKey ~= nil or houseSuffix ~= nil or request.commodity == true
+            or request.family ~= "buy" or (request.band or "P0") ~= "P0" or request.runToken ~= nil
+            or request.watch or type(request.taskUid) ~= "string" then
+            return false, "item_key_ambiguous"
+        end
+        local line = self:ShoppingLocalLine(request.taskUid)
+        if not line or line.watch or line.retailKey ~= request.retailKey then return false, "item_key_ambiguous" end
+        return true, nil
+    end
     local variants = BBB.AH_SEARCH_VARIANT_ITEM_IDS
-    if type(variants) == "table" and variants[itemId] then
+    if (type(variants) == "table" and variants[itemId]) or (request.family == "buy"
+        and callable(self.RetailRequiresVariant) and self.RetailRequiresVariant(itemId) == true) then
         return false, "item_key_ambiguous"
     end
     return true, nil
@@ -263,9 +281,12 @@ end
 local KEY_CELLS = { "itemID", "itemLevel", "itemSuffix", "battlePetSpeciesID", CRAFTED_CELLS[1], CRAFTED_CELLS[2] }
 
 local function keyCellsEqual(a, b)
+    a, b = BBB.PlainValue(a), BBB.PlainValue(b)
+    if type(a) ~= "table" or type(b) ~= "table" then return false, true end
     for _, cell in ipairs(KEY_CELLS) do
-        local left, right = tonumber(a[cell] or 0), tonumber(b[cell] or 0)
-        if left == nil or left ~= right then return false end
+        local left, right = keyNumber(a[cell]), keyNumber(b[cell])
+        if left == nil or right == nil then return false, true end
+        if left ~= right then return false end
     end
     return true
 end
@@ -280,7 +301,8 @@ end
 --- Whether a result row is the version a line names, proved by the row's own key and by the bonus
 --- list in its link. The second answer is true where the version could not be read, and false where
 --- it was read and is another. The search and the press in AHBuy.lua both ask this.
-function BBB:AHSearchVersionProven(info, sentKey, itemId, houseSuffix)
+function BBB:AHSearchVersionProven(info, sentKey, itemId, houseSuffix, retailKey)
+    if retailKey ~= nil then return self.RetailShopping.proven(info, sentKey, itemId, retailKey) end
     if type(info) ~= "table" or type(info.itemKey) ~= "table" then return false, true end
     if type(sentKey) ~= "table" or type(houseSuffix) ~= "number" then return false, false end
     if not keyCellsEqual(info.itemKey, sentKey) or tonumber(sentKey.itemID) ~= itemId
@@ -922,6 +944,7 @@ local function completeSearch(self, search)
     local result = {
         generation = search.generation,
         itemId = search.itemId,
+        retailKey = search.retailKey,
         commodity = search.commodity or false,
         rows = eligible,
         ownLevels = ownLevels,
@@ -964,13 +987,13 @@ local function completeSearch(self, search)
     local kept = false
     if search.generation == "modern" and search.band == "P0" and search.family ~= "cancel"
         and not search.watch and search.capCopper == nil and search.maxTotalCopper == nil
-        and callable(self.AHSeenNoteSearch) then
+        and search.retailKey == nil and callable(self.AHSeenNoteSearch) then
         kept = select(2, pcall(self.AHSeenNoteSearch, self, search.itemId, suffix, result)) == true
     end
     -- Every answer the player is shown, capped or not; Watch shows none with nothing under its cap.
     if search.generation == "modern" and search.family ~= "cancel"
         and (not search.watch or #eligible > 0) and callable(self.ListAlertsNoteSearch) then
-        pcall(self.ListAlertsNoteSearch, self, search.itemId, suffix, result, kept)
+        pcall(self.ListAlertsNoteSearch, self, search.itemId, suffix, result, kept, search.retailKey)
     end
     return finish(self, search, true, result, nil)
 end
@@ -1203,7 +1226,7 @@ function BBB:AHSearchLegacy(request)
     local search = request.__search
     if not search then return false, "client_error" end
     -- The legacy house searches by name, which cannot name a version.
-    if search.houseKey or search.houseSuffix ~= nil then
+    if search.houseKey or search.houseSuffix ~= nil or search.retailKey ~= nil then
         finish(self, search, false, nil, "item_key_ambiguous")
         return false, "item_key_ambiguous"
     end
@@ -1501,6 +1524,7 @@ local function readModernRows(self, search, request)
     search.matched, search.ownCount, search.bidOnlyCount, search.droppedRows = 0, 0, 0, 0
     search.versionDropped, search.versionUnread, search.keyDropped = 0, 0, 0
     local version = search.houseSuffix
+    local auctions = search.retailKey and {} or nil
     resetSortEvidence(search)
     local names = search.ownNames
     local player = BBB:GetPlayerName()
@@ -1523,6 +1547,8 @@ local function readModernRows(self, search, request)
     end
     search.rowsHeld = count
     local walk = search.commodity and self:AHSearchBuyWalk() or nil
+    local heldRetail = search.houseKey ~= nil and not search.commodity
+        and (BBB.INTERFACE or 0) >= 120200 and self:GetGameVersion() == "retail"
     local startedAt = nowSeconds()
     local read = 0
     for index = 1, math.min(count, cap) do
@@ -1531,6 +1557,7 @@ local function readModernRows(self, search, request)
             ok, info = guarded(ns.GetCommoditySearchResultInfo, search.itemId, index)
         else
             ok, info = guarded(ns.GetItemSearchResultInfo, search.itemKey, index)
+            if auctions then info = self.RetailShopping.row(info, auctions) end
         end
         read = read + 1
         if walk ~= nil then walk.row(ok and info or nil) end
@@ -1562,17 +1589,30 @@ local function readModernRows(self, search, request)
                 end
             end
             local proven = true
-            if version ~= nil and quantity and quantity > 0 and buyout ~= nil then
+            if (version ~= nil or search.retailKey) and quantity and quantity > 0 and buyout ~= nil then
                 -- Only a row proven to be the line's version may rank. Any other still shows how
                 -- the listing is sorted.
                 local unreadVersion
                 proven, unreadVersion = self:AHSearchVersionProven(info, search.itemKey,
-                    search.itemId, version)
+                    search.itemId, version, search.retailKey)
                 if not proven then
                     if unreadVersion then
                         search.versionUnread = search.versionUnread + 1
                     else
                         search.versionDropped = search.versionDropped + 1
+                    end
+                    noteSortEvidence(search, buyout, quantity)
+                end
+            elseif heldRetail and quantity and quantity > 0 and buyout ~= nil then
+                -- Crafted gear can share an item level and have no suffix at all.
+                local unread
+                proven, unread = keyCellsEqual(info.itemKey, search.itemKey)
+                if not proven then
+                    if unread then
+                        search.versionUnread = search.versionUnread + 1
+                    else
+                        search.versionDropped = search.versionDropped + 1
+                        search.keyDropped = search.keyDropped + 1
                     end
                     noteSortEvidence(search, buyout, quantity)
                 end
@@ -1621,8 +1661,9 @@ local function readModernRows(self, search, request)
                 if unread then entry.hasAllInfo, entry.ownerUnread = false, true end
                 -- For `BBB.SellersAt`, which asks whether a price is more than one seller's.
                 if not own and not unread then entry.sellers = otherSellers(names, me, info) end
-                if version ~= nil then
-                    entry.houseSuffix, entry.itemLink = version, info.itemLink
+                if version ~= nil or search.retailKey then
+                    entry.houseSuffix, entry.itemLink, entry.retailKey = version, info.itemLink, search.retailKey
+                    if search.retailKey then entry.itemKey = search.itemKey end
                 end
                 search.matched = search.matched + 1
                 if entry.own then
@@ -1660,10 +1701,15 @@ local function readModernRows(self, search, request)
         whole = ok and full == true
     else
         local ok, full = guarded(ns.HasFullItemSearchResults, search.itemKey)
-        whole = ok and full == true
+        whole = ok and BBB.PlainValue(full) == true
     end
     -- A client without this call gets the weaker sentence, "checked the first N listings".
     search.hasFullResults = whole and true or false
+    if auctions and auctions.conflict then
+        search.rows, search.matched, search.versionUnread = {}, 0, read
+    elseif auctions then
+        self.RetailShopping.remember(search, request)
+    end
     return search.rows
 end
 
@@ -1727,7 +1773,8 @@ issueModernSearch = function(self, search)
         runToken = search.runToken,
         itemKey = search.itemKey,
         -- Another version's answer must not count as this one's.
-        exactKey = search.houseSuffix ~= nil,
+        exactKey = search.houseSuffix ~= nil or search.retailKey ~= nil,
+        retailVariant = search.retailKey ~= nil,
         -- Not for a commodity, whose event names only the item id.
         versionKey = search.houseKey ~= nil and search.commodity ~= true
             and self:AHSearchChecksRowKeys(),
@@ -1747,6 +1794,7 @@ issueModernSearch = function(self, search)
                     ns.RequestMoreItemSearchResults(search.itemKey)
                 end
             else
+                if self.RetailShopping then self.RetailShopping.forget(search.itemId) end
                 ns.SendSearchQuery(search.itemKey, search.sorts, true)
             end
         end,
@@ -1771,7 +1819,7 @@ issueModernSearch = function(self, search)
             end
             local more = math.max(0, math.floor(
                 tonumber(BBB.AH_SEARCH_MAX_REQUEST_MORE) or 2))
-            if not watching and not search.hasFullResults and search.requestedMore < more
+            if not watching and not search.retailKey and not search.hasFullResults and search.requestedMore < more
                 and not search.budgetStopped then
                 search.requestedMore = search.requestedMore + 1
                 search.resume = true
@@ -1786,7 +1834,7 @@ issueModernSearch = function(self, search)
         if watching then search.requestId = id end
         return true
     end
-    if watching then
+    if watching or search.retailKey then
         finish(self, search, false, nil, refusalFor(self, reason))
         return false
     end
@@ -1878,6 +1926,15 @@ function BBB:AHSearchModern(request)
         return finish(self, search, false, nil, "adapter_disabled") or false
     end
     local exact = search.houseKey
+    if search.retailKey ~= nil then
+        search.itemKey = self.RetailShopping.key(search.itemId, search.retailKey)
+        if not self.RetailShopping.listable(search.itemKey) then
+            finish(self, search, false, nil, "item_info_unavailable")
+            return false, "item_info_unavailable"
+        end
+        search.commodity = false
+        return modernIssue(self, search)
+    end
     if search.houseSuffix ~= nil then
         local verdict, reason = versionLadder(self, ns, search)
         if verdict == "refuse" then
@@ -2089,6 +2146,7 @@ newSearch = function(self, request, generation)
         houseKey = request.houseKey ~= nil
             and self:AHSearchHouseKey(request.houseKey, tonumber(request.itemId)) or nil,
         houseSuffix = tonumber(request.houseSuffix),
+        retailKey = request.retailKey,
         versionDropped = 0,
         versionUnread = 0,
         capCopper = tonumber(request.capCopper),
@@ -2099,7 +2157,7 @@ newSearch = function(self, request, generation)
         runToken = request.runToken,
         taskUid = request.taskUid,
         onDone = request.onDone,
-        resendOnce = request.resendOnce == true and not request.watch or nil,
+        resendOnce = request.resendOnce == true and not request.watch and not request.retailKey or nil,
         resendWanted = callable(request.resendWanted) and request.resendWanted or nil,
         inSight = callable(request.inSight) and request.inSight or nil,
         generation = generation,
@@ -2131,6 +2189,7 @@ end
 --- started, the refusal and the request id.
 function BBB:AHSearchWatch(request)
     if type(request) ~= "table" then return false, "client_error" end
+    if request.retailKey ~= nil then return false, "item_key_ambiguous" end
     local function refuse(reason)
         if callable(request.onDone) then pcall(request.onDone, false, nil, reason, false) end
         return false, reason

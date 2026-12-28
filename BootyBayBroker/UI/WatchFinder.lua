@@ -1520,6 +1520,10 @@ end
 -- could answer it are on their way.
 function F.lineOf(finder, entry, done)
     local id = X.validId(entry.id or entry.number)
+    if entry.retailKey ~= nil then
+        if id == nil or finder._opts.amounts ~= true then return false end
+        return { itemId = id, retailKey = entry.retailKey, qty = entry.qty or 1, text = entry.text }
+    end
     if id == nil then
         for _, reading in ipairs(entry.readings) do
             local found, s, sure = F.named(X.foldText(reading.name))
@@ -1583,7 +1587,7 @@ function F.tryList(finder)
     finder._list = nil
     if #rows == 0 then return F.show(finder, "none", 0) end
     -- One item whole and nothing else was no list: it is found as any line is.
-    if #rows == 1 and #missing == 0 and title == nil then return F.run(finder) end
+    if #rows == 1 and #missing == 0 and title == nil and not rows[1].retailKey then return F.run(finder) end
     F.show(finder, "idle", 0)
     local ok, taken = pcall(finder._opts.onList, { title = title, guessed = guessed, rows = rows,
         missing = missing })
@@ -1596,7 +1600,8 @@ end
 function F.takeList(finder, raw)
     if type(finder._opts.onList) ~= "function" or type(BBB.ListText) ~= "table" then return false end
     local list = BBB.ListText.read(raw)
-    if list.count < (list.title ~= nil and 1 or 2) then return false end
+    local exact = list.count == 1 and list.rows[1].retailKey ~= nil
+    if list.count < ((list.title ~= nil or exact) and 1 or 2) then return false end
     local only = list.title == nil and #list.rows == 1 and list.rows[1] or nil
     if only ~= nil and only.id == nil and F.lineOf(finder, only, true) then return false end
     if not finder._active then F.activate(finder) end

@@ -478,6 +478,7 @@ local function countSlot(byId, order, rawId, rawCount, isBound, noValue, rawLink
     local bound = isBound == true
     local keep = type(BBB.HeldCopyRule) == "function" and BBB:HeldCopyRule()
     local suffix = not bound and copyVersion(id, rawLink) or nil
+    local retailKey = BBB.Warband and BBB.Warband.version(id, rawLink) or nil
     -- An unbound copy's link stands for the session alone, where no version says what it is.
     local link = keep and copyLink(id, BBB.PlainValue(rawLink)) or nil
     if not bound and (suffix ~= nil or link == nil or not link:find(BONUS_LIST)) then link = nil end
@@ -485,10 +486,11 @@ local function countSlot(byId, order, rawId, rawCount, isBound, noValue, rawLink
     local key = id * 2 + (bound and 1 or 0)
     if link or unsold then key = key .. (unsold and "!" or ":") .. (link or "") end
     if suffix then key = key .. "~" .. suffix end
+    if retailKey then key = key .. "~" .. retailKey end
     local row = byId[key]
     if row == nil then
         if #order >= MAX_PART_ROWS then return true end
-        row = { id, 0, bound, link, unsold, suffix }
+        row = { id, 0, bound, link, unsold, suffix, retailKey = retailKey }
         byId[key] = row
         order[#order + 1] = row
     end
@@ -512,6 +514,7 @@ function BBB:DashboardStoreBank(rows, at, slots)
     if slots ~= nil then s.notes.bankSlots = ("%d"):format(slots) end
     if not previous or #previous ~= #rows then return true end
     for i, row in ipairs(rows) do
+        if previous[i].retailKey ~= row.retailKey then return true end
         for j = 1, 6 do
             if previous[i][j] ~= row[j] then return true end
         end
@@ -625,6 +628,7 @@ function ownRow.cells(row, a, at, neutral)
         local ok, endsAt = pcall(BBB.OwnedAuctionEndsAt, a, at)
         row[5] = ok and endsAt or nil
     end
+    if BBB.Warband then row.retailKey = BBB.Warband.version(row[1], a.itemLink, a.itemKey) end
     local suffix = countOf(BBB.PlainValue(a.itemKey.itemSuffix), MAX_ITEM_ID)
     row[6], row[7] = suffix or 0, countOf(BBB.PlainValue(a.auctionID), SAFE - 1)
     row[8] = ((copperOf(BBB.PlainValue(a.bidAmount)) or 0) > 0 and "b" or "") .. (neutral and "n" or "")
@@ -792,12 +796,16 @@ local function readOwnedModern()
     if not ok or type(list) ~= "table" then return nil end
     local rows, at, cut, sold = {}, serverNow(), false, {}
     local neutral = BBB.FIRST_OPEN == true and answer("OwnListElsewhere") == true
-    for _, a in ipairs(list) do
-        if type(a) == "table" and tonumber(a.status) == 1 then
+    for _, raw in ipairs(list) do
+        local a = BBB.PlainValue(raw)
+        if a == nil or (type(a) == "table" and type(a.status) ~= "nil" and BBB.PlainValue(a.status) == nil) then
+            cut = true
+        elseif type(a) == "table" and tonumber(BBB.PlainValue(a.status)) == 1 then
             sold[countOf(BBB.PlainValue(a.auctionID), SAFE - 1) or 0] = true
         elseif type(a) == "table" then
-            local id = type(a.itemKey) == "table" and itemIdOf(a.itemKey.itemID) or nil
-            local qty = countOf(a.quantity)
+            local itemKey = BBB.PlainValue(a.itemKey)
+            local id = type(itemKey) == "table" and itemIdOf(BBB.PlainValue(itemKey.itemID)) or nil
+            local qty = countOf(BBB.PlainValue(a.quantity))
             if id and qty then
                 if #rows >= MAX_OWNED_ROWS then
                     cut = true
@@ -917,10 +925,14 @@ local function readMailbox()
                     local n = countOf(BBB.PlainValue(count))
                     if not currency and (id == nil or n == nil) then truncated = true end
                     if id and n then
-                        local row = byId[id]
+                        local retailKey
+                        if BBB.Warband and BBB.RetailRequiresVariant(id) then
+                            retailKey = BBB.Warband.version(id, BBB.ClientCall(_G.GetInboxItemLink, i, slot))
+                        end
+                        local row = byId[retailKey or id]
                         if row == nil and #rows < MAX_PART_ROWS then
-                            row = { id, 0 }
-                            byId[id] = row
+                            row = { id, 0, retailKey = retailKey }
+                            byId[retailKey or id] = row
                             rows[#rows + 1] = row
                         end
                         if row then row[2] = math.min(row[2] + n, MAX_COUNT) end
@@ -947,9 +959,13 @@ local function packRow(part, row)
         -- Older builds read only the first four fields, so new ones go after them.
         if row[7] == nil then return cell end
         return cell .. "," .. enc(row[5]) .. "," .. enc(row[6]) .. "," .. enc(row[7]) .. ","
-            .. (row[8] or "")
+            .. (row[8] or "") .. (row.retailKey and "," .. row.retailKey or "")
     elseif part == "mail" then
-        return enc(row[1]) .. "," .. enc(row[2])
+        return enc(row[1]) .. "," .. enc(row[2]) .. (row.retailKey and "," .. row.retailKey or "")
+    end
+    if row.retailKey then
+        return table.concat({ enc(row[1]), enc(row[2]), row[3] and "1" or "",
+            row[3] and copyLink(row[1], row[4]) or "", row[5] and "1" or "", row.retailKey }, ",")
     end
     local cell = enc(row[1]) .. "," .. enc(row[2]) .. (row[3] and ",1" or "")
     if row[3] and (row[4] or row[5]) then
@@ -1047,6 +1063,10 @@ local function unpackPart(part, head, payload)
                     local bound = f[3] == "1"
                     rows[#rows + 1] = { id, count, bound, bound and copyLink(id, f[4]) or nil,
                         f[5] == "1" or nil, not bound and countOf(dec(f[4]), MAX_ITEM_ID) or nil }
+                end
+                if BBB.Warband then
+                    local column = (part == "auctions" or part == "away") and 9 or part == "mail" and 3 or 6
+                    rows[#rows].retailKey = BBB.Warband.checkedKey(id, f[column])
                 end
             end
         end
@@ -1330,8 +1350,9 @@ function traded.idsByName(rows)
     end
 end
 
+-- Without what a dead Hardcore character traded, whose file this one took over (Ledger.lua).
 local function ledgerRows()
-    local summary = answer("LedgerSummary")
+    local summary = answer("LedgerSummary", { living = true })
     if type(summary) ~= "table" or type(summary.rows) ~= "table" then return nil end
     return summary
 end
@@ -1732,19 +1753,13 @@ end
 -- Once WoW Forever says the realm is Hardcore, removes what this character stored under its normal
 -- key, or its gold and items would count in the normal economy on the other characters' pages.
 function BBB:RetractRulesetDashboard()
-    if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
-        return
-    end
-    local region = self:GetUploadRegionKey()
-    local base = type(region) == "string" and region:match("^HC%-(%u%u)$") or nil
-    if not base then return end
-    local key = self:GetCharacterKey(base)
+    local key = answer("KeyBeforeHardcore")
     if not key then return end
     self:DropDashboardCharacter(key)
     answer("DropCooldowns", key)
     answer("DropKnownRecipes", key)
     answer("ForgetGearRecord", key)
-    answer("MoveGoldSeries", key, self:GetCharacterKey())
+    answer("MoveGoldSeries", key, knownKey())
 end
 
 local characterGold
@@ -2585,6 +2600,9 @@ local function goalBlock(gold, range, chars, shown, now)
             change = change + (moved[c.key] or 0)
         end
     end
+    if gold.warband then
+        have, change = have + gold.warband.copper, change + (gold.bankChange or 0)
+    end
     local left = math.max(0, want - have)
     if reached or left == 0 then
         if not reached then goals.write(goals.key(), -want) end
@@ -3214,8 +3232,10 @@ local function partCounts(part, reading, into, knows)
             link = versionLink(row[1], suffix)
             if link then key = key .. "~" .. suffix end
         end
+        if row.retailKey then key = key .. "~" .. row.retailKey end
         into[#into + 1] = {
             itemId = row[1], count = row[2], isBound = bound or nil,
+            retailKey = row.retailKey or false,
             disenchants = bound and knows or nil, key = key, link = link, noValue = noValue,
         }
     end
@@ -3230,7 +3250,8 @@ local function mergeHeld()
             local entry = merge.byKey[row.key]
             if entry == nil then
                 entry = { itemId = row.itemId, count = 0, isBound = row.isBound,
-                    disenchants = row.disenchants, key = row.key, link = row.link, noValue = row.noValue }
+                    disenchants = row.disenchants, key = row.key, link = row.link, noValue = row.noValue,
+                    retailKey = row.retailKey }
                 merge.byKey[row.key] = entry
                 merge.entries[#merge.entries + 1] = entry
             end
@@ -3253,12 +3274,11 @@ local function valueOf(counts, asks)
     return answer("ValueItemCounts", counts, asks)
 end
 
--- Whether this client's prices hold for the character's goods: "here", "elsewhere" or "unknown".
--- Every price is for the playing character's auction house, which on WoW Forever is its whole
--- side's.
+-- "regional" prices only commodities. "here" prices the entire auction market.
 local function marketOf(c, here, me, side)
     if c.current then return "here" end
     if here == nil then return "unknown" end
+    if BBB.Warband then return answer("RetailHoldingMarket", me, c.key) or "unknown" end
     if c.side ~= nil and side ~= nil then return c.side == side and "here" or "elsewhere" end
     local items = c.items
     if items ~= nil and type(items.market) == "string" then
@@ -3303,12 +3323,19 @@ function BBB:DashboardHeldCharacters()
     local items = storeMap("items", false) or NONE
     for _, head in ipairs(self:DashboardKnownCharacters(me)) do
         local _, theirs = answer("CharacterSide", head.key, head.faction)
-        if marketOf({ key = head.key, side = theirs, items = head, roster = head.roster }, here, me, side)
-            == "here" and answer("CharacterForgotten", head.key, head.at or 0) ~= true then
-            local row = head.roster or NONE
-            out[#out + 1] = { key = head.key, name = head.name, at = head.at, records = {
-                items[head.key] or false, row.inventory or false, row.auctions or false,
-                row.mail or false } }
+        local market = marketOf({ key = head.key, side = theirs, items = head, roster = head.roster },
+            here, me, side)
+        if (market == "here" or market == "regional")
+            and answer("CharacterForgotten", head.key, head.at or 0) ~= true then
+            local row, name = head.roster or NONE, head.name
+            if BBB.Warband then
+                local _, realm = keyParts(head.key)
+                local _, home = keyParts(me)
+                if realm and realm ~= home then name = name .. "-" .. realm end
+            end
+            out[#out + 1] = { key = head.key, name = name, at = head.at, regional = market == "regional" or nil,
+                records = { items[head.key] or false, row.inventory or false, row.auctions or false,
+                    row.mail or false } }
         end
     end
     table.sort(out, function(a, b)
@@ -3324,7 +3351,7 @@ end
 --- rows }` for each of the four places a reading stands behind, a row what partCounts makes of the
 --- stored one, with the `suffix` a listing or an unbound copy names and, where it is not the place's own,
 --- when it was read, or sent for goods still in the mail (`at`).
-function BBB:DashboardHeldRows(key)
+function BBB:DashboardHeldRows(key, regional, pending)
     local me = knownKey()
     local roster, items = rosterTable(), storeMap("items", false)
     local c = { key = key, current = key ~= nil and key == me }
@@ -3343,6 +3370,9 @@ function BBB:DashboardHeldRows(key)
     local parts, out = characterParts(c), {}
     for _, part in ipairs(ITEM_PARTS) do
         local reading = parts[part]
+        if regional and reading and BBB.Warband then
+            reading = BBB.Warband.regionalPart(reading, part == "bags" or part == "bank", pending)
+        end
         if reading ~= nil then
             local rows = {}
             partCounts(part, reading, rows, knows)
@@ -3410,20 +3440,29 @@ local function itemsBlock(chars)
     block.rule = rule or nil
     local merge = mergeHeld()
     local partRows = {}
+    local owed = {}
     local charRows, charParts = {}, {}
     local anyReading, anyHere, elsewhere = false, false, 0
     for _, c in ipairs(chars) do
         local parts = characterParts(c)
         local knows = rule and disenchants(c)
-        local market = nil
+        local market, regional
         local mine, ages = {}, {}
         for _, part in ipairs(ITEM_PARTS) do
             local reading = parts[part]
             if reading ~= nil then
                 anyReading = true
-                market = market or marketOf(c, here, me, side)
+                if market == nil then
+                    market = marketOf(c, here, me, side)
+                    regional = market == "regional"
+                    if regional then market = "elsewhere" end
+                end
                 ages[part] = { at = reading.at, partial = reading.partial or nil }
-                if market == "here" then
+                if regional then
+                    reading = BBB.Warband.regionalPart(reading, part == "bags" or part == "bank", owed)
+                    if reading then market, block.regional = "here", true end
+                end
+                if market == "here" and reading then
                     anyHere = true
                     local info = block.parts[part]
                     if info == nil then
@@ -3451,7 +3490,7 @@ local function itemsBlock(chars)
             end
         end
         if market ~= nil then
-            block.perCharacter[c.key] = { market = market, parts = ages }
+            block.perCharacter[c.key] = { market = market, parts = ages, regional = regional or nil }
             if market ~= "here" then elsewhere = elsewhere + 1 end
         end
         if market == "here" then
@@ -3461,9 +3500,9 @@ local function itemsBlock(chars)
     end
     block.read, block.stand = 0, 0
     for _, c in ipairs(chars) do
-        if standsHere(c, here, me, side) then
+        local detail = block.perCharacter[c.key]
+        if (detail and detail.market == "here") or standsHere(c, here, me, side) then
             block.stand = block.stand + 1
-            local detail = block.perCharacter[c.key]
             if detail ~= nil and (detail.parts.bags ~= nil or detail.parts.bank ~= nil) then
                 block.read = block.read + 1
             end
@@ -3479,11 +3518,19 @@ local function itemsBlock(chars)
         block.state = "off"
         return block
     end
+    -- An unread stack size can keep the last item out of the valuation walk altogether.
+    local loads
+    if next(owed) ~= nil then
+        valueWatch.owed, valueWatch.came = owed, false
+        if valueWatch.listen then valueWatch.listen() end
+        loads = { count = 0 }
+        BBB.Warband.requestStacks(owed, loads)
+    end
     if not anyHere then
         block.state = "elsewhere"
         return block
     end
-    local total, unpriced, _, _, asks = valueOf(merge.entries)
+    local total, unpriced, _, _, asks = valueOf(merge.entries, loads)
     if type(total) ~= "number" then
         block.state = "closed"
         -- A realm with no price source at all (Classic Era in China) needs other words: a scan
@@ -3499,11 +3546,11 @@ local function itemsBlock(chars)
     -- Each entry is valued once and then multiplied out by part and character. An item's value is
     -- the sum of its entries.
     local unit, quotes, valued = {}, {}, {}
-    local owed = {}
     valueWatch.owed, valueWatch.came = owed, false
     for _, entry in ipairs(merge.entries) do
         local copper, basis, quote, notRead, figure, materials =
-            answer("HeldCopyValue", entry.itemId, entry.isBound, entry.disenchants, entry.link, entry.noValue, asks)
+            answer("HeldCopyValue", entry.itemId, entry.isBound, entry.disenchants, entry.link, entry.noValue,
+                asks, entry.retailKey)
         entry.basis, entry.unread = basis, notRead == true
         if notRead == true and (asks == nil or asks[entry.itemId]) then owed[entry.itemId] = true end
         if type(copper) == "number" and copper > 0 then
@@ -3680,7 +3727,10 @@ local function valueBlock(range, chars, items, now)
     local here = {}
     for _, c in ipairs(chars) do
         local detail = items.perCharacter[c.key]
-        if type(detail) == "table" and detail.market == "here" then here[#here + 1] = c end
+        if type(detail) == "table" and detail.market == "here" then
+            -- Its recorded total also included gear at its own house. Only the live subtotal applies.
+            here[#here + 1] = detail.regional and { key = c.key, name = c.name, letters = NONE } or c
+        end
     end
     local block = goldBlock(range, here, {
         cells = valueCells,
@@ -3745,7 +3795,8 @@ local function ownValue()
     if answer("PackagedPricesOpen") == true then
         for _, held in ipairs(merge.entries) do
             local copper, basis, quote, _, figure, materials =
-                answer("HeldCopyValue", held.itemId, held.isBound, held.disenchants, held.link, held.noValue)
+                answer("HeldCopyValue", held.itemId, held.isBound, held.disenchants, held.link, held.noValue,
+                    nil, held.retailKey)
             if materials then
                 for _, pair in ipairs(materials) do
                     local used = valuedQuote(pair[1], pair[2])
@@ -4007,6 +4058,7 @@ function BBB:DashboardModel(rangeId, scope, opts)
     end
     model.gold = guarded(goldBlock, range, chars)
     if chosen == "all" and model.gold.state ~= "error" then
+        if BBB.Warband then BBB.Warband.includeGold(model.gold, range) end
         local ok, block = pcall(goalBlock, model.gold, range, chars, model.characters, now)
         model.goal = ok and block or nil
     end
@@ -4197,10 +4249,12 @@ function valueWatch.arrived()
 end
 
 handlers.GET_ITEM_INFO_RECEIVED = function(itemId, success)
-    local id = tonumber(itemId)
+    local id = tonumber(BBB.PlainValue(itemId))
     if id == nil or not valueWatch.owed[id] then return end
     valueWatch.owed[id] = nil
-    if success ~= false and not valueWatch.told[id] then valueWatch.told[id], valueWatch.came = true, true end
+    if (type(success) == "nil" or BBB.PlainValue(success) == true) and not valueWatch.told[id] then
+        valueWatch.told[id], valueWatch.came = true, true
+    end
     if not valueWatch.came then return end
     if next(valueWatch.owed) == nil then valueWatch.arrived() else later("itemdata", 10, valueWatch.arrived) end
 end
@@ -4458,7 +4512,7 @@ do
         local ok, frame = pcall(create, "Frame")
         if ok and type(frame) == "table" and type(frame.RegisterEvent) == "function" then
             for _, event in ipairs(EVENTS) do pcall(frame.RegisterEvent, frame, event) end
-            -- Listen for item data only once a vendor price was found missing.
+            -- Listen only while an item figure needs the client's data.
             valueWatch.listen = function()
                 valueWatch.listen = nil
                 pcall(frame.RegisterEvent, frame, "GET_ITEM_INFO_RECEIVED")

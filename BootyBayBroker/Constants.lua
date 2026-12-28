@@ -10,7 +10,7 @@ BBB.version = manifestVersion or "dev"
 
 -- ci.yml, the packager and test_toc.lua read this line as text and hold it equal to every TOC's `##
 -- Version:`.
-BBB.PACKAGE_VERSION = "0.102.1"
+BBB.PACKAGE_VERSION = "0.103.1"
 
 -- What each file hands to Introspect.lua, which loads last and takes this table.
 BBB._seams = {}
@@ -718,8 +718,9 @@ local FOREVER_PTR_REGION_ID = 70
 -- Installed by Identity.lua, which only the Retail and WoW Forever TOC loads; nil elsewhere.
 local identityLadder
 
--- Installed by ForeverRegion.lua, which only WoW Forever loads.
-local judgeRegion
+-- Installed by ForeverRegion.lua, which only WoW Forever loads. The second says whether a row calls the
+-- realm id a normal world's.
+local judgeRegion, normalRow
 
 local foreverRowRegion, isPublicTestClient
 
@@ -774,59 +775,52 @@ local function foreverRegionOpen(region)
     return ok and open == true
 end
 
--- Taiwan's client can call itself Korean, so ForeverRegion.lua judges a WoW Forever answer that names
--- either of the two. Not on Hardcore (`prefix`), which shares nothing. The third result is false
--- while the region is only supposed, and nil where nothing was judged.
+-- Taiwan's client can call itself Korean, and no realm id names a Hardcore realm. So ForeverRegion.lua
+-- judges a WoW Forever answer that names either of the two, and every one of a Hardcore character
+-- (`prefix`). The third result is false while the region is only supposed, and nil where nothing was
+-- judged.
 local function judgedRegion(code, via, prefix)
-    if judgeRegion == nil or prefix ~= "" or (code ~= "KR" and code ~= "TW")
+    if judgeRegion == nil or code == nil or (prefix ~= "HC-" and code ~= "KR" and code ~= "TW")
         or BBB:GetGameVersion() ~= "forever" then
         return code, via
     end
-    return judgeRegion(code, via)
+    return judgeRegion(code, via, prefix == "HC-")
 end
 
--- When true, WoW Forever uploads stop while the client cannot say whether the character is
--- Hardcore. Off until Hardcore ships there; turn it on once a live client has answered with a real
--- boolean (`/bbb probe` shows it).
-BBB.FOREVER_RULESET_FAIL_CLOSED = false
-
--- "HC-" on Hardcore, "" on a normal ruleset, nil when the client cannot say. A missed prefix would
--- file Hardcore prices under the normal market. The member is read under `pcall` too, since reading
--- it can raise.
+-- Reading the member can raise, so it is read under `pcall` too.
 local function readHardcoreActive(rules)
     return rules.IsHardcoreActive
 end
 
-local function readForeverRuleset()
+-- What WoW Forever's client answers to "is this Hardcore": true, false, or nil for anything else.
+local function hardcoreActive()
     local rules = _G.C_GameRules
     if type(rules) ~= "table" then return nil end
     local read, f = pcall(readHardcoreActive, rules)
     if not read or type(f) ~= "function" then return nil end
     local ok, active = pcall(f)
-    if not ok then return nil end
     active = BBB.PlainValue(active)
-    if active == true then return "HC-" end
-    if active == false then return "" end
+    if ok and type(active) == "boolean" then return active end
     return nil
 end
 
--- Whether the ruleset could not be read and has not been since.
-local rulesetUnreadableSeen = false
+-- Whether a WoW Forever character is Hardcore: the one place that decides. That answer is heard
+-- first, and a no ends it. The rules that name the ruleset (`ForeverRuleset`) have to fit a yes where
+-- they answer. Where it is neither they decide alone, but a realm with a row counts as its row says.
+-- Nil for a yes that they deny.
+local function saysHardcore()
+    local active = hardcoreActive()
+    if active == false then return false end
+    local ruleset = BBB.ClientCall(BBB.ForeverRuleset, BBB)
+    if active == nil then return ruleset == "hardcore" and not normalRow() end
+    if ruleset == nil or ruleset == "hardcore" then return true end
+    return nil
+end
 
--- The first readable answer after an unreadable one calls `OnRulesetReadable`, so Core.lua can
--- repeat the login steps that refused. Clear the flag first, since those steps read the ruleset
--- again.
+-- "HC-" on Hardcore, else "". All that is not plainly Hardcore counts as the normal ruleset
+-- (docs/game-versions.md): a realm with a row is a normal one, and one without a row names no market.
 local function foreverRulesetPrefix()
-    local prefix = readForeverRuleset()
-    if prefix == nil then
-        if not BBB.FOREVER_RULESET_FAIL_CLOSED then return "" end
-        rulesetUnreadableSeen = true
-    elseif rulesetUnreadableSeen then
-        rulesetUnreadableSeen = false
-        local readable = BBB.OnRulesetReadable
-        if type(readable) == "function" then pcall(readable, BBB) end
-    end
-    return prefix
+    return saysHardcore() and "HC-" or ""
 end
 
 -- Special-mode prefix. Hardcore and Season of Discovery run on the Vanilla client with
@@ -834,9 +828,7 @@ end
 -- region: on Era a missed prefix closes the upload lanes rather than redirecting one
 -- (Era's only upload lanes need an explicit `SoD-`) and keeps the sweep in the plain
 -- key's local store (LocalSweepOnlyMarket); failing closed on a missing API would shut the
--- live TBC and MoP lanes for nothing. Forever takes foreverRulesetPrefix's reading; the
--- wire has no Forever Hardcore market, so every lane that shares refuses `HC-` there
--- (IsForeverHardcore).
+-- live TBC and MoP lanes for nothing. Forever takes foreverRulesetPrefix's reading.
 local function specialModePrefix()
     if not BBB.IS_CLASSIC then return "" end
     if BBB:GetGameVersion() == "forever" then return foreverRulesetPrefix() end
@@ -873,12 +865,9 @@ function BBB:GetRegionKey()
     -- Must resolve as `GetUploadRegionKey` does, or delivered prices are looked up under the wrong
     -- region.
     if not code and (ok or identityLadder) and BBB:GetGameVersion() == "forever" then
-        -- A guessed region only where the upload key would accept it too.
-        local found, via = foreverRegionAfterId(id, isPublicTestClient())
-        if via == "app" or (found and specialModePrefix() ~= nil) then code = found end
+        code = foreverRegionAfterId(id, isPublicTestClient())
     end
-    -- An unreadable ruleset still gives a name to show here.
-    local prefix = specialModePrefix() or ""
+    local prefix = specialModePrefix()
     return prefix .. (judgedRegion(code, nil, prefix) or "US")
 end
 
@@ -897,8 +886,8 @@ function BBB:IsPublicTestClient()
 end
 
 -- The upload region, what gave it and `judgedRegion`'s third answer. It came from "id", "app",
--- "realm", "family", "conflict" (the client's id and its realm disagree) or "none", and in Korea
--- and Taiwan also from "battlenet" or "language".
+-- "realm", "family", "conflict" (the client's id and its realm disagree) or "none", and where it is
+-- judged also from "battlenet" or "language".
 local function resolveUploadRegion()
     -- A test client uploads nothing: its realms are copies beside the live game.
     if isPublicTestClient() then return nil, "none" end
@@ -916,9 +905,7 @@ local function resolveUploadRegion()
         code, via = foreverRegionAfterId(id)
     end
     if not code then return nil, via == "conflict" and via or "none" end
-    -- Nil only under `FOREVER_RULESET_FAIL_CLOSED`.
     local prefix = specialModePrefix()
-    if prefix == nil then return nil, "none" end
     local settled
     code, via, settled = judgedRegion(code, via, prefix)
     return prefix .. code, via, settled
@@ -939,15 +926,16 @@ function BBB:RegionVia()
 end
 
 --- Whether the region is only supposed, or its market has no name yet, which only WoW Forever's
---- Korea and Taiwan know. What is known then prices this game, and nothing is kept for upload.
+--- Korea, Taiwan and Hardcore know. What is known then prices this game, and nothing is kept for
+--- upload.
 function BBB:RegionUnsettled()
     local _, _, settled = resolveUploadRegion()
     return settled == false
 end
 
 --- The `regionCertain` that stands beside `region` in what is saved for upload
---- (docs/wire-contract.md): true in WoW Forever's Korea and Taiwan once the region is settled, nil
---- everywhere else.
+--- (docs/wire-contract-forever.md): true in WoW Forever's Korea and Taiwan, and on its Hardcore realms, once
+--- the region is settled, nil everywhere else.
 function BBB:RegionCertain()
     local _, _, settled = resolveUploadRegion()
     return settled == true or nil
@@ -1213,6 +1201,9 @@ local FOREVER_REALM_BY_GUID_ID = {
         [6951] = "CAMWOW EU5 Realm 9 RP PvP",
         [6952] = "CAMWOW EU5 Realm 10 RP",
     },
+    KR = {
+        [6785] = "CAMWOW KR1 Realm 2 PvP",
+    },
     TW = {
         [6871] = "CAMWOW TW4 Realm 1 PvE",
         [6872] = "CAMWOW TW4 Realm 2 PvP",
@@ -1277,8 +1268,13 @@ end
 BBB._identityShared = {
     rows = FOREVER_REALM_BY_GUID_ID,
     realmId = realmIdNow,
-    regionOf = function(id) return REGION_BY_ID[id] or FOREVER_FAMILY_REGION_BY_ID[id] end,
-    judge = function(judge) judgeRegion = judge end,
+    saysHardcore = saysHardcore,
+    -- Battle.net's number for an account. 91 counts here, since the Americas are never taken from it
+    -- alone: it only confirms what the client says.
+    regionOf = function(id)
+        return REGION_BY_ID[id] or FOREVER_FAMILY_REGION_BY_ID[id] or id == 91 and "US" or nil
+    end,
+    judge = function(judge, row) judgeRegion, normalRow = judge, row end,
     install = function(ladder) identityLadder = ladder end,
 }
 
@@ -1446,11 +1442,13 @@ local function isCharacterRegion(region)
     return region == "US" or region == "EU" or region == "KR" or region == "TW"
 end
 
--- WoW Forever's lanes: US and EU, and KR and TW while the website has opened them.
+-- WoW Forever's lanes: US and EU, KR and TW while the website has opened them, and Hardcore
+-- (`HC-US`) while the desktop app says that it carries it.
 local function isForeverUploadRegion(region)
     return isBaseRegion(region) or foreverRegionOpen(region)
 end
 
+-- The ordinary scan protocol. Retail uses its own record and notice gate.
 function BBB:IsScanUploadSupported(region)
     local version = self:GetGameVersion()
     region = region or self:GetUploadRegionKey()
@@ -1458,33 +1456,46 @@ function BBB:IsScanUploadSupported(region)
     if version == "tbc" or version == "mists" then
         return isBaseRegion(region)
     end
-    -- Hardcore's "HC-" regions fail here: the website has no such market yet.
-    if version == "forever" then
-        return isForeverUploadRegion(region)
-    end
+    if version == "forever" then return isForeverUploadRegion(region) end
     return version == "classic-era" and (region == "SoD-US" or region == "SoD-EU")
 end
 
--- A WoW Forever character on the Hardcore ruleset (an `HC-` upload region). Every lane that
--- shares is shut for it, and its own scan alone prices it (LocalSweepOnlyMarket); status
--- surfaces name the state. Re-read on every call.
+--- Whether a WoW Forever realm is a Hardcore one. The desktop app and the website tell it the same
+--- way: by the end of its name alone.
+function BBB.IsHardcoreRealm(realm)
+    return type(realm) == "string" and BBB.FoldCase(realm):find("hardcore$") ~= nil
+end
+
+--- The region that keys what is saved of a WoW Forever realm: `HC-US` for a Hardcore one, `US` for
+--- any other. What goes to the website carries `US` for both.
+function BBB.ForeverRegionKey(region, realm)
+    if type(region) ~= "string" or region:find("^HC%-") or not BBB.IsHardcoreRealm(realm) then
+        return region
+    end
+    return "HC-" .. region
+end
+
+-- A WoW Forever character on the Hardcore ruleset (an `HC-` upload region), a market of its own.
+-- `ForeverRegionOpen` says whether anything of it may be shared. Re-read on every call.
 function BBB:IsForeverHardcore()
     if clientCall(self.GetGameVersion, self) ~= "forever" then return false end
     local region = clientCall(self.GetUploadRegionKey, self)
     return type(region) == "string" and region:find("^HC%-") ~= nil
 end
 
--- Lets a status line name this instead of blaming the region.
-function BBB:ForeverRulesetUnreadable()
-    if clientCall(self.GetGameVersion, self) ~= "forever" then return false end
-    return foreverRulesetPrefix() == nil
-end
-
--- A session's normal-market records are withdrawn only on this clear answer, never on an unreadable
--- one.
+-- The same without a known region. A session's normal-market records are withdrawn only on this
+-- clear answer.
 function BBB:ForeverRulesetHardcore()
     if clientCall(self.GetGameVersion, self) ~= "forever" then return false end
     return foreverRulesetPrefix() == "HC-"
+end
+
+-- Whether the game plainly says that the character is not Hardcore. No answer says nothing, nor do two
+-- that contradict each other.
+function BBB:ForeverRulesetNormal()
+    if clientCall(self.GetGameVersion, self) ~= "forever" then return false end
+    local active, ruleset = hardcoreActive(), BBB.ClientCall(BBB.ForeverRuleset, BBB)
+    return active ~= true and ruleset ~= "hardcore" and (active == false or ruleset ~= nil)
 end
 
 -- Whether `key` names the region that Korea and Taiwan are told apart by now. The one supposed when
@@ -1500,16 +1511,13 @@ local function regionAgrees(key)
 end
 
 -- Whether `key` fits the ruleset and the region the client reports now. Ask before every saved
--- write: a character may turn out to be Hardcore, or Taiwanese, after the session was keyed. The
--- second result is true for a contradiction and false for an unreadable ruleset.
+-- write: a character may turn out to be Hardcore, or Taiwanese, after the session was keyed.
 function BBB:RulesetAgrees(key)
-    if clientCall(self.GetGameVersion, self) ~= "forever" then return true, false end
-    local prefix = foreverRulesetPrefix()
-    if prefix == nil then return false, false end
-    if type(key) ~= "string" then return true, false end
+    if clientCall(self.GetGameVersion, self) ~= "forever" or type(key) ~= "string" then
+        return true
+    end
     local keyed = key:find("^HC%-") ~= nil
-    if keyed == (prefix == "HC-") and regionAgrees(key) then return true, false end
-    return false, true
+    return keyed == (foreverRulesetPrefix() == "HC-") and regionAgrees(key)
 end
 
 function BBB:IsCharacterUploadSupported(region)
@@ -1555,10 +1563,11 @@ function BBB:CanReceivePriceDelivery(region)
     return self:HasPricePool(region)
 end
 
--- Markets the website does not price, where the player's own scan still prices tooltips: plain and
--- Hardcore Era, WoW Forever in KR and TW until the website opens them, and WoW Forever Hardcore
--- while the switch here is on. Such a scan never leaves this PC. Era needs an interface number too,
--- because a client that names no build also reads as Era.
+-- Markets whose prices do not come from the website, where the player's own scan still prices
+-- tooltips: plain and Hardcore Era, WoW Forever in KR and TW until the website opens them, and WoW
+-- Forever's Hardcore until the desktop app carries it, while the switch here is on. Such a scan
+-- never leaves this PC. Era needs an interface number too, because a client that names no build also
+-- reads as Era.
 if BBB.HARDCORE_OWN_SCAN_ENABLED == nil then BBB.HARDCORE_OWN_SCAN_ENABLED = true end
 function BBB:LocalSweepOnlyMarket(region)
     local version = self:GetGameVersion()
@@ -1568,6 +1577,7 @@ function BBB:LocalSweepOnlyMarket(region)
         local hardcore = region:match("^HC%-(%u%u)$")
         if hardcore then
             return self.HARDCORE_OWN_SCAN_ENABLED == true and isCharacterRegion(hardcore)
+                and not foreverRegionOpen(region)
         end
         return (region == "KR" or region == "TW") and not foreverRegionOpen(region)
     end
@@ -1575,7 +1585,7 @@ function BBB:LocalSweepOnlyMarket(region)
     return isCharacterRegion(region:match("^HC%-(%u%u)$") or region)
 end
 
--- On Retail the player's own scan stays on this PC, beside the delivered prices. An interface
+-- On Retail the player's local summary stands beside the delivered prices. An interface
 -- number is required because a WoW Forever client can look like Retail until it answers.
 function BBB:RetailOwnScanMarket(region)
     if not currentInterface() or self:GetGameVersion() ~= "retail" then return false end

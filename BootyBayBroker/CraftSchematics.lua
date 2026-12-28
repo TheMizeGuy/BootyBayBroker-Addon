@@ -11,7 +11,7 @@ local MAX_QTY = 1000
 
 -- `tonumber` accepts infinity and NaN, and `for i = 1, inf` never ends.
 local function readCount(value)
-    local n = tonumber(value)
+    local n = tonumber(BBB.PlainValue(value))
     if not n or n ~= n or n < 0 or n >= math.huge or n ~= math.floor(n) then return nil end
     return n
 end
@@ -192,7 +192,7 @@ function BBB:CraftListHead()
     for i = 1, HEAD_ROWS do
         local id = readSpellId(BBB.PlainValue(ids[i]))
         if id == nil then break end
-        local info = BBB.ClientCall(api.GetRecipeInfo, id)
+        local info = BBB.PlainValue(BBB.ClientCall(api.GetRecipeInfo, id))
         parts[i] = id .. ":" .. tostring(type(info) == "table" and BBB.PlainValue(info.learned))
     end
     return parts[1] and table.concat(parts, ",") or nil
@@ -425,13 +425,14 @@ end
 -- `variableQuantities` gives a tier its own count, and one tier alone fills the slot at that count.
 -- Kept as `tierQty` where the tiers differ.
 local function variableQuantities(entry, slot)
-    local list = type(slot) == "table" and slot.variableQuantities or nil
+    local list = type(slot) == "table" and BBB.PlainValue(slot.variableQuantities) or nil
     if type(list) ~= "table" or entry.itemId == nil or entry.qty == nil then return end
     local allowed = { [entry.itemId] = true }
     for _, other in ipairs(entry.alternatives or {}) do allowed[other] = true end
     local counts, differs = nil, false
     for _, pair in ipairs(list) do
-        local reagent = type(pair) == "table" and pair.reagent or nil
+        pair = BBB.PlainValue(pair)
+        local reagent = type(pair) == "table" and BBB.PlainValue(pair.reagent) or nil
         local id = type(reagent) == "table" and readItemId(reagent.itemID) or nil
         local qty = type(pair) == "table" and readQty(pair.quantity) or nil
         if id ~= nil and qty ~= nil and allowed[id] then
@@ -461,27 +462,27 @@ local function readModernSchematic(row, schematic)
     row.resultQty = readQty(schematic.quantityMin)
     row.resultItemId = readItemId(schematic.outputItemID)
 
-    local slots = schematic.reagentSlotSchematics
+    local slots = BBB.PlainValue(schematic.reagentSlotSchematics)
     if type(slots) ~= "table" then
         row.reagentsUnreadable = true
         return
     end
     local count = readCount(#slots) or 0
     for index = 1, count do
-        local slot = slots[index]
-        local allowed = type(slot) == "table" and slot.reagents or nil
+        local slot = BBB.PlainValue(slots[index])
+        local allowed = type(slot) == "table" and BBB.PlainValue(slot.reagents) or nil
         if type(allowed) ~= "table" or #allowed ~= 1 then row.hasUnpinnedSlot = true end
-        if type(slot) == "table" and slot.required == false then
+        if type(slot) == "table" and BBB.PlainValue(slot.required) == false then
             row.hasUnpinnedSlot = true
             row.optionalSlot = true
         else
-            local first = type(allowed) == "table" and allowed[1] or nil
+            local first = type(allowed) == "table" and BBB.PlainValue(allowed[1]) or nil
             local itemId = type(first) == "table" and readItemId(first.itemID) or nil
             local qty = type(slot) == "table" and readQty(slot.quantityRequired) or nil
             local alternatives = nil
             if type(allowed) == "table" then
                 for tier = 2, #allowed do
-                    local entry = allowed[tier]
+                    local entry = BBB.PlainValue(allowed[tier])
                     local other = type(entry) == "table" and readItemId(entry.itemID) or nil
                     if other == nil then
                         itemId = nil
@@ -519,12 +520,12 @@ local function recipeTypeValue(name)
 end
 
 local function modernKind(info, schematic)
-    if type(info) == "table" and (info.isSalvageRecipe == true
-        or info.isGatheringRecipe == true or info.isDummyRecipe == true
-        or info.isRecraft == true) then
+    if type(info) == "table" and (BBB.PlainValue(info.isSalvageRecipe) == true
+        or BBB.PlainValue(info.isGatheringRecipe) == true or BBB.PlainValue(info.isDummyRecipe) == true
+        or BBB.PlainValue(info.isRecraft) == true) then
         return "none"
     end
-    local recipeType = type(schematic) == "table" and schematic.recipeType or nil
+    local recipeType = type(schematic) == "table" and BBB.PlainValue(schematic.recipeType) or nil
     if recipeType ~= nil and (recipeType == recipeTypeValue("Salvage")
         or recipeType == recipeTypeValue("Gathering")) then
         return "none"
@@ -533,7 +534,7 @@ local function modernKind(info, schematic)
     if recipeType ~= nil then
         enchant = recipeType == recipeTypeValue("Enchant")
     else
-        enchant = type(info) == "table" and info.isEnchantingRecipe == true
+        enchant = type(info) == "table" and BBB.PlainValue(info.isEnchantingRecipe) == true
     end
     if enchant then return "target" end
     return "item"
@@ -542,17 +543,21 @@ end
 -- The schematic may leave the product out; Blizzard's own form then asks this call.
 local function modernOutputFallback(api, row, kind)
     if row.resultItemId or kind ~= "item" or not row.recipeID then return end
-    local output = BBB.ClientCall(api.GetRecipeOutputItemData, row.recipeID)
+    local output = BBB.PlainValue(BBB.ClientCall(api.GetRecipeOutputItemData, row.recipeID))
     if type(output) ~= "table" then return end
-    row.resultItemId = readItemId(output.itemID) or itemIdFromLink(output.hyperlink)
+    row.resultItemId = readItemId(output.itemID) or itemIdFromLink(BBB.PlainValue(output.hyperlink))
 end
 
 local function readModernRow(api, id, info, learned)
     local row = { recipeID = id, family = "modern", learned = learned,
-        name = type(info.name) == "string" and info.name or nil }
-    local schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false)
+        name = type(BBB.PlainValue(info.name)) == "string" and BBB.PlainValue(info.name) or nil }
+    local schematic = BBB.PlainValue(BBB.ClientCall(api.GetRecipeSchematic, id, false))
     readModernSchematic(row, schematic)
     local kind = modernKind(info, schematic)
+    if BBB.CraftQualityRead and type(api.GetCraftingOperationInfo) == "function" then
+        row.qualityRecipe = kind == "item" and (BBB.PlainValue(info.supportsQualities) == true
+            or row.hasUnpinnedSlot == true)
+    end
     -- Marked now, because the client answers a recipe's type only while its profession is loaded.
     if kind == "target" then row.castsOnTarget = true end
     modernOutputFallback(api, row, kind)
@@ -571,9 +576,9 @@ local function readModernRows(result, api, ids, ceiling, first, line)
         local id = readSpellId(ids[i])
         local elsewhere = id and line ~= nil
             and BBB.PlainValue(BBB.ClientCall(api.IsRecipeInSkillLine, id, line)) == false
-        local info = id and not elsewhere and BBB.ClientCall(api.GetRecipeInfo, id) or nil
+        local info = id and not elsewhere and BBB.PlainValue(BBB.ClientCall(api.GetRecipeInfo, id)) or nil
         local learned
-        if type(info) == "table" then learned = info.learned end
+        if type(info) == "table" then learned = BBB.PlainValue(info.learned) end
         if elsewhere then
             bump(result, "elsewhere")
         elseif not id or type(info) ~= "table" then
@@ -916,7 +921,7 @@ local function recordFrom(row)
         key = row.key, learned = row.learned == true, produces = row.produces,
         outputItemId = row.resultItemId, outputQty = row.resultQty,
         qtyUnknown = row.qtyUnknown == true,
-        optionalSlot = row.optionalSlot == true,
+        optionalSlot = row.optionalSlot == true, qualityRecipe = row.qualityRecipe,
         reagents = reagents,
         readable = not (row.reagentsUnreadable or row.tooManyReagents),
     }
@@ -992,21 +997,26 @@ local function readModernRecipe(recipeID, opts)
     end
     local id = readSpellId(recipeID)
     if not id then return nil, "unreadable" end
-    local info = BBB.ClientCall(api.GetRecipeInfo, id)
+    local info = BBB.PlainValue(BBB.ClientCall(api.GetRecipeInfo, id))
     if type(info) ~= "table" then return nil, "unreadable" end
     local row = { recipeID = id,
-        name = type(info.name) == "string" and info.name ~= "" and info.name or nil,
+        name = type(BBB.PlainValue(info.name)) == "string" and BBB.PlainValue(info.name) ~= ""
+            and BBB.PlainValue(info.name) or nil,
         -- Exactly true: Retail lists unlearned recipes too, and an unreadable flag is not a yes.
-        learned = info.learned == true }
+        learned = BBB.PlainValue(info.learned) == true }
     local level = recipeLevelOf(opts)
     local schematic
     if level ~= nil then
-        schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false, level)
+        schematic = BBB.PlainValue(BBB.ClientCall(api.GetRecipeSchematic, id, false, level))
     else
-        schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false)
+        schematic = BBB.PlainValue(BBB.ClientCall(api.GetRecipeSchematic, id, false))
     end
     readModernSchematic(row, schematic)
     local kind = modernKind(info, schematic)
+    if BBB.CraftQualityRead and type(api.GetCraftingOperationInfo) == "function" then
+        row.qualityRecipe = kind == "item" and (BBB.PlainValue(info.supportsQualities) == true
+            or row.hasUnpinnedSlot == true)
+    end
     if kind == "target" or kind == "none" then
         row.resultItemId = nil
         row.produces = kind
@@ -1052,9 +1062,9 @@ function BBB:CraftTargetBound(family, ref)
         local api = rawget(_G, "C_TradeSkillUI")
         local id = readSpellId(ref)
         if type(api) ~= "table" or not id then return false end
-        local info = BBB.ClientCall(api.GetRecipeInfo, id)
+        local info = BBB.PlainValue(BBB.ClientCall(api.GetRecipeInfo, id))
         if type(info) ~= "table" then return false end
-        local schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false)
+        local schematic = BBB.PlainValue(BBB.ClientCall(api.GetRecipeSchematic, id, false))
         return modernKind(info, schematic) == "target"
     end
     return false

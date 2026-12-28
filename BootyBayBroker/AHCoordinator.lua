@@ -631,6 +631,7 @@ function BBB:AHRequest(spec)
         generation = generation,
         itemKey = spec.itemKey,
         exactKey = spec.exactKey == true,
+        retailVariant = spec.retailVariant == true,
         versionKey = spec.versionKey == true,
         name = spec.name,
         exactMatch = spec.exactMatch and true or false,
@@ -786,6 +787,9 @@ local KEY_CELLS = { "itemID", "itemLevel", "itemSuffix", "battlePetSpeciesID", "
 local VERSION_CELLS = { "itemSuffix", "battlePetSpeciesID", "craftedSecondaryStat1", "craftedSecondaryStat2" }
 
 local function keyMatches(request, payload)
+    if request.retailVariant then
+        return BBB.RetailShopping.matches(payload, request.itemKey)
+    end
     if payload == nil then return nil end          -- no usable key: fall back
     local wanted = request.itemKey
     if type(wanted) ~= "table" then return nil end
@@ -841,6 +845,7 @@ local function claimModern(self, payload, event)
         foreignResultsFor = request.id
         return
     end
+    if request.retailVariant and event ~= "ITEM_SEARCH_RESULTS_UPDATED" then return end
     local matched = keyMatches(request, payload)
     if matched == false then
         -- Remembered, because an empty answer after it would falsely read as sold out. By request
@@ -909,6 +914,8 @@ function BBB:OnAHCoordinatorListUpdate()
 end
 
 function BBB:OnAHCoordinatorItemResults(event, payload)
+    -- Even a change to the next cheapest listing can erase a deal. Our answer installs its proof below.
+    if self.RetailShopping then self.RetailShopping.resultsChanged(payload) end
     claimModern(self, payload, event)
 end
 
@@ -988,6 +995,10 @@ function BBB:OnAHCoordinatorClosed()
     -- draw before this file hears of it.
     abandonGateWait("ah_closed")
     if active then self:AHCancel(active.id, "ah_closed") end
+    if self.RetailShopping then
+        self.RetailShopping.resultsChanged(nil)
+        disarmResponseEvents(true)
+    end
 end
 
 --- Combat disables the button that would have used the answer.
@@ -1006,8 +1017,8 @@ local STANDING_EVENTS = {
     { event = "AUCTION_HOUSE_SCRIPT_DEPRECATED", method = "OnAHCoordinatorScriptDeprecated" },
 }
 
--- Registered only while a request is out, because an idle listener would show up in the scan's own
--- measurement of a contended list.
+-- Keep only the two item events while a Retail reading can still authorize a purchase.
+-- The legacy list's listener must never appear in a scan's contention check.
 local RESPONSE_EVENTS = {
     { event = "AUCTION_ITEM_LIST_UPDATE", method = "OnAHCoordinatorListUpdate" },
     { event = "ITEM_SEARCH_RESULTS_UPDATED", method = "OnAHCoordinatorItemResults" },
@@ -1037,11 +1048,14 @@ armResponseEvents = function()
     responseEventsArmed = true
 end
 
-disarmResponseEvents = function()
-    if not responseEventsArmed or not eventFrame then return end
+disarmResponseEvents = function(closing)
+    if not eventFrame or not (responseEventsArmed or closing) then return end
     if not callable(eventFrame.UnregisterEvent) then return end
+    local keep = not closing and BBB.RetailShopping and BBB.RetailShopping.hasReading()
     for _, row in ipairs(RESPONSE_EVENTS) do
-        pcall(eventFrame.UnregisterEvent, eventFrame, row.event)
+        if not keep or row.method ~= "OnAHCoordinatorItemResults" then
+            pcall(eventFrame.UnregisterEvent, eventFrame, row.event)
+        end
     end
     responseEventsArmed = false
 end

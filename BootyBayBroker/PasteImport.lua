@@ -37,11 +37,19 @@ local ZERO_IS_A_VALUE = { numAuctions = true, valueFlags = true, confidence = tr
 -- as the file's would be.
 local function chunkFromRecord(rec)
     local width = #rec.fields
+    local absent
+    if rec.gameVersion == "retail" and rec.fields[width] == "retailAbsentAt" then
+        -- Pack carries the map as a final column. Zero means no sweep on this item's market.
+        absent = {}
+        rec.fields[width] = nil
+        width = width - 1
+    end
     local keep = {}
     for f = 2, width do keep[f] = ZERO_IS_A_VALUE[rec.fields[f]] == true end
     local data = {}
     for i, row in ipairs(rec.data) do
         local copy = { row[1] }
+        if absent and row[width + 1] > 0 then absent[row[1]] = row[width + 1] end
         for f = 2, width do
             local cell = row[f]
             if cell ~= 0 or keep[f] then copy[f] = cell end
@@ -58,6 +66,7 @@ local function chunkFromRecord(rec)
         fields = rec.fields,
         data = data,
         itemObservedAt = rec.itemObservedAt,
+        retailAbsentAt = absent,
     }
 end
 

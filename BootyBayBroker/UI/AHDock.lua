@@ -753,8 +753,7 @@ local function priceLineShown(section)
     return type(preference) == "table" and preference.enabled and true or false
 end
 
--- Which of the player's price lines the finished scan now feeds, or nil. A Retail scan keeps one
--- figure an item, so gear and battle pets are not priced from it.
+-- Which of the player's price lines the finished scan now feeds, or nil.
 local function scanPricedText()
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
     local outcome = ask("GetLastScanOutcome")
@@ -775,8 +774,7 @@ local function scanPricedText()
     end
     if ask("RetailOwnScanMarket") == true then
         local variants = label("SCANMSG_CAPTURE_VARIANTS_UNPRICED",
-            "Gear and battle pets are not priced from a scan: their price depends"
-            .. " on the exact item.")
+            "Scans price gear and battle pets only on an exact match.")
         priced = priced and (priced .. " " .. variants) or variants
     end
     return priced

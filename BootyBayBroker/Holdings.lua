@@ -99,10 +99,11 @@ end
 
 local function itemOf(model, row)
     local suffix = versionOf(model, row)
-    local key = row.itemId * 1000000 + (suffix or 0)
+    local key = row.retailKey or row.itemId * 1000000 + (suffix or 0)
     local item = model.byKey[key]
     if item == nil then
         item = { at = #model.items + 1, itemId = row.itemId, suffix = suffix, holds = {},
+            retailKey = row.retailKey,
             link = suffix and (row.link or text(ask("ItemVersionString", row.itemId, suffix))) or nil }
         model.byKey[key], model.items[item.at] = item, item
     end
@@ -115,7 +116,7 @@ local function copiesOf(model, row)
     local copies = model.byValue[row.key]
     if copies == nil then
         copies = { at = #model.copies + 1, itemId = row.itemId, bound = row.isBound == true,
-            knows = row.disenchants, link = row.link, noValue = row.noValue }
+            knows = row.disenchants, link = row.link, noValue = row.noValue, retailKey = row.retailKey }
         model.byValue[row.key], model.copies[copies.at] = copies, copies
     end
     return copies
@@ -126,7 +127,8 @@ end
 local function readGoods(job, who)
     local model = job.model
     local places, items, holds, said = {}, {}, {}, {}
-    for _, reading in ipairs(ask("DashboardHeldRows", who.key) or {}) do
+    local pending = who.regional and {} or nil
+    for _, reading in ipairs(ask("DashboardHeldRows", who.key, who.regional, pending) or {}) do
         places[reading.place] = reading.at or false
         said[#said + 1] = reading.place
         spend(job, #reading.rows)
@@ -150,6 +152,7 @@ local function readGoods(job, who)
         spend(job, 1)
     end
     local mark = table.concat(said, ";")
+    who.pending = pending and next(pending) and pending or nil
     who.places, who.readAt = places, ask("ServerNow") or 0
     if who.mark == mark then return end
     who.mark = mark
@@ -168,7 +171,7 @@ end
 -- Whether a character's goods may have moved since they were read: the one playing's at the
 -- caller's word (`mine`), another's where a record of it is a new one or a listing's time went on.
 local function mayHaveMoved(job, who, records)
-    if who.mark == nil then return true end
+    if who.mark == nil or who.pending then return true end
     if who.current then return job.options.mine == true end
     for i = 1, 4 do
         if who.records[i] ~= records[i] then return true end
@@ -189,7 +192,8 @@ local function readPeople(job)
         end
         here[head.key], people[i] = true, who
         who.name, who.current = head.name, head.current
-        if mayHaveMoved(job, who, head.records) then
+        if who.regional ~= head.regional or mayHaveMoved(job, who, head.records) then
+            who.regional = head.regional
             readGoods(job, who)
             who.records = head.records
         end
@@ -210,7 +214,8 @@ end
 
 -- `asks`: what this read has asked the client to load (BBB:ValueItemCounts).
 local function valueOf(copies, asks)
-    return ask("HeldCopyValue", copies.itemId, copies.bound or nil, copies.knows, copies.link, copies.noValue, asks)
+    return ask("HeldCopyValue", copies.itemId, copies.bound or nil, copies.knows, copies.link,
+        copies.noValue, asks, copies.retailKey)
 end
 
 -- What one of each kind of copy counts for, as the Dashboard counts it: nothing while prices are
@@ -222,6 +227,13 @@ local function readValues(job)
         and type(ask("ValueItemCounts", { { itemId = model.copies[1].itemId, count = 1 } }, job.asks)) == "number"
     local again = options.reprice or open ~= model.open
     model.open, model.pending = open, nil
+    for _, who in ipairs(model.people) do
+        if who.pending then
+            model.pending = model.pending or {}
+            for id in pairs(who.pending) do model.pending[id] = true end
+        end
+    end
+    if model.pending then BBB.Warband.requestStacks(model.pending, job.asks) end
     for _, copies in ipairs(model.copies) do
         if again or copies.pending or not copies.asked then
             local copper, basis, quote, pending, figure
@@ -279,6 +291,13 @@ end
 -- saved, and the end of a version's that is never cut. Answers whether it has one.
 local function nameItem(item, base)
     base = base or cachedName(item.itemId)
+    if item.retailKey and callable(BBB.RetailVariantName) then
+        local whole, _, compact = BBB.RetailVariantName(item.retailKey, base)
+        if whole and compact then
+            item.name, item.tail = whole, BBB.JoinSeparator() .. compact
+            return true
+        end
+    end
     if base ~= nil and item.suffix ~= nil then
         local whole, _, tail = ask("ItemVersionName", item.itemId, item.suffix)
         item.name, item.tail = text(whole) or base, text(tail)
@@ -345,6 +364,7 @@ local function byWorth(a, b)
     if x ~= y then return x > y end
     if a.held ~= b.held then return a.held > b.held end
     if a.itemId ~= b.itemId then return a.itemId < b.itemId end
+    if a.item.retailKey ~= b.item.retailKey then return (a.item.retailKey or "") < (b.item.retailKey or "") end
     return (a.item.suffix or 0) < (b.item.suffix or 0)
 end
 

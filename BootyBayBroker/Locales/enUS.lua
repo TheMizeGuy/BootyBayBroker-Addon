@@ -358,8 +358,7 @@ L["SCANMSG_CHAT_SAVE"] = "/reload to save."
 -- On Retail and WoW Forever. Never say that the game saves by itself.
 L["SCANMSG_CHAT_SAVE_LOGOUT"] = "/reload or log out to save."
 -- After UI_DOCK_SCAN_PRICED on a Retail scan. "Battle pets" is the game's own term.
-L["SCANMSG_CAPTURE_VARIANTS_UNPRICED"] = "Gear and battle pets are not priced from a scan:"
-    .. " their price depends on the exact item."
+L["SCANMSG_CAPTURE_VARIANTS_UNPRICED"] = "Scans price gear and battle pets only on an exact match."
 
 -- "never" means nothing was ever stored; "unknown" means the time cannot be read. Keep the two
 -- apart.
@@ -374,10 +373,8 @@ L["STATUS_COLLECTION_SHARING_OFF"] = "Collection is off; open the BootyBayBroker
 -- Say "game version or region", as STATUS_SCAN_UNSUPPORTED does: the same region may work on
 -- another game version.
 L["STATUS_COLLECTION_REGION_UNSUPPORTED"] = "Uploads: not available for this game version or region"
+-- While the desktop app does not say that it carries them.
 L["STATUS_COLLECTION_FOREVER_HARDCORE"] = "Uploads: not available on WoW Forever hardcore realms yet"
--- Also printed as a chat sentence, with a full stop added.
-L["STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE"] = "Collection is off because the game does not"
-    .. " say whether this WoW Forever realm is hardcore"
 
 -- How the last scan ended: a status line, no full stop. %s is a listing count (STATUS_LISTING_*).
 L["OUTCOME_KEPT_BETTER"] = "scan not saved: your larger recent scan is kept"
@@ -590,8 +587,6 @@ L["CMD_STATUS_PRICES_NO_LANE"] = "in-game prices: delivered on supported Retail,
 -- The same segment on a WoW Forever hardcore realm where no scan can run either, which the
 -- sentence above would list as served. Worded as STATUS_COLLECTION_FOREVER_HARDCORE is.
 L["CMD_STATUS_PRICES_FOREVER_HARDCORE"] = "in-game prices: not available on WoW Forever hardcore realms yet"
-L["CMD_STATUS_PRICES_FOREVER_RULESET_UNREADABLE"] = "in-game prices: none until the game says"
-    .. " whether this WoW Forever realm is hardcore"
 -- No prices are loaded. _NONE is for an install without the desktop app, _NONE_DELIVERED for one
 -- with it, and _NONE_SHUT, further down, where neither can help. Prices from the app are read only
 -- at a reload, so _NONE_DELIVERED must keep /reload.
@@ -626,9 +621,10 @@ L["CMD_STATUS_PRICES_SCAN"] = "in-game prices: %s from your own scan for another
 L["CMD_STATUS_PRICES_PEER"] = "in-game prices: %s from %s's scan for another %s"
 L["CMD_STATUS_PRICES_PEER_OPEN"] = "in-game prices: %s from %s's scan"
 -- The price row on a market no delivery reaches but the player's own sweep prices
--- (Constants.lua LocalSweepOnlyMarket: plain Classic Era, Hardcore Era, WoW Forever's
--- hardcore realms), when no sweep is pricing it now. It replaces CMD_STATUS_PRICES_NO_LANE
--- there, which would say the realm has no price at all. Names no data source and no website.
+-- (Constants.lua LocalSweepOnlyMarket: plain Classic Era, Hardcore Era, and WoW Forever's
+-- hardcore realms while the desktop app does not carry them), when no sweep is pricing it
+-- now. It replaces CMD_STATUS_PRICES_NO_LANE there, which would say the realm has no price
+-- at all. Names no data source and no website.
 L["CMD_STATUS_PRICES_OWN_SCANS"] = "in-game prices: only from your own scans on this realm. Scan here to get them right away"
 -- WoW Forever in Korea and Taiwan while the website does not serve them. "None" is the prices.
 L["CMD_STATUS_PRICES_OWN_SCANS_FOREVER_REGION"] = "in-game prices: from your own scans only — none are delivered in this region yet"
@@ -731,7 +727,7 @@ L["CMD_STATUS_OWNED_ASKER_CHECKING"] = "your auctions: checking a recent change"
 -- %s is what the player typed. Keep it in single quotes: the tests cannot read an escaped double
 -- quote here.
 L["CMD_UNKNOWN"] = "'%s' isn't a BootyBayBroker command."
--- Retail. Its scans are never shared, so do not mention sharing.
+-- Retail in a region with no scanner.
 L["CMD_CLOSED_SCAN_REGION"] = "This addon does not scan the auction house in this region."
 -- The addon has no scanner here; the game is not to blame.
 L["CMD_CLOSED_NO_SCANNER"] = "This addon has no auction scanner for this game version."
@@ -2686,6 +2682,23 @@ L["CRAFT_TAB_GATHER"] = "Gather"
 L["CRAFT_TAB_MATERIALS"] = "Materials"
 -- WoW Forever: the short name of the currency Merchant's Favor.
 L["CRAFT_TAB_FAVOR"] = "Favor"
+L["CRAFT_TAB_ORDERS"] = "Orders"
+L["CRAFT_ORDERS_REWARDS"] = "Rewards"
+L["CRAFT_ORDERS_NET"] = "After fee"
+L["CRAFT_ORDERS_AVG"] = "Avg. tip"
+L["CRAFT_ORDERS_TOP"] = "Top tip"
+L["CRAFT_ORDERS_QUALITY"] = "Quality %d"
+L["CRAFT_ORDERS_GROUP"] = "Select the recipe at the table to compare orders."
+L["CRAFT_ORDERS_CHECK"] = "Check quality and Concentration in the order."
+L["CRAFT_ORDERS_UNKNOWN"] = "Check the details in the order."
+L["CRAFT_ORDERS_SUPPLIED"] = "All materials supplied"
+L["CRAFT_ORDERS_NEED"] = "You supply"
+L["CRAFT_ORDERS_TIP"] = "Commission"
+L["CRAFT_ORDERS_ROW"] = "Row %d"
+L["CRAFT_ORDERS_CHANGED"] = "The order changed. Check it again."
+L["CRAFT_ORDERS_EMPTY"] = "No orders in view"
+L["CRAFT_ORDERS_TABLE"] = "At a crafting table, open Crafting Orders and search."
+L["CRAFT_ORDERS_VIEW"] = "Back to table"
 -- Crafting's tab for every craft with a long cooldown (a transmute, Mooncloth) of all the player's
 -- characters, and the same with how many are ready: the word for CRAFT_COOLDOWN in the plural. It
 -- stands beside four or five other tabs: one word, as short as the language has.
@@ -2794,6 +2807,19 @@ L["CRAFT_BOM_UNDER_SHORT"] = "%d under"
 L["CRAFT_BOM_HIDDEN_SHORT"] = "%d hidden"
 L["CRAFT_BOM_UNDER_HINT"] = "Clears the min profit."
 -- A button on the selected recipe, and why it could not hide one.
+L["CRAFT_QUALITY_SELECT"] = "Select the recipe to spend Concentration."
+L["CRAFT_QUALITY_UPDATE"] = "Update queue"
+L["CRAFT_QUALITY_RANK"] = "Quality %d"
+L["CRAFT_QUALITY_SPEND"] = "%d Concentration"
+L["CRAFT_QUALITY_LOW"] = "Not enough Concentration."
+L["CRAFT_QUALITY_CHANGED"] = "Check quality and materials again."
+L["CRAFT_QUALITY_SKILL"] = "Skill %d · Difficulty %d"
+L["CRAFT_QUALITY_POINT"] = "Profit per point"
+L["CRAFT_QUALITY_OFF"] = "Remove Concentration"
+L["CRAFT_QUALITY_USE"] = "Use %d Concentration"
+L["CRAFT_QUALITY_HAVE"] = "%d available"
+L["CRAFT_QUALITY_CHEAPEST"] = "Lowest cost"
+L["CRAFT_QUALITY"] = "Quality"
 L["CRAFT_BOM_HIDE"] = "Hide"
 L["CRAFT_BOM_HIDE_FULL"] = "Your hidden list is full."
 L["CRAFT_BOM_HIDE_UNREADABLE"] = "Your hidden recipes could not be read."
@@ -2811,6 +2837,12 @@ L["CRAFT_COOLDOWN_IN"] = "Ready in %s"
 -- _HIDE and under it on hover _HIDE_HINT ("Recipes" is CRAFT_TAB_RECIPES) or, under another character's
 -- craft, _HIDE_HINT_OTHER: it goes from that tab as that character sees it; and _MUTE or _UNMUTE that
 -- character (%s its name in each, never declined). _RIGHT_CLICK, the row's hover, names the menu.
+L["CRAFT_RESOURCE_FOCUS"] = "Concentration"
+L["CRAFT_RESOURCE_KNOWLEDGE"] = "Knowledge"
+L["CRAFT_RESOURCE_WEEK"] = "%d left this week"
+L["CRAFT_RESOURCE_FULL"] = "Full"
+L["CRAFT_RESOURCE_AMOUNT"] = "Stock"
+L["CRAFT_RESOURCE_NAME"] = "Craft or resource"
 L["CRAFT_COOLDOWNS_BANK"] = "In your bank"
 L["CRAFT_COOLDOWNS_HELD"] = "Has them"
 L["CRAFT_COOLDOWNS_MUTED"] = "%s · muted"
@@ -4445,6 +4477,20 @@ L["WAREHOUSE_RULE_DOWN"] = "Move down"
 L["WAREHOUSE_RULE_OFF"] = "Turn off"
 L["WAREHOUSE_RULE_ON"] = "Turn on"
 L["WAREHOUSE_THIS_CHARACTER"] = "This character only"
+-- The bank line and Warehouse. SHORT names a place, IN and OUT count units the player drags.
+L["WAREHOUSE_WARBAND"] = "Warband bank"
+L["WAREHOUSE_WARBAND_SHORT"] = "Warband"
+-- Rule column. RESERVE adds the count left in the bank to the bag rule.
+L["WAREHOUSE_WARBAND_KEEP"] = "Up to %d in bags"
+L["WAREHOUSE_WARBAND_FILL"] = "Fill bags to %d"
+L["WAREHOUSE_WARBAND_RESERVE"] = "%s, leave %d"
+L["WAREHOUSE_WARBAND_HAND"] = "Drag Warband stacks by hand."
+L["WAREHOUSE_WARBAND_OPEN"] = "Open an available Warband tab."
+L["WAREHOUSE_WARBAND_ITEM"] = "Choose an item without variants."
+L["WAREHOUSE_WARBAND_IN"] = "Drag %d to the Warband bank."
+L["WAREHOUSE_WARBAND_OUT"] = "Drag %d from the Warband bank."
+-- The Item value hover where other realms contributed only stackable goods.
+L["HOLDINGS_REGIONAL"] = "Other auction houses count commodities only."
 L["WAREHOUSE_COUNT"] = "Count"
 L["WAREHOUSE_LEAVE_IN_BANK"] = "Leave in bank"
 L["WAREHOUSE_MOVE_ALL"] = "Move all"
@@ -4881,8 +4927,7 @@ L["UI_DASH_GOLD_RULES"] = "A vertical line marks where a character joins or leav
 -- ── Without the desktop app: scans and status ─────────────────────────────────
 --
 -- "Uploaded" is what the desktop app does with scans; scans shared with the guild travel in the
--- game and are no upload. On Retail scans go to nobody, so "nothing is shared". _PACKAGED: the
--- BootyBayBroker Data addon also prices the realm.
+-- game. Retail has no guild sharing. _PACKAGED: BootyBayBroker Data also prices the realm.
 L["STATUS_STANDALONE"] = "Running without the desktop app: prices come from your scans and your guild's, and nothing is uploaded"
 L["STATUS_STANDALONE_PACKAGED"] = "Running without the desktop app: prices come from BootyBayBroker Data, your scans and your guild's, and nothing is uploaded"
 L["STATUS_STANDALONE_RETAIL"] = "Running without the desktop app: prices come from your own scans, and nothing is shared"
@@ -4984,6 +5029,8 @@ L["MARKET_META_FILTERED"] = "%s of %s items"
 L["MARKET_META_FILTERED_ONE"] = "%s of %s item"
 L["MARKET_META_NAMES"] = "%s names loading"
 L["MARKET_META_NAMES_ONE"] = "%s name loading"
+L["MARKET_TOKEN_NAME"] = "WoW Token"
+L["MARKET_TOKEN_SOURCE"] = "In game (region)"
 -- Heads the hover that lists each source with its count and age.
 L["MARKET_STAMP_HEAD"] = "Where these prices come from"
 -- Labels, so each opens with a capital. "BootyBayBroker Data" is an addon's name: never translate
@@ -5151,8 +5198,6 @@ L["CMD_STATUS_VERDICT_AFTER_RELOAD"] = "No prices for %s yet. The desktop app de
 L["CMD_STATUS_VERDICT_FOREVER_REGION"] = "No prices for %s yet. None are delivered in this"
     .. " region, so they come only from your own scans."
 L["CMD_STATUS_VERDICT_FOREVER_HARDCORE"] = "WoW Forever hardcore realms have no prices yet."
-L["CMD_STATUS_VERDICT_RULESET"] = "The game does not say whether this WoW Forever realm is"
-    .. " hardcore, so no prices load here."
 L["CMD_STATUS_VERDICT_NO_LANE"] = "Prices are not delivered to %s. They reach supported Retail,"
     .. " TBC, MoP Classic, Season of Discovery and WoW Forever realms."
 -- "/bbb help all" is typed as written.
@@ -6190,6 +6235,16 @@ L["CRAFT_LEARN_SKILL_LEFT"] = "%d points to go"
 L["CRAFT_LEARN_SKILL_LEFT_ONE"] = "1 point to go"
 -- The skills at which the recipe turns yellow, then grey.
 L["CRAFT_LEARN_BAND"] = "Yellow at %d · grey at %d"
+L["CRAFT_RANK_ROUTE"] = "Route"
+L["CRAFT_RANK_TARGET"] = "Goal"
+L["CRAFT_RANK_OPEN"] = "Open recipe"
+L["CRAFT_RANK_FIRST"] = "First craft"
+L["CRAFT_RANK_GAIN"] = "Gain"
+L["CRAFT_RANK_EMPTY"] = "No repeatable skill gains found"
+L["CRAFT_RANK_WINDOW"] = "Open one of your crafting professions to see your learned recipes."
+L["CRAFT_RANK_COMPARE"] = "Select Known to compare recipes without prices."
+L["CRAFT_RANK_CHANCE"] = "Skill gains vary. Only the cost per attempt is known."
+L["CRAFT_RANK_LIMIT"] = "Known recipes with prices only reach skill %d."
 -- The title row's count on the All view: the recipes known (%d), then how many there are, over the
 -- professions in view; and on the Known list how many recipes it holds.
 L["CRAFT_LEARN_FOOTER_KNOWN"] = "Known %d of %d"
@@ -6394,6 +6449,17 @@ L["DESTROY_COL_AUCTION_TIP"] = "After the auction house's cut."
 L["DESTROY_COL_DISENCHANT_TIP"] = "What its materials bring on average, after the auction house's cut. It is bright only when it pays at least a fifth and %s more."
 L["DESTROY_COL_BEST"] = "Best"
 L["DESTROY_COL_WHY"] = "Why"
+L["DESTROY_PER_CAST"] = "Per cast"
+L["DESTROY_BATCH_TIP"] = "Each price covers one cast."
+L["DESTROY_AVERAGE"] = "Avg. yield"
+L["DESTROY_AVERAGE_TIP"] = "Average value of the materials after auction fees. Results vary."
+L["DESTROY_SALE"] = "Sale"
+L["DESTROY_SAMPLE"] = "Average per cast · frequency over %s casts"
+L["DESTROY_LOSS"] = "Est. loss %s"
+L["DESTROY_PROFIT"] = "Est. profit %s"
+L["DESTROY_RECIPE_PICK"] = "Select a stack to see its recipe."
+L["DESTROY_RECIPE_HAND"] = "Professions · %s uses %d per cast."
+L["DESTROY_NEW_ESTIMATE"] = "Check the estimate again."
 -- The game's three ways to break an item down. Short cells.
 L["DESTROY_METHOD_DISENCHANT"] = "Disenchant"
 L["DESTROY_METHOD_MILL"] = "Mill"
@@ -6413,8 +6479,7 @@ L["DESTROY_WHY_EQUIP"] = "Equip effect"
 L["DESTROY_WHY_ENCHANT"] = "Enchanted or gemmed"
 L["DESTROY_WHY_ITEM_SET"] = "Set piece"
 L["DESTROY_WHY_WORN"] = "Could be an upgrade"
--- Stacks left out, one reason a line. _SHORT: the second %d is the stack size the game needs
--- (five).
+-- _SHORT groups short stacks by the recipe’s minimum.
 L["DESTROY_OUT_SET"] = "%d in an equipment set"
 L["DESTROY_OUT_QUEST_ONE"] = "%d quest item"
 L["DESTROY_OUT_QUEST"] = "%d quest items"
@@ -6697,6 +6762,36 @@ L["CMD_HELP_MEANING_FIND"] = "which of your characters hold an item: /bbb find l
 --
 -- A route is a mining loop ridden on a mount; a farm is a place.
 L["UI_NAV_FARM_ROUTES"] = "Farm routes"
+L["RF_MIXED"] = "Herbs and ore"
+L["RF_SKIN"] = "Skinning"
+L["RF_FISH"] = "Fishing"
+L["RF_DUNGEON"] = "Solo dungeon"
+L["RF_RAID"] = "Solo raid"
+L["RF_DAILY"] = "Daily reset"
+L["RF_WEEKLY"] = "Weekly reset"
+L["RF_REPEAT"] = "Repeatable"
+L["RF_ALL_SKILL"] = "All skills"
+L["RF_ALL_TOOL"] = "All tools"
+L["RF_NONE"] = "No tool"
+L["RF_EXPANSION"] = "Expansion %d"
+L["RF_DIFFICULTY"] = "Difficulty %d"
+L["RF_SAMPLE"] = "%d runs on %d days"
+L["RF_REGION"] = "Region"
+L["RF_RUN"] = "Gold per run"
+L["RF_RUNS"] = "Runs"
+L["RF_MIDDLE"] = "Middle 50%"
+L["RF_NET"] = "Estimates after auction fees."
+L["RF_PIN"] = "Pin %d/%d"
+L["RF_NO_MAP"] = "This map could not be opened."
+L["RF_LOOP"] = "Loop · %s"
+L["RF_FLY"] = "%s flying"
+L["RF_CLEAR"] = "%s per run"
+L["RF_PARTIAL"] = "Partial estimate"
+L["RF_STAMP"] = "Estimates updated %s"
+L["RF_MAP"] = "Open map"
+L["RF_PIN_HINT"] = "Moves your map pin to this spot, then selects the next one."
+L["RF_HINT"] = "Compare gold per hour or per solo run."
+L["RF_SWITCH"] = "Show or hide farm routes with /bbb farms on or off"
 L["UI_NAV_HINT_FARM_ROUTES"] = "Farms and mining routes, ranked by gold an active hour."
 -- _NAME: the zone, then the minutes of a lap. _SPOTS tells two routes of one zone and length apart.
 -- _LINE: a route's words, then its centre in map percent.
@@ -7078,6 +7173,9 @@ L["CMD_HELP_MEANING_NEW"] = "what recent versions added"
 L["UI_SETTINGS_NEWS"] = "What's new"
 -- What recent versions added. Name every section, tab and press by the translation it has on the
 -- screen.
+L["WHATS_NEW_RETAIL_CRAFT"] = "Choose reagent grades and check Concentration before you craft."
+L["WHATS_NEW_RETAIL_MARKET"] = "Market prices gear by item level and caged pets by breed."
+L["WHATS_NEW_HARDCORE"] = "Hardcore realms open on February 4, with prices of their own."
 L["WHATS_NEW_REGIONAL_DATA"] = "BootyBayBroker Data can show prices for Korea and Taiwan."
 -- WoW Forever. The prices are the auction house's; Korea and Taiwan are two regions of the game.
 L["WHATS_NEW_KOREA_TAIWAN"] = "The desktop app now brings prices to Korea and Taiwan too."
@@ -7286,6 +7384,14 @@ L["MARKET_ITEM_YOU"] = "you"
 -- many, the most first ("Used in: Tailoring 24, Leatherworking 3").
 L["MARKET_ITEM_USED_IN"] = "Used in: %s"
 -- The press under the item page's first ten variants: it lists every one (%d of them).
+L["MARKET_RETAIL_LEVEL"] = "ilvl %d"
+L["MARKET_RETAIL_QUALITY"] = "Quality %d"
+L["MARKET_RETAIL_RANK_SHORT"] = "Q%d"
+L["MARKET_RETAIL_PET_SHORT"] = "L%d · Q%d · B%d"
+L["MARKET_RETAIL_PET"] = "Level %d · %s · breed %d"
+L["MARKET_RETAIL_VARIANTS"] = "Choose a variant"
+L["MARKET_RETAIL_NEXT"] = "Next page"
+L["PREF_RETAIL_SELL_SLOT"] = "Match the variant's min buyout"
 L["MARKET_ITEM_ALL_VARIANTS"] = "Show all %d"
 L["MARKET_ITEM_NO_PRICE"] = "no price"
 L["MARKET_ITEM_ALERT_BELOW"] = "Alert below"
@@ -7574,6 +7680,12 @@ L["HOUSE_UP_LEFT_SET"] = "part of a set"
 L["HOUSE_UP_LEFT_EFFECT"] = "has an effect"
 L["HOUSE_UP_LEFT_STAT"] = "has a stat that is not weighed"
 L["HOUSE_UP_LEFT_UNREAD"] = "not read yet"
+L["HOUSE_UP_BY_LEVEL"] = "Higher item level than equipped"
+L["HOUSE_UP_ITEM_LEVEL"] = "Item level"
+L["HOUSE_UP_LEVEL_GAIN"] = "+iLvl"
+L["HOUSE_UP_NO_GEAR"] = "No current prices for gear by item level."
+L["HOUSE_UP_UNREAD"] = "Some equipped gear could not be read."
+L["HOUSE_UP_CHANGE"] = "%d to %d (+%d)"
 -- %s is the list that already held the item; nothing was added.
 L["ALERT_TOAST_ALREADY_ON"] = "Already on %s"
 -- WoW Forever: the item, its count, and the price of the item in any version, not of this one.

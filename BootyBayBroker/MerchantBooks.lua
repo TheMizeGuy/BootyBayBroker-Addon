@@ -121,7 +121,7 @@ function B.credit(self, itemId, units, price)
     for pass = 1, 3 do
         for _, list in ipairs(lists) do
             for _, line in ipairs(not list.others and list.lines or {}) do
-                local wants = line.itemId == itemId and (tonumber(line.suffix) or 0) == 0
+                local wants = line.itemId == itemId and not line.retailKey and (tonumber(line.suffix) or 0) == 0
                     and tonumber(line.remaining) or 0
                 if wants > 0 and callable(self.ShoppingStockOffset) then
                     local read, held = pcall(self.ShoppingStockOffset, self, line.key)

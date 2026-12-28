@@ -457,8 +457,13 @@ local function tallySplit(addon, tally, itemId, count, isBound, bag, slot, noVal
     return true
 end
 
--- The WoW Forever price variant a stack's own link names, or nil.
+-- The price variant a stack's own link names, or nil.
 local function stackPriceVariant(addon, itemId, link)
+    if addon.RetailVariantKey then
+        local key, id = addon.RetailVariantKey(link)
+        if id == itemId then return key end
+        return nil
+    end
     local containers = addon.Containers
     local read = type(containers) == "table" and containers.PriceVariantOf or nil
     if not link or type(read) ~= "function" then return nil end
@@ -468,12 +473,22 @@ local function stackPriceVariant(addon, itemId, link)
 end
 
 -- What a source prices one copy at: `unit, basis, quote, variant`, ItemUnitValue's answers for
--- the version its link names. What one seller asks for a version is no worth: it counts at the
--- item's cheapest of any.
-function held.unit(addon, itemId, link, into)
-    local variant = stackPriceVariant(addon, itemId, link)
+-- the version its link names. A single seller's scan never values a version. Only a WoW Forever
+-- suffix can fall back to the base item.
+function held.unit(addon, itemId, link, into, retailKey)
+    local retail = addon.RetailVariantKey
+    local variant = retail and type(retailKey) == "string" and addon.RetailVariantItemId(retailKey) == itemId
+        and retailKey or stackPriceVariant(addon, itemId, link)
     local unit, basis, quote = addon:ItemUnitValue(itemId, into, variant)
-    if variant ~= nil and addon:QuoteOfOneSeller(quote) then
+    -- False marks a real copy without a usable version, distinct from a deliberate item-only read.
+    if retail and (type(link) ~= "nil" or type(retailKey) ~= "nil") then
+        if (variant == nil and (type(retailKey) == "string" or addon.RetailRequiresVariant(itemId) ~= false))
+            or (variant ~= nil and (not quote or not quote.variantExact or addon:QuoteOfOneSeller(quote))) then
+            local open = quote and { deliveredOpen = quote.deliveredOpen, scanOpen = quote.scanOpen,
+                peerOpen = quote.peerOpen }
+            return nil, nil, open, variant
+        end
+    elseif type(variant) == "number" and addon:QuoteOfOneSeller(quote) then
         unit, basis, quote = addon:ItemUnitValue(itemId, into)
     end
     return unit, basis, quote, variant
@@ -484,10 +499,15 @@ end
 -- own figure is its own item. An unpriced item that can never be listed is not counted at all.
 -- Under `rule` a row counts where `held.outlet` says. `disenchants`: the holder knows Disenchant.
 local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
-                        disenchants)
-    local unit, basis, quote, variant = held.unit(addon, itemId, link, tally.quote)
+                        disenchants, retailKey)
+    if bag ~= nil and retailKey == nil then retailKey = false end
+    local unit, basis, quote, variant = held.unit(addon, itemId, link, tally.quote, retailKey)
+    link = BBB.PlainValue(link)
     if not held.accept(tally, quote) then return false end
-    local countKey = quote.variantExact and itemId * 100000 + variant or itemId
+    local countKey = itemId
+    if quote.variantExact then
+        countKey = type(variant) == "string" and variant or itemId * 100000 + variant
+    end
     if tally.split then
         return tallySplit(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
             unit, basis, quote, countKey, variant ~= nil and quote.variantExact ~= true,
@@ -602,7 +622,7 @@ function BBB:ValueItemCounts(counts, asks)
                     if count >= 1 and count <= MAX_VALUED_COUNT then
                         if not tallyRow(self, tally, itemId, count, row.isBound,
                             row.bag, row.slot, row.noValue, row.link,
-                            row.disenchants == true) then
+                            row.disenchants == true, row.retailKey) then
                             return nil
                         end
                     end
@@ -623,8 +643,8 @@ function BBB:HeldCopyRule()
 end
 
 -- An unbound copy's answers, as BBB:HeldCopyValue gives them, of held.facts' own.
-function held.loose(addon, itemId, link, loaded, vendor, unread)
-    local unit, basis, quote = held.unit(addon, itemId, link)
+function held.loose(addon, itemId, link, loaded, vendor, unread, retailKey)
+    local unit, basis, quote = held.unit(addon, itemId, link, nil, retailKey)
     local listable = not loaded or not neverListable(nil, itemId, {})
     local copper, kind = held.outlet(addon, nil, itemId, false, listable, unit, vendor or 0)
     if kind == "auction" then return unit, basis, quote, unread end
@@ -640,14 +660,15 @@ end
 --- the vendor's is unread. `asks`: what the reading this copy is one of has asked the game about
 --- (BBB:ValueItemCounts), for a caller that goes through many; without it an unbound copy's item is not
 --- asked about. Where the rule is not in force, BBB:ItemUnitValue(itemId)'s answers.
-function BBB:HeldCopyValue(itemId, isBound, disenchants, link, noValue, asks)
+function BBB:HeldCopyValue(itemId, isBound, disenchants, link, noValue, asks, retailKey)
     local id = valuedItemId(itemId)
     if id == nil then return nil end
     if not held.rule(self) then return self:ItemUnitValue(id) end
+    if type(link) ~= "nil" and retailKey == nil then retailKey = false end
     link = BBB.PlainValue(link)
     local loaded, vendor, unread, own = held.facts(self, asks, id, isBound, link, noValue)
     if isBound ~= true then
-        local ok, copper, basis, quote, pending = pcall(held.loose, self, id, link, loaded, vendor, unread)
+        local ok, copper, basis, quote, pending = pcall(held.loose, self, id, link, loaded, vendor, unread, retailKey)
         if not ok then return nil end
         return copper, basis, quote, pending
     end
@@ -720,7 +741,7 @@ function BBB:BagsForAuction(turn)
             link = BBB.PlainValue(link)
             if stack and not secretAnswer(isBound) and not secretAnswer(noValue)
                 and not neverListable(isBound, itemId, tally.bindMemo, bag, slot) then
-                local unit, basis, quote = held.unit(self, itemId, link)
+                local unit, basis, quote = held.unit(self, itemId, link, nil, false)
                 if not held.accept(tally, quote) then return nil end
                 local vendor = noValue ~= true and vendorUnit(self, itemId, link, noValue) or 0
                 local _, kind = held.outlet(self, tally, itemId, isBound, true, unit, vendor)

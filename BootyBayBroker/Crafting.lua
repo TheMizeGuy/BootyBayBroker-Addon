@@ -1491,6 +1491,9 @@ local function rowRecord(self, task, carried, open, openChild, foreign)
         short = 0,
     }
     if source ~= nil then
+        if action and callable(self.CraftQualityForTask) then
+            row.allocation = self:CraftQualityForTask(action)
+        end
         row.qty = tonumber(source.qty)
         -- Counted by the adapter that books the crafts, so that a finished task offers no press
         -- that could only be refused.
@@ -1527,10 +1530,10 @@ local function rowRecord(self, task, carried, open, openChild, foreign)
                     need = want,
                     perCraft = perCraft,
                     have = have,
-                    optional = entry.o == true,
+                    optional = entry.o == true and not row.allocation,
                     locked = view.lockedFor(carried, entry.k),
                 }
-                if entry.o ~= true then
+                if entry.o ~= true or row.allocation then
                     row.need = row.need + 1
                     -- Locked units count as owned, never toward what can be made now.
                     if have + row.reagents[#row.reagents].locked >= want then
@@ -1599,8 +1602,7 @@ local function rowRecord(self, task, carried, open, openChild, foreign)
     else
         row.status = "ready"
     end
-    -- A recipe with a quality or optional slot is made in the game's own window; every press here
-    -- would be refused.
+    -- A choice that the task did not name stays in the profession window.
     if (row.status == "ready" or row.status == "short") and view.rowSlotted(self, row) then
         row.slotted = true
         row.status = "elsewhere"
@@ -2218,6 +2220,10 @@ function PANE.layNames(rows, stepper, lineWidth)
             if need > most then most = need end
         end
     end
+    if rows.ranked and most > PANE.COLUMN_GAP then
+        -- Reserve the list's room for a gold, silver and copper icon in the detail too.
+        most = most + 3 * math.ceil(UI.CoinSize() * (UI.LIST_FIGURES_COIN_ROOM - 1))
+    end
     if most <= PANE.COLUMN_GAP then most = 120 end
     if editable then most = math.max(most, view.hitFloor()) end
     width = PANE.keepSources(rows, width, most, lineWidth)
@@ -2567,6 +2573,23 @@ local function buildPane(parent)
     return panel
 end
 
+function PANE.headPress(panel, edge)
+    if panel.headEdge == edge then return end
+    panel.headEdge = edge
+    if panel.headHover ~= nil then
+        call(panel.headHover, "ClearAllPoints")
+        call(panel.headHover, "SetPoint", "TOPLEFT", panel.head, "TOPLEFT", 0, 0)
+        if edge ~= nil then
+            -- Only to the heading's own foot, because the Hide is taller than the heading.
+            call(panel.headHover, "SetPoint", "BOTTOMRIGHT", edge, "LEFT",
+                -view.space("sm", 4), -PANE.TITLE_HEIGHT / 2)
+        else
+            call(panel.headHover, "SetPoint", "BOTTOMRIGHT", panel.head, "BOTTOMRIGHT", 0, 0)
+        end
+    end
+    PANE.anchorTitle(panel, panel.titleInset or 0)
+end
+
 -- Clears the regions only; whether the press may be disarmed is the caller's choice. `stays` leaves the
 -- queued count's line alone: hiding it takes the keyboard from a player who types and ends a held press.
 local function clearPaneRegions(panel, stays)
@@ -2582,6 +2605,10 @@ local function clearPaneRegions(panel, stays)
     layoutReagents(panel, 0)
     if panel.because then panel.because:SetUntrusted(nil) end
     if stays then return end
+    if panel.quality then
+        UI.CraftQualityButton(panel)
+        PANE.headPress(panel)
+    end
     panel._queuedKey = nil
     if panel.queuedLabel then panel.queuedLabel:SetUntrusted(nil) end
     -- A count in a hidden region still counts as rendered, so the box is emptied too.
@@ -2612,7 +2639,11 @@ local function paintPane(self, row)
     if not callable(self.WorkflowActionTask) then return false end
     local ok, action, reason = pcall(self.WorkflowActionTask, self, row.taskUid)
     setShown(panel, true)
-    if panel.title then panel.title:SetUntrusted(self:CraftRecipeName(row)) end
+    if panel.title then
+        local title = self:CraftRecipeName(row)
+        if row.allocation then title = self:CraftQualityText(row.allocation) .. BBB.JoinSeparator() .. title end
+        panel.title:SetUntrusted(title)
+    end
     PANE.headItem(panel, row.outputItemId)
     if not ok or type(action) ~= "table" then
         if panel.because then
@@ -2664,8 +2695,8 @@ local function paintPane(self, row)
         local line = panel.reagents[i]
         local entry = reagents[i]
         if line and entry then
-            local text, isShort = PANE.reagentText(self:CraftReagentName(entry),
-                entry.have + (tonumber(entry.locked) or 0), entry.need)
+            local name = row.allocation and view.bomReagentName(self, entry) or self:CraftReagentName(entry)
+            local text, isShort = PANE.reagentText(name, entry.have + (tonumber(entry.locked) or 0), entry.need)
             line:SetUntrusted(text)
             PANE.shortTone(line, isShort)
             panel._reagentItems[i] = entry.itemId
@@ -2674,6 +2705,7 @@ local function paintPane(self, row)
     end
     panel._reagentCount = count
     layoutReagents(panel, count)
+    panel.rows.ranked = row.allocation ~= nil
     PANE.layNames(panel.rows, nil)
     if panel.because then
         if row.coverageIncomplete then
@@ -4030,6 +4062,7 @@ local function bomRecord(key, source, carried, line)
         produces = source.produces,
         -- An optional or finishing slot that the cost leaves out (Retail).
         optionalSlot = source.optionalSlot == true,
+        allocation = source.allocation, qualityBlocked = source.qualityBlocked,
         reagents = {},
         need = 0, met = 0, short = 0,
         readable = true,
@@ -4109,7 +4142,15 @@ end
 
 -- The live window's row first, then the saved one, then the shipped book. A live row with
 -- unreadable materials takes the saved ones.
-local function recipeRecord(key, liveRow, liveLine, held, carried)
+local function recipeRecord(key, liveRow, liveLine, held, carried, memo, entry)
+    if callable(BBB.CraftQualityProject) then
+        local token = entry and entry.allocation
+        if liveRow then
+            liveRow = BBB:CraftQualityProject(key, liveRow, memo, token, entry ~= nil)
+        elseif held or token then
+            held = BBB:CraftQualityProject(key, held or {}, memo, token, entry ~= nil)
+        end
+    end
     if type(liveRow) ~= "table" and type(held) ~= "table" then held = view.bookRow(key) end
     local row = nil
     if type(liveRow) == "table" then row = bomRecord(key, liveRow, carried, liveLine) end
@@ -4145,7 +4186,7 @@ local function mathInput(row, typed)
     return { reagents = reagents, outputItemId = not row.qtyUnknown and row.outputItemId or nil,
         outputQty = row.outputQty or row.outputQtyPerCraft, key = row.recipeKey or row.key,
         crafts = row.crafts or (row.recipeKey ~= nil and row.remaining) or nil, ways = row.ways,
-        outlet = true, typed = typed == true }
+        outlet = true, typed = typed == true, allocation = row.allocation }
 end
 
 -- An enchant's product is left out, so that it is costed only: a Retail schematic can name the
@@ -4436,7 +4477,7 @@ function BBB:CraftBomRows(carried, memo, learn)
     for index = 1, #order do
         local key = order[index]
         local row = recipeRecord(key, fresh[key], fresh[key] and liveLine or nil, held[key],
-            carried)
+            carried, memo)
         if row ~= nil then
             -- The profession from this character's own index, where no live window named it.
             if row.line == nil and type(known[key]) == "string" then
@@ -4484,7 +4525,11 @@ end
 --- against nothing) and priced by `memo`. Nil where neither says what it takes.
 function BBB:CraftUnlistedRow(key, carried, memo)
     local held = callable(self.CraftSchematicFor) and self:CraftSchematicFor(key) or nil
-    local row = recipeRecord(key, nil, nil, held, carried)
+    -- Another character's skill cannot be inferred from the character played.
+    if not carried and held and callable(self.CraftQualityIsRanked) and self:CraftQualityIsRanked(key, held) then
+        return nil
+    end
+    local row = recipeRecord(key, nil, nil, held, carried, memo)
     if row == nil or not row.readable then return nil end
     attachMath(self, row, memo)
     row.figures = memo ~= nil and callable(self.CraftQuotesUsable) and self:CraftQuotesUsable(memo) or false
@@ -4598,9 +4643,11 @@ end
 
 function view.bomReagentName(self, entry)
     if type(entry) ~= "table" then return "" end
-    local named = professionName(entry.name)
-    if named then return named end
-    return self:CraftReagentName(entry)
+    local named = professionName(entry.name) or self:CraftReagentName(entry)
+    if not entry.alternatives and callable(self.CraftQualityReagentName) then
+        return self:CraftQualityReagentName(entry.itemId, named)
+    end
+    return named
 end
 
 function BBB:CraftBomRecipeName(row)
@@ -5246,6 +5293,9 @@ function BBB:CraftBomLocalRequest(row, qty)
     local wanted = tonumber(qty) or bomCraft.qty
     return {
         key = row.recipeKey or row.key,
+        allocation = row.allocation and row.allocation.token,
+        queued = row.origin == "local",
+        applyConcentration = row.allocation and row.allocation.apply,
         spellId = row.spellId,
         itemId = row.outputItemId,
         index = row.index,
@@ -5533,13 +5583,18 @@ function view.queueAt(self, row, qty)
     local line = row.line or row.knownLine
     if line == nil and callable(self.CraftKnownLineOf) then line = self:CraftKnownLineOf(key) end
     local queued, code, sentence
+    local allocation = row.allocation and row.allocation.token
+    local shown = view.qualityShown
+    if row.qualityBlocked or (shown and shown.key == key and shown.token ~= allocation) then
+        return nil, label("CRAFT_QUALITY_CHANGED", "Check quality and materials again.")
+    end
     if BBB.FIRST_OPEN == true and self:CraftQueueQty(key) > 0 then
-        queued, code, sentence = self:CraftQueueSet(key, qty)
+        queued, code, sentence = self:CraftQueueSet(key, qty, allocation)
     else
         -- The separate enchanting window's recipe is made by hand there; its spell name lets that
         -- cast count the queued row down.
         queued, code, sentence = self:CraftQueueAdd(key, qty, line,
-            row.family == "craft" and row.clientName or nil)
+            row.family == "craft" and row.clientName or nil, allocation)
     end
     if queued == nil then return nil, sentence or self:CraftQueueRefusalText(code) end
     -- From here on the count shown follows the queue.
@@ -5555,7 +5610,8 @@ end
 --- Returns the quantity queued, or nil, and the sentence the tab shows.
 function BBB:CraftBomQueueThis()
     if not view.finishRecipeQuantity() then return nil end
-    local rows = self:CraftBomRows()
+    local memo = view.qualityShown and self:CraftQuoteMemo(view.basis, nil, true) or nil
+    local rows = self:CraftBomRows(nil, memo)
     local row = bomSelectedRow(self, rows)
     if row == nil then return nil end
     local qty, sentence = view.queueAt(self, row, bomCraft.qty)
@@ -6427,20 +6483,10 @@ function view.paintHidePress(panel, row)
     local shown = row ~= nil and view.hideable(row)
     setShown(press, shown)
     local edge = shown and press or nil
-    if panel.headEdge == edge then return end
-    panel.headEdge = edge
-    if panel.headHover ~= nil then
-        call(panel.headHover, "ClearAllPoints")
-        call(panel.headHover, "SetPoint", "TOPLEFT", panel.head, "TOPLEFT", 0, 0)
-        if edge ~= nil then
-            -- Only to the heading's own foot, because the Hide is taller than the heading.
-            call(panel.headHover, "SetPoint", "BOTTOMRIGHT", edge, "LEFT",
-                -view.space("sm", 4), -PANE.TITLE_HEIGHT / 2)
-        else
-            call(panel.headHover, "SetPoint", "BOTTOMRIGHT", panel.head, "BOTTOMRIGHT", 0, 0)
-        end
+    if callable(UI.CraftQualityButton) then
+        edge = UI.CraftQualityButton(panel, row, edge) or edge
     end
-    PANE.anchorTitle(panel, panel.titleInset or 0)
+    PANE.headPress(panel, edge)
 end
 
 -- ── The Recipes tab's provider ──────────────────────────────────────────────
@@ -6847,6 +6893,7 @@ local function clearBomRegions(panel)
 end
 
 local function clearBomDetail()
+    view.qualityShown = nil
     view.bomHeld = false
     local panel = view.bomDetail
     if panel == nil then return end
@@ -7184,7 +7231,7 @@ function view.paintTypes(self, panel, row, entries)
         setShown(press, true)
     end
     -- A product that can never be listed has no auction price to type.
-    if not row.math.noOutput and row.outputItemId ~= nil and row.math.never ~= true then
+    if not row.allocation and not row.math.noOutput and row.outputItemId ~= nil and row.math.never ~= true then
         -- A line counting another way to sell shows no auction figure to start from.
         offer(panel.figures._valueLine, "product",
             BBB.CraftSaleWord(row.math) == nil and row.math.valueFigure or nil)
@@ -7980,6 +8027,17 @@ function view.standLines(panel, words, rows, cap, fewer)
     end
     said = math.max(math.min(said, 1), said - (fewer or panel.fewer or 0))
     for index = 1, #rows do setShown(rows[index].line, index <= said) end
+    if panel.quality and panel.qualityEntries then
+        local left = 0
+        for index = said + 1, #panel.qualityEntries do
+            if panel.qualityEntries[index].reagent then left = left + 1 end
+        end
+        local caption = label("CRAFT_QUALITY", "Quality")
+        if left > 0 then
+            caption = caption .. " " .. BBB.FormatLabel("UI_LAUNCHER_COOLDOWN_MORE", "+%d more", left)
+        end
+        panel.quality:SetUntrusted(caption)
+    end
 end
 
 -- How far the height `content` that a pane was laid to runs past the pane.
@@ -8067,6 +8125,8 @@ end
 
 function view.figureNote(self, row)
     if type(row) ~= "table" or not row.figures then return nil end
+    if row.qualityBlocked then return label("CRAFT_QUALITY_CHANGED", "Check quality and materials again.") end
+    if row.allocation then return self:CraftQualityText(row.allocation) end
     if row.qtyUnknown and row.outputItemId ~= nil then
         return label("CRAFT_OVERLAY_QTY_UNKNOWN",
             "The game did not say how many this makes: cost only.")
@@ -8101,6 +8161,7 @@ local function paintBomDetail(self, rows, memo)
             if rows[index].key == key then row = rows[index] end
         end
     end
+    view.qualityShown = row and row.allocation and { key = row.key, token = row.allocation.token } or nil
     view.paintHidePress(panel, row)
     if row == nil then
         clearBomDetail()
@@ -8112,7 +8173,11 @@ local function paintBomDetail(self, rows, memo)
         return nil
     end
     if panel.title then
-        panel.title:SetUntrusted(self:CraftBomRecipeName(row))
+        local title = self:CraftBomRecipeName(row)
+        if row.allocation and row.allocation.spend > 0 then
+            title = self:CraftQualityText(row.allocation) .. BBB.JoinSeparator() .. title
+        end
+        panel.title:SetUntrusted(title)
         PANE.prompt(panel.title, false)
         PANE.headItem(panel, row.outputItemId)
     end
@@ -8124,7 +8189,8 @@ local function paintBomDetail(self, rows, memo)
     view.paintCooldownLine(self, panel, row, slot + (panel.soldLine ~= nil and 1 or 0))
     view.paintKnownBy(self, panel, row)
     local entries = detailEntries(self, row, crafts)
-    local laid = {}
+    panel.qualityEntries = row.allocation and entries or nil
+    local laid = { ranked = row.allocation ~= nil }
     for index = 1, #panel.figures do laid[#laid + 1] = panel.figures[index] end
     for index = 1, #panel.lineRows do
         local entry = entries[index]
@@ -8220,9 +8286,9 @@ function view.paintBomBar(self, row)
             return self:CraftPressText(view.elsewhereWord(row))
         end)
     elseif view.rowSlotted(self, row) then
-        -- This lane cannot fill a quality or optional slot. The row can still be planned.
+        -- The game could not confirm the selected materials.
         standDownLane(self, "recipes", "guided", function()
-            return self:CraftPressText("slotted")
+            return self:CraftPressText(row.qualityBlocked and "quality" or "slotted")
         end)
     elseif request == nil then
         -- The material list cannot be read.
@@ -8281,7 +8347,7 @@ local function localQueueRecord(self, entry, carried, open, foreign, memo)
         local ok, decoded = pcall(self.CraftSchematicFor, self, entry.key)
         if ok then held = decoded end
     end
-    local row = recipeRecord(entry.key, liveRow, liveLine, held, carried)
+    local row = recipeRecord(entry.key, liveRow, liveLine, held, carried, memo, entry)
     if row == nil then
         -- The game has not listed this recipe this session and the store does not hold it: the row
         -- stays and says so.
@@ -8342,7 +8408,7 @@ local function localQueueRecord(self, entry, carried, open, foreign, memo)
     else
         row.status = "ready"
     end
-    -- Retail: the craft call cannot be told what goes in a quality or optional slot.
+    -- A saved allocation must still match the operation in the open book.
     if (row.status == "ready" or row.status == "short") and view.rowSlotted(self, row) then
         row.slotted = true
         row.status = "elsewhere"
@@ -8638,11 +8704,22 @@ local function paintLocalPane(self, row)
     clearPaneRegions(panel, row ~= nil and row.part == nil and panel._queuedKey == row.recipeKey)
     if row == nil then return false end
     setShown(panel, true)
-    if panel.title then panel.title:SetUntrusted(self:CraftRecipeName(row)) end
+    if callable(UI.CraftQualityButton) then
+        if panel.head and not panel.qualityHost and (row.allocation or row.qualityBlocked) then
+            panel.qualityHost = view.hitSlot({ line = panel.head })
+        end
+        PANE.headPress(panel, UI.CraftQualityButton(panel, row))
+    end
+    if panel.title then
+        local title = self:CraftRecipeName(row)
+        if row.allocation then title = self:CraftQualityText(row.allocation) .. BBB.JoinSeparator() .. title end
+        panel.title:SetUntrusted(title)
+    end
     PANE.headItem(panel, row.outputItemId)
     paintFigures(self, panel.rows, row.part ~= nil and view.partFigures(row) or row, row.remaining)
     local entries = row.readable and detailEntries(self, row, row.remaining) or {}
-    local laid = {}
+    panel.qualityEntries = row.allocation and entries or nil
+    local laid = { ranked = row.allocation ~= nil }
     for index = 1, #panel.rows do laid[#laid + 1] = panel.rows[index] end
     for index = 1, #panel.materials do
         local entry = entries[index]
@@ -8887,7 +8964,11 @@ end
 
 function view.needName(self, row)
     if type(row) ~= "table" then return nil end
-    return self:CraftReagentName({ itemId = row.itemId })
+    local name = self:CraftReagentName({ itemId = row.itemId })
+    if callable(self.CraftQualityReagentName) and #(row.tiers or {}) <= 1 then
+        return self:CraftQualityReagentName(row.itemId, name)
+    end
+    return name
 end
 
 local needSelection = { key = nil }
@@ -9332,7 +9413,7 @@ local function sameStatement(lane, held, fresh)
         end
         return table.concat(parts, ",")
     end
-    if batch(held) ~= batch(fresh) then return false end
+    if batch(held) ~= batch(fresh) or held.allocation ~= fresh.allocation then return false end
     if lane == "queue" then return held.taskRevision == fresh.taskRevision end
     return signature(held) == signature(fresh)
 end
@@ -9452,6 +9533,7 @@ local PRESS_TEXT = {
     end,
     -- The adapter's own sentence for condition 8, so that the greyed press and a stopped one say
     -- the same.
+    quality = function() return label("CRAFT_QUALITY_CHANGED", "Check quality and materials again.") end,
     slotted = function()
         if callable(BBB.CraftStopText) then
             local ok, text = pcall(BBB.CraftStopText, BBB, "revalidation_diff",
@@ -9471,14 +9553,16 @@ end
 
 function view.elsewhereWord(row)
     if type(row) ~= "table" then return "elsewhere" end
+    if row.qualityBlocked then return "quality" end
     if row.slotted then return "slotted" end
     if row.enchant or row.produces == "target" then return "enchant" end
     return "elsewhere"
 end
 
---- A quality, optional or finishing slot, which the craft call cannot be told about (condition 8 in
---- CraftAdapter.lua). False where nothing can say.
+--- A material choice the adapter cannot verify (condition 8).
 function view.rowSlotted(self, row)
+    if row and row.qualityBlocked then return true end
+    if row and row.allocation then return false end
     local spellId = type(row) == "table" and tonumber(row.spellId) or nil
     if spellId == nil or not callable(self.CraftUnpinnedSlot) then return false end
     local ok, slot = pcall(self.CraftUnpinnedSlot, self, spellId)
@@ -9967,7 +10051,7 @@ function chooser.build(tabRow, container, height)
     })
     if drop == nil then return nil end
     container.professionChooser, container.professionPopup = drop, drop.popup
-    chooser.button, chooser.after = drop, after
+    chooser.button, chooser.after, chooser.parent = drop, after, tabRow
     setShown(drop, false)
     return drop
 end
@@ -10229,7 +10313,6 @@ function view.placeLearnChips(place)
         view.showLearnRow()
         view.layLearnFilters()
     end
-    chooser.anchor(view.learnChipsShown and place ~= "row" and chips or view.tabs)
 end
 
 -- A chip's press can bring the chooser into the row or take it away, which would move the chips.
@@ -10275,22 +10358,25 @@ function view.fitLearnChips(fits)
     if view.learnOn then scheduleRefresh() end
 end
 
-function chooser.anchor(after)
+function chooser.anchor(after, parent)
     local drop = chooser.button
-    if drop == nil or after == nil or chooser.after == after then return end
+    if drop == nil or after == nil or (chooser.after == after and chooser.parent == parent) then return end
     chooser.after = after
     call(drop, "ClearAllPoints")
+    if chooser.parent ~= parent then
+        chooser.parent = parent
+        call(drop, "SetParent", parent)
+    end
     call(drop, "SetPoint", "LEFT", after, "RIGHT", themeSpace("md", 8), 0)
 end
 
--- The width at which the caption stands whole, never over the chooser's own, with the room the
--- field keeps beside the words read off the field as laid.
+-- The caption and the space the field keeps for its insets and chevron.
 function chooser.need()
     local drop = chooser.button
     local caption = drop ~= nil and drop.caption or nil
     if caption == nil or not callable(UI.TextWidth) then return chooser.FLOOR end
-    local width = tonumber(call(drop, "GetWidth"))
-    local room = tonumber(call(caption, "GetWidth"))
+    local width = tonumber(BBB.PlainValue(call(drop, "GetWidth")))
+    local room = tonumber(BBB.PlainValue(call(caption, "GetWidth")))
     local need
     if width ~= nil and room ~= nil and room > 0 and room < width then
         need = UI.TextWidth(caption, 0) + width - room
@@ -10298,7 +10384,7 @@ function chooser.need()
         need = tonumber((drop:FitWidth()))
     end
     if need == nil then return chooser.FLOOR end
-    return math.min(chooser.WIDTH, math.ceil(need))
+    return math.ceil(need)
 end
 
 function chooser.close()
@@ -10340,7 +10426,7 @@ function chooser.paint()
     chooser.wanted = view.tab == "recipes" and #chooser.lines >= 2
     chooser.shown = chooser.wanted and chooser.fits ~= false
     setShown(drop, chooser.shown)
-    if not chooser.shown then
+    if not chooser.wanted then
         chooser.close()
         return
     end
@@ -11143,9 +11229,7 @@ local function paintSearchBoxes()
     local room = rowWidth and (rowWidth - tabsWidth - themeSpace("sm", 4)) or nil
     local floor = view.learnChips ~= nil and room ~= nil and view.searchFloor() or nil
     if floor ~= nil then
-        -- The chooser narrows to its caption, then goes. The chips then take a row of their own, or
-        -- go where there is no All (Retail). They also take that row where only that lets the
-        -- chooser stand whole.
+        -- Move the chips down if that lets the chooser or the search hint fit.
         local gap = themeSpace("md", 8)
         local chipsRoom = view.learnChips:Width() + gap
         local need = chooser.wanted and chooser.need() or nil
@@ -11160,18 +11244,24 @@ local function paintSearchBoxes()
                 and room - chipsRoom - gap - floor < need and room - gap - floor >= need))
                 and "row" or "beside"))
         end
-        if view.learnChipsShown and view.learnPlace ~= "row" then
-            room = room - chipsRoom
-        end
+        local inline = view.learnChipsShown and view.learnPlace ~= "row"
+        if inline then room = room - chipsRoom end
         if chooser.wanted then
-            local width = math.min(chooser.WIDTH, math.floor(room - gap - floor))
+            -- Above the minimum width, Known can share its existing row with a long caption.
+            local available = room - gap - floor
+            local below = available < need and view.learnRowShown
+                and (tonumber(BBB.PlainValue(call(view.window, "GetWidth"))) or 0) > UI.WINDOW_MIN_WIDTH
+            chooser.anchor((inline or below) and view.learnChips or view.tabs,
+                below and view.learnRow or view.tabRow)
+            if below then available = rowWidth - chipsRoom end
+            local width = math.min(math.max(chooser.WIDTH, need), math.floor(available))
             chooser.fit(width >= need)
             if chooser.shown then
                 if chooser.width ~= width then
                     chooser.width = width
                     call(chooser.button, "SetWidth", width)
                 end
-                room = room - width - themeSpace("md", 8)
+                if not below then room = room - width - gap end
             end
         end
     elseif room ~= nil and chooser.shown then
@@ -11372,7 +11462,8 @@ function view.paintPlanBar(self, planRow, armable)
         elseif laneHeld("queue", planRow.taskUid) then
             held = standDownLane(self, "queue", "unknown", unknownText)
         elseif armableLane(self, "queue", planRow.taskUid,
-                { castLimit = planRow.casts, taskRevision = planRow.revision })
+                { castLimit = planRow.casts, taskRevision = planRow.revision,
+                    allocation = planRow.allocation and planRow.allocation.token })
             and callable(self.CraftArmConfirm) then
             -- Arming crafts nothing; only the player's click does.
             pcall(self.CraftArmConfirm, self, planRow)
@@ -11403,7 +11494,11 @@ function view.paintLocalBar(self, localRow, planRow, queueRow)
     elseif localRow ~= nil then
         localShown = true
         local request = self:CraftQueueLocalRequest(localRow)
-        if localRow.status == "elsewhere" then
+        if not queueRow and localRow.allocation and localRow.allocation.apply then
+            standDownLane(self, "queueLocal", "guided", function()
+                return label("CRAFT_QUALITY_SELECT", "Select the recipe to spend Concentration.")
+            end)
+        elseif localRow.status == "elsewhere" then
             local word = view.elsewhereWord(localRow)
             standDownLane(self, "queueLocal", "guided", function()
                 return self:CraftPressText(word)

@@ -1071,10 +1071,11 @@ end
 
 -- nil on Forever, which has no recipe levels.
 local function formLevel(form)
-    local ok, level = call(form, "GetCurrentRecipeLevel")
-    level = ok and tonumber(level) or nil
-    if level == nil or level ~= level then return nil end
-    return level
+    local ok, raw = call(form, "GetCurrentRecipeLevel")
+    if not ok or type(raw) == "nil" then return nil, ok end
+    local level = tonumber(BBB.PlainValue(raw))
+    if level == nil or level ~= level then return nil, false end
+    return level, true
 end
 
 -- ── The strip ───────────────────────────────────────────────────────────────
@@ -1319,6 +1320,17 @@ local function drawStrip(form, held, state, paint, beside)
     end
 end
 
+-- A click can beat the scheduled paint. Compare the whole allocation, including Concentration.
+local function matchesForm(form, record)
+    local level, readable = formLevel(form)
+    if not readable or level ~= record.recipeLevel or not isVisible(form) then return false end
+    local txn = BBB.PlainValue(BBB.ClientCall(form.GetTransaction, form))
+    if type(txn) ~= "table" or number(txn, "GetRecipeID") ~= record.recipeID
+        or BBB.PlainValue(BBB.ClientCall(txn.IsRecraft, txn)) ~= false then return false end
+    local plan = BBB:CraftQualityRead(record.key, nil, nil, form, record.recipeLevel)
+    return plan ~= nil and plan.token == record.allocation.token
+end
+
 -- Places the block again only when the form's layout may have moved (`dirty`) the block's height
 -- changed, or the material cells came or went.
 local function paintForm(form)
@@ -1331,9 +1343,17 @@ local function paintForm(form)
     local state = formState(form)
     local paint = newPaint()
     local detail = nil
-    if paint and paint:ShowsDetail() then
-        local record = readRecipe(state.recipeID, state.recipeID and formLevel(form) or nil)
-        if record then detail = paint:Detail(record, paint:Math(record)) end
+    if state.recipeID and paint and paint:ShowsDetail() then
+        local level, readable = formLevel(form)
+        local record = readRecipe(state.recipeID, level)
+        if record and (not record.qualityRecipe or readable) then
+            if record.qualityRecipe then
+                record.form, record.recipeLevel = form, level
+                record.matchesForm = function() return matchesForm(form, record) end
+            end
+            detail = paint:Detail(record, paint:Math(record))
+            record.form = nil
+        end
     end
     local beside = layParts(form, held, state, detail)
     if detail ~= nil and beside == nil then paint:PartLines(detail) end
@@ -1474,10 +1494,26 @@ local function hookForm(form)
     end)
     if not ok then return false end
     hooked[form] = true
-    local event = eventName("ProfessionsRecipeSchematicFormMixin", form,
-        "AllocationsModified")
-    if event ~= nil and callable(form.RegisterCallback) then
-        pcall(form.RegisterCallback, form, event, function() pcall(scheduleForm, form) end, {})
+    local function watch(name)
+        local event = eventName("ProfessionsRecipeSchematicFormMixin", form, name)
+        if event ~= nil and callable(form.RegisterCallback) then
+            pcall(form.RegisterCallback, form, event, function() pcall(scheduleForm, form) end, {})
+        end
+    end
+    watch("AllocationsModified")
+    if callable(BBB.CraftQualityRead) then
+        watch("UseBestQualityModified")
+        -- Concentration is announced for every transaction, including order forms.
+        local registry = rawget(_G, "EventRegistry")
+        if type(registry) == "table" and callable(registry.RegisterCallback) then
+            pcall(registry.RegisterCallback, registry, "Professions.TransactionUpdated", function(_, changed)
+                changed = BBB.PlainValue(changed)
+                if type(changed) == "table" and isVisible(form)
+                    and rawequal(changed, BBB.PlainValue(BBB.ClientCall(form.GetTransaction, form))) then
+                    pcall(scheduleForm, form)
+                end
+            end, {})
+        end
     end
     if callable(form.HookScript) then
         pcall(form.HookScript, form, "OnSizeChanged", function(self)

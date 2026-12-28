@@ -548,7 +548,7 @@ local function captureConfirmed(self, region)
     local store = peekStore(self)
     local held = store and store.identity
     if type(held) == "table" and held.gameVersion == "forever"
-        and not rulesetConfirms(self, held.region) then
+        and not rulesetConfirms(self, BBB.ForeverRegionKey(held.region, held.normalizedRealm)) then
         return false
     end
     return rulesetConfirms(self, region)
@@ -1144,20 +1144,20 @@ end
 -- The desktop app uploads the store under its identity, so on a realm the client now reports as
 -- Hardcore the recipes would be filed as a normal WoW Forever character's, and after Korea and
 -- Taiwan were told apart as the other region's. A store with no identity is not uploaded; the next
--- capture sets one. An unreadable answer releases nothing.
+-- capture sets one. An answer that fails reads as a normal realm, so a Hardcore identity goes only
+-- once another realm is named.
 function BBB:ReleaseRulesetProfessionsIdentity()
-    local hardcore = type(self.ForeverRulesetHardcore) == "function"
-        and self:ForeverRulesetHardcore()
+    if type(self.RulesetAgrees) ~= "function" then return end
+    if activeSweep ~= nil and not self:RulesetAgrees(activeSweep.region) then
+        abandonSweep(activeSweep)
+    end
     local store = peekStore(self)
     local held = store and store.identity
-    local forever = type(held) == "table" and held.gameVersion == "forever"
-    local contradicted = false
-    if forever and type(self.RulesetAgrees) == "function" then
-        contradicted = select(2, self:RulesetAgrees(held.region))
+    if type(held) == "table" and held.gameVersion == "forever"
+        and not self:RulesetAgrees(BBB.ForeverRegionKey(held.region, held.normalizedRealm))
+        and (self:GetUploadRealmName() ~= nil or not BBB.IsHardcoreRealm(held.normalizedRealm)) then
+        store.identity = nil
     end
-    if not (hardcore or contradicted) then return end
-    abandonSweep(activeSweep)
-    if forever then store.identity = nil end
 end
 
 -- Answers how many rows of `allowance` it used.
@@ -1916,13 +1916,13 @@ local function noteCastCooldown(self, spellId)
     end
 end
 
-local function onCast(frame, event, unit, _, spellId)
+local function onCast(frame, event, unit, guid, spellId)
     if event ~= "UNIT_SPELLCAST_SUCCEEDED" or BBB.PlainValue(unit) ~= "player" then return end
     local id = positiveInteger(BBB.PlainValue(spellId))
     -- Cooldowns.lua (Retail and WoW Forever) also tracks casts made with the window shut.
     if id and callable(BBB.CooldownCast) then pcall(BBB.CooldownCast, BBB, id) end
     -- LedgerProfit.lua (Retail and WoW Forever) moves what the materials cost onto what they made.
-    if id and callable(BBB.LedgerCraftHeard) then pcall(BBB.LedgerCraftHeard, BBB, id) end
+    if id and callable(BBB.LedgerCraftHeard) then pcall(BBB.LedgerCraftHeard, BBB, id, BBB.PlainValue(guid)) end
     if not windowShowing(BBB) then
         local casting = BBB.ClientCall(rawget(_G, "UnitCastingInfo"), "player")
         if BBB.PlainValue(casting) ~= nil then return end

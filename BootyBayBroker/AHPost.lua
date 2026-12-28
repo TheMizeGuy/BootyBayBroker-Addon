@@ -395,6 +395,7 @@ function steps.houseKeyAt(bag, slot, itemId)
     if location == nil then return nil end
     local ok, key = guarded(ns.GetItemKeyFromItem, location)
     if not ok then return nil end
+    key = BBB.PlainValue(key)
     if key == nil and not steps.itemLoaded(itemId) then return nil, "pending" end
     return BBB:AHSearchHouseKey(key, itemId)
 end
@@ -411,7 +412,7 @@ function steps.levelIsOwn(bag, slot)
     local read, status = guarded(ns.GetItemCommodityStatus, location)
     if not read then return false end
     local published = type(_G.Enum) == "table" and _G.Enum.ItemCommodityStatus or nil
-    return status == (type(published) == "table" and published.Commodity or 2)
+    return BBB.PlainValue(status) == (type(published) == "table" and published.Commodity or 2)
 end
 
 -- `%.0f`, never `%d`: Lua 5.1's `%d` casts through a 32-bit `long` on Windows. The crafted stats of a
@@ -492,25 +493,56 @@ function steps.lockedRefusal(anchor)
     return "slot_locked", steps.slotLockedText()
 end
 
+function steps.retailNeedsKey(itemId)
+    return callable(BBB.RetailRequiresVariant) and BBB.RetailRequiresVariant(itemId) == true
+end
+
+function steps.retailGear(itemId)
+    if not callable(BBB.RetailItemHasOnePrice) or itemId == PET_CAGE_ITEM_ID then return false end
+    local _, versioned = BBB:RetailItemHasOnePrice(itemId)
+    return versioned == true
+end
+
+-- A key without a level can still name crafted stats. The link must independently prove
+-- the piece's level and exactly those stats.
+function steps.craftedKeyFits(link, key)
+    if key.itemSuffix ~= 0 or not (key.craftedSecondaryStat1 or key.craftedSecondaryStat2)
+        or not callable(BBB.RetailVariantKey) or not steps.retailGear(key.itemID) then return false end
+    local exact, id = BBB.RetailVariantKey(link)
+    if not exact or id ~= key.itemID then return false end
+    local first, second = exact:match("^g:%d+:%d+:%d+:(%d+):(%d+)$")
+    return tonumber(first) == (key.craftedSecondaryStat1 or 0)
+        and tonumber(second) == (key.craftedSecondaryStat2 or 0)
+end
+
 -- The version a held slot posts as, its status (`ok`, `pending`, `unaddressable`) and the key it
--- was read from. `house` reads the modern house's key, else the link names the version. A slot
--- without a key is the plain item where its link names no version.
+-- was read from. Retail equipment can have a plain link even when the house must name its level.
 local function variantOf(held, house)
     local link = held and held.link
-    if not house then return steps.linkVersion(link) end
+    local needsKey = held and steps.retailNeedsKey(held.itemId)
+    if not house then
+        if needsKey then return nil, "unaddressable" end
+        return steps.linkVersion(link)
+    end
     local parser = BBB.Containers and BBB.Containers.ParseItemLink
     if not callable(parser) then return nil, "pending" end
     local id, variant, representable = parser(link)
     if not id then return nil, "pending" end
+    if needsKey and id ~= held.itemId then return nil, "unaddressable" end
     local known = steps.houseKeys[link]
-    if known then return known.version, "ok", known.key end
+    if known and (not needsKey or (known.version and known.key.itemLevel > 0)) then
+        return known.version, "ok", known.key
+    end
     local key, unanswered = steps.houseKeyAt(held.bag, held.slot, id)
     if key == nil then
-        if representable and variant == nil then return nil, "ok" end
+        if not needsKey and representable and variant == nil then return nil, "ok" end
         return nil, unanswered or "unaddressable"
     end
     local version = steps.versionOfKey(key, key.itemLevel ~= 0 and key.itemSuffix == 0
         and steps.levelIsOwn(held.bag, held.slot))
+    if needsKey and (not version or (key.itemLevel == 0 and not steps.craftedKeyFits(link, key))) then
+        return nil, "unaddressable"
+    end
     steps.houseKeys[link] = { version = version, key = key }
     return version, "ok", key
 end
@@ -923,6 +955,12 @@ function BBB:AHPostPrepare(request)
         return refuse("adapter_unsupported")
     end
     local generation = capability.generation
+    if type(request.retailKey) ~= "nil" then
+        if generation ~= "modern" or not itemKey.bagRow then return refuse("validation_failed") end
+        if not callable(BBB.RetailVariantItemId) or BBB.RetailVariantItemId(request.retailKey) ~= itemId then
+            return refuse("validation_failed")
+        end
+    end
 
     if ActionKit.inCombat("open") then return refuse("in_combat") end
 
@@ -998,6 +1036,7 @@ function BBB:AHPostPrepare(request)
         commodity = commodity,
         itemId = itemId,
         variant = variant,
+        retailKey = request.retailKey,
         bagRow = itemKey.bagRow,
         bag = anchor.bag,
         slot = anchor.slot,
@@ -1133,6 +1172,39 @@ local function warningRecordExtras()
     }
 end
 
+-- A bag event can come after the click. Bypass the link cache and check the actual
+-- handle, plus every copy the game could choose when it lists several.
+function steps.retailPostHolds(handle, itemId, quantity, key)
+    if key == nil then return true end
+    local house, api = modernNamespace(), BBB.Containers.readApi()
+    local bag, slot = steps.locationSlot(handle)
+    if bag == nil or not api or not house or not callable(BBB.RetailVariantKey) then return false end
+    local function matches(held, location)
+        if not held or held.itemId ~= itemId or held.bound or held.locked or held.count < 1
+            or location == nil or BBB.Containers.playerHeld(held.bag, held.slot) then return false end
+        local ok, live = guarded(house.GetItemKeyFromItem, location)
+        live = ok and BBB.PlainValue(live) or nil
+        return type(live) == "table" and BBB.RetailVariantKey(held.link, live) == key
+    end
+    if quantity > 1 then
+        local count, scratch = 0, {}
+        for _, at in ipairs(BBB.Containers.carriedBags()) do
+            local slots = BBB.Containers.sizeOf(at)
+            if slots == nil then return false end
+            for i = 1, slots do
+                local held, unread = BBB.Containers.readSlot(api, at, i, scratch, true)
+                if unread then return false end
+                if held and held.itemId == itemId and not held.bound then
+                    if not matches(held, itemLocationFor(at, i)) then return false end
+                    count = count + held.count
+                end
+            end
+        end
+        if count < quantity then return false end
+    end
+    return matches(BBB.Containers.readSlot(api, bag, slot, nil, true), handle)
+end
+
 -- The modern half of `commit`. The legacy half stays in `commit` itself, where its bag moves are
 -- allowed.
 function steps.stageModern(prepared)
@@ -1170,7 +1242,6 @@ function steps.stageModern(prepared)
 
     local call = prepared.commodity and "C_AuctionHouse.PostCommodity"
         or "C_AuctionHouse.PostItem"
-    local token = ActionKit.armCall(BBB, prepared.taskUid, call)
     -- Kept whole: a `needsConfirmation` answer must be confirmed with exactly these arguments. The
     -- nil is the bid, since we post with a buyout only.
     local tuple
@@ -1181,9 +1252,15 @@ function steps.stageModern(prepared)
         tuple = { n = 5, handle, prepared.durationIndex, prepared.quantity,
             nil, prepared.unitCopper }
     end
+    tuple.retailKey = prepared.retailKey
     declinedWarningUntil = nil
     -- A dialog already up belongs to a post the player made by hand, and its Accept works.
     local playersDialog = warningDialogUp()
+    if not steps.retailPostHolds(handle, prepared.itemId, prepared.quantity, prepared.retailKey) then
+        BBB:AHPostMarkDirty()
+        return commitRefusal(prepared, "staging_mismatch")
+    end
+    local token = ActionKit.armCall(BBB, prepared.taskUid, call)
     steps.posting = true
     -- From here on an error of ours loses only the game's answer (BBB:AHPostConfirm).
     prepared.sent = true
@@ -2241,7 +2318,7 @@ local function heldFigures(row)
     if row.commodity then money = positiveInt(tuple[4]) else money = positiveInt(tuple[5]) end
     if not quantity or not money then return nil end
     return { quantity = quantity, unitCopper = money, totalCopper = money * quantity,
-        warningText = row.heldWarning }
+        warningText = row.heldWarning, retailKey = tuple.retailKey }
 end
 
 -- Whole seconds by frameClock, or nil where either time is unreadable.
@@ -2306,7 +2383,10 @@ end
 -- the price.
 function steps.rowQuote(self, row)
     if steps.unsold(row) and steps.goblinHouse(self) or steps.unsoldAway(self, row) then return nil end
-    if not steps.versioned(row) then return steps.quoteFor(self, row.itemId) end
+    if not steps.versioned(row) then
+        if steps.retailNeedsKey(row.itemId) then return nil end
+        return steps.quoteFor(self, row.itemId)
+    end
     if row.priceVariant == nil then return nil end
     local quote = steps.quoteFor(self, row.itemId, row.priceVariant)
     if quote and quote.variantExact == true and not self:QuoteOfOneSeller(quote) then
@@ -2704,6 +2784,21 @@ function BBB:AHPostNoteBought(itemId)
     if itemId == nil then return end
     self:OnAHResultClaimed({ itemID = itemId }, "buy")
     if callable(self.AHCancelNoteBought) then self:AHCancelNoteBought(itemId) end
+end
+
+--- A Market link may distinguish pieces that the house puts on one bag row. The
+--- whole row must be the requested version, even when its first link matches.
+function BBB:AHPostRetailKey(taskUid)
+    if not isLocalUid(taskUid) or not callable(self.RetailVariantKey) then return nil end
+    ensureSynced(self)
+    local row = rowsByUid[taskUid]
+    if not row or steps.lockedOut(row) then return nil end
+    local key, itemId = self.RetailVariantKey(row.link, row.houseKey)
+    if key == nil or itemId ~= row.itemId then return nil end
+    for link in pairs(row.otherLinks or {}) do
+        if self.RetailVariantKey(link, row.houseKey) ~= key then return nil end
+    end
+    return key
 end
 
 --- The version a bag row posts, kept so the player's auctions can be matched after the row is gone:
@@ -4013,6 +4108,10 @@ local function bagGroups(self, keep)
                     -- Slots of one version name different price variants, so none is used.
                     group.priceVariant = false
                 end
+                if BBB.IS_RETAIL and held.link ~= group.link then
+                    group.otherLinks = group.otherLinks or {}
+                    group.otherLinks[held.link or false] = true
+                end
                 if links and count == 1 and group.total > 0 and group.largest == 1 then
                     group.at = group.at or { group.bag, group.slot }
                     group.at[#group.at + 1], group.at[#group.at + 2] = bag, slot
@@ -4583,6 +4682,8 @@ end
 -- player's newest scan prices no row (steps.rowQuote), so here it is that sighting. None at a
 -- goblin house, which no sighting is of, nor where it may be one (steps.unsoldAway).
 function steps.lastSeen(self, row)
+    -- Retail's item-wide sighting is for display only.
+    if self.RetailVariantKey then return nil end
     local read = self.PriceVariantLastSeen
     if not callable(read) or (row.priceVariant == nil and steps.versioned(row))
         or steps.goblinHouse(self) or steps.unsoldAway(self, row) then
@@ -5527,6 +5628,7 @@ local function syncLocalRows(self)
             row.noValue, row.quality = group.noValue, group.quality
             -- The version the row names and hovers.
             row.link = type(group.link) == "string" and group.link or nil
+            row.otherLinks = group.otherLinks
             row.bag, row.slot = group.bag, group.slot
             row.have, row.bagTotal, row.largest = free, group.total, group.largest
             row.listingMax = steps.listingMax(self, group)
@@ -6978,6 +7080,12 @@ rowGates = function(self, row)
     if not anchor then
         setState(self, row, "blocked", anchorReason or "item_absent")
         if anchorSentence then row.sentence = anchorSentence end
+        -- A task with only an item id cannot reserve a piece the house keys by version.
+        if anchorReason == "adapter_unsupported" and not isLocalUid(row.taskUid)
+            and not steps.versioned(row) and steps.retailGear(row.itemId) then
+            row.searchReason = "item_key_ambiguous"
+            syncDirty = true
+        end
         return false
     end
     if steps.heldStop(self, row, anchor) or steps.lockHides(self, row) then
@@ -7528,6 +7636,27 @@ function steps.listedIds(snapshot)
         if owned.auctionId ~= nil then listed[owned.auctionId] = true end
     end
     return listed
+end
+
+--- A post confirmed by the game before the next owned read. Display only: a cancel needs
+--- the actual listing, including bids and the quantity still up.
+function BBB:AHPostConfirmedListings(snapshot)
+    if #unshownPosts == 0 then return nil end
+    local state = self:OwnedAuctionsState()
+    if not state.houseOpen or not state.asking or next(state.created) == nil then return nil end
+    local shown, out = steps.listedIds(snapshot), {}
+    for _, post in ipairs(unshownPosts) do
+        if post.outcome == "confirmed" then
+            for id in pairs(post.auctionIds or {}) do
+                if state.created[id] and not shown[id] then
+                    shown[id] = true
+                    out[#out + 1] = { auctionId = id, itemId = post.itemId,
+                        count = post.listingQty, unitCopper = post.unitCopper, link = post.link }
+                end
+            end
+        end
+    end
+    if #out > 0 then return out end
 end
 
 -- Lets an announced auction go once a read lists it or nobody expects it any more. A read answered
@@ -8747,6 +8876,13 @@ end
 
 -- Terms edited between the paint and the click are a stop; the next paint shows the new figures.
 function steps.checkTerms(self, row, opts, press)
+    if type(opts.retailKey) ~= "nil" then
+        local key = BBB.PlainValue(opts.retailKey)
+        if type(key) ~= "string" or self:AHPostRetailKey(press.taskUid) ~= key then
+            return false, "revalidation_diff"
+        end
+        press.retailKey = key
+    end
     if opts.termsKey ~= nil and opts.termsKey ~= termsKeyOf(row) then
         return false, "revalidation_diff"
     end
@@ -9193,6 +9329,7 @@ function BBB:AHPostConfirm(taskUid, opts)
             maxUnitCopper = action.maxUnitCopper,
         },
         unitCopper = price,
+        retailKey = press.retailKey,
         several = press.several,
     }
     local prepared, refusal = self:AHPostPrepare(request)
@@ -9272,6 +9409,7 @@ function BBB:AHPostConfirm(taskUid, opts)
         taskUid = taskUid,
         itemId = row.itemId,
         variant = row.variant,
+        link = row.link,
         bagsBefore = press.bagsBefore,
         itemName = row.itemName,
         quantity = postedQty,
@@ -9396,7 +9534,7 @@ function BBB:AHPostConfirm(taskUid, opts)
 end
 
 -- The second click of a post the client is holding. Call it only from the player's own press.
--- `shown` is `{ quantity, unitCopper }` as the press showed them. Answers whether the confirm went
+-- `shown` is `{ quantity, unitCopper, retailKey? }` as the press showed them. Answers whether the confirm went
 -- out, and the refusal word where it did not.
 function BBB:AHPostConfirmPostItem(taskUid, shown)
     local row = rowsByUid[taskUid]
@@ -9421,7 +9559,7 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
     -- mismatch the client keeps holding the post.
     local held = heldFigures(row)
     if held == nil or type(shown) ~= "table" then return false, "validation_failed" end
-    if tonumber(shown.quantity) ~= held.quantity
+    if tonumber(shown.quantity) ~= held.quantity or shown.retailKey ~= held.retailKey
         or tonumber(shown.unitCopper) ~= held.unitCopper then
         receipt(self, "task_blocked", taskUid, { reasonCode = "revalidation_diff" })
         return false, "revalidation_diff"
@@ -9476,6 +9614,9 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
                 stop = "revalidation_diff"
             end
         end
+    end
+    if stop == nil and not steps.retailPostHolds(tuple[1], row.itemId, held.quantity, tuple.retailKey) then
+        stop = "revalidation_diff"
     end
     if stop ~= nil then
         if pending ~= nil and attempt == pending and not attempt.done then

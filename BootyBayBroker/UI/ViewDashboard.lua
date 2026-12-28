@@ -778,6 +778,14 @@ local function kpiCoinSize(face)
     return math.floor(size + 0.5)
 end
 
+-- Coins can draw wider than their inline size. Leave room before choosing the strip's face.
+function lay.coinRoom(copper, size)
+    if not BBB.IS_RETAIL or type(copper) ~= "number" then return 0 end
+    local amount = math.abs(copper)
+    local coins = amount >= 10000 and 3 or amount >= 100 and 2 or 1
+    return math.ceil(coins * (size or numberSize("num")) * ((UI.LIST_FIGURES_COIN_ROOM or 1.35) - 1))
+end
+
 local function setFigure(tile, copper, signed, size)
     if type(tile) ~= "table" then return end
     local text = nil
@@ -804,6 +812,7 @@ local function fitFigure(tile, width)
         -- Measured at twice the tile's room: at the room itself, a client that bounds the reading
         -- by the label's width never finds the figure too wide.
         local need = textWidth(tile.figure, 2 * width)
+        if view.warband then need = need + lay.coinRoom(tile.figureCopper, kpiCoinSize()) end
         call(tile.figure, "SetWidth", width)
         tile.figure._pw = width
         if need > width then
@@ -2311,6 +2320,7 @@ local function paintKpis(model)
     local gold = type(model.gold) == "table" and model.gold or {}
     local ledger = type(model.ledger) == "table" and model.ledger or {}
     local items = type(model.items) == "table" and model.items or {}
+    view.warband = gold.warband ~= nil or items.regional == true
     local big = kpiCoinSize()
 
     if tiles.gold then
@@ -2327,6 +2337,7 @@ local function paintKpis(model)
             local listed = #(model.characters or {})
             local summed = type(gold.now) == "number" and tonumber(gold.characters) or listed
             local clauses = { charsText(summed, listed), share }
+            if gold.warband then clauses[#clauses + 1] = label("WAREHOUSE_WARBAND", "Warband bank") end
             if type(model.goal) == "table" then clauses[#clauses + 1] = goalText(model.goal) end
             subline.set(tiles.gold, clauses)
         else
@@ -3211,9 +3222,14 @@ local function paintChars(model)
     local sumGold, sumMail, sumItems = 0, 0, 0
     local anyMail = false
     local onePlace = sharesOnePlace(chars)
+    local bank = type(model.gold) == "table" and model.gold.warband or nil
+    local bankRow = bank and math.min(#chars + 1, CHAR_ROWS)
     for i = 1, CHAR_ROWS do
         local row = card.rows[i]
         local c = chars[i]
+        if i == bankRow then
+            c = { name = label("WAREHOUSE_WARBAND", "Warband bank"), gold = bank.copper, at = bank.at }
+        end
         row.used = c ~= nil
         show(row.name, row.used)
         row.copper = nil
@@ -3242,7 +3258,11 @@ local function paintChars(model)
                 if ok and type(now) == "number" then seen = now end
             end
             setValue(row.updated, ageText(seen))
-            if row.button then row.button.scopeKey = c.key end
+            -- The labels are children of this button. Keep the account row visible and inert.
+            if row.button then
+                row.button.scopeKey = c.key
+                call(row.button, "EnableMouse", c.key ~= nil)
+            end
             show(row.button, true)
             show(row.stripe, true)
         else
@@ -3261,7 +3281,8 @@ local function paintChars(model)
         if priced and type(c.value) == "number" then sumItems = sumItems + c.value end
     end
     local totalRow = card.rows[CHAR_ROWS + 1]
-    local showTotal = #chars > 1
+    if bank then sumGold = sumGold + bank.copper end
+    local showTotal = #chars > 1 or (bank ~= nil and #chars > 0)
     totalRow.used = showTotal
     show(totalRow.name, showTotal)
     totalRow.copper = showTotal and { gold = sumGold, mail = anyMail and sumMail or nil,
@@ -3281,8 +3302,9 @@ local function paintChars(model)
     end
     show(card.foot, showTotal)
     view.charsShown, view.charsTotal = shown, showTotal
-    if #chars > CHAR_ROWS then
-        setValue(card.more, moreText(#chars - CHAR_ROWS))
+    local hidden = #chars + (bank and 1 or 0) - CHAR_ROWS
+    if hidden > 0 then
+        setValue(card.more, moreText(hidden))
     else
         setText(card.more, nil)
     end
@@ -3466,12 +3488,16 @@ end
 -- As wide as the widest net, at most `money`, because the item names need the room. Measured at
 -- that limit, not at the last layout's width.
 function lay.topValueW(card, money)
-    local valueW = 60
+    local valueW, padded = 60, 0
     for i = 1, TOP_ROWS do
-        local w = math.ceil(textWidth(card.rows[i].value, money)) + 4
-        if w > valueW then valueW = w end
+        local row = card.rows[i]
+        local w = math.ceil(textWidth(row.value, money))
+        valueW = math.max(valueW, w + 4)
+        if row.top then
+            padded = math.max(padded, w + lay.coinRoom(row.top.worth or row.top.net))
+        end
     end
-    return math.min(valueW, money)
+    return math.min(valueW, money), math.min(padded, money)
 end
 
 function lay.topNameNeed(card)
@@ -3491,7 +3517,7 @@ local function layoutTop(card, width, height)
     local inner = width - 2 * PAD
     local money = moneyColumn() + 10
     lay.topNets(card, false)
-    local valueW = lay.topValueW(card, money)
+    local valueW, padded = lay.topValueW(card, money)
     -- As wide as the widest count ("200 / 1,005"), but at most a quarter of the card.
     local most = math.max(44, math.floor(inner / 4))
     local qtyW = 44
@@ -3508,10 +3534,12 @@ local function layoutTop(card, width, height)
         math.ceil(textWidth(card.heads.item, inner)) + reach + 5)
     if inner - valueW - qtyW - 4 - gap < need then
         if not view.moneyTight and lay.topNets(card, true) then
-            valueW = lay.topValueW(card, money)
+            valueW, padded = lay.topValueW(card, money)
         end
         gap = math.max(lay.space("sm"), math.min(gap, inner - valueW - qtyW - 4 - need))
     end
+    -- Only spend the room left by the whole item names and column headings.
+    valueW = math.max(valueW, math.min(padded, inner - qtyW - 4 - gap - need))
     local nameW = inner - valueW - qtyW - 4 - gap
     local headY = PAD + TITLE_H + 6
     local shownRows = view.topShown or 0
@@ -3569,18 +3597,25 @@ layoutFlow = function(card, width)
     card._markW = markW
     local inner = width - 2 * PAD
     -- The footer decides the plot's height: three columns where every word and figure fits its
-    -- third, else three lines, for which the plot gives up one line.
+    -- third, else three lines, for which the plot gives up one line. Where only the coins' room is
+    -- too wide for a third, the columns are first tried at the width each needs.
     local third = math.floor(inner / 3)
     local values = { card.soldValue, card.spentValue, card.feesValue }
     local words = { card.soldLabel, card.spentLabel, card.feesLabel }
-    local need, widest = {}, 0
+    local ledger = view.model and view.model.ledger
+    local amounts = type(ledger) == "table" and { ledger.sales, ledger.purchases, ledger.fees } or {}
+    local need, columns, widest, room = {}, {}, 0, inner
     for i = 1, 3 do
         need[i] = math.ceil(textWidth(values[i], inner))
         local word = math.ceil(textWidth(words[i], inner))
-        if need[i] > widest then widest = need[i] end
-        if word > widest then widest = word end
+        widest = math.max(widest, need[i], word)
+        local spare = math.max(0, inner - word - 8 - need[i] - 2)
+        need[i] = need[i] + math.min(spare, lay.coinRoom(amounts[i]))
+        columns[i] = math.max(need[i], word)
+        room = room - columns[i]
     end
-    local lines = widest > third - 4
+    local lines, even = widest > third - 4, math.max(columns[1], columns[2], columns[3]) <= third - 4
+    if not lines and not even then lines = room < 2 * lay.space("sm") end
     local wellTop = PAD + TITLE_H + 6
     local footH = (lines and 3 or 2) * LINE_H
     local footY
@@ -3616,10 +3651,15 @@ layoutFlow = function(card, width)
             place(words[i], card, PAD, footY + (i - 1) * LINE_H + 2, inner - valueW - 8)
             place(values[i], card, PAD + inner - valueW, footY + (i - 1) * LINE_H, valueW)
         else
-            local x = PAD + (i - 1) * third
+            local x, w = PAD + (i - 1) * third, third - 4
+            if not even then
+                w = columns[i]
+                x = PAD + (i > 1 and columns[1] or 0) + (i > 2 and columns[2] or 0)
+                    + (i - 1) * math.floor(room / 2)
+            end
             call(values[i], "SetJustifyH", "LEFT")
-            place(words[i], card, x, footY, third - 4)
-            place(values[i], card, x, footY + LINE_H - 2, third - 4)
+            place(words[i], card, x, footY, w)
+            place(values[i], card, x, footY + LINE_H - 2, w)
         end
     end
     return view.flowBare and (footY + footH + PAD) or PAIR_H
@@ -3858,7 +3898,7 @@ end
 
 local function layoutChars(card, width, narrow, stretch)
     local inner = width - 2 * PAD
-    local money = moneyColumn() + 6
+    local money = moneyColumn() + 6 + (view.warband and lay.coinRoom(10000) or 0)
     -- Room for a translated "just now" at a large text size.
     local updatedW = 96
     local showMail, showUpdated = not narrow, not narrow
@@ -3871,7 +3911,8 @@ local function layoutChars(card, width, narrow, stretch)
         for i = 1, CHAR_ROWS + 1 do
             local row = card.rows[i]
             if row.used == true and lay.hasText(row[id]) then
-                w = math.max(w, math.ceil(textWidth(row[id], most)))
+                local spare = view.warband and row.copper and lay.coinRoom(row.copper[id]) or 0
+                w = math.max(w, math.ceil(textWidth(row[id], most)) + spare)
             end
         end
         return math.min(most, w + 4)
@@ -4047,6 +4088,10 @@ function lay.kpiNeed(order, width, face, tight, small)
         if tile ~= nil and tile.figureFull ~= nil then
             setValue(tile.figure, tile.figureFull)
             local w = textWidth(tile.figure, 4 * width)
+            -- Extra room alone must not force the smallest exact figures onto another row.
+            if view.warband or not (face == "num" and tight and small) then
+                w = w + lay.coinRoom(tile.figureCopper, kpiCoinSize(face))
+            end
             if w > need then need = w end
         end
     end
@@ -4064,6 +4109,7 @@ function lay.kpiKey(order)
     end
     parts[5], parts[6] = numberSize("numLarge"), numberSize("num")
     parts[7] = view.moneyTight and 1 or 0
+    parts[8] = view.warband and 1 or 0
     return table.concat(parts, "\031")
 end
 lay.kpiKeyParts = {}
@@ -4201,6 +4247,7 @@ function lay.todoKit()
         place = place, show = show,
         setValue = setValue, textWidth = textWidth, newLabel = newLabel, newCard = newCard,
         hookTooltip = hookTooltip, tips = tips, money = moneyString, numberSize = numberSize,
+        coinRoom = lay.coinRoom,
         shortDate = shortDate, stateMark = chart.stateMark, glyphTexture = chart.glyphTexture,
         rowH = lay.rowH, middle = lay.middle, repaint = function() return lay.todoMoved() end }
 end
@@ -4875,6 +4922,11 @@ local function goldTooltip(tip)
             if type(c.gold) == "number" then tips.goldRow(tip, c, size) end
         end
     end
+    local bank = type(model.gold) == "table" and model.gold.warband
+    if bank then
+        tips.row(tip, tips.aged(label("WAREHOUSE_WARBAND", "Warband bank"), bank.at),
+            moneyString(bank.copper, size))
+    end
     local coverage = type(model.gold) == "table" and model.gold.coverage or nil
     local carried = view.now and type(coverage) == "table" and chart.carryText(coverage) or nil
     if carried then tips.note(tip, carried) end
@@ -5068,6 +5120,7 @@ local function valueTooltip(tip)
     if age or notHere > 0 or items.rule then tips.gap(tip) end
     if age then tips.note(tip, age) end
     if notHere > 0 then tips.note(tip, notHereText(notHere)) end
+    if items.regional then tips.note(tip, label("HOLDINGS_REGIONAL", "Other auction houses count commodities only.")) end
     if items.rule then tips.note(tip, TEXT.valueBound()) end
     if lay.holdingsOffered() then
         tips.gap(tip)
@@ -5117,6 +5170,9 @@ charTooltip = function(tip, index)
         elseif view.now and priced then
             tips.row(tip, tips.block .. PART_TEXT[part](), TEXT.partUnread())
         end
+    end
+    if priced and detail.regional then
+        tips.note(tip, label("HOLDINGS_REGIONAL", "Other auction houses count commodities only."))
     end
     local age = priced and valueAgeText(detail) or nil
     if age then tips.note(tip, age, tips.block) end
@@ -5506,19 +5562,31 @@ lay.MARKED = { "ledger", "gold", "deadline", "openEnded", "scanAt", "autoscan", 
     "planExpires", "planTasks", "pricesOn", "ledgerOn", "clock",
     "day", "ended", "posted", "roster", "row", "rowGold", "rowGoldAt", "mailGold",
     "mailGoldAt", "mailCut", "mail", "ownSummary", "ownItems", "identity", "coming",
-    "disenchant" }
+    "disenchant", "markets" }
 
 -- Fields of the character's stored row that change without a notice.
 lay.ROW = { rowGold = "gold", rowGoldAt = "goldAt", mailGold = "mailGold",
     mailGoldAt = "mailGoldAt", mailCut = "mailGoldTruncated", mail = "mail" }
 
 -- An accessor's first two answers, or nil where it is missing or raises.
-function lay.ask(name)
+function lay.ask(name, ...)
     local fn = BBB[name]
     if type(fn) ~= "function" then return nil end
-    local ok, first, second = pcall(fn, BBB)
+    local ok, first, second = pcall(fn, BBB, ...)
     if not ok then return nil end
     return first, second
+end
+
+-- The client's connected realms can become readable without a change to the roster.
+function lay.markets(model)
+    if not BBB.Warband then return nil end
+    local me, markets = lay.ask("GetCharacterKey"), {}
+    for _, c in ipairs(model.characters or {}) do
+        if not c.current then
+            markets[#markets + 1] = lay.ask("RetailHoldingMarket", me, c.key) or "unknown"
+        end
+    end
+    return table.concat(markets, ",")
 end
 
 -- Every key is written, nil included, because `out` is reused.
@@ -5571,6 +5639,7 @@ function lay.reading(model, out)
         .. ":" .. tostring(coming.nextDue)) or nil
     -- Learning or dropping Disenchant changes what bound items are worth, without a notice.
     out.disenchant = ask("DisenchantKnownState")
+    out.markets = lay.markets(model)
     lay.own(out)
     return out
 end

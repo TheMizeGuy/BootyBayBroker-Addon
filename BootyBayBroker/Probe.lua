@@ -950,7 +950,7 @@ local function answerToken(value)
 end
 
 -- Constants.lua reads `IsHardcoreActive` to keep Hardcore characters on a market of their own. This
--- cell tells every way it can fail apart, because a failure there counts as a normal realm.
+-- cell tells every way it can fail apart, because after a failure only the rules below decide.
 local function foreverRules(member, ...)
     local rules = globalValue("C_GameRules")
     if rules == nil then return "no-namespace" end
@@ -990,7 +990,8 @@ local function foreverAppRegion()
     return "none"
 end
 
--- Battle.net's region number for this account, by which ForeverRegion.lua tells Korea from Taiwan.
+-- Battle.net's region number for this account, by which ForeverRegion.lua tells Korea from Taiwan and
+-- proves a Hardcore character's region.
 local function foreverBattleNetRegion()
     local ns = globalValue("C_BattleNet")
     if type(ns) ~= "table" then return "no-namespace" end

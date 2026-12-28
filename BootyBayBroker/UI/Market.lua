@@ -551,6 +551,7 @@ end
 function M.clearSet(set)
     set.n = 0
     set.unpriced, set.marketOnly, set.withMarket, set.withAuctions = 0, 0, 0, 0
+    set.withLastSeen = false
     set.withSold, set.withTrend, set.trendAlone = 0, 0, 0
     set.opened, set.openD, set.openS, set.openP = false, false, false, false
     set.everyMinute, set.rowNewest, set.rowOldest = 0, false, false
@@ -584,6 +585,28 @@ function M.dropPerms(set)
     if set == M.live then M.permGen = M.permGen + 1 end
 end
 
+-- The cage and some pieces have no item-wide figure. Keep a single Browse row for their versions.
+function M.includeRetail(n)
+    M.retailItems = nil
+    if type(BBB.RetailVariantItemIds) ~= "function" then return n end
+    local ids, variants = M.scratch, {}
+    local count = BBB:RetailVariantItemIds(variants)
+    if not count or count == 0 then return n end
+    local missing = {}
+    for k = 1, count do missing[variants[k]] = true end
+    for k = 1, n do
+        if missing[ids[k]] then missing[ids[k]] = false end
+    end
+    for k = 1, count do
+        if missing[variants[k]] then
+            n = n + 1
+            ids[n] = variants[k]
+        end
+    end
+    M.retailItems = missing
+    return n
+end
+
 -- Phase 0: the enumeration, in one go, then the build starts over the new ids.
 function M.phase0()
     M.dirty, M.sawClosed = false, false
@@ -593,6 +616,7 @@ function M.phase0()
     local ok, n, openD, openS, openP, leadS, leadP, from = M.takeHeld()
     if not ok then
         ok, n, openD, openS, openP, leadS, leadP, from = pcall(BBB.PricedItemIds, BBB, M.scratch)
+        if ok and (openD or openS) and type(n) == "number" then n = M.includeRetail(n) else M.retailItems = nil end
     end
     if not ok or type(n) ~= "number" then return M.close("closed") end
     -- A market too large to make ready is built only for a Market on screen.
@@ -768,7 +792,8 @@ function M.addRow(set, id, q)
     if sold then set.withSold = set.withSold + 1 end
     if trend then set.withTrend = set.withTrend + 1 end
     if (sold or trend) and not q.auctions then set.trendAlone = set.trendAlone + 1 end
-    local stamp = BBB:QuoteFigureStamp(q)
+    if q.lastSeen then set.withLastSeen = true end
+    local stamp = BBB:QuoteFigureStamp(q, not buyout and not market and q.lastSeen and "row" or nil)
     set.age[n] = stamp and -stamp or false
     local code
     if q.fromPeer then
@@ -781,7 +806,7 @@ function M.addRow(set, id, q)
         code = DELIVERED
     end
     set.rows[code] = set.rows[code] + 1
-    if not buyout then
+    if not buyout and market then
         set.marketOnly = set.marketOnly + 1
         set.marketOnlyBy[code] = set.marketOnlyBy[code] + 1
     end
@@ -841,7 +866,7 @@ function M.quoteSlice()
         end
         M.cursor = M.cursor + 1
         done = done + 1
-        if q.buyout or q.market then
+        if q.buyout or q.market or M.pastListing(q) or M.retailItems and M.retailItems[id] ~= nil then
             M.addRow(set, id, q)
         else
             set.unpriced = set.unpriced + 1
@@ -992,6 +1017,7 @@ function M.fillPerSource()
     local per = M.perSource
     per.marketOnly = open and live.marketOnly or 0
     per.withMarket = open and live.withMarket or 0
+    per.withLastSeen = open and live.withLastSeen or false
     per.withAuctions = open and live.withAuctions or 0
     per.withSold = open and live.withSold or 0
     per.withTrend = open and live.withTrend or 0
@@ -1139,7 +1165,7 @@ function M.release()
     S.nameJob = S.newNameJob()
     M.disarmTick()
     M.live, M.next = M.newSet(), M.newSet()
-    M.scratch = {}
+    M.scratch, M.retailItems = {}, nil
     M.names, M.folded, M.keys, M.meta, M.classless = {}, {}, {}, {}, {}
     M.saved, M.facts = {}, {}
     M.seen = {}
@@ -1357,6 +1383,8 @@ function M.armTick()
     local due = coarse
     if live.rowNewest == live.rowOldest then due = M.rungIn(live.rowNewest, now) end
     if due and (delay == nil or due < delay) then delay = due end
+    local tokenDue = M.tokenAt and M.rungIn(M.tokenAt, now)
+    if tokenDue and (delay == nil or tokenDue < delay) then delay = tokenDue end
     if delay == nil then return end
     local frame = M.frameNow()
     if M.tickArmed then
@@ -1395,6 +1423,12 @@ end
 -- ── The Updated phrase, interned ────────────────────────────────────────────
 
 local SOURCE_CODE = { delivered = DELIVERED, continuous = CONTINUOUS, scan = SCAN, peer = PEER }
+
+-- Last seen is dated separately and never occupies the min buyout or market value column.
+function M.pastListing(q)
+    return q ~= nil and q.lastSeen ~= nil and q.notListed == true and type(q.rowAsOf) == "number"
+        and type(BBB.RetailVariantName) == "function" and not q.buyout and not q.market
+end
 
 -- The bare phrase, since the column header or the subline already says what the age dates. The key
 -- holds what the phrase reads: the source, own scan or not, which stamp and the whole minutes. A
@@ -2292,6 +2326,12 @@ function P.bind(self, row, index)
     local updated, sub = cells.updated, row.subline
     if updated ~= nil or sub ~= nil then
         local phrase = q ~= nil and M.phraseFor(q) or nil
+        local past = M.pastListing(q)
+        if past then
+            local age = BBB:PriceAgeText(q, "row", true, true)
+            if age then phrase = BBB.FormatLabel("UI_SOURCE_AGE", "%s · %s",
+                label("MARKET_LABEL_LAST_SEEN", "Last seen"), age) end
+        end
         local ink = nil
         if BBB.FIRST_OPEN == true then
             ink = (q == nil or M.aged(q)) and "text.low" or "text.mid"
@@ -2303,7 +2343,15 @@ function P.bind(self, row, index)
         end
         if sub ~= nil then
             local which = buyout and 1 or (market and 2) or nil
-            if which then M.drawSubline(self, sub, which, phrase) else M.draw(sub, nil) end
+            if which then
+                M.drawSubline(self, sub, which, phrase)
+            elseif past then
+                M.draw(sub, phrase)
+            elseif q and M.retailItems and M.retailItems[id] ~= nil then
+                M.draw(sub, label("PREF_TOOLTIP_VARIANTS_LABEL", "Variants"))
+            else
+                M.draw(sub, nil)
+            end
         end
     end
 end
@@ -2799,7 +2847,9 @@ function P.hoverLines(self, id, index, write)
         if all and e.seen then
             write:Text(e.seen)
             write:Age(e.rowAge)
-            write:Age(label("TOOLTIP_NOT_IN_NEWEST_SCAN", "not in the newest scan"))
+            if not M.pastListing(q) then
+                write:Age(label("TOOLTIP_NOT_IN_NEWEST_SCAN", "not in the newest scan"))
+            end
         end
     end
     local held = W.itemCount(id)
@@ -2896,10 +2946,12 @@ function M.footprint()
     return live.high + back.high, orders, names
 end
 
--- `variant` names a WoW Forever price variant.
+-- A Retail key never takes a price of another version or an item's catch-all price.
 function M.detailQuote(id, into, variant)
     if type(into) ~= "table" then return nil end
-    return BBB:ItemPriceQuote(id, into, variant)
+    local q = BBB:ItemPriceQuote(id, into, variant)
+    if type(variant) == "string" and (not q or not q.variantExact) then return nil end
+    return q
 end
 
 -- What the goblin house asked for the item, for its page alone: copper, when, how many units stood
@@ -2912,9 +2964,9 @@ function M.blackwater(id)
     return copper, at, units, scanned
 end
 
--- The versions of the item an open source prices (WoW Forever), ascending into `into`; how many.
+-- The versions of the item an open source prices, ascending into `into`; how many.
 function M.versionIds(id, into)
-    local read = BBB.PriceVariantIds
+    local read = BBB.RetailVariantKeys or BBB.PriceVariantIds
     if type(read) ~= "function" then return 0 end
     local ok, n = pcall(read, BBB, id, into)
     return ok and tonumber(n) or 0
@@ -4295,6 +4347,13 @@ end
 -- `item.unread`: the client holds no data of the item yet, so what a merchant pays is unknown.
 function DL.judge(rule, ctx, id, into, item, variant)
     item.unread = false
+    if type(variant) == "string" then
+        item.itemId, item.kind, item.suffix, item.variant = id, "retail", nil, variant
+        item.vendor, item.proven, item.broken = nil, false, nil
+        local exact = M.detailQuote(id, into, variant)
+        if not exact then return nil, "unpriced" end
+        return rule.judge(exact, ctx, item)
+    end
     local q = BBB:ItemPriceQuote(id, into)
     if q == nil then return nil, "unpriced" end
     if not q.ownBuyout then return nil, "own" end
@@ -4339,7 +4398,7 @@ function DL.judgeNow(rows)
     for _, was in ipairs(type(rows) == "table" and rows or {}) do
         local row = nil
         if ctx ~= nil then row = DL.judge(rule, ctx, was.itemId, into, item, was.variant) end
-        if row then out[#out + 1] = row else gone[#gone + 1] = was.itemId end
+        if row then out[#out + 1] = row else gone[#gone + 1] = was.retailKey or was.itemId end
     end
     return out, gone
 end
@@ -4356,8 +4415,14 @@ function DL.judgeOld(lines)
         local id, suffix = line.itemId, line.suffix or 0
         item.wanted = line.remaining
         local variant = suffix > 0 and type(BBB.ItemSuffixBonus) == "function" and BBB:ItemSuffixBonus(id, suffix) or nil
-        -- An item the client has not loaded, or a version nothing names, is not judged.
-        if DL.cached(id) and (DL.kindOf(id) == "versions") == (suffix > 0) and (variant ~= nil) == (suffix > 0) then
+        if line.retailKey ~= nil then
+            local row, why = DL.judge(rule, ctx, id, into, item, line.retailKey)
+            if row ~= nil then
+                out[k] = row
+            elseif why == "short" and rule.isFresh(into, ctx) and rule.valued(into, ctx, "retail") then
+                out[k] = false
+            end
+        elseif DL.cached(id) and (DL.kindOf(id) == "versions") == (suffix > 0) and (variant ~= nil) == (suffix > 0) then
             local row, why = DL.judge(rule, ctx, id, into, item, variant)
             local q, known = variant ~= nil and DL.vq or into, item.broken ~= false and not item.unread
             if line.capBasis == "market" then known = rule.valued(q, ctx, item.kind) end
@@ -4406,6 +4471,7 @@ function DL.start(owed)
         return true
     end
     DL.state, DL.cursor, DL.next, DL.nextOwed = "building", 1, {}, {}
+    DL.keyAt, DL.keyCount, DL.keys = 1, 0, {}
     DL.nextStale, DL.nextFresh, DL.nextLess = 0, 0, 0
     if DL.partial then
         -- The rows stand; what the owed items counted for is taken back.
@@ -4437,8 +4503,8 @@ DL.turnFn = function()
 end
 
 -- One item of the pass: its row, or what it counts for.
-function DL.step(rule, ctx, id, item)
-    local row, why = DL.judge(rule, ctx, id, DL.q, item)
+function DL.step(rule, ctx, id, item, variant)
+    local row, why = DL.judge(rule, ctx, id, DL.q, item, variant)
     local q, fresh = DL.q, false
     if why ~= "unpriced" and why ~= "own" and q.ownBuyout and (q.ownFromScan or not q.packaged) then
         fresh = rule.isFresh(q, ctx)
@@ -4480,9 +4546,17 @@ function DL.turn()
                 local now = M.clockNow()
                 if now == nil or now < t0 or now - t0 > budget then break end
             end
-            local id = DL.list[DL.cursor]
-            DL.cursor, done = DL.cursor + 1, done + 1
-            if DL.step(rule, ctx, id, item) == "unpriced" and (M.switchedOff() or M.state ~= "open") then
+            local id, variant = DL.list[DL.cursor], nil
+            -- A cage can have thousands of keys. Each consumes one normal row of this frame's budget.
+            if M.retailItems and M.retailItems[id] ~= nil then
+                if DL.keyAt == 1 then DL.keyCount = M.versionIds(id, DL.keys) end
+                if DL.keyAt <= DL.keyCount then variant = DL.keys[DL.keyAt] end
+                DL.keyAt = DL.keyAt + 1
+                if DL.keyAt > DL.keyCount then DL.keyAt = 1 end
+            end
+            if DL.keyAt == 1 then DL.cursor = DL.cursor + 1 end
+            done = done + 1
+            if DL.step(rule, ctx, id, item, variant) == "unpriced" and (M.switchedOff() or M.state ~= "open") then
                 return DL.start()
             end
         end
@@ -4711,6 +4785,10 @@ end
 -- ── The seam UI/MarketFrames.lua takes ──────────────────────────────────────
 
 BBB._marketShared = {
+    tokenStamp = function(at)
+        M.tokenAt = at
+        if at then M.armTick() end
+    end,
     dealsOffered = DL.offered,
     dealsStart = function() return DL.enter("market") end,
     dealsStop = function() return DL.leave("market") end,
@@ -4735,6 +4813,7 @@ BBB._marketShared = {
     footprint = M.footprint,
     namesPending = W.namesPending,
     detailQuote = M.detailQuote,
+    pastListing = M.pastListing,
     versionIds = M.versionIds,
     blackwater = M.blackwater,
     anyVariant = M.anyVariant,

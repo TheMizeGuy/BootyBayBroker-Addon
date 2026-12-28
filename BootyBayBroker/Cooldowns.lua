@@ -41,6 +41,8 @@ local C = { STORE = "craftCooldowns", VERSION = 1, LONG = 20 * 3600, UNSEEN = 14
     GLOBAL = 1.5, gen = 0, looks = 0, shorts = {}, brief = {}, doubted = {}, casts = {} }
 
 local shared = {}
+local resources = rawget(BBB, "_craftResources")
+BBB._craftResources = nil
 
 function C.callable(value) return type(value) == "function" end
 
@@ -252,7 +254,7 @@ function C.drop(gone)
     for spell, craft in pairs(crafts) do
         if gone(spell, craft) then entry.crafts[spell], C.stale = nil, true end
     end
-    if next(entry.crafts) == nil and not entry.muted then C.characters(false)[who] = nil end
+    if next(entry.crafts) == nil and not entry.muted and not entry.resources then C.characters(false)[who] = nil end
 end
 
 -- What this character no longer knows (a profession dropped) goes: a recipe neither its own windows
@@ -379,6 +381,7 @@ function C.look()
     local now, line = C.now(), C.ask("CraftLiveLine")
     if now == nil or type(line) ~= "string" then return false end
     local unread = C.read(line, now)
+    if resources then resources.refresh(C, now, true) end
     C.forget()
     C.markHidden()
     if C.callable(shared.moved) then pcall(shared.moved) end
@@ -546,6 +549,7 @@ function C.list(now, all)
         if entry ~= nil and first ~= nil and (all or not quiet) then
             out[#out + 1] = { key = key, self = mine, whole = bearers[c.name] == 1 and c.name or nil,
                 muted = muted, seen = seen, quiet = quiet, timers = C.timers(crafts),
+                resources = resources and resources.rows(entry, now) or nil,
                 name = BBB.SafeEcho(sharing[first] == 1 and first or c.name, C.NAME_BYTES) }
         end
     end
@@ -595,6 +599,12 @@ function BBB:CooldownRows()
     local rows, now = {}, C.now()
     if now == nil or not C.on() then return rows end
     for _, character in ipairs(C.list(now)) do
+        for _, row in ipairs(character.resources or {}) do
+            if not row.weekly and row.ends then
+                rows[#rows + 1] = { character = character.name, self = character.self, itemName = row.name,
+                    ready = row.ready, readyAt = row.ends > 0 and row.ends or nil }
+            end
+        end
         for _, timer in ipairs(character.timers) do
             local spell, craft = timer[1].spell, timer[1].craft
             local name = C.itemName(craft.item, spell)
@@ -657,6 +667,11 @@ end
 function C.ended(now)
     local out = {}
     for _, character in ipairs(C.list(now)) do
+        for _, row in ipairs(character.resources or {}) do
+            if row.ready and not row.told and row.ends and row.ends > 0 then
+                out[#out + 1] = { character = character, line = row.line, resource = row }
+            end
+        end
         for _, timer in ipairs(character.timers) do
             for _, c in ipairs(timer) do
                 if c.craft.ends > 0 and c.craft.ends <= now and not c.craft.told then
@@ -851,9 +866,13 @@ function shared.due()
     for _, ended in ipairs(C.ended(now)) do
         local character, due = ended.character, ended.due
         local card = { key = character.key, line = ended.line, self = character.self,
-            character = character.name, spell = due.spell, itemId = due.craft.item,
-            ends = due.craft.ends }
-        if card.self then C.offer(card, ended.crafts, now) end
+            character = character.name, resource = ended.resource }
+        if due then
+            card.spell, card.itemId, card.ends = due.spell, due.craft.item, due.craft.ends
+            if card.self then C.offer(card, ended.crafts, now) end
+        else
+            card.ends = ended.resource.ends
+        end
         out[#out + 1] = card
     end
     table.sort(out, function(a, b)
@@ -869,7 +888,9 @@ end
 function shared.told(cards)
     local now = C.now()
     for _, card in ipairs(now ~= nil and cards or {}) do
-        for _, craft in pairs((C.crafts(card.key))) do
+        local crafts, entry = C.crafts(card.key)
+        if resources then resources.told(entry, card.line, now) end
+        for _, craft in pairs(crafts) do
             if craft.line == card.line and craft.ends <= now + C.SAME then craft.told = true end
         end
     end
@@ -881,13 +902,21 @@ end
 function shared.holds(card)
     local crafts, entry = C.crafts(card.key)
     local craft, now = crafts[card.spell], C.now()
+    if card.resource then
+        if entry and not entry.muted and now then
+            for _, row in ipairs(resources.rows(entry, now)) do
+                if row.line == card.line and row.ready then return true end
+            end
+        end
+        return false
+    end
     return craft ~= nil and now ~= nil and craft.ends <= now and not craft.hidden and not entry.muted
 end
 
 --- Bring a card that waited up to date.
 function shared.renew(card)
     local now = C.now()
-    if now == nil or not card.self then return end
+    if now == nil or not card.self or card.resource then return end
     for _, character in ipairs(C.list(now)) do
         for _, timer in ipairs(character.key == card.key and character.timers or {}) do
             for _, c in ipairs(timer) do
@@ -907,11 +936,13 @@ function shared.refresh(card)
 end
 
 function shared.name(card, onArrive)
+    if card.resource then return card.resource.name end
     return C.itemName(card.itemId, card.spell, onArrive)
 end
 
 --- What a card says in its press's place. Nil where nothing is lacking.
 function shared.missing(card, onArrive)
+    if card.resource then return card.resource.amount end
     if card.missing == "bank" then return BBB.LocaleLabel("COOLDOWN_CARD_BANK", "Materials in your bank") end
     return C.lacks(card.missing, onArrive)
 end
@@ -961,6 +992,7 @@ function shared.login()
     end
     C.forget()
     C.read(nil, now)
+    if resources then resources.refresh(C, now) end
     C.shaker()
     C.takeHidden()
     -- Asks for item names early, so the tooltip has them.
@@ -992,6 +1024,9 @@ function C.arm()
     local now, soonest = C.now(), nil
     if now == nil or not C.on() then return end
     for _, character in ipairs(C.list(now, true)) do
+        for _, row in ipairs(character.resources or {}) do
+            if row.ends and row.ends > now and (not soonest or row.ends < soonest) then soonest = row.ends end
+        end
         for _, timer in ipairs(character.timers) do
             for _, c in ipairs(timer) do
                 if c.craft.ends > now and (soonest == nil or c.craft.ends < soonest) then
@@ -1006,6 +1041,7 @@ function C.arm()
     C.armed = soonest ~= nil and BBB.ClientAfter(math.min(soonest - now + 1, C.WAKE), function()
         if gen ~= C.gen then return end
         C.armed = nil
+        if resources and C.now() then resources.refresh(C, C.now()) end
         C.wake()
         C.tell()
     end) and soonest or nil
@@ -1029,6 +1065,10 @@ local page = {}
 function page.state()
     local now, stands, over = C.now(), false, 0
     for _, character in ipairs(now ~= nil and C.on() and C.list(now, true) or {}) do
+        for _, row in ipairs(character.resources or {}) do
+            stands = true
+            if row.ready and not character.quiet then over = over + 1 end
+        end
         for _, timer in ipairs(character.timers) do
             stands = true
             if not character.quiet and timer[1].craft.ends <= now then over = over + 1 end
@@ -1158,6 +1198,12 @@ function page.rows(carried)
         return bought
     end
     for _, character in ipairs(C.list(now, true)) do
+        for _, row in ipairs(character.resources or {}) do
+            out[#out + 1] = { id = character.key .. "|" .. row.line, key = character.key,
+                self = character.self, character = character.name, muted = character.muted, quiet = character.quiet,
+                seen = character.seen, itemName = row.name, ready = row.ready, readyAt = row.ends,
+                resource = row, others = {} }
+        end
         for _, timer in ipairs(character.timers) do
             local row = C.tabRow(character, timer, now, from)
             if row.itemName ~= nil then out[#out + 1] = row end
@@ -1199,6 +1245,7 @@ function page.mute(row, on)
     if entry == nil then return false end
     local now = C.now()
     entry.muted = on and true or nil
+    if resources and not on and now then resources.told(entry, nil, now) end
     for _, craft in pairs(not on and now ~= nil and crafts or {}) do
         if craft.ends <= now then craft.told = true end
     end
@@ -1238,7 +1285,20 @@ end
 -- login that had nothing to meet: it is met then. And the logout, where the other characters' copy
 -- takes what is still to be read (it is instant in an inn) and the player's last Hide.
 function C.heard(_, event)
-    if event == "PLAYER_LOGOUT" then
+    if event == "CURRENCY_DISPLAY_UPDATE" then
+        if resources and C.on() and not C.currencyPending then
+            C.currencyPending = BBB.ClientAfter(C.SETTLE, function()
+                C.currencyPending = nil
+                local now = C.now()
+                if now and resources.refresh(C, now) then
+                    if C.callable(shared.moved) then pcall(shared.moved) end
+                    C.wake()
+                    C.tell()
+                end
+            end)
+        end
+    elseif event == "PLAYER_LOGOUT" then
+        if resources and C.on() and C.now() then resources.refresh(C, C.now(), true) end
         local casts = {}
         for spell in pairs(C.casts) do casts[#casts + 1] = spell end
         for _, spell in ipairs(casts) do C.cast(spell) end
@@ -1266,6 +1326,7 @@ do
         if ok and type(frame) == "table" and C.callable(frame.SetScript)
             and C.callable(frame.RegisterEvent) then
             frame:SetScript("OnEvent", function(...) pcall(C.heard, ...) end)
+            if resources then pcall(frame.RegisterEvent, frame, "CURRENCY_DISPLAY_UPDATE") end
             for _, event in ipairs({ "BAG_UPDATE_COOLDOWN", "PLAYER_ENTERING_WORLD", "SKILL_LINES_CHANGED",
                 "PLAYER_LOGOUT" }) do
                 pcall(frame.RegisterEvent, frame, event)

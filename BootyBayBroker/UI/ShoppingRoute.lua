@@ -26,7 +26,7 @@ local line = {}
 local function written(task)
     if type(task) ~= "table" or not isLocal(task) or task.scope ~= "shopping" then return false end
     line.id = tonumber(tostring(task.taskUid):match("%.(%d+)$"))
-    line.itemId, line.suffix = task.itemId, task.suffix
+    line.itemId, line.suffix, line.retailKey = task.itemId, task.suffix, task.retailKey
     line.qty, line.rev = task.requestedQty, task.revision
     return ask("BoughtLineWritten", line)
 end

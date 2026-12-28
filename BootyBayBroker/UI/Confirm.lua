@@ -489,7 +489,7 @@ local MECHANISM_DEFAULTS = {
 local CLIENT_MECHANISM_DEFAULTS = {
     forever = { buy = MECHANISM_INSECURE, post = MECHANISM_INSECURE,
         cancel = MECHANISM_INSECURE, mail = MECHANISM_INSECURE },
-    retail = { cancel = MECHANISM_INSECURE },
+    retail = { buy = MECHANISM_INSECURE, cancel = MECHANISM_INSECURE },
 }
 
 -- The record of what a client allowed is the registry's (`Actions.lua`); only the defaults are
@@ -1581,6 +1581,7 @@ function UI.ActionBar(parent, opts)
     -- Space between the context line and the first press, so no figure crowds it.
     local gutter = themeSpace("md", 8)
     frame._family = opts.family
+    frame._coinRoom = tonumber(opts.coinRoom)
     frame._rowHeight = rowHeight
     frame._kind = "idle"
     frame._guidedSentence = function()
@@ -2012,6 +2013,19 @@ function UI.ActionBar(parent, opts)
         return shownWidth(self[handle], self._moneyWidth)
     end
 
+    -- How far a figure's coins may draw past its measured width, with `opts.coinRoom`.
+    local function coinReach(self, handle)
+        if self._coinRoom == nil then return 0 end
+        local ok, text = call(self[handle], "GetText")
+        text = ok and BBB.PlainValue(text)
+        if type(text) ~= "string" then return 0 end
+        local coins = 0
+        for size in text:gmatch("|TInterface\\MoneyFrame\\UI%-%a+Icon:%d+:(%d+)") do
+            coins = coins + tonumber(size)
+        end
+        return math.ceil(coins * (self._coinRoom - 1))
+    end
+
     local function contextMinimum(self)
         return ACTION_BAR_ITEM_MIN + gap + self._reserveMoney
     end
@@ -2147,8 +2161,8 @@ function UI.ActionBar(parent, opts)
         return cell[key]
     end
 
-    -- Whether the whole line fits `width` with spaced money. A note that would fit only with
-    -- compact money counts whole; one that is cut in either form counts at its floor.
+    -- Whether the whole line and its coins' room fit `width` with spaced money. A note that would fit
+    -- only with compact money counts whole; one that is cut in either form counts at its floor.
     local function spacedHolds(self, width)
         local item, qty, note = self.contextItem, self.contextQty, self.contextNote
         local need = 0
@@ -2161,7 +2175,7 @@ function UI.ActionBar(parent, opts)
             local cell = self[handle]
             if cell ~= nil and cell._contextShown then
                 local said = self[wordHandle] ~= nil and (shownWidth(self[wordHandle], 0) + gap) or 0
-                need = need + formWidth(self, cell, false) + gap + said
+                need = need + formWidth(self, cell, false) + coinReach(self, handle) + gap + said
                 compact = compact + formWidth(self, cell, true) + gap + said
             end
         end
@@ -2318,6 +2332,25 @@ function UI.ActionBar(parent, opts)
                 end
             end
         end
+        -- The coins' room is what is left once every part stands: it takes the spaces in the money or
+        -- the end of a note that is cut anyway, never a part.
+        local reach, extraReach = 0, 0
+        if width ~= nil and figure ~= nil and keepPair then
+            local left = width - numbers
+                - ((item ~= nil and item._contextKept) and itemWidth + gap or 0)
+            local noted = note ~= nil and note._contextShown and note.text ~= nil
+                and math.ceil(UI.TextWidth(note.text, 0)) or 0
+            if noted == 0 or left < ACTION_BAR_NOTE_MIN then
+                left = left + gap
+            elseif noted > left and self._noteShort == nil then
+                left = left - ACTION_BAR_NOTE_MIN
+            else
+                left = left - noted
+            end
+            left = math.max(0, math.floor(left))
+            reach = math.min(left, coinReach(self, figure))
+            if keepSpare then extraReach = math.min(left - reach, coinReach(self, extra)) end
+        end
         local x = 0
         -- Each part's x on the line, for `splitLine`.
         local at = self._lineAt or {}
@@ -2359,7 +2392,8 @@ function UI.ActionBar(parent, opts)
                         call(element, "Show")
                         x = x + drawn + gap
                     else
-                        place(element, naturalWidth(self, handle))
+                        place(element, naturalWidth(self, handle)
+                            + (handle == figure and reach or handle == extra and extraReach or 0))
                     end
                 else
                     if handle == "contextItem" then wholeName(self) end
@@ -2402,7 +2436,7 @@ function UI.ActionBar(parent, opts)
             end
         end
         self._contextWhole = entire
-        return x
+        return x - reach - extraReach
     end
 
     local function barPressOf(button)

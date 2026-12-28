@@ -905,7 +905,7 @@ function own.localRows()
                     listName = list.name,
                     listKey = listKey or ("local:" .. tostring(list.id)),
                     itemId = line.itemId,
-                    suffix = line.suffix,
+                    suffix = line.suffix, retailKey = line.retailKey,
                     -- A phrase on Watch's list names no item: its row is titled with it.
                     phrase = line.phrase,
                     title = line.phrase ~= nil and ('"%s"'):format(line.phrase) or nil,
@@ -972,6 +972,7 @@ function own.addFeedRows(out)
                 out[#out + 1] = { source = "local", kind = "buy", scope = feed.id, feed = feed,
                     offer = offer, deal = feed.bounded, taskUid = line.key, revision = line.rev,
                     listId = 0, listKey = feed.id, itemId = line.itemId, suffix = line.suffix,
+                    retailKey = line.retailKey,
                     requestedQty = line.qty,
                     progress = { qty = line.bought, requestedQty = line.qty },
                     remaining = line.remaining, capCopper = line.capCopper,
@@ -1214,7 +1215,8 @@ end
 -- reading stands (`BBB:AHPostRevalidateMaxAge`), with no later answer in its place.
 function own.readingStands(held, task)
     if type(held) ~= "table" or type(held.result) ~= "table" or type(task) ~= "table"
-        or held.taskUid ~= task.taskUid or held.revision ~= task.revision or held.replaced then
+        or held.taskUid ~= task.taskUid or held.revision ~= task.revision or held.replaced
+        or held.result.retailKey ~= task.retailKey then
         return false
     end
     local at, now = tonumber(held.at), frameNow()
@@ -1255,7 +1257,8 @@ function own.pressBuys(task, result)
             limitCopper = own.dearLimit(task) }))
     end
     local each = tonumber(row.perAuctionCopper)
-    return each ~= nil and { quantity = 1, total = each, dearest = each, unit = each } or nil
+    return each ~= nil and { quantity = 1, total = each, dearest = each, unit = each,
+            retailKey = row.retailKey, itemLink = row.itemLink, itemKey = row.itemKey } or nil
 end
 
 -- The price steps of a reading, for a feed that asks what is listed next.
@@ -1273,7 +1276,8 @@ function own.requestBuys(request)
     local row = type(request.row) == "table" and request.row or {}
     local each = tonumber(row.perAuctionCopper)
     local buys = own.fillBuys(request.shownFill)
-        or each ~= nil and { quantity = 1, total = each, dearest = each, unit = each } or nil
+        or each ~= nil and { quantity = 1, total = each, dearest = each, unit = each,
+            retailKey = row.retailKey, itemLink = row.itemLink, itemKey = row.itemKey } or nil
     local quote = ask("AHBuyQuote")
     if buys ~= nil and type(quote) == "table" and quote.taskUid == request.taskUid
         and quote.totalSource == "quote" and tonumber(quote.quantity) ~= nil then
@@ -1554,6 +1558,14 @@ function own.say(text, kind, short)
     end
 end
 
+function own.sayLine(text, retailKey, qty, added)
+    own.say(text)
+    if retailKey and own.message then
+        own.message.variantSummary = added and TEXT.pastedShort(tonumber(qty) or 1)
+            or TEXT.qtyLabel() .. BBB.JoinSeparator() .. tostring(qty)
+    end
+end
+
 function own.watchSay(text, kind)
     if type(text) == "string" and text ~= "" then
         own.watchMessage = { text = text, kind = kind or "ok" }
@@ -1615,7 +1627,8 @@ function own.settle()
         or (filter ~= "all" and filter ~= "synced" and listId == nil) then
         own.filter, own.viewCache = "all", nil
     end
-    if type(selected) == "string" and (selected:match("^L%d+%.%d+$") or selected:match("^H%d+%-%d+%-?%d*$"))
+    if type(selected) == "string" and (selected:match("^L%d+%.%d+$") or selected:match("^H%d+%-%d+%-?%d*$")
+        or selected:match("^H%d+%-%d+%-[gp]:[%d:]+$"))
         and taskByUid(selected) == nil then
         selected = nil
         dropSnapshot()
@@ -1682,13 +1695,13 @@ end
 
 -- The rows of item `itemId` (its version `suffix`) on the lists an add looks at: the one it fills first,
 -- then the rest in the player's order, but for what a press on another character wrote.
-function own.rowsOf(itemId, suffix)
+function own.rowsOf(itemId, suffix, retailKey)
     local out, target = {}, own.fillsList()
     for pass = 1, 2 do
         for _, list in ipairs(own.lists()) do
             if (pass == 1) == (list.id == target) and (pass == 1 or not list.others) then
                 for _, line in ipairs(list.lines or {}) do
-                    local same = line.itemId == itemId and own.sameVersion(line.suffix, suffix)
+                    local same = line.itemId == itemId and own.sameVersion(line.suffix, suffix, line.retailKey, retailKey)
                     out[#out + 1] = same and taskByUid(line.key) or nil
                 end
             end
@@ -1712,9 +1725,9 @@ end
 --- Where something is left to buy of item `itemId`, or of its version `suffix`, on the lists an add looks at:
 --- `{ count, names, name, listId, key }`, how many lists, their names as a set, and the first one's name, id
 --- and line; nil for none. Second, how many lists the player has.
-function BBB:ShoppingListsHolding(itemId, suffix)
+function BBB:ShoppingListsHolding(itemId, suffix, retailKey)
     local held, last = nil, nil
-    for _, row in ipairs(own.rowsOf(itemId, suffix)) do
+    for _, row in ipairs(own.rowsOf(itemId, suffix, retailKey)) do
         if own.wants(row) then
             held = held or { count = 0, names = {}, name = row.listName, listId = row.listId, key = row.taskUid }
             if last ~= row.listId then held.count, last = held.count + 1, row.listId end
@@ -1735,6 +1748,12 @@ end
 -- The line's quote, and true when the line is for one version of an item whose own price is not
 -- held. The price for any version is never used as that version's.
 function own.lineQuote(task)
+    if type(task) == "table" and task.retailKey then
+        local quote = own.quote(task.itemId, task.retailKey)
+        if not quote or quote.variantExact ~= true or quote.notListed or quote.fromPeer
+            or quote.stale or not quote.asOf then return nil, true end
+        return quote, false
+    end
     local suffix = type(task) == "table" and tonumber(task.suffix) or nil
     if suffix == nil or suffix == 0 then return own.quote(task.itemId), false end
     local variant = ask("ItemSuffixBonus", task.itemId, suffix)
@@ -1752,7 +1771,20 @@ function own.versionFigure(itemId, suffix)
 end
 
 -- The name, and for a version the end of it that must not be cut.
-function own.versionName(itemId, suffix)
+function own.versionName(itemId, suffix, retailKey, short)
+    if retailKey then
+        local base = own.itemName(itemId)
+        if type(BBB.RetailVariantName) == "function" then
+            local name, tail, compact = BBB.RetailVariantName(retailKey, base)
+            if name and tail and short and compact then
+                local brief = BBB.JoinSeparator() .. compact
+                return name:sub(1, #name - #tail) .. brief, brief
+            end
+            if name and tail then return name, tail end
+        end
+        local marker = BBB.JoinSeparator() .. retailKey
+        return base .. marker, marker
+    end
     suffix = tonumber(suffix)
     if suffix ~= nil and suffix > 0 then
         local name, _, tail = ask("ItemVersionName", itemId, suffix)
@@ -1806,7 +1838,7 @@ function own.heldFigureFor(uid, itemId)
     -- A deal is bounded by what it sells at, never by a held market figure.
     if type(task) == "table" and task.deal and task.phrase == nil then return nil end
     local shown = own.anyPrice(task)
-    if isLocal(task) and (tonumber(task.suffix) or 0) > 0 then
+    if isLocal(task) and (task.retailKey or (tonumber(task.suffix) or 0) > 0) then
         return own.heldOf((own.lineQuote(task)), shown)
     end
     return own.heldFigure(itemId, shown)
@@ -2025,13 +2057,14 @@ function BBB:ShoppingShowList(listId, lines, said, short)
             left, byUid[row.taskUid] = left or row, row
             if not own.atMerchant(row) then
                 open = open or row
-                openOf[row.itemId] = openOf[row.itemId] or row
+                local identity = row.retailKey or row.itemId
+                openOf[identity] = openOf[identity] or row
             end
         end
     end
     local pick = nil
     for _, line in ipairs(type(lines) == "table" and lines or {}) do
-        pick = pick or byUid[line.uid or 0] or openOf[tonumber(line.itemId) or 0]
+        pick = pick or byUid[line.uid or 0] or openOf[line.retailKey or tonumber(line.itemId) or 0]
     end
     pick = pick or open or left or first
     if pick == nil then
@@ -2225,6 +2258,12 @@ end
 --- with `keep` and no `qty`, all of the first such line on any of their lists. Answers the line key.
 function BBB:ShoppingAddItem(itemId, qty, capCopper, basis, suffix, opts)
     opts = type(opts) == "table" and opts or {}
+    local retailKey = opts.retailKey
+    if (BBB.RetailShopping and tonumber(itemId) == 82800 and not retailKey)
+        or (retailKey ~= nil and (suffix ~= nil or not BBB.RetailShopping
+            or not BBB.RetailShopping.valid(itemId, retailKey))) then
+        return nil, "item_key_ambiguous", TEXT.slashVariant(own.itemName(itemId))
+    end
     -- On WoW Forever gear is added as one version, so a green with several versions and none named
     -- is refused.
     if suffix == nil and own.versionLines() then
@@ -2235,7 +2274,7 @@ function BBB:ShoppingAddItem(itemId, qty, capCopper, basis, suffix, opts)
         suffix = named
     end
     local fills, over = own.fillsList(opts.notDeals), nil
-    for _, row in ipairs(own.rowsOf(itemId, suffix)) do
+    for _, row in ipairs(own.rowsOf(itemId, suffix, retailKey)) do
         if opts.keep and own.wants(row) then
             BBB:ShoppingSelect(row.taskUid)
             return row.taskUid, "held"
@@ -2261,11 +2300,11 @@ function BBB:ShoppingAddItem(itemId, qty, capCopper, basis, suffix, opts)
     end
     local held = false
     for _, line in ipairs((own.listById(listId) or {}).lines or {}) do
-        if line.itemId == itemId and own.sameVersion(line.suffix, suffix) then held = true end
+        if line.itemId == itemId and own.sameVersion(line.suffix, suffix, line.retailKey, retailKey) then held = true end
     end
     local key
     key, code, sentence = own.answer(BBB:ShoppingLocalAddItem(listId, itemId, qty or 1,
-        capCopper, basis, suffix))
+        capCopper, basis, suffix, retailKey))
     if key == nil then
         -- A refused add must not leave behind the empty list it created.
         if made then BBB:ShoppingLocalDeleteList(listId) end
@@ -2275,11 +2314,11 @@ function BBB:ShoppingAddItem(itemId, qty, capCopper, basis, suffix, opts)
     own.bringList(listId)
     local list = own.listById(listId)
     local line = held and ask("ShoppingLocalLine", key) or nil
-    local name = own.versionName(itemId, suffix)
+    local name = own.versionName(itemId, suffix, retailKey)
     if type(line) == "table" and tonumber(line.qty) ~= nil then
-        own.say(TEXT.raised(name, list and list.name or "", line.qty))
+        own.sayLine(TEXT.raised(name, list and list.name or "", line.qty), retailKey, line.qty)
     else
-        own.say(TEXT.added(name, list and list.name or ""))
+        own.sayLine(TEXT.added(name, list and list.name or ""), retailKey, qty, true)
     end
     BBB:ShoppingSelect(key)
     return key
@@ -2295,8 +2334,9 @@ end
 --- picked on the player's lists and read as Shopping comes into view: the line that still wants some of it, one
 --- of theirs with nothing left to buy started over at its old amount, else a new one for one of it. Answers the
 --- line key, or nil, the refusal and its sentence; "needs_version" for a green named by none.
-function BBB:ShoppingShopItem(itemId, suffix)
-    local key, code, sentence = self:ShoppingAddItem(itemId, nil, nil, nil, suffix, { keep = true, notDeals = true })
+function BBB:ShoppingShopItem(itemId, suffix, retailKey)
+    local key, code, sentence = self:ShoppingAddItem(itemId, nil, nil, nil, suffix,
+        { keep = true, notDeals = true, retailKey = retailKey })
     local row = key ~= nil and taskByUid(key) or nil
     if row == nil then return nil, code, sentence end
     if row.listId ~= nil then own.bringList(row.listId) end
@@ -2339,7 +2379,9 @@ function own.findPick(itemId, link, suffix, qty)
     itemId = tonumber(itemId)
     if itemId == nil then return false end
     local versions = own.versionLines()
+    local retailKey = own.retailPick(itemId, link)
     if (type(link) == "string" and own.linkNamesSuffix(link))
+        or (BBB.RetailShopping and itemId == 82800 and not retailKey)
         or (not versions and ask("ItemVersionKind", itemId) == "versions") then
         own.say(TEXT.slashVariant(own.itemName(itemId)), "error")
         own.scheduleRefresh()
@@ -2366,7 +2408,7 @@ function own.findPick(itemId, link, suffix, qty)
     local key = nil
     for _, row in ipairs(viewRows()) do
         if key == nil and isLocal(row) and row.itemId == itemId and (not row.others or row.listId == fills)
-            and own.sameVersion(row.suffix, suffix)
+            and own.sameVersion(row.suffix, suffix, row.retailKey, retailKey)
             and (not own.dealOver(row) or own.lineHeld(row.taskUid) or qty == nil and not own.boughtOut(row)) then
             key = row.taskUid
         end
@@ -2374,11 +2416,12 @@ function own.findPick(itemId, link, suffix, qty)
     local added = key == nil
     if added then
         local code
-        key, code = BBB:ShoppingAddItem(itemId, qty or 1, nil, nil, suffix)
+        key, code = BBB:ShoppingAddItem(itemId, qty or 1, nil, nil, suffix, { retailKey = retailKey })
         if key == nil then return false, code end
         local line = qty ~= nil and taskByUid(key) or nil
         if line ~= nil then
-            own.say(TEXT.added(TEXT.counted(qty, own.versionName(itemId, suffix)), line.listName))
+            local counted = TEXT.counted(qty, own.versionName(itemId, suffix, retailKey))
+            own.sayLine(TEXT.added(counted, line.listName), retailKey, qty, true)
         end
     else
         local ok, code = own.wantAgain(key, qty)
@@ -2430,9 +2473,12 @@ function own.wantAgain(key, qty, more)
     end
     own.lineEdited(key)
     row = taskByUid(key) or row
-    local name = own.versionName(row.itemId, row.suffix)
-    own.say(more and TEXT.added(TEXT.counted(qty, name), row.listName)
-        or TEXT.amountSet(name, row.listName, row.requestedQty))
+    local name = own.versionName(row.itemId, row.suffix, row.retailKey)
+    if more then
+        own.sayLine(TEXT.added(TEXT.counted(qty, name), row.listName), row.retailKey, qty, true)
+    else
+        own.sayLine(TEXT.amountSet(name, row.listName, row.requestedQty), row.retailKey, row.requestedQty)
+    end
     return true
 end
 
@@ -2443,8 +2489,17 @@ function own.versionLines()
 end
 
 -- Gear with a single version is stored as suffix 0, or with none by older builds.
-function own.sameVersion(a, b)
-    return (a or 0) == (b or 0)
+function own.sameVersion(a, b, first, second)
+    return first == second and (a or 0) == (b or 0)
+end
+
+-- Keep the whole link for the client's item level, without a chat command's quantity and price.
+function own.retailPick(itemId, link)
+    link = BBB.PlainValue(link)
+    if type(BBB.RetailVariantKey) ~= "function" or type(link) ~= "string" then return nil end
+    local item = link:match("^(.-|Hitem:[^|]+|h%[.-%]|h|r)") or link:match("^(.-|Hitem:[^|]+|h%[.-%]|h)") or link
+    local key, id = BBB.RetailVariantKey(item)
+    if id == itemId then return key end
 end
 
 -- The version a pick names, or nil and a refusal word. A link's own version wins; gear with one
@@ -2582,7 +2637,8 @@ function BBB:ShoppingSlashAdd(text)
         say(TEXT.slashUsage())
         return nil, "usage"
     end
-    if own.linkNamesSuffix(text) then
+    local retailKey = own.retailPick(itemId, text)
+    if own.linkNamesSuffix(text) or (BBB.RetailShopping and itemId == 82800 and not retailKey) then
         say(TEXT.slashVariant(own.itemName(itemId)))
         return nil, "item_key_ambiguous"
     end
@@ -2618,14 +2674,14 @@ function BBB:ShoppingSlashAdd(text)
         end
     end
     local key, code, sentence = BBB:ShoppingAddItem(itemId, qty, capCopper,
-        capCopper and "manual" or nil, suffix)
+        capCopper and "manual" or nil, suffix, { retailKey = retailKey })
     if key == nil then
         say(sentence or TEXT.slashUsage())
         return nil, code
     end
     local line = ask("ShoppingLocalLine", key)
     local listName = type(line) == "table" and line.listName or ""
-    local name = own.versionName(itemId, suffix)
+    local name = own.versionName(itemId, suffix, retailKey)
     if capCopper ~= nil then
         say(TEXT.slashAddedCap(qty, name, listName, moneyText(capCopper) or tostring(capCopper)))
     else
@@ -2678,14 +2734,53 @@ function BBB:ShoppingSetLineCap(key, capCopper, basis)
     end)
 end
 
---- Saves the market value or min buyout on screen as a fixed max price; it does not follow the
---- market afterwards.
-function BBB:ShoppingFillCap(key, figure)
+-- Use the selected line's own fresh steps. Leave the held quote alone for price checks.
+function own.retailBuyout(task, held)
+    local copper, at, why = held, nil, nil
+    if held and task.taskUid == selected and own.readingStands(snapshot, task) then
+        local result = snapshot.result
+        if result.itemId == task.itemId and result.shapeProven and not task.retailKey
+            and (task.suffix or 0) == 0 and result.keyDropped == 0
+            and result.versionDropped == 0 and result.versionUnread == 0
+            and (result.whole or (result.sortPinned and result.sortConfirmed)) then
+            for _, step in ipairs(own.ladderSteps() or {}) do
+                if step.units > step.own then
+                    if not step.unread then
+                        copper, at, why = step.unit, snapshot.at, own.stepWhy(step)
+                    end
+                    break
+                end
+            end
+        end
+    end
+    if own.capDraftKey == task.taskUid and own.draftPending(task.taskUid) then
+        why = { "SHOP_BUY_CAP_REFUSED", "Fix the max price in the box first." }
+    elseif copper and task.capCopper and copper > task.capCopper then
+        why = { "SHOP_STEP_OVER_TIP", TEXT.stepOver }
+    end
+    return copper, at, why
+end
+
+--- Saves the figure on screen as a fixed max price. A changed figure needs a fresh click.
+function BBB:ShoppingFillCap(key, figure, shown)
     local row = taskByUid(key)
     -- Watch takes only a max price the player typed.
     if not isLocal(row) or own.scopeOf(row) ~= "shopping" then return nil, "line_missing" end
     local quote = own.lineQuote(row)
-    local copper = quote and (figure == "buyout" and quote.buyout or quote.market) or nil
+    local copper
+    if figure == "buyout" and ask("GetGameVersion") == "retail" then
+        own.ladderMemo = nil
+        local at, why
+        copper, at, why = own.retailBuyout(row, quote and quote.buyout)
+        if shown and (shown._buyout ~= copper or shown._readAt ~= at or shown._line ~= key) then
+            BBB:ShoppingRefresh()
+            return nil, "listing_moved"
+        end
+        if why then return nil, why[1] end
+        if own.purchaseAfoot() or own.pendingNow(key) then return nil, "purchase_waits" end
+    elseif quote then
+        copper = figure == "buyout" and quote.buyout or quote.market
+    end
     if copper == nil then return nil, "no_price" end
     return BBB:ShoppingSetLineCap(key, copper, figure == "buyout" and "buyout" or "market")
 end
@@ -3364,6 +3459,7 @@ function own.searchFields(task)
             itemId = task.itemId,
             -- Without the suffix the auction house finds nothing for gear.
             houseSuffix = ask("ShoppingHouseSuffix", task.itemId, task.suffix),
+            retailKey = task.retailKey, family = task.retailKey and "buy" or nil,
             capCopper = task.capCopper,
             qty = remaining > 0 and remaining or (tonumber(task.requestedQty) or 1),
         }
@@ -3437,6 +3533,7 @@ function BBB:ShoppingSearch(runToken)
     local uid = selected
     local task = taskByUid(uid)
     if task == nil then return false, "plan_stale" end
+    if task.retailKey and (runToken ~= nil or own.refreshing) then return false, "item_key_ambiguous" end
     local fields, reason, choke, cause = own.searchFields(task)
     if fields == nil then
         if choke then
@@ -3744,7 +3841,7 @@ function BBB:ShoppingRunState()
         running = run.running == true,
         otherList = run.filter ~= own.filter,
         searched = searchedCount,
-        total = run.total,
+        total = run.total, manual = run.manual,
         seconds = seconds,
         paceMillis = pace,
         -- Once the market scan lets go, a run it stopped reads as an ordinary stop.
@@ -3949,9 +4046,12 @@ function BBB:ShoppingRunStart()
     -- held has nothing left to search for, nor one a merchant sells for less. Under All lists what a
     -- press on another character wrote is run only where a line of it is picked or nothing else is left.
     local tasks, theirs, his, before = {}, {}, false, own.contextListId()
+    local manual = 0
     for _, task in ipairs(viewRows()) do
         if own.wants(task) then
-            if own.leftToMerchant(task) then
+            if task.retailKey then
+                manual = manual + 1
+            elseif own.leftToMerchant(task) then
                 his = true
             elseif task.others and task.listId ~= before then
                 theirs[#theirs + 1] = task
@@ -3996,7 +4096,7 @@ function BBB:ShoppingRunStart()
         listKey = picked ~= nil and picked.listKey or nil,
         index = 0,
         searched = 0,
-        total = #queue,
+        total = #queue, manual = manual,
         seconds = 0,
         running = true,
         epoch = type(state) == "table" and state.epoch or nil,
@@ -4135,7 +4235,7 @@ own.mailSeen = {}
 own.MAIL_SETTLES = 10
 
 function own.reach(task, since)
-    if (tonumber(task.suffix) or 0) ~= 0 then return nil end
+    if task.retailKey or (tonumber(task.suffix) or 0) ~= 0 then return nil end
     local count = own.stockCount(task)
     local back = own.worldAt == nil or frameNow() - own.worldAt >= BBB.ITEM_LOCK_WORLD_GRACE_SECONDS
     if count == nil or not own.updatedClient() then return count, back end
@@ -4428,7 +4528,7 @@ end
 -- amount is an older build's, which nothing takes down (BBB:FavorShopSettle).
 function own.pressWrote(task)
     local mark = own.markOf(task)
-    if mark == nil or task.suffix ~= nil or mark.item ~= task.itemId then return false end
+    if mark == nil or task.suffix ~= nil or task.retailKey or mark.item ~= task.itemId then return false end
     if mark.wrote == nil then return mark.rev == task.revision and task.listName ~= ask("FavorListName") end
     return mark.wrote == task.requestedQty
 end
@@ -4803,11 +4903,13 @@ UI.SHOPPING_TITLE_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 -- `subline`: a list row's second line, where the list draws one: a variant's suffix stands
 -- there whole and the cell names the item.
 -- `quality`: what an item without a version is coloured by, where the surface colours names.
-local function bindItem(cell, itemId, title, suffix, link, subline, split, quality)
+local function bindItem(cell, itemId, title, suffix, link, subline, split, quality, retailKey)
     if cell == nil or type(cell.SetItem) ~= "function" then return end
     local titled = itemId == nil and type(title) == "string" and title ~= ""
     local name, tail
-    if itemId ~= nil and (tonumber(suffix) or 0) > 0
+    if retailKey and type(cell.BindItem) == "function" then
+        name, tail = own.versionName(itemId, nil, retailKey, true)
+    elseif itemId ~= nil and (tonumber(suffix) or 0) > 0
         and type(cell.BindItem) == "function" then
         local got, _, cut = ask("ItemVersionName", itemId, suffix)
         if type(got) == "string" and got ~= "" then
@@ -4818,8 +4920,18 @@ local function bindItem(cell, itemId, title, suffix, link, subline, split, quali
     if subline ~= nil then
         local below = nil
         if name ~= nil and tail ~= nil then
-            below = tail:match("^%s*(.-)$")
-            name, tail = name:sub(1, #name - #tail), nil
+            below = retailKey and tail:sub(#BBB.JoinSeparator() + 1) or tail:match("^%s*(.-)$")
+            local head = name:sub(1, #name - #tail)
+            -- Keep the whole version even when the rest of the name cannot join it.
+            if retailKey and split and split.whole == name and #split.below <= UI.UNTRUSTED_DEFAULT_BYTES
+                and call(subline, "SetUntrusted", split.below) then
+                local room = BBB.PlainValue(call(subline, "GetWidth"))
+                local need = UI.TextWidth(subline, 0)
+                if type(room) == "number" and need > 0 and need + 1 <= room then
+                    head, below = split.head, split.below
+                end
+            end
+            name, tail = head, nil
         elseif split and (tonumber(suffix) or 0) == 0 and type(cell.BindItem) == "function" then
             name, below = split.head, split.below
         end
@@ -4855,7 +4967,7 @@ function own.PROVIDER:bind(row, index)
     if task == nil then return end
     local itemId = self.itemIds[index]
     bindItem(cells.item, itemId, task.title, task.suffix, nil, row.subline,
-        self.nameFolds and self.nameFolds[itemId])
+        self.nameFolds and self.nameFolds[task.retailKey or itemId], nil, task.retailKey)
     -- `SetUntrusted` rather than `SetText`: it cleans the text and skips a value it already shows.
     if cells.qty ~= nil and type(cells.qty.SetUntrusted) == "function" then
         cells.qty:SetUntrusted(self.cache:Get(index, "qty") or "")
@@ -5449,7 +5561,8 @@ end
 function own.pick(uid, added)
     if not BBB:ShoppingSelect(uid) then return false end
     own.notePicked(uid, added)
-    own.readPicked(uid)
+    local task = taskByUid(uid)
+    if added == nil or not (task and task.retailKey) then own.readPicked(uid) end
     return true
 end
 
@@ -5489,7 +5602,7 @@ function own.lineInSight(uid) return own.kindInSight(own.scopeOf(taskByUid(uid))
 
 -- A line `own.walkOn` may stop on.
 function own.walkable(task)
-    if task.feed ~= nil and not task.feed:stands(task) then return false end
+    if task.retailKey or task.feed ~= nil and not task.feed:stands(task) then return false end
     if own.boughtOut(task) or own.unbuyable(task) or own.passed[task.taskUid]
         or own.readEmpty(task) or own.atMerchant(task) then
         return false
@@ -5551,6 +5664,7 @@ function own.walkOn(held)
     own.settleReplaced()
     -- What the purchase settles for a feed's other rows is settled before the next is picked.
     if task.feed ~= nil and own.boughtOut(task) then task.feed:took(task) end
+    if task.retailKey then return true end
     local lap = { from = uid, at = uid, serial = own.pickSerial, said = notice,
         seen = { [uid] = true } }
     -- Bought in full, covered by what is held, or its listings that are left dearer than a merchant.
@@ -5736,7 +5850,7 @@ end
 -- said instead. Answers whether the item is read again.
 function own.readLost(uid)
     local task = taskByUid(uid)
-    if uid == nil or uid ~= selected or not own.keepsReadings(task) or own.lostUid == uid
+    if uid == nil or uid ~= selected or not own.keepsReadings(task) or task.retailKey or own.lostUid == uid
         or own.boughtOut(task) or own.editorHeld() or own.houseShut()
         or (run ~= nil and run.running == true) then
         return false
@@ -5790,6 +5904,8 @@ end
 -- as a pick would (own.runWalkRead), unless the player has picked since. `keeps`: the last
 -- purchase's word, as it stands by then, stays over the read.
 function own.holdWalkRead(uid, keeps)
+    local task = taskByUid(uid)
+    if task and task.retailKey then return end
     own.walkRead = { uid = uid, serial = own.pickSerial, keeps = keeps }
 end
 
@@ -6204,7 +6320,8 @@ function own.runRefresh()
     if searched() and queued.asOf ~= nil and (tonumber(snapshot.at) or 0) > queued.asOf then
         return
     end
-    own.refreshing = true
+    local task = taskByUid(queued.uid)
+    own.refreshing = not (task and task.retailKey)
     pcall(BBB.ShoppingSearch, BBB)
     own.refreshing = nil
 end
@@ -6214,7 +6331,7 @@ end
 -- rest are unread), a legacy row (an index into a page the purchase renumbered) and a commodity (the
 -- purchase moved its prices). Writes a new result, because the search adapter still holds the old one.
 function own.withoutBoughtRow(reading, row)
-    local addressed = type(row) == "table" and row.commodity ~= true
+    local addressed = type(row) == "table" and row.commodity ~= true and not row.retailKey
         and row.auctionId ~= nil
         and not (row.perAuctionCopper ~= nil and (tonumber(row.count) or 1) > 1)
     local result = reading.result
@@ -7267,7 +7384,7 @@ function own.buildEditor(detail, block)
     pressRow.useBuyout = UI.Button(pressRow, {
         kind = "secondary", width = 140, height = press,
         key = "SHOP_USE_BUYOUT", fallback = "Use min buyout",
-        onClick = function() BBB:ShoppingFillCap(selected, "buyout") end,
+        onClick = function(button) BBB:ShoppingFillCap(selected, "buyout", button) end,
     })
     fitPress(pressRow.useBuyout, 100, 260)
     -- Built twice, because a press must stand inside its parent: on their own row and on the edit
@@ -7482,7 +7599,7 @@ function own.paintEditor(detail, task)
         -- and nothing is compared with it.
         setResolver(detail.noMarket, TEXT.noVariantPrice)
         setShown(detail.noMarket, true)
-        local floor = own.quote(task.itemId)
+        local floor = task.itemId ~= 82800 and own.quote(task.itemId) or nil
         local grid = detail.buyoutGrid
         if floor ~= nil and floor.buyout ~= nil and grid ~= nil then
             setResolver(buyoutField and buyoutField.label, TEXT.anyVariantBuyout)
@@ -7498,9 +7615,20 @@ function own.paintEditor(detail, task)
             local copper = quote[spec.field]
             local grid = detail[spec.grid]
             if copper ~= nil and grid ~= nil then
+                local at, why
+                if spec.field == "buyout" and ask("GetGameVersion") == "retail" then
+                    local press = presses.useBuyout
+                    copper, at, why = own.retailBuyout(task, copper)
+                    press._line, press._buyout, press._readAt = task.taskUid, copper, at
+                    press:SetReason(why and why[1], why and why[2])
+                end
                 setShown(grid, true)
                 grid:SetMoney(spec.id, copper)
-                if grid.ageChip ~= nil then grid.ageChip:SetQuote(quote, spec.figure) end
+                if at and grid.ageChip then
+                    grid.ageChip:SetRead(own.serverAt(at))
+                elseif grid.ageChip then
+                    grid.ageChip:SetQuote(quote, spec.figure)
+                end
                 grid:ShowRow(spec.id, true)
                 -- A watch item takes only a typed price, so no press saves a market figure.
                 if detail._kind ~= "watch" then
@@ -7681,7 +7809,7 @@ function own.alsoOn(task, itemId)
         if other ~= task and other.listKey ~= task.listKey and other.scope == "shopping" then
             local otherItem = isLocal(other) and other.itemId or itemIdFor(other.taskUid)
             -- Two versions of one item are two items.
-            if otherItem == itemId and own.sameVersion(other.suffix, task.suffix) then
+            if otherItem == itemId and own.sameVersion(other.suffix, task.suffix, other.retailKey, task.retailKey) then
                 local name = isLocal(other) and other.listName or TEXT.syncedLists()
                 if not seen[name] then
                     seen[name] = true
@@ -7699,11 +7827,11 @@ end
 local function paintIdentity(detail, task, action, itemId)
     setShown(detail.item, true)
     -- For a variant with a reading, the hover is the listing's own link.
-    local listing = task.suffix ~= nil and task.taskUid == selected and BBB:ShoppingListing()
+    local listing = (task.suffix ~= nil or task.retailKey) and task.taskUid == selected and BBB:ShoppingListing()
         or nil
     bindItem(detail.item, itemId, task.title, task.suffix,
         type(listing) == "table" and listing.itemLink or nil, nil, nil,
-        task.feed ~= nil and own.itemQuality(itemId) or nil)
+        task.feed ~= nil and own.itemQuality(itemId) or nil, task.retailKey)
     -- The list name comes off disk, so it goes through `SetUntrusted`. A synced task's own title
     -- stands here, because its row names the item instead.
     local listText
@@ -7751,7 +7879,7 @@ local function paintIdentity(detail, task, action, itemId)
     -- Display only: what the player carries never lowers `requestedQty`, which the website owns. A
     -- zero is not said, since beside the bought count it reads as a second progress figure.
     -- The client counts an item whatever its version, so beside one version of several no count stands (own.reach).
-    local counted = (tonumber(task.suffix) or 0) == 0
+    local counted = not task.retailKey and (tonumber(task.suffix) or 0) == 0
     figures.stock = counted and stockCount(task) or nil
     figures.coming = counted and own.updatedClient() and tonumber((ask("CraftMailCount", itemId))) or 0
     if (figures.stock ~= nil and figures.stock > 0) or figures.coming > 0 then
@@ -8354,13 +8482,25 @@ local function paintContext(bar, itemId, count, unit, total, task, row, note, to
     if itemId ~= nil and type(task) == "table" and task.feed ~= nil then
         ctx.itemQuality = own.itemQuality(itemId)
     end
-    if itemId ~= nil and suffix ~= nil and suffix > 0 then
+    if task and task.retailKey then
+        ctx.itemName, ctx.itemTail = own.versionName(itemId, nil, task.retailKey, true)
+        ctx.itemQuality = own.itemQuality(itemId)
+        ctx.itemLink = type(row) == "table" and row.itemLink or nil
+    elseif itemId ~= nil and suffix ~= nil and suffix > 0 then
         local name, _, tail = ask("ItemVersionName", itemId, suffix)
         if type(name) == "string" and name ~= "" then
             ctx.itemName, ctx.itemTail = name, tail
             ctx.itemQuality = own.itemQuality(itemId)
             ctx.itemLink = type(row) == "table" and type(row.itemLink) == "string"
                 and row.itemLink or ask("ItemVersionString", itemId, suffix)
+        end
+    end
+    -- The level already has a label above the Upgrades bar. Keep every crafted detail.
+    if itemId and task and task.scope == "upgrades" and task.retailKey then
+        local level = task.retailKey:match("^g:%d+:(%d+):0:0:0$")
+        if level then
+            ctx.itemTail = " (" .. level .. ")"
+            ctx.itemName = own.itemName(itemId) .. ctx.itemTail
         end
     end
     if type(count) == "number" then
@@ -8420,7 +8560,7 @@ local function paintNoticeOn(view, task)
     local state, text
     if kind == "confirmed" then
         state, text = "done", ask("AHBuyOutcomeText", "confirmed")
-        local bought = own.versionName(itemIdFor(task.taskUid), task.suffix)
+        local bought = own.versionName(itemIdFor(task.taskUid), task.suffix, task.retailKey)
         if notice.count ~= nil and notice.total ~= nil and notice.quoted ~= nil then
             -- The house charged other than it quoted, so both are said.
             text = TEXT.boughtCharged(notice.count, bought, notice.total, notice.quoted)

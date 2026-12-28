@@ -4,7 +4,7 @@
 -- model's one detail quote (UI/Market.lua) and its market value by day, and each figure
 -- names its own source and age through the kit's chips. Beside the figures: what a vendor
 -- pays, the player's stock at its Ledger cost and its own sales (LedgerProfit.lua), whether
--- this character knows a recipe that makes it, on WoW Forever every version with a price of its
+-- this character knows a recipe that makes it, every version with a price of its
 -- own (the one the player asked for leads the page), the star and its alert lines where the
 -- alerts loaded, and two presses that move no money: Copy link (the item's page on the website,
 -- selected for Ctrl+C) and Share (the item and the player's own prices put in the chat box, sent
@@ -47,6 +47,9 @@ TEXT.soldExpired = function(sold, expired)
 end
 TEXT.you = function() return label("MARKET_ITEM_YOU", "you") end
 TEXT.variants = function() return label("PREF_TOOLTIP_VARIANTS_LABEL", "Variants") end
+TEXT.choose = function() return label("MARKET_RETAIL_VARIANTS", "Choose a variant") end
+TEXT.nextPage = function() return label("MARKET_RETAIL_NEXT", "Next page") end
+TEXT.back = function() return label("MARKET_BACK", "Back") end
 TEXT.allVariants = function(n) return BBB.FormatLabel("MARKET_ITEM_ALL_VARIANTS", "Show all %d", n) end
 TEXT.unnamed = function() return label("TOOLTIP_VARIANT_UNNAMED", "unnamed variant") end
 TEXT.blackwater = function() return label("MARKET_ITEM_BLACKWATER", "Blackwater") end
@@ -172,6 +175,12 @@ function K.build(parent, seam)
         prices:AddRow("own", { labelResolver = TEXT.own, kind = "money", chip = true })
         prices:AddRow("market", { labelResolver = TEXT.market, kind = "money", chip = true,
             figure = "market" })
+        if type(BBB.RetailVariantName) == "function" then
+            prices:AddRow("usual", { labelResolver = function()
+                return label("MARKET_DEAL_USUAL", "Usual price")
+            end, kind = "money", chip = true, figure = "row" })
+            prices:ShowRow("usual", false)
+        end
         prices:AddRow("lastSeen", { labelResolver = TEXT.lastSeen, kind = "money", chip = true,
             figure = "row" })
         page.count = UI.Value(prices, { justify = "RIGHT" })
@@ -195,7 +204,8 @@ function K.build(parent, seam)
     -- and the press that lists the rest.
     page.versionsHead = UI.TextBlock(host, { maxLines = 1, font = "small", color = "text.mid" })
     if page.versionsHead then body:Add(page.versionsHead, { measure = true }) end
-    page.versions = UI.FieldRows(host, { labelMin = 110, labelMax = 260, foldSource = true,
+    local maxLabel = type(BBB.RetailVariantName) == "function" and 380 or 260
+    page.versions = UI.FieldRows(host, { labelMin = 110, labelMax = maxLabel, foldSource = true,
         still = true })
     page.vNames, page.vRows, page.vIds = {}, 0, {}
     if page.versions then body:Add(page.versions, { measure = true }) end
@@ -204,10 +214,25 @@ function K.build(parent, seam)
     if more ~= nil then
         page.allVersions = UI.Button(more, { kind = "ghost", fit = true, height = ctrl,
             onClick = function()
-                page.everyVersion = true
+                if page.retail then
+                    page.vOffset = page.vOffset + K.FIRST_VERSIONS
+                else
+                    page.everyVersion = true
+                end
                 K.paint(page)
             end })
-        K.call(page.allVersions, "SetWords", function() return TEXT.allVariants(page.vTotal or 0) end)
+        K.call(page.allVersions, "SetWords", function()
+            if page.retail then return TEXT.nextPage() end
+            return TEXT.allVariants(page.vTotal or 0)
+        end)
+        if type(BBB.RetailVariantName) == "function" then
+            page.previous = UI.Button(more, { kind = "ghost", fit = true, height = ctrl, onClick = function()
+                page.vOffset = math.max(0, page.vOffset - K.FIRST_VERSIONS)
+                K.paint(page)
+            end })
+            K.call(page.previous, "SetWords", TEXT.back)
+            K.call(page.previous, "SetPoint", "TOPRIGHT", more, "TOPRIGHT", 0, 0)
+        end
         K.call(page.allVersions, "SetPoint", "TOPLEFT", more, "TOPLEFT", 0, 0)
         body:Add(more, { height = ctrl })
     end
@@ -345,7 +370,7 @@ function K.methods(page)
         local link, named = K.linkIn(text, id)
         self.variant = variant or named
         self.link = named == self.variant and link or nil
-        self.everyVersion = false
+        self.everyVersion, self.vOffset = false, 0
         self.basis = K.costBasis(id)
         self.knownText, self.usedText = K.knownBy(id), K.usedIn(id)
         self.refusalText = nil
@@ -394,7 +419,7 @@ function K.clear(page)
     if prices then
         page.goblinWords = nil
         K.shown(page.goblinHover, false)
-        for _, row in ipairs({ "buyout", "own", "market", "lastSeen", "auctions", "vendor",
+        for _, row in ipairs({ "buyout", "own", "market", "usual", "lastSeen", "auctions", "vendor",
             "blackwater" }) do
             K.call(prices, "SetMoney", row, nil)
             K.call(prices, "SetQuote", row, nil)
@@ -479,6 +504,11 @@ end
 -- What a version is called past the item's name, which the page's head already shows: the game's
 -- own words for it, else those of a link of it, else that it has none.
 function K.versionWords(id, variant, link)
+    if type(variant) == "string" then
+        local name, tail = BBB.RetailVariantName(variant)
+        if id == 82800 then return name end
+        return tail and tail:sub(#BBB.JoinSeparator() + 1) or TEXT.unnamed()
+    end
     local suffix = K.ask("ItemSuffixOfBonus", variant)
     local words = suffix ~= nil and K.ask("ItemSuffixName", suffix) or nil
     if type(words) == "string" then return words end
@@ -499,7 +529,7 @@ end
 -- The versions of the item in the character's bags: how many of each, and a link of it.
 function K.carriedVersions(id)
     local out, containers, plain = {}, BBB.Containers, BBB.PlainValue
-    local versionOf = type(containers) == "table" and containers.PriceVariantOf or nil
+    local versionOf = BBB.RetailVariantKey or (type(containers) == "table" and containers.PriceVariantOf)
     if type(versionOf) ~= "function" then return out end
     local bags = type(containers.carriedBags) == "function" and containers.carriedBags() or { 0 }
     for _, bag in ipairs(bags) do
@@ -514,7 +544,7 @@ function K.carriedVersions(id)
             if type(itemId) == "number" and itemId == id and type(link) == "string" then
                 local okV, variant = pcall(versionOf, link)
                 variant = okV and plain(variant) or nil
-                if type(variant) == "number" then
+                if type(variant) == "number" or type(variant) == "string" and BBB.RetailVariantItemId(variant) == id then
                     local entry = out[variant] or { n = 0, link = link }
                     out[variant], entry.n = entry, entry.n + 1
                 end
@@ -535,11 +565,43 @@ function K.versionBefore(a, b)
     return a.variant < b.variant
 end
 
--- Every version of the item (WoW Forever): those with a price, those the character carries and the
--- one the page was opened for, each with its own quote, in the order they stand.
+-- A cage can have thousands of listings. Keep the ordered keys and read only the visible page.
+function K.retailPage(page, carried, n)
+    local keys = page.vIds
+    local have = {}
+    for key in pairs(carried) do have[key] = true end
+    if page.variant then have[page.variant] = true end
+    for i = 1, n do have[keys[i]] = nil end
+    for key in pairs(have) do
+        n = n + 1
+        keys[n] = key
+    end
+    page.vTotal = n
+    if page.vOffset >= n then page.vOffset = 0 end
+    local rows = {}
+    for i = page.vOffset + 1, math.min(n, page.vOffset + K.FIRST_VERSIONS) do
+        local key = keys[i]
+        local index, held = #rows + 1, carried[key]
+        page.vq[index] = page.vq[index] or {}
+        local q = page.seam.quote(page.id, page.vq[index], key)
+        if not q or q.variantExact ~= true then q = nil end
+        rows[index] = { variant = key, link = held and held.link, held = held and held.n,
+            words = K.versionWords(page.id, key), q = q, buyout = q and q.buyout }
+    end
+    return rows
+end
+
+-- Versions named by the delivery, a carried item or the link the player gave the Market.
 function K.versionsOf(page)
     local id, seam = page.id, page.seam
-    if type(seam.versionIds) ~= "function" or K.ask("ItemVersionKind", id) ~= "versions" then return {} end
+    page.retail = type(BBB.RetailVariantName) == "function"
+    if type(seam.versionIds) ~= "function" then return {} end
+    if page.retail then
+        local n = seam.versionIds(id, page.vIds)
+        if n == 0 and not page.variant and not K.comesInVersions(id) then page.vTotal = 0 return {} end
+        return K.retailPage(page, K.carriedVersions(id), n)
+    end
+    if K.ask("ItemVersionKind", id) ~= "versions" then return {} end
     local carried, list, at = K.carriedVersions(id), {}, {}
     local function add(variant, keep)
         local entry = at[variant]
@@ -585,12 +647,39 @@ function K.firstVersions(list, every)
     return out
 end
 
+function K.pickVariant(page, index)
+    local entry = page.vShown and page.vShown[index]
+    if not page.retail or not entry or not page.id then return end
+    page.variant, page.link, page.refusalText = entry.variant, entry.link, nil
+    if page.alerts then
+        K.call(page.alerts.below, "ClearFocus")
+        K.call(page.alerts.above, "ClearFocus")
+        page.alerts.drawn = nil
+    end
+    K.paint(page)
+    K.call(page.body, "ScrollTo", 0)
+    if page.seam.pickVariant then page.seam.pickVariant(page.variant) end
+end
+
 function K.versionRow(page, i)
     local rowId = "v" .. i
     if i > page.vRows then
         page.vRows = i
-        K.call(page.versions, "AddRow", rowId, { kind = "money", chip = true,
+        local row = K.call(page.versions, "AddRow", rowId, { kind = "money", chip = true,
+            labelCell = page.retail == true,
             labelResolver = function() return page.vNames[i] or "" end })
+        if page.retail and row and row.label and row.chip then
+            row.pick = UI.Frame(page.versions, {})
+            K.call(row.pick, "SetPoint", "TOPLEFT", row.label, "TOPLEFT", 0, 0)
+            K.call(row.pick, "SetPoint", "BOTTOMRIGHT", row.chip, "BOTTOMRIGHT", 0, 0)
+            K.call(row.pick, "EnableMouse", true)
+            K.call(row.pick, "SetScript", "OnMouseUp", function(_, mouse)
+                if mouse == "LeftButton" then K.pickVariant(page, i) end
+            end)
+            if type(UI.AttachTooltip) == "function" then
+                pcall(UI.AttachTooltip, row.pick, { bodyFn = function() return page.vNames[i] end })
+            end
+        end
     end
     return rowId
 end
@@ -599,6 +688,7 @@ end
 -- write lays the whole grid out, so it is laid out once, at the end.
 function K.showVersions(page, shown)
     local grid = page.versions
+    page.vShown = shown
     local layout = grid.Layout
     grid.Layout = function() end
     for i = 1, math.max(#shown, page.vRows) do
@@ -614,7 +704,13 @@ function K.showVersions(page, shown)
             (figure and not entry.buyout) and "market" or false)
         K.call(grid, "ShowRow", rowId, entry ~= nil)
         local row = K.call(grid, "Row", rowId)
-        if type(row) == "table" and row.label ~= nil then K.call(row.label, "Refresh") end
+        if type(row) == "table" and row.label ~= nil then
+            K.call(row.label, "Refresh")
+            if row.pick then
+                K.shown(row.pick, entry ~= nil)
+                K.call(row.label, "SetInk", entry and entry.variant == page.variant and "text.hi" or "accent")
+            end
+        end
     end
     grid.Layout = layout
     K.call(grid, "Layout")
@@ -626,13 +722,21 @@ function K.paintVersions(page)
     local shown = K.firstVersions(list, page.everyVersion)
     K.showVersions(page, shown)
     local any = #list > 0
-    K.call(page.versionsHead, any and "SetResolver" or "Clear", any and TEXT.variants or nil)
+    local heading = page.retail and TEXT.choose or TEXT.variants
+    if page.retail and page.vTotal > K.FIRST_VERSIONS then
+        heading = function()
+            return TEXT.join(TEXT.choose(), ("%d–%d / %d"):format(page.vOffset + 1,
+                page.vOffset + #shown, page.vTotal))
+        end
+    end
+    K.call(page.versionsHead, any and "SetResolver" or "Clear", any and heading or nil)
     K.shown(page.versionsHead, any)
     K.shown(page.versions, any)
-    page.vTotal = #list
+    if not page.retail then page.vTotal = #list end
     K.call(page.allVersions, "Refresh")
-    K.shown(page.allVersions, #shown < #list)
-    K.shown(page.more, #shown < #list)
+    K.shown(page.previous, page.retail and page.vOffset > 0)
+    K.shown(page.allVersions, (page.vOffset or 0) + #shown < page.vTotal)
+    K.shown(page.more, #shown < page.vTotal)
 end
 
 function K.paint(page)
@@ -640,8 +744,10 @@ function K.paint(page)
     if id == nil then return end
     local q = seam.quote(id, page.q, page.variant)
     local prices = page.prices
-    local priced = q ~= nil and (q.buyout ~= nil or q.market ~= nil)
-    page.own = priced and page.variant ~= nil and q.variantExact == true
+    local retail = type(page.variant) == "string"
+    local priced = q ~= nil and (q.buyout ~= nil or q.market ~= nil
+        or type(seam.pastListing) == "function" and seam.pastListing(q) == true)
+    page.own = retail or priced and page.variant ~= nil and q.variantExact == true
     seam.bindName(page.item, id, page.own and page.variant or nil, page.link)
     page.whose = priced and seam.versionMeta(id, page.variant, page.own) or nil
     K.placeHead(page)
@@ -656,6 +762,16 @@ function K.paint(page)
         K.call(prices, "SetMoney", "market", priced and q.market or nil)
         K.call(prices, "SetQuote", "market", (priced and q.market) and q or nil, "market")
         K.call(prices, "ShowRow", "market", priced and q.market ~= nil)
+        if prices.usual then
+            local usual = retail and priced and q.usualBuyout or nil
+            K.call(prices, "SetMoney", "usual", usual)
+            local source = usual and q or nil
+            if usual and q.fromScan then
+                source = { rowAsOf = q.usualAsOf, rowSource = "delivered" }
+            end
+            K.call(prices, "SetQuote", "usual", source, "row")
+            K.call(prices, "ShowRow", "usual", usual ~= nil)
+        end
         local seenFigure = priced and q.lastSeen or nil
         K.call(prices, "SetMoney", "lastSeen", seenFigure)
         K.call(prices, "SetQuote", "lastSeen", seenFigure and q or nil, "row")
@@ -665,7 +781,8 @@ function K.paint(page)
         K.call(page.count, "BindCount", count)
         K.call(prices, "SetQuote", "auctions", count and q or nil, "row")
         K.call(prices, "ShowRow", "auctions", count ~= nil)
-        local vendor = K.ask("VendorSellValue", id, page.own and page.link or nil)
+        local mixed = type(BBB.RetailVariantName) == "function" and K.comesInVersions(id)
+        local vendor = not retail and not mixed and K.ask("VendorSellValue", id, page.own and page.link or nil)
         vendor = type(vendor) == "number" and vendor > 0 and vendor or nil
         K.call(prices, "SetMoney", "vendor", vendor)
         K.call(prices, "ShowRow", "vendor", vendor ~= nil)
@@ -686,7 +803,7 @@ function K.paint(page)
         K.call(page.yours, "ShowRow", "have", have ~= nil)
         K.call(page.yours, "SetMoney", "cost", page.basis)
         K.call(page.yours, "ShowRow", "cost", page.basis ~= nil)
-        local own = K.paintOwn(page, K.ask("LedgerOwnAuctions", id, page.link))
+        local own = K.paintOwn(page, not retail and K.ask("LedgerOwnAuctions", id, page.link))
         K.shown(page.yours, have ~= nil or page.basis ~= nil or own)
     end
     K.call(page.used, "SetUntrusted", page.usedText or "")
@@ -736,8 +853,8 @@ function K.key(page)
     local seam = page.seam
     if page.id == nil or type(seam.alertsOn) ~= "function" or not seam.alertsOn() then return nil end
     -- An item whose versions differ has no one figure for a line to judge.
-    if type(seam.starOffered) == "function" and not seam.starOffered(page.id) then return nil end
-    local key = K.ask("AlertItemKey", page.id, nil)
+    if type(seam.starOffered) == "function" and not seam.starOffered(page.id, page.variant) then return nil end
+    local key = K.ask("AlertItemKey", page.id, type(page.variant) == "string" and page.variant or nil)
     return key
 end
 
@@ -865,12 +982,12 @@ end
 -- The regions the website's item page takes.
 K.WEB_REGIONS = { US = "us", EU = "eu", KR = "kr", TW = "tw" }
 
--- The player's own house in that page's address: the region, and on WoW Forever the realm and the
--- faction. "" where the site has no page for it, which would show another region's prices without a
--- word, or the game has not named the realm.
+-- The player's own house in that page's address: the region, and on WoW Forever the realm, whose name
+-- says Hardcore, and the faction. "" where the site has no page for it, which would show another
+-- region's prices without a word, or the game has not named the realm.
 function K.house(version)
-    local key = K.ask("GetUploadRegionKey")
-    local region = K.WEB_REGIONS[key or ""]
+    local key = K.ask("GetUploadRegionKey") or ""
+    local region = K.WEB_REGIONS[key:match("^HC%-(%u%u)$") or key]
     if region == nil then return "" end
     if version ~= "forever" then return "?region=" .. region end
     if K.ask("ForeverRegionOpen", key) ~= true then return "" end
@@ -903,7 +1020,7 @@ function K.linkIn(text, id)
     if type(text) ~= "string" then return nil end
     for link in text:gmatch("|c[^|]*|Hitem:[^|]*|h%[.-%]|h|r") do
         if tonumber(link:match("|Hitem:(%d+)")) == id then
-            local read = type(BBB.Containers) == "table" and BBB.Containers.PriceVariantOf or nil
+            local read = BBB.RetailVariantKey or (type(BBB.Containers) == "table" and BBB.Containers.PriceVariantOf)
             local ok, variant = false, nil
             if type(read) == "function" then ok, variant = pcall(read, link) end
             return link, ok and variant or nil
@@ -977,6 +1094,7 @@ function K.shareText(page)
 end
 
 function K.paintShare(page)
+    K.shown(page.share, type(page.variant) ~= "string" or page.link ~= nil)
     if #K.shareFigures(page) > 0 then
         K.call(page.share, "SetReason", nil)
     elseif page.variant ~= nil then
@@ -1046,6 +1164,11 @@ function K.layout(page, width, height)
     local inner = width - 2 * md
     local form = select(3, page.seam.shareRow(page.item, row, inner - need - md, page.whose))
     local below = inner - need < 160 or (form or 0) > 2
+    if type(page.variant) == "string" and page.item then
+        local head = UI.TextWidth(page.item.text, 0)
+        local tail = tonumber(page.item._tailNatural) or 0
+        below = below or head + tail + row + 2 * md > inner - need
+    end
     local headH = row + (below and (sm + ctrl) or 0)
     local right = width - md
     for _, entry in ipairs(presses) do
@@ -1148,5 +1271,5 @@ end
 --- `Place(parent, x, y, width, height)` and `Close()`, or nil. `text`, optional, is what the player
 --- gave the Market to look for: Share names its link of the item, version and all. `variant` is the
 --- version the page is for, where no link says it. `seam` is F.pageSeam's (UI/MarketFrames.lua).
-UI.MarketItemPage = { build = K.build }
+UI.MarketItemPage = { build = K.build, carriedVersions = K.carriedVersions }
 UI.PutInChatLine = K.toChat

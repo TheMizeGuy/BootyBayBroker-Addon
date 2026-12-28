@@ -33,6 +33,9 @@ local PRESS_SECONDS = 5
 -- How long after a take a nameless failure may still be its own.
 local DOUBT_SECONDS = 10
 local SEP = "\30"
+-- Stands for the time of its ledger row (`b`) on one of several letters of a purchase of ours, from its
+-- opening on: no row has its count, and none was booked then.
+local PART_MARK = 1
 
 local KINDS = { sale = true, won = true, returned = true, player = true, system = true }
 
@@ -473,7 +476,7 @@ local function confirm(self, stage, content, held)
     if state == nil then
         if emptyContent(content) then return end
         state = { parts = {}, kind = stage.kind, row = append({ k = "o", at = serverNow(self) or 1,
-            who = stage.sender, sub = stage.subject, t = stage.kind, c = 0, cod = 0 }) }
+            who = stage.sender, sub = stage.subject, t = stage.kind, c = 0, cod = 0, b = stage.booked }) }
         visit.opened[#visit.opened + 1] = state
     end
     stage.state = state
@@ -573,6 +576,11 @@ local function onTake(call, index, slot)
         left.money, left.cod, left.count = 0, 0, 0
     end
     local stage = newStage(letter, kindOf(index, letter), content, snapshotLetter(letter, index))
+    if stage.kind == "won" and callable(BBB.AHBuyOwnsLetter) then
+        local ok, claim = pcall(BBB.AHBuyOwnsLetter, BBB, index)
+        stage.claim = ok and type(claim) == "table" and claim or nil
+        stage.booked = stage.claim and PART_MARK or nil
+    end
     visit.movedAt = frameNow()
     stage.fromPlayer = letter.canReply or letter.returned
     stage.after = identityOf(left)
@@ -625,6 +633,21 @@ local function coverRepeats(stage)
     end
 end
 
+-- A letter of this header has left with a take behind it. Two with one header may differ in their price
+-- alone, so AHBuy.lua looks which of those taken is not listed. Where it was one of several of a purchase
+-- of ours, its claim ends there, and its row is marked, whichever take it was credited to.
+local function letterLeft(family, state)
+    local claims = {}
+    for _, stage in ipairs(visit.stages) do
+        if stage.family == family then claims[#claims + 1] = stage.claim end
+    end
+    if #claims == 0 or not callable(BBB.AHBuyLetterLeft) then return end
+    local ok, left = pcall(BBB.AHBuyLetterLeft, BBB, claims)
+    if not ok or left == nil then return end
+    for _, stage in ipairs(visit.stages) do if stage.claim == left then stage.claim = nil end end
+    if state ~= nil and state.row ~= nil then state.row.b = state.row.b or PART_MARK end
+end
+
 local function file(into, letter)
     local list = into[letter.identity]
     if list == nil then list = {} into[letter.identity] = list end
@@ -667,6 +690,7 @@ local function answerUnseen(self, stage, kept, fresh)
         if earlier ~= nil then held = answerUnseen(self, earlier, kept, fresh) end
     end
     confirm(self, stage, stage.content, held)
+    if stage.empties then letterLeft(stage.family, stage.state) end
     return stage.state
 end
 
@@ -812,6 +836,9 @@ function BBB:MailHistoryObserveInbox(letters, total)
                     -- The changed letter's own row, not the one read at the take's index: the list
                     -- moves between a take and this walk.
                     confirm(self, stage, content, p.state)
+                    if c == nil or (c.count == 0 and c.money == 0 and c.cod == 0) then
+                        letterLeft(p.family, stage.state)
+                    end
                     p.state = p.state or stage.state
                     coverFollowing(stage, c and c.identity or nil)
                     if content.money > 0 then coverRepeats(stage) end
@@ -1348,7 +1375,7 @@ function R.unaccounted(self, natives, mails, from)
 end
 
 -- Fields on the saved row: `b` is when its ledger row was booked, which the ledger asks for before
--- it lets that row go; `r` means rebuilt, so it never happens twice.
+-- it lets that row go, or `PART_MARK`; `r` means rebuilt, so it never happens twice.
 function R.mark(store, mail, field, value)
     local row = store.rows[mail.index]
     if type(row) == "table" and row.at == mail.at and row[field] == nil then row[field] = value end

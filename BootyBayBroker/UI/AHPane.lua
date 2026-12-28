@@ -258,21 +258,54 @@ local function tabInRow(pane)
     return not pane.tabOut
 end
 
+local function tabPoint(tab)
+    if number(call(tab, "GetNumPoints")) ~= 1 then return nil end
+    local ok, point, relativeTo, relativePoint, x, y = pcall(tab.GetPoint, tab, 1)
+    if not ok or secret(point, relativeTo, relativePoint, x, y) then return nil end
+    if point ~= "TOPLEFT" or relativeTo == nil or number(x) == nil then return nil end
+    return { point, relativeTo, relativePoint, x, number(y) or 0 }
+end
+
+-- The library starts its row at Bids even while that controller tab is hidden. Only the
+-- first button can skip it. Leave the shared parent and every other addon's anchors alone.
+local function skipHiddenBids(pane)
+    local host, tab = pane.host, pane.tab
+    local bids = frameOrNil(field(host, "BidsTab"))
+    if bids == nil or BBB:GetGameVersion() ~= "retail" then return end
+    local ok, shown = pcall(field(bids, "IsShown"), bids)
+    local tabs, auctions = field(host, "Tabs"), frameOrNil(field(host, "AuctionsTab"))
+    local skip = ok and BBB.PlainValue(shown) == false and type(tabs) == "table"
+        and field(tabs, #tabs) == bids and field(tabs, #tabs - 1) == auctions
+        and call(auctions, "IsShown") == true
+    if skip and not pane.libraryPoint then
+        local at = tabPoint(tab)
+        local root = frameOrNil(call(tab, "GetParent"))
+        if not at or at[2] ~= root or at[3] ~= "TOPLEFT" then return end
+        local start = tabPoint(root)
+        if not start or start[2] ~= bids or start[3] ~= "TOPRIGHT" then return end
+        pane.libraryPoint = at
+        call(tab, "ClearAllPoints")
+        call(tab, "SetPoint", "TOPLEFT", auctions, "TOPRIGHT", at[4], at[5])
+    elseif not skip and pane.libraryPoint then
+        local at = pane.libraryPoint
+        pane.libraryPoint = nil
+        call(tab, "ClearAllPoints")
+        call(tab, "SetPoint", at[1], at[2], at[3], at[4], at[5])
+    end
+end
+
 function Pane.HideTab(pane)
     local tab = pane.tab
     if tab == nil or not tabInRow(pane) then return false end
     pane.tabOut = true
     call(tab, "Hide")
     local width = number(call(tab, "GetWidth"))
-    local ok, point, relativeTo, relativePoint, x, y = pcall(tab.GetPoint, tab, 1)
-    -- Each of these is compared or set again below, so one secret makes the anchor unreadable.
-    if secret(point, relativeTo, relativePoint, x, y) then ok = false end
-    local single = number(call(tab, "GetNumPoints")) == 1
-    if ok and single and point == "TOPLEFT" and relativeTo ~= nil and number(x) ~= nil then
-        pane.tabPoint = { point, relativeTo, relativePoint, x, number(y) or 0 }
+    local at = pane.libraryPoint or tabPoint(tab)
+    pane.libraryPoint = nil
+    if at then
+        pane.tabPoint = at
         call(tab, "ClearAllPoints")
-        call(tab, "SetPoint", point, relativeTo, relativePoint, -Pane.HIDDEN_TAB_WIDTH,
-            pane.tabPoint[5])
+        call(tab, "SetPoint", at[1], at[2], at[3], -Pane.HIDDEN_TAB_WIDTH, at[5])
     end
     pane.tabWidth = width
     call(tab, "SetWidth", Pane.HIDDEN_TAB_WIDTH)
@@ -281,7 +314,11 @@ end
 
 function Pane.ShowTab(pane)
     local tab = pane.tab
-    if tab == nil or tabInRow(pane) then return false end
+    if tab == nil then return false end
+    if tabInRow(pane) then
+        skipHiddenBids(pane)
+        return false
+    end
     pane.tabOut = nil
     local at = pane.tabPoint
     if at ~= nil then
@@ -291,6 +328,7 @@ function Pane.ShowTab(pane)
     end
     if pane.tabWidth ~= nil then call(tab, "SetWidth", pane.tabWidth) end
     pane.tabWidth = nil
+    skipHiddenBids(pane)
     call(tab, "Show")
     return true
 end

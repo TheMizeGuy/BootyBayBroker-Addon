@@ -120,6 +120,7 @@ end
 local LINK, ADDRESS = "|Hitem:[^|]*|h.-|h", "%S*item[=:]%d+%S*"
 -- The key T.write puts after a name, and the same key as a player may write it.
 local WRITTEN, KEY = "%([iI]:%d+:?%d*%)", "[%(%[]?%f[%w][iI]:%d+[:%d]*[%)%]]?"
+local RETAIL = "%([gp]:[%d:]+%)"
 
 -- The first item a text names outright from `at` on: its start, its end and its kind.
 local function keyAt(text, at)
@@ -129,9 +130,12 @@ local function keyAt(text, at)
         return from, last, LINK
     end
     local from, last = text:find(ADDRESS, at)
+    local form = ADDRESS
     local keyFrom, keyLast = text:find(KEY, at)
-    if keyFrom ~= nil and (from == nil or keyFrom < from) then return keyFrom, keyLast, KEY end
-    return from, last, ADDRESS
+    if keyFrom and (not from or keyFrom < from) then from, last, form = keyFrom, keyLast, KEY end
+    local start, stop = text:find(RETAIL, at)
+    if start and (not from or start < from) then return start, stop, RETAIL end
+    return from, last, form
 end
 
 local function keyCount(text)
@@ -150,6 +154,11 @@ local function keyOf(text)
     if from == nil then return nil, text end
     local said = text:sub(from, last)
     local rest = trim(text:sub(1, from - 1) .. " " .. text:sub(last + 1))
+    if form == RETAIL then
+        local retailKey = said:sub(2, -2)
+        local id = type(BBB.RetailVariantItemId) == "function" and BBB.RetailVariantItemId(retailKey) or nil
+        return { id = id, retailKey = retailKey }, rest
+    end
     if form == KEY then
         local id, version = said:match("[iI]:(%d+):?(%d*)")
         return { id = tonumber(id), suffix = tonumber(version) }, rest
@@ -182,6 +191,7 @@ local function entryOf(text)
         entry.number = rest:find("^%d+$") and tonumber(rest) or nil
     else
         entry.qty = whole((rest:match("^[%(:=%-xX%s]*(%d[%d%.,]*)[%)xX:%s]*$")))
+        if entry.retailKey then entry.qty = whole((rest:match("^(%d+)%s+"))) or entry.qty end
     end
     return entry
 end
@@ -304,7 +314,8 @@ local function piecesOf(row)
         end
     end
     local keys, _, written = keyCount(row), row:gsub(WRITTEN, "")
-    if keys > 0 and written == keys then
+    local _, retail = row:gsub(RETAIL, "")
+    if keys > 0 and written + retail == keys then
         for _, piece in ipairs(atKeys(row)) do
             if keyCount(piece) > 0 then out[#out + 1] = piece else plain(piece) end
         end
@@ -316,7 +327,7 @@ end
 
 -- Whether names in `text` have their amounts after a colon ("Silk Cloth: 40"), its item keys aside.
 local function countsAfterColon(text)
-    local plain = text:gsub(LINK, ""):gsub(ADDRESS, ""):gsub(KEY, "")
+    local plain = text:gsub(LINK, ""):gsub(ADDRESS, ""):gsub(KEY, ""):gsub(RETAIL, "")
     return plain:find(":%s*%d+[xX]?%f[^%w]") ~= nil or plain:find(":%s*%d+%u%l") ~= nil
 end
 
@@ -330,7 +341,8 @@ end
 -- A list's name written before its first item on the row it stands on ("Raid: 40 Silk Cloth"), and the rest.
 -- Where the items carry their keys the name ends at the last such colon before the first of them.
 local function titled(row)
-    local key = row:find(WRITTEN)
+    local key, retail = row:find(WRITTEN), row:find(RETAIL)
+    if retail and (not key or retail < key) then key = retail end
     local title, rest, from = nil, row, 1
     while title == nil or key ~= nil do
         local at = row:find(":%s*%d+[xX]?%s", from)
@@ -396,7 +408,8 @@ function T.write(name, rows)
     local out = { name .. ":" }
     for index, row in ipairs(rows) do
         local version = tonumber(row.suffix) or 0
-        out[index + 1] = version > 0 and ("%d %s (i:%d:%d)"):format(row.qty, row.name, row.itemId, version)
+        out[index + 1] = row.retailKey and ("%d %s (%s)"):format(row.qty, row.name, row.retailKey)
+            or version > 0 and ("%d %s (i:%d:%d)"):format(row.qty, row.name, row.itemId, version)
             or ("%d %s (i:%d)"):format(row.qty, row.name, row.itemId)
     end
     return table.concat(out, "\n")

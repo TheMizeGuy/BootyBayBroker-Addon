@@ -1,8 +1,9 @@
--- WoW Forever in Korea and Taiwan: which of the two a character is in, and what its market is
--- called. BootyBayBroker Data can ask before the website opens the region. A Taiwanese
--- client can call itself Korean, and one scan filed under the wrong region would set that region's
--- prices for everyone. So nothing is kept for upload until the realm id in the player's GUID or
--- Battle.net settles the region.
+-- WoW Forever in Korea and Taiwan, and on Hardcore in every region: which region a character is in,
+-- and what its market is called. BootyBayBroker Data can ask before the website opens a region. A
+-- Taiwanese client can call itself Korean, no realm id names a Hardcore realm, and one scan filed
+-- under the wrong region would set that region's prices for everyone. So nothing is kept for upload
+-- until the realm id in the player's GUID or Battle.net settles the region, and on Hardcore until
+-- Battle.net says what the client says.
 local _, BBB = ...
 
 local shared = rawget(BBB, "_identityShared")
@@ -29,6 +30,22 @@ local function rowRegion()
     local taiwanese = clientCall(BBB.HelperRealmRow, BBB, "TW", id) ~= nil
     if korean and taiwanese then return "both" end
     return korean and "KR" or taiwanese and "TW" or nil
+end
+
+-- Whether a row calls the realm id a normal world's, in any region, also while the website has switched
+-- realm ids off.
+local function normalRow()
+    local id = shared.realmId()
+    for _, region in ipairs(id ~= nil and { "US", "EU", "KR", "TW" } or {}) do
+        local shipped = shared.rows[region]
+        local name = clientCall(BBB.HelperRealmRow, BBB, region, id) or shipped and shipped[id]
+        if name ~= nil and not BBB.IsHardcoreRealm(name) then return true end
+    end
+    return false
+end
+
+local function normalWorld()
+    return clientCall(BBB.HelperRealmRowsOff, BBB) ~= true and normalRow()
 end
 
 -- Battle.net can say nothing for some seconds after a login. Each wait is one more try, on a timer;
@@ -139,7 +156,29 @@ local function note(region, settled, contradicted)
     if not BBB.ClientAfter(0, follow) then follow() end
 end
 
-shared.judge(function(answer, via)
+-- On Hardcore the client's own answer and Battle.net's have to be the same, in every region. Where
+-- the realm id is a normal world's, one of the game's answers is wrong, so nothing is certain either.
+-- `decide` then says whose prices a character of Korea or Taiwan sees.
+local function judgeHardcore(answer, via)
+    local either = PAIR[answer] and (open("HC-KR") or open("HC-TW"))
+    if not (either or open("HC-" .. answer)) then
+        note(answer, nil, false)
+        return answer, via
+    end
+    local account = battleNetRegion()
+    local settled = account == answer and not normalWorld()
+    local region, by = answer, settled and "battlenet" or nil
+    if either and not settled then
+        region, by = decide(answer, nil, account, BBB.PlainValue(clientCall(rawget(_G, "GetLocale"))))
+    end
+    -- What is still shut shares nothing anyway, and the own scan alone prices it.
+    if not open("HC-" .. region) then settled = nil end
+    note(region, settled, false)
+    return region, by or via, settled
+end
+
+shared.judge(function(answer, via, hardcore)
+    if hardcore then return judgeHardcore(answer, via) end
     if not (open("KR") or open("TW")) then
         note(answer, nil, false)
         return answer, via
@@ -151,7 +190,7 @@ shared.judge(function(answer, via)
     if not open(region) then settled = nil end
     note(region, settled, row ~= nil and account ~= nil and row ~= account)
     return region, by or via, settled
-end)
+end, normalRow)
 
 -- ── The market's name ───────────────────────────────────────────────────────
 
@@ -180,17 +219,27 @@ function BBB:ForeverRuleset()
 end
 
 -- Prices are filed and found under these names, so they have the website's spelling
--- (`FOREVER_SWITCHED_MARKETS` in packages/protocol). Taiwan's are Blizzard's. Korea's are ours, since
--- none of its realms is known; a market belongs to a region and a ruleset, so nothing more is needed.
+-- (`FOREVER_SWITCHED_MARKETS` and `FOREVER_HARDCORE_MARKETS` in packages/protocol). Taiwan's normal
+-- ones are Blizzard's. The rest are ours, since no list we can read names those realms; a market
+-- belongs to a region and a ruleset, so nothing more is needed.
 shared.markets = {
     KR = { normal = "CAMWOW KR1 Realm 1 PvE", pvp = "CAMWOW KR1 Realm 2 PvP" },
     TW = { normal = "CAMWOW TW4 Realm 1 PvE", pvp = "CAMWOW TW4 Realm 2 PvP" },
+    ["HC-US"] = { hardcore = "CAMWOW US1 Realm 1 Hardcore" },
+    ["HC-EU"] = { hardcore = "CAMWOW EU4 Realm 1 Hardcore" },
+    ["HC-KR"] = { hardcore = "CAMWOW KR1 Realm 1 Hardcore" },
+    ["HC-TW"] = { hardcore = "CAMWOW TW4 Realm 1 Hardcore" },
 }
 
---- The market of `region` that fits the ruleset the game reports, or nil: Hardcore has none here.
+--- The market of `region` that fits the ruleset the game reports, or nil. The key of a Hardcore
+--- region (`HC-US`) says that already. Where the game's two answers contradict each other, no market
+--- fits, nor on the realm that was Hardcore when the character last left: there the yes is only late.
 function shared.marketName(region)
     local names = shared.markets[region]
-    return names and names[clientCall(BBB.ForeverRuleset, BBB) or ""] or nil
+    if names == nil then return nil end
+    if names.hardcore then return names.hardcore end
+    if shared.saysHardcore() ~= false or clientCall(BBB.WasHardcoreHere, BBB) == true then return nil end
+    return names[clientCall(BBB.ForeverRuleset, BBB) or ""]
 end
 
 -- The price file may use a supposed region. Also return the other ruleset's key in case of a

@@ -133,7 +133,9 @@ F.OUT_WORDS = {
         return BBB.FormatLabel("DESTROY_OUT_REFUSED", "%d the game will not break down", n)
     end,
     unread = function(n) return BBB.FormatLabel("DESTROY_OUT_UNREAD", "%d not read yet", n) end,
-    short = function(n) return BBB.FormatLabel("DESTROY_OUT_SHORT", "%d under %d a stack", n, 5) end,
+    short = function(n, size)
+        return BBB.FormatLabel("DESTROY_OUT_SHORT", "%d under %d a stack", n, size or 5)
+    end,
 }
 
 -- What a stopped click says, by the press's word: a key of `F.TEXT`, one of "price", "noSpell" and
@@ -216,6 +218,7 @@ end
 
 -- A version nobody lists counts too: it reads "Auction it" with no figure of its own.
 function F.sellsForMore(row)
+    if row.estimate then return false end
     if row.best == "auction" and row.auction == nil then return true end
     if row.reasons == nil then return row.gain ~= nil and row.gain < 0 end
     return row.way ~= nil and row.disenchant ~= nil and row[row.way] > row.disenchant
@@ -288,15 +291,17 @@ end
 function F.wordFor(way, model)
     if way == "auction" then
         if model.bound then return F.TEXT.bound end
-        return model.best == "auction" and F.TEXT.auctionIt or F.TEXT.noPrice
+        return not model.estimate and model.best == "auction" and F.TEXT.auctionIt or F.TEXT.noPrice
     end
     if way == "disenchant" and model.unpriced then return F.TEXT.noPrice end
     return nil
 end
 
+F.COIN_ROOM = BBB.Warband and UI.LIST_FIGURES_COIN_ROOM or 1
+
 function F.wayColumn(way, titleKey, titleFallback, more)
     local column = { key = way, titleKey = titleKey, titleFallback = titleFallback, cell = "money",
-        sortable = false, coinRoom = 1, figures = F.most(way), sample = F.widest(function(model)
+        sortable = false, coinRoom = F.COIN_ROOM, figures = F.most(way), sample = F.widest(function(model)
             local word = model[way] == nil and F.wordFor(way, model) or nil
             return word and word() or nil
         end) }
@@ -313,6 +318,13 @@ F.WHY_COLUMN = { key = "why", titleKey = "DESTROY_COL_WHY", titleFallback = "Why
     width = 64, maxWidth = 220, sample = F.widest(function(model) return model.why end), minWidth = 64 }
 F.METHOD_COLUMN = { key = "method", titleKey = "DESTROY_COL_METHOD", titleFallback = "Method",
     cell = "text", width = 80, priority = 3, dropOrder = 1, sortable = false }
+F.BATCH_COLUMN = { key = "method", titleKey = "DESTROY_PER_CAST", titleFallback = "Per cast",
+    cell = "text", sortable = false, sample = F.widest(function(model) return model.method end),
+    hint = function() return label("DESTROY_BATCH_TIP", "Each price covers one cast.") end }
+F.ESTIMATE = F.wayColumn("estimate", "DESTROY_AVERAGE", "Avg. yield", {
+    hint = function()
+        return label("DESTROY_AVERAGE_TIP", "Average value of the materials after auction fees. Results vary.")
+    end })
 F.VENDOR = F.wayColumn("vendor", "VENDOR_COL_VENDOR_PAYS", "Vendor", { dropOrder = 2 })
 F.AUCTION = F.wayColumn("auction", "DESTROY_COL_AUCTION", "Auction",
     { hint = function() return F.TEXT.auctionTip() end })
@@ -321,21 +333,26 @@ F.DISENCHANT = F.wayColumn("disenchant", "DESTROY_METHOD_DISENCHANT", "Disenchan
 -- The way that brings most, and in the next column what it brings, under one heading.
 F.WAY_COLUMN = { key = "way", titleKey = "DESTROY_COL_BEST", titleFallback = "Best", cell = "text",
     sortable = false, sample = F.widest(function(model) return model.wayWord end) }
-F.BRINGS = { key = "brings", cell = "money", sortable = false, coinRoom = 1, figures = F.most("brings") }
+F.BRINGS = { key = "brings", cell = "money", sortable = false, coinRoom = F.COIN_ROOM, figures = F.most("brings") }
 
-function F.columns(view, methods)
+F.SALE_COLUMN = { key = "way", titleKey = "DESTROY_SALE", titleFallback = "Sale", cell = "text",
+    sortable = false, sample = F.WAY_COLUMN.sample }
+
+function F.columns(view, methods, batch, measured)
     if view == "kept" then return { F.ITEM } end
     local out = { view == "held" and F.HELD_ITEM or F.ITEM }
     if view == "held" then out[#out + 1] = F.WHY_COLUMN end
-    if methods then out[#out + 1] = F.METHOD_COLUMN end
+    if batch or methods then out[#out + 1] = batch and F.BATCH_COLUMN or F.METHOD_COLUMN end
     if view == "held" then
-        out[#out + 1] = F.WAY_COLUMN
+        out[#out + 1] = measured and F.SALE_COLUMN or F.WAY_COLUMN
         out[#out + 1] = F.BRINGS
+        if measured then out[#out + 1] = F.ESTIMATE end
         return out
     end
     out[#out + 1] = F.VENDOR
     out[#out + 1] = F.AUCTION
     if F.yields() then out[#out + 1] = F.DISENCHANT end
+    if measured then out[#out + 1] = F.ESTIMATE end
     return out
 end
 
@@ -343,7 +360,7 @@ end
 function F.heldWord(row)
     local way = F.WAY[row.way or ""]
     if way ~= nil then return way(), "text.hi" end
-    if row.best == "auction" then return F.TEXT.auctionIt(), "text.hi" end
+    if row.best == "auction" and not row.estimate then return F.TEXT.auctionIt(), "text.hi" end
     if row.noPrice then return F.TEXT.noPrice(), "text.low" end
     return nil
 end
@@ -374,8 +391,69 @@ end
 function F.bindWay(cell, model, way)
     if cell == nil then return end
     local word = model[way] == nil and F.wordFor(way, model) or nil
-    cell:SetInk(model.best == way and "text.hi" or word ~= nil and "text.low" or "text.mid")
+    cell:SetInk(not model.estimate and model.best == way and "text.hi" or word ~= nil and "text.low" or "text.mid")
     if word ~= nil then cell:SetUntrusted(word()) else cell:SetCopper(model[way]) end
+end
+
+function F.recipe(row)
+    local name = type(row.recipe) == "string" and row.recipe or F.spellName(row.spellId, row.method)
+    return BBB.SafeEcho(name, 192)
+end
+
+function F.itemWord(id)
+    local word = F.itemName(id)
+    return word and BBB.SafeEcho(word, 192) or BBB.FormatLabel("FARMS_ITEM_UNREAD", "Item %d", id)
+end
+
+function F.grade(text, grade)
+    if grade == 0 then return text end
+    return text .. BBB.JoinSeparator() .. BBB.FormatLabel("CRAFT_QUALITY_RANK", "Quality %d", grade)
+end
+
+function F.mean(units, casts)
+    local milli = math.floor(units * 1000 / casts + 0.5)
+    local mark = label("UI_DASH_DECIMAL_MARK", ".")
+    if milli == 0 then return "<0" .. mark .. "001" end
+    if milli % 1000 == 0 then return tostring(milli / 1000) end
+    return math.floor(milli / 1000) .. mark .. ("%03d"):format(milli % 1000):gsub("0+$", "")
+end
+
+function F.money(copper) return F.ask("FormatMoneyIcons", copper) or F.ask("FormatChatMoney", copper) end
+
+function F.margin(row)
+    local margin = row.estimate and row.estimate.margin
+    if margin == nil then return nil end
+    if margin < 0 then return BBB.FormatLabel("DESTROY_LOSS", "Est. loss %s", F.money(-margin)) end
+    return BBB.FormatLabel("DESTROY_PROFIT", "Est. profit %s", F.money(margin))
+end
+
+function F.estimateLines(row, write)
+    local e = row.estimate
+    if not e and not row.recipe then return end
+    local sep = BBB.JoinSeparator()
+    local recipe = F.recipe(row) .. " ×" .. row.minStack
+    if not e then return write:Text(recipe) end
+    write:Text(F.grade(recipe, e.grade))
+    local tool = e.toolId == 0 and label("RF_NONE", "No tool") or F.itemWord(e.toolId)
+    write:Text(BBB.FormatLabel("FARMS_NEEDS_LEVEL", "Level %d", e.playerLevel) .. sep
+        .. label("CRAFT_LEVEL_COL_SKILL", "Skill") .. " " .. e.skill .. sep .. tool)
+    write:Pair(label("DESTROY_AVERAGE", "Avg. yield"), F.money(e.net))
+    write:Pair(label("CRAFT_FIGURE_COST", "Cost per craft"), e.cost and F.money(e.cost) or F.TEXT.noPrice())
+    if e.margin then
+        local word = e.margin < 0 and label("CRAFT_FIGURE_LOSS", "Loss") or label("CRAFT_FIGURE_PROFIT", "Profit")
+        write:Pair(word, F.money(math.abs(e.margin)))
+    end
+    write:Age(label("RF_NET", "Estimates after auction fees.") .. sep .. (F.ask("AgeSinceText", e.generated) or ""))
+    local casts = BBB.GroupDigits(tostring(e.casts))
+    write:Text(BBB.FormatLabel("DESTROY_SAMPLE", "Average per cast · frequency over %s casts", casts))
+    for i = 1, math.min(5, #e.materials) do
+        local part = e.materials[i]
+        write:Pair(F.grade(F.itemWord(part.id), part.grade),
+            "×" .. F.mean(part.units, e.casts) .. sep .. BBB.GroupDigits(tostring(part.hits)) .. "/" .. casts)
+    end
+    if #e.materials > 5 then
+        write:Age(BBB.FormatLabel("UI_DASH_TODO_MORE", "… and %d more", #e.materials - 5))
+    end
 end
 
 function F.makeProvider(columns)
@@ -427,6 +505,7 @@ function F.makeProvider(columns)
         local model = self.rows[self.index[i]]
         local row = model and model.row
         if row ~= nil and row.why == "upgrade" then write:Text(F.WHY.worn()) end
+        if row ~= nil then F.estimateLines(row, write) end
     end
     function provider:RowAtOrdinal(ordinal)
         return self.rows[self.index[tonumber(ordinal) or 0] or 0]
@@ -440,6 +519,7 @@ function F.makeProvider(columns)
         F.bindWay(cells.vendor, model, "vendor")
         F.bindWay(cells.auction, model, "auction")
         F.bindWay(cells.disenchant, model, "disenchant")
+        F.bindWay(cells.estimate, model, "estimate")
         if cells.way then
             cells.way:SetInk(model.wayInk or "text.hi")
             cells.way:SetUntrusted(model.wayWord or "")
@@ -470,10 +550,15 @@ function F.viewRows(pane, view)
     for _, row in ipairs(list or {}) do
         local methodWord, wayWord, wayInk = F.METHOD[row.method or ""], F.heldWord(row)
         local exact, tail = F.exactName(row.link, row.itemId, row.name)
+        local method = methodWord and methodWord() or nil
+        if row.batch then
+            method = method .. " ×" .. row.batch
+            exact = F.ask("CraftQualityReagentName", row.itemId, F.itemName(row.itemId)) or exact
+        end
         out[#out + 1] = { id = row.guid, row = row, link = row.link, itemId = row.itemId,
             quality = row.quality, exact = exact, tail = tail,
             name = exact or F.itemName(row.itemId) or row.name or "",
-            why = F.whyText(row.reasons), method = methodWord and methodWord() or nil,
+            why = F.whyText(row.reasons), method = method, estimate = row.estimate and row.estimate.net,
             vendor = row.vendor, auction = row.auction, disenchant = row.disenchant, best = row.best,
             bound = row.bound ~= false, unpriced = row.unpriced,
             brings = row.way and row[row.way] or nil, wayWord = wayWord, wayInk = wayInk }
@@ -500,7 +585,8 @@ function F.signature(entry)
     if type(row) ~= "table" then return nil end
     return table.concat({ tostring(row.vendor), tostring(row.auction), tostring(row.disenchant),
         tostring(row.best), tostring(row.why), tostring(entry.why), tostring(row.count), tostring(row.link),
-        tostring(row.bag), tostring(row.slot) }, "|")
+        tostring(row.bag), tostring(row.slot), tostring(row.spellId), tostring(row.minStack),
+        tostring(row.recipe), tostring(row.batch), row.estimateKey or "" }, "|")
 end
 
 -- ── The foot ────────────────────────────────────────────────────────────────
@@ -530,7 +616,18 @@ function F.footEnter(pane, owner)
     local tip = rawget(_G, "GameTooltip")
     if reasons == nil or type(tip) ~= "table" or not F.callable(UI.TooltipLine) then return end
     if not F.call(tip, "SetOwner", owner, "ANCHOR_TOPLEFT") then return end
-    for _, reason in ipairs(reasons) do UI.TooltipLine(tip, "pair", F.OUT_WORDS[reason](out[reason])) end
+    for _, reason in ipairs(reasons) do
+        if reason == "short" and next(pane.reading.short or {}) ~= nil then
+            local sizes = {}
+            for size in pairs(pane.reading.short) do sizes[#sizes + 1] = size end
+            table.sort(sizes)
+            for _, size in ipairs(sizes) do
+                UI.TooltipLine(tip, "pair", F.OUT_WORDS.short(pane.reading.short[size], size))
+            end
+        else
+            UI.TooltipLine(tip, "pair", F.OUT_WORDS[reason](out[reason]))
+        end
+    end
     F.call(tip, "Show")
 end
 
@@ -613,6 +710,7 @@ function F.stopText(said, byHand)
     if key == "byHand" then return byHand() end
     if key == "price" then
         local diff = type(said.diff) == "table" and said.diff or {}
+        if diff.field == "estimate" then return label("DESTROY_NEW_ESTIMATE", "Check the estimate again.") end
         -- The figures stand and only the best way changed, so there is no price to name.
         if diff.was == nil and diff.now == nil then return F.TEXT.changed() end
         local function coins(copper)
@@ -798,14 +896,24 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
     pane:Add(foot, { height = F.FOOT })
 
     pane.providers = {}
-    function pane:ProviderFor(view, methods)
-        local id = view .. (methods and ":m" or "")
-        local provider = pane.providers[id]
-        if provider == nil then
-            provider = F.makeProvider(F.columns(view, methods))
-            provider.onFiltered = function(p) pane:OnFiltered(p) end
-            pane.providers[id] = provider
+    function pane:ProviderFor(view, methods, rows)
+        local batch, measured
+        for _, model in ipairs(rows) do
+            if model.row and model.row.batch then batch = true end
+            if model.estimate then measured = true end
         end
+        local id = view .. (batch and ":b" or methods and ":m" or "") .. (measured and ":y" or "")
+        local provider = pane.providers[view]
+        if provider == nil then
+            provider = F.makeProvider(F.columns(view, methods, batch, measured))
+            provider.onFiltered = function(p) pane:OnFiltered(p) end
+            pane.providers[view] = provider
+        elseif provider.layout ~= id then
+            -- A price arriving or expiring must not clear a search or reset the scroll.
+            provider.columns = F.columns(view, methods, batch, measured)
+            provider.cache = UI.RowCache(provider.columns)
+        end
+        provider.layout = id
         return provider
     end
 
@@ -859,6 +967,20 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         pane.due[key] = true
         BBB.ClientAfter(delay, function()
             pane.due[key] = nil
+            pane:RequestPaint()
+        end)
+    end
+
+    -- Regional yields can expire before any of this character's prices.
+    function pane:EstimateDeadline(deadline)
+        if not deadline then pane.deadline = nil return end
+        if pane.deadline and pane.deadline <= deadline then return end
+        local now = F.ask("ServerNow")
+        if not now or not F.callable(BBB.ClientAfter) then return end
+        pane.deadline = deadline
+        BBB.ClientAfter(math.max(0, deadline - now), function()
+            if pane.deadline ~= deadline then return end
+            pane.deadline = nil
             pane:RequestPaint()
         end)
     end
@@ -945,6 +1067,13 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
     function pane:ByHand()
         local entry = pane:SelectedRow()
         local row = entry and entry.row or pane:Rows()[1]
+        if row and row.recipe then
+            if not entry then return label("DESTROY_RECIPE_PICK", "Select a stack to see its recipe.") end
+            local text = BBB.FormatLabel("DESTROY_RECIPE_HAND", "Professions · %s uses %d per cast.",
+                F.recipe(row), row.minStack)
+            local margin = F.margin(row)
+            return margin and text .. BBB.JoinSeparator() .. margin or text
+        end
         local spellId = row and row.spellId or 13262
         return BBB.FormatLabel("DESTROY_BY_HAND", "Cast %s, then click it in your bags.",
             F.spellName(spellId, row and row.method or "disenchant"))
@@ -962,6 +1091,9 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
     -- nothing is known of any row, and the line says that.
     function pane:PickText()
         if pane.reading.priced == false then return F.TEXT.noPrices() end
+        for _, row in ipairs(pane:Rows()) do
+            if row.recipe then return label("DESTROY_RECIPE_PICK", "Select a stack to see its recipe.") end
+        end
         if pane.view ~= "listed" or not F.yields() then return F.TEXT.pick() end
         local rows = pane:Shown()
         local sells = #rows > 0
@@ -1049,7 +1181,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
                         elseif state == "none" then
                             line = line or pane:PickText()
                         elseif entry ~= nil and (state == "ready" or state == "dwell") then
-                            line = line or F.sellsForMore(entry.row) and F.TEXT.oneSells() or nil
+                            line = line or F.sellsForMore(entry.row) and F.TEXT.oneSells() or F.margin(entry.row)
                             if not pane.inSight then
                                 -- Nothing else on the screen says what the press breaks down.
                                 local name = F.inkedName(entry)
@@ -1133,6 +1265,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         local reading = F.rows(drawnRow(flying))
             or { loading = false, listed = {}, held = {}, out = {}, methods = {} }
         pane.reading = reading
+        pane:EstimateDeadline(reading.expiresAt)
         pane.noMethod = not reading.loading and #(reading.methods or {}) == 0
         pane.counts = { listed = #reading.listed, held = #reading.held, kept = #F.kept() }
         F.call(pane.chips, "Refresh")
@@ -1155,7 +1288,7 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         local byId = {}
         for _, row in ipairs(rows) do byId[row.id] = row end
         pane.byId, F.shown = byId, rows
-        local provider = pane:ProviderFor(view, methods)
+        local provider = pane:ProviderFor(view, methods, rows)
         local fresh = pane.list:Provider() ~= provider
         -- A provider the list takes anew starts unfiltered, so its last filter is dropped.
         if fresh then provider.filter = nil end
@@ -1291,9 +1424,15 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
             "PLAYER_EQUIPMENT_CHANGED", "GET_ITEM_INFO_RECEIVED" }) do
             pcall(events.RegisterEvent, events, event)
         end
+        if F.callable(BBB.RetailDestroyRecipes) then
+            for _, event in ipairs({ "SKILL_LINES_CHANGED", "PLAYER_LEVEL_UP", "TRADE_SKILL_LIST_UPDATE",
+                "TRADE_SKILL_SHOW", "TRADE_SKILL_CLOSE" }) do
+                pcall(events.RegisterEvent, events, event)
+            end
+        end
         F.call(events, "SetScript", "OnEvent", function(_, event, _, loaded)
             -- A refused item is no news, and painting anew would only ask for it again.
-            if event == "GET_ITEM_INFO_RECEIVED" and loaded == false then return end
+            if event == "GET_ITEM_INFO_RECEIVED" and BBB.PlainValue(loaded) == false then return end
             pane:RequestPaint()
         end)
     end
@@ -1322,6 +1461,11 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         pcall(space.onKeptChange, choicesChanged)
     end
     if F.callable(BBB.NeedsWatch) then BBB:NeedsWatch(choicesChanged) end
+    if F.callable(BBB.RetailDestroyAvailable) then
+        local function pricesMoved() pane:RequestPaint() end
+        F.ask("RegisterPriceSourcesListener", pricesMoved)
+        F.ask("RegisterScanSnapshotListener", pricesMoved)
+    end
     -- Every opening starts over: Ready, nothing picked, and the page marks its first row.
     local function onShow()
         pane.view, pane.selected, pane.mine, pane.said = "listed", {}, nil, nil

@@ -18,6 +18,7 @@ local MAX_LEDGER_COST_CRAFTS = 200
 local MAX_LEDGER_COST_HELD = 300
 local MAX_LEDGER_COST_ROWS = 2000
 local MAX_LEDGER_COST_MATERIALS = 8
+local MAX_LEDGER_COST_ALLOCATED = 12
 -- Of its four strings together, which the other three may fill: the rows have the room those leave.
 local MAX_LEDGER_COST_BYTES = 120000
 
@@ -639,12 +640,21 @@ function P.heard(kind, key, count)
 end
 
 -- The recipe a cast is, as `{ item, makes, mats = { { id, qty } } }`, or nil for any other spell. A slot
--- several items fill (Retail's quality tiers) is counted as the first of them the character holds.
-function P.recipe(spell)
+-- several items fill uses the confirmed allocation where the addon made the craft.
+function P.recipe(spell, guid)
     local key = "s:" .. ("%.0f"):format(spell)
-    local row = ask("CraftSchematicFor", key) or ask("CraftBookRow", key)
+    local token = ask("CraftAllocationForCast", spell, guid)
+    local row
+    if token then
+        local chosen = ask("CraftQualitySaved", key, token)
+        if not chosen then return nil end
+        row = { resultItemId = chosen.output, resultQty = chosen.makes, reagents = chosen.reagents,
+            allocatedGrade = chosen.quality }
+    else
+        row = ask("CraftSchematicFor", key) or ask("CraftBookRow", key)
+    end
     if type(row) ~= "table" or type(row.reagents) ~= "table" or #row.reagents == 0
-        or #row.reagents > MAX_LEDGER_COST_MATERIALS then
+        or #row.reagents > (token and MAX_LEDGER_COST_ALLOCATED or MAX_LEDGER_COST_MATERIALS) then
         return nil
     end
     local items = rawget(_G, "C_Item")
@@ -669,7 +679,8 @@ function P.recipe(spell)
         mats[i] = { id = id, qty = qty }
     end
     local item = whole(row.resultItemId, 1, MAX_ID)
-    return { item = item, makes = item ~= nil and (whole(row.resultQty, 1, MAX_QTY) or 1) or 0, mats = mats }
+    return { item = item, makes = item ~= nil and (whole(row.resultQty, 1, MAX_QTY) or 1) or 0,
+        mats = mats, allocatedGrade = row.allocatedGrade }
 end
 
 -- Whether a cast took the materials an entry counts: Retail's next quality tier is another item.
@@ -712,6 +723,8 @@ function P.answered(result)
         or math.abs(result.at - cast.at) > P.RESULT_SECONDS then
         return false
     end
+    if cast.allocatedGrade and (cast.item ~= result.item
+        or (cast.allocatedGrade > 0 and result.grade ~= cast.allocatedGrade)) then return false end
     cast.answered, cast.item, cast.makes = true, result.item, result.qty
     for _, mat in ipairs(cast.mats) do mat.qty = math.max(0, mat.qty - (result.back[mat.id] or 0)) end
     return true
@@ -720,13 +733,13 @@ end
 --- A cast of the player's while a profession window stands or just closed (Professions.lua). Answers
 --- whether it is a recipe's, whose materials then leave the goods on record at what they cost, and what
 --- it made carries that cost.
-function BBB:LedgerCraftHeard(spellId)
+function BBB:LedgerCraftHeard(spellId, guid)
     local spell, now = whole(BBB.PlainValue(spellId), 1, MAX_ID), shared.clock()
-    local recipe = spell ~= nil and now ~= nil and P.recipe(spell) or nil
+    local recipe = spell ~= nil and now ~= nil and P.recipe(spell, guid) or nil
     if recipe == nil then return false end
     P.land()
     P.cast = { at = math.floor(now), spell = spell, item = recipe.item, makes = recipe.makes,
-        mats = recipe.mats, booked = ask("LedgerRevision") }
+        mats = recipe.mats, allocatedGrade = recipe.allocatedGrade, booked = ask("LedgerRevision") }
     P.serial = P.serial + 1
     if P.result ~= nil and P.answered(P.result) then P.result = nil end
     return true
@@ -738,7 +751,8 @@ function P.onResult(data)
     if type(data) ~= "table" or now == nil then return end
     local item, qty = whole(BBB.PlainValue(data.itemID), 1, MAX_ID), whole(BBB.PlainValue(data.quantity), 1, MAX_QTY)
     if item == nil or qty == nil then return end
-    local result = { at = math.floor(now), item = item, qty = qty, back = {} }
+    local result = { at = math.floor(now), item = item, qty = qty, back = {},
+        grade = whole(BBB.PlainValue(data.craftingQuality), 1, 10) }
     local returned = BBB.PlainValue(data.resourcesReturned)
     for _, each in ipairs(type(returned) == "table" and returned or {}) do
         local reagent = BBB.PlainValue(each.reagent)
@@ -1423,13 +1437,16 @@ function P.events(book, rows, letters, live, upTo)
         for _, when in ipairs(of[id] or {}) do if math.abs(when - at) <= P.MAIL_SECONDS then return true end end
         return false
     end
+    -- A Retail craft may consume a purchase stamped in the same server second.
+    local retail = ask("GetGameVersion") == "retail"
     local function row(each, quiet)
-        local came = each.purchase > 0 or each.buyer or each.kind == "craft_observed"
-        if quiet or upTo == nil then add(each.at, came and 3 or 4, STEP.row, each, quiet) end
+        local bought = each.purchase > 0 or each.buyer
+        local rank = bought and (retail and 2 or 3) or each.kind == "craft_observed" and 3 or 4
+        if quiet or upTo == nil then add(each.at, rank, STEP.row, each, quiet) end
         if each.kind == "mail_sent_observed" and each.itemId ~= nil then note(mails, each.itemId, each.at) end
     end
     for _, entry in ipairs(book.loot) do add(entry.at, 1, STEP.loot, entry) end
-    for _, entry in ipairs(book.made) do add(entry.at, 2, STEP.craft, entry) end
+    for _, entry in ipairs(book.made) do add(entry.at, retail and 3 or 2, STEP.craft, entry) end
     for _, each in ipairs(book.leaving) do row(each, true) end
     for _, each in ipairs(rows) do row(each) end
     -- A letter the mail history let go stands among the removals, each of its goods for itself.

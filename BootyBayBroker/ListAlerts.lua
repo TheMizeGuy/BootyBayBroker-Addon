@@ -60,6 +60,12 @@ end
 -- The alert key and the price variant of a stored line's item, or nil. A line naming a version is
 -- that version's where the version table loaded; elsewhere Shopping hides it, and so it rings for none.
 function L.keyOf(line)
+    if line.retailKey ~= nil then
+        if line.suffix ~= nil or type(line.retailKey) ~= "string" then return nil end
+        local key = BBB:AlertItemKey(line.itemId, line.retailKey)
+        if key == line.retailKey then return key, key end
+        return nil
+    end
     local suffix, variant = tonumber(line.suffix), nil
     if suffix ~= nil then
         if not A.callable(BBB.ItemSuffixBonus) then return nil end
@@ -93,7 +99,7 @@ function L.items()
             byKey[key] = item
             items[#items + 1] = item
         end
-        local entry = { uid = line.key, listId = line.listId, cap = cap, left = left, place = place }
+        local entry = { uid = line.key, key = key, listId = line.listId, cap = cap, left = left, place = place }
         item.lines[#item.lines + 1] = entry
         lines[line.key] = entry
     end
@@ -141,7 +147,7 @@ end
 -- day is kept. What does not read is left out.
 function L.unpack(raw)
     local states = {}
-    for key, copper, at, told in (type(raw) == "string" and raw or ""):gmatch(";([%d:]+),(%d*),(%d*),(%d*)") do
+    for key, copper, at, told in (type(raw) == "string" and raw or ""):gmatch(";([gp%d:]+),(%d*),(%d*),(%d*)") do
         copper, at, told = A.whole(copper, 0, A.STAMP_MAX - 1), A.stamp(at), A.stamp(told)
         if at == nil then copper = nil end
         if A.parseKey(key) ~= nil and (at ~= nil or told ~= nil) then
@@ -333,17 +339,22 @@ end
 --- AHSearch.lua's hand-off: the answer to a search of ours for `itemId`, `suffix` the version it was
 --- searched under (nil or 0 for the item's own), at its cheapest listing, within the max price or over it.
 --- `kept`: the session holds its figure (AHSeen.lua), which the stars' alerts have been told of.
-function BBB:ListAlertsNoteSearch(itemId, suffix, result, kept)
+function BBB:ListAlertsNoteSearch(itemId, suffix, result, kept, retailKey)
     -- WoW Forever's goblin houses are a market of their own, and one the addon cannot name may be.
     if ask("OwnListAtHome") == false then return end
     local variant
-    if (tonumber(suffix) or 0) > 0 then
+    if retailKey ~= nil or result.retailKey ~= nil then
+        if retailKey ~= result.retailKey or (suffix or 0) ~= 0 or type(retailKey) ~= "string"
+            or A.parseKey(retailKey) ~= itemId then return end
+        variant = retailKey
+    elseif (tonumber(suffix) or 0) > 0 then
         variant = ask("ItemSuffixBonus", itemId, suffix)
         if variant == nil then return end
     end
     local cheapest
     for _, rows in ipairs({ result.rows, result.overCap }) do
         for _, row in ipairs(rows) do
+            if retailKey ~= nil and row.retailKey ~= retailKey then return end
             local unit = row.perAuctionCopper or math.floor(row.buyoutCopper / row.count)
             if cheapest == nil or unit < cheapest then cheapest = unit end
         end
@@ -401,7 +412,7 @@ function L.stands(crossing)
     if BBB.LIST_ALERTS_ENABLED ~= true then return false end
     local _, lines = L.items()
     local line = lines[crossing.uid]
-    return line ~= nil and line.cap == crossing.line and L.wants(line)
+    return line ~= nil and line.key == crossing.key and line.cap == crossing.line and L.wants(line)
 end
 
 -- Our dock at an open auction house, which holds both lists; nil elsewhere.

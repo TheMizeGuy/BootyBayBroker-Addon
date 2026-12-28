@@ -289,6 +289,11 @@ local function ladder(root, locale)
             end
         end
     end
+    local retail = rawget(global, "retailScanUpload")
+    if BBB.IS_RETAIL and type(retail) == "table" then
+        packed[#packed + 1] = { parent = global, key = "retailScanUpload", kind = "export",
+            shape = "packed", stamp = sweepStamp(retail), separate = true }
+    end
     table.sort(flat, byStampThenKey)
     table.sort(packed, byStampThenKey)
 
@@ -603,7 +608,7 @@ function SavedVarsBudget.Enforce(self, safe)
             for index, entry in ipairs(result.drops) do
                 entry.parent[entry.key] = nil
                 if entry.kind == "export" then
-                    forgetDroppedVisitKey(savedGlobal(root), entry)
+                    if not entry.separate then forgetDroppedVisitKey(savedGlobal(root), entry) end
                     record.evictedScans = record.evictedScans + 1
                 elseif entry.kind == "mail" then
                     record.evictedMail = (record.evictedMail or 0) + 1
@@ -617,8 +622,8 @@ function SavedVarsBudget.Enforce(self, safe)
                         kind = entry.kind,
                         -- Named by time and store alone: its key is a character or a market, which
                         -- the record need not keep.
-                        key = (entry.kind ~= "mail" and entry.kind ~= "cache") and entry.key
-                            or nil,
+                        key = not entry.separate and entry.kind ~= "mail" and entry.kind ~= "cache"
+                            and entry.key or nil,
                         store = entry.store,
                         shape = entry.shape,
                         rows = entry.rows,

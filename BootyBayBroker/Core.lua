@@ -93,6 +93,7 @@ function BBB:ApplyCollectionPolicy()
         -- Only what the desktop app uploads goes: `localScanPrices` and `pageScan` never leave this
         -- computer.
         self.db.global.exports = {}
+        if self.IS_RETAIL then self.db.global.retailScanUpload = nil end
         self.db.global.bmah = {}
         self.db.global.realms = {}
         -- `lastVisit` and `lastEviction` name the market. The stamps for whole-market requests
@@ -145,6 +146,11 @@ function BBB:ApplyCollectionPolicy()
     if self.appInfo.sightingsSyncEnabled == false and type(BBB.CharacterDb) == "function" then
         local db = BBB.CharacterDb()
         if type(db) == "table" then db.sightings = nil end
+    end
+    if BBB.IS_RETAIL and self.appInfo.retailSightingsSyncEnabled == false
+        and type(BBB.CharacterDb) == "function" then
+        local db = BBB.CharacterDb()
+        if type(db) == "table" then db.retailSightings = nil end
     end
     if self.appInfo.worldFactsSyncEnabled == false and type(BBB.CharacterDb) == "function" then
         local db = BBB.CharacterDb()
@@ -411,7 +417,8 @@ end
 -- only the money records kept meanwhile are recovered.
 local function uploadRealm(self)
     local ok, realm = pcall(self.GetUploadRealmName, self)
-    if ok then return realm end
+    -- Until its region is proven, nothing of a WoW Forever realm is shared.
+    if ok and not self:RegionUnsettled() then return realm end
     return nil
 end
 
@@ -434,6 +441,11 @@ function BBB:OnRealmEdge(regained)
         return
     end
     local moved = realmEdge.realm ~= nil
+    if moved and BBB.IsHardcoreRealm(realm) ~= BBB.IsHardcoreRealm(realmEdge.realm) then
+        -- Not another realm but another ruleset, so what was filed under the first goes back too.
+        self:ResetRulesetIdentity()
+        return
+    end
     realmEdge.realm = realm
     if realmEdge.settling > 0 then
         realmEdge.owed = true
@@ -552,18 +564,6 @@ function BBB:ResetRulesetIdentity()
     settleClosed()
 end
 
--- The ruleset can be read again after a time when it could not. Steps that refused meanwhile run
--- now, or after OnEnable.
-local rulesetReadablePending = false
-
-function BBB:OnRulesetReadable()
-    if not identityWiringReady then
-        rulesetReadablePending = true
-        return
-    end
-    self:ResetRulesetIdentity()
-end
-
 -- Era's Hardcore is handled in Constants.lua.
 function BBB:OnGameRulesChanged()
     if self:GetGameVersion() ~= "forever" then return end
@@ -582,6 +582,7 @@ end
 -- SavedVarsBudget.lua counts.
 function BBB:OnRulesetLogout()
     if self:GetGameVersion() ~= "forever" then return end
+    if type(self.NoteHardcoreFile) == "function" then pcall(self.NoteHardcoreFile, self) end  -- Ledger.lua
     for _, name in ipairs(RULESET_RETRACTIONS) do
         local run = self[name]
         if type(run) == "function" then pcall(run, self) end
@@ -672,10 +673,6 @@ function BBB:OnEnable()
         identityHealPending = false
         self:OnIdentitySettled()
     end
-    if rulesetReadablePending then
-        rulesetReadablePending = false
-        self:ResetRulesetIdentity()
-    end
     -- A realm named while OnEnable ran was ignored then, so it is checked once here.
     self:OnRealmEdge()
 end
@@ -751,20 +748,13 @@ function BBB:RequestSync()
     end
 end
 
--- Whether this client is a WoW Forever Hardcore character (Constants.lua
--- IsForeverHardcore): every lane that shares is shut because the wire has no such market.
-local function foreverHardcore(self)
-    if type(self.IsForeverHardcore) ~= "function" then return false end
-    local ok, hardcore = pcall(self.IsForeverHardcore, self)
-    return ok and hardcore == true
-end
-
--- A WoW Forever client that does not say its ruleset. Everything closes as for an unknown region,
--- but the player is told this cause.
-local function foreverRulesetUnreadable(self)
-    if type(self.ForeverRulesetUnreadable) ~= "function" then return false end
-    local ok, unreadable = pcall(self.ForeverRulesetUnreadable, self)
-    return ok and unreadable == true
+-- Whether nothing is shared because this is a WoW Forever Hardcore character and the desktop app
+-- does not say that it carries Hardcore.
+local function foreverHardcoreShut(self)
+    local ok, shut = pcall(function()
+        return self:IsForeverHardcore() and not self:IsScanUploadSupported()
+    end)
+    return ok and shut == true
 end
 
 -- No prices are delivered to this market, and the player's own scans still price it.
@@ -795,13 +785,13 @@ function BBB:PriceLinesReachable()
 end
 
 -- The sentence a closed price lane gets, shared by the /bbb status segment and the
--- two closed display commands so they cannot disagree about one client. A WoW Forever
--- Hardcore realm is served in no region, so its own scan is named before any region is; a
+-- two closed display commands so they cannot disagree about one client. WoW Forever's
+-- Hardcore is shut for a reason of its own, so its own scan is named before any region is; a
 -- client in a region with no delivery is told that its region has none: the served-list
 -- sentence would name WoW Forever as served while this realm is not. The second return
 -- names the arm for the status verdict (slash.VERDICTS).
 local function noPriceLaneText(self)
-    if foreverHardcore(self) then
+    if foreverHardcoreShut(self) then
         if ownSweepPrices(self) then
             return BBB.LocaleLabel("CMD_STATUS_PRICES_OWN_SCANS", "in-game prices: only from"
                 .. " your own scans on this realm. Scan here to get them right away"), "SCAN"
@@ -814,11 +804,6 @@ local function noPriceLaneText(self)
         return BBB.LocaleLabel("CMD_STATUS_PRICES_OWN_SCANS_FOREVER_REGION",
             "in-game prices: from your own scans only — none are delivered in this region yet"),
             "FOREVER_REGION"
-    end
-    if foreverRulesetUnreadable(self) then
-        return BBB.LocaleLabel("CMD_STATUS_PRICES_FOREVER_RULESET_UNREADABLE",
-            "in-game prices: none until the game says whether this WoW Forever realm"
-            .. " is hardcore"), "RULESET"
     end
     return BBB.LocaleLabel("CMD_STATUS_PRICES_NO_LANE",
         "in-game prices: delivered on supported Retail, TBC,"
@@ -900,13 +885,7 @@ function BBB:CollectionStatusText()
         return BBB.LocaleLabel("STATUS_COLLECTION_TEST_REALM",
             "Test realm: nothing is collected"), "test_client"
     end
-    local uploadRegion = self:GetUploadRegionKey()
-    if not uploadRegion and foreverRulesetUnreadable(self) then
-        return BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE",
-            "Collection is off because the game does not say whether this WoW Forever realm is"
-            .. " hardcore"), "ruleset"
-    end
-    if not uploadRegion then
+    if not self:GetUploadRegionKey() then
         return BBB.LocaleLabel("STATUS_COLLECTION_REGION_UNKNOWN",
             "Couldn't tell this realm's region: nothing is collected"), "no_region"
     end
@@ -939,9 +918,8 @@ function BBB:CollectionStatusText()
         return BBB.LocaleLabel("STATUS_COLLECTION_IDENTITY",
             "Character details not read yet: sync is paused"), "identity"
     end
-    if foreverHardcore(self) then
-        -- Neither the game version nor the region is the reason here: the website has no Hardcore
-        -- market.
+    if foreverHardcoreShut(self) then
+        -- Neither the game version nor the region is the reason here.
         return BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_HARDCORE",
             "Uploads: not available on WoW Forever hardcore realms yet"), "forever_hardcore"
     end
@@ -958,6 +936,10 @@ end
 -- nothing about prices.
 function BBB:StandaloneStatusText()
     if not (self.IsStandalone and self:IsStandalone()) then return nil end
+    if self.IS_RETAIL and loginNote.packagedOpen(self) then
+        return BBB.LocaleLabel("STATUS_STANDALONE_NO_SCAN",
+            "Running without the desktop app: nothing is shared")
+    end
     if self.StartScan and type(self.RetailOwnScanMarket) == "function" then
         local ok, ownScan = pcall(self.RetailOwnScanMarket, self)
         local unscannable = false
@@ -1188,6 +1170,13 @@ function BBB:AutoscanOriginText(enabled, origin)
     return BBB.LocaleLabel("CMD_AUTOSCAN_DEFAULT", ", the default")
 end
 
+function loginNote.retailSharing(self)
+    if not self.IS_RETAIL or not self.StartScan or not self:RetailOwnScanMarket() then return false end
+    local notice = self:RetailScanCaptureFloor()
+    local now = notice and self:ServerNow()
+    return now and now > notice and self:AppInfoRefusal() == nil
+end
+
 -- Why no scan runs here, or nil. CollectionStatusText answers nil as soon as anything at all is
 -- collected, so the panel needs this as well. The order goes by what the player can do about it.
 function BBB:ScanStatusText()
@@ -1195,7 +1184,7 @@ function BBB:ScanStatusText()
         local ok, scannable = pcall(self.IsAuctionHouseScannable, self)
         if ok and not scannable then return self:NotScannableText() end
     end
-    if not self:IsScanUploadSupported() then
+    if not self:IsScanUploadSupported() and not loginNote.retailSharing(self) then
         return BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
             "Auction scan sharing is not available for this game version or region")
     end
@@ -1839,7 +1828,8 @@ function BBB:ScanCaptureText(outcome)
     if not outcome.stored then return nil end
     local kept = loginNote.keptScan(self, outcome)
     if kept ~= nil then return kept end
-    local hint = self:ScanSyncHintText()
+    local hint = outcome.uploads == true and loginNote.retailSharing(self) and self:SyncHintText()
+        or self:ScanSyncHintText()
     local read = outcome.priced == "whole" and shareCount(outcome.read)
     if read and read > 0 then
         local withheld = shareCount(outcome.withheld) or 0
@@ -1947,8 +1937,7 @@ local function closedSectionText(self, ctx)
     return nil
 end
 
--- A Retail client in a region without scans, or one that cannot be read. The refusal says nothing
--- about sharing, because a Retail scan is never shared.
+-- A Retail client in a region without scans, or one that cannot be read.
 local function retailWithoutLane(self)
     local okVersion, version = pcall(self.GetGameVersion, self)
     return okVersion and version == "retail" and not self:HasSweepLane()
@@ -2836,10 +2825,24 @@ end
 -- ── What recent releases added (Settings' Help tab, /bbb new) ───────────────
 --
 -- Newest first, and the first entry is always this package's version, without lines when it only
--- fixes. `forever`: only WoW Forever has the feature. `moved`: something players use moved or left,
+-- fixes. `forever` and `retail` limit a line to that game. `moved`: something players use moved or left,
 -- which the line after an update says at once. `settings` = { tab, group } makes the line a button
 -- that opens that group. An entry past the ten lines the page draws can go.
 BBB.WHATS_NEW = {
+    { version = "0.103.1", lines = {
+        { retail = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_RETAIL_CRAFT",
+                "Choose reagent grades and check Concentration before you craft.")
+        end },
+        { retail = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_RETAIL_MARKET",
+                "Market prices gear by item level and caged pets by breed.")
+        end },
+        { forever = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_HARDCORE",
+                "Hardcore realms open on February 4, with prices of their own.")
+        end },
+    } },
     { version = "0.102.1", lines = {
         { forever = true, text = function()
             return BBB.LocaleLabel("WHATS_NEW_REGIONAL_DATA",
@@ -2923,7 +2926,7 @@ function BBB:WhatsNew(most, after)
         if after ~= nil and not BBB.VersionBelow(after, release.version) then break end
         for _, line in ipairs(type(release.lines) == "table" and release.lines or {}) do
             if #lines >= most then break end
-            if forever or not line.forever then
+            if (forever or not line.forever) and (not line.retail or (okVersion and game == "retail")) then
                 local ok, text = pcall(line.text)
                 if ok and type(text) == "string" and text ~= "" then
                     add(release.version, text)
@@ -3095,7 +3098,7 @@ function slash.statusReport(self)
     local collection = {}
     local closed, closedRung = self:CollectionStatusText()
     -- CollectionStatusText answers nil as soon as anything at all is collected, so a scan that
-    -- cannot run must turn the verdict orange here. Only on Classic: a Retail scan is never shared.
+    -- cannot run must turn the verdict orange on Classic. Retail needs no scan to receive prices.
     -- A switched-off automatic scan does not count, because `/bbb scan` still runs.
     local standaloneWithoutLane = self.IsStandalone and self:IsStandalone()
         and not self:IsScanUploadSupported()
@@ -3117,7 +3120,8 @@ function slash.statusReport(self)
     end
     -- Names the scans' sharing only where scans can be shared, else the collection. The colour
     -- codes are fallbacks for the window's palette.
-    local scanLaneAsked = BBB.IS_CLASSIC and self.StartScan and not standaloneWithoutLane
+    local scanLaneAsked = (BBB.IS_CLASSIC and self.StartScan and not standaloneWithoutLane)
+        or loginNote.retailSharing(self)
     local verdict = closed or self:StandaloneStatusText()
         or (scanLaneAsked and BBB.LocaleLabel("AH_TAB_STATE_SCANS_ON",
             "Auction scan sharing: on for this realm"))
@@ -3356,10 +3360,9 @@ function slash.statusReport(self)
             local okWindow, window, windowHasRows, continuousDelivery =
                 pcall(self.PriceWindowText, self)
             if not okWindow then window, windowHasRows, continuousDelivery = nil, nil, nil end
-            -- BootyBayBroker Data answers like prices that never run out, but gets a row of its
-            -- own.
+            -- A daily file has a timed window on Retail and a continuous one on WoW Forever.
             local packaged, packagedAt = false, nil
-            if continuousDelivery and windowHasRows then
+            if (continuousDelivery or window) and windowHasRows then
                 packaged, packagedAt = loginNote.packagedOpen(self)
             end
             -- Asked only when nothing delivered is held, or this would say "none right now" over
@@ -3664,10 +3667,6 @@ slash.VERDICTS = {
         return BBB.LocaleLabel("CMD_STATUS_VERDICT_FOREVER_HARDCORE",
             "WoW Forever hardcore realms have no prices yet.")
     end,
-    RULESET = function()
-        return BBB.LocaleLabel("CMD_STATUS_VERDICT_RULESET", "The game does not say whether this"
-            .. " WoW Forever realm is hardcore, so no prices load here.")
-    end,
     NO_LANE = function(realm)
         return BBB.FormatLabel("CMD_STATUS_VERDICT_NO_LANE", "Prices are not delivered to %s."
             .. " They reach supported Retail, TBC, MoP Classic, Season of Discovery and WoW"
@@ -3799,7 +3798,9 @@ function slash.helpBlock(self, ctx, all)
             .. " ends it") }
     end
     if type(self.FarmsPageOffered) == "function" and self:FarmsPageOffered() then
-        commands[#commands + 1] = { "route", BBB.LocaleLabel("CMD_HELP_MEANING_ROUTE",
+        commands[#commands + 1] = { "route", BBB.IS_RETAIL
+            and BBB.LocaleLabel("RF_HINT", "Compare gold per hour or per solo run.")
+            or BBB.LocaleLabel("CMD_HELP_MEANING_ROUTE",
             "the farms that pay you best an active hour; /bbb route stop ends a ride or a trip") }
     end
     -- Needs no window: both commands answer in chat without one.
@@ -3944,7 +3945,9 @@ function slash.helpBlock(self, ctx, all)
                 .. " sets it") }
     end
     if type(self.PreferenceOffered) == "function" and self:PreferenceOffered("farms") then
-        commands[#commands + 1] = { "farms", BBB.LocaleLabel("CMD_HELP_MEANING_FARMS",
+        commands[#commands + 1] = { "farms", BBB.IS_RETAIL
+            and BBB.LocaleLabel("RF_SWITCH", "Show or hide farm routes with /bbb farms on or off")
+            or BBB.LocaleLabel("CMD_HELP_MEANING_FARMS",
             "show or hide farm routes and chests; /bbb farms on or off sets it") }
     end
     if type(BBB.BagSpaceToggle) == "function" then
@@ -4593,7 +4596,7 @@ function slash.arms.leveling(self, arg)
     slash.showSection("leveling")
     return true
 end
--- WoW Forever only. `stop` ends a ride or a trip.
+-- On WoW Forever, stop ends a ride or a trip.
 function slash.arms.route(self, arg)
     local page = type(self.FarmsPageOffered) == "function" and self:FarmsPageOffered()
     if arg == "" then

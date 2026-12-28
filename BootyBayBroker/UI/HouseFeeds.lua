@@ -1,8 +1,8 @@
--- UI/HouseFeeds.lua — the auction house's Deals tab (Retail and WoW Forever) and Upgrades tab (WoW Forever):
+-- UI/HouseFeeds.lua — the auction house's Deals and Upgrades tabs (Retail and WoW Forever):
 -- finds what is for sale that is worth buying, holds each row as a line in memory (ShoppingLists.lua), judges what
 -- the house answers for one, and draws the header, the rows and the figures beside the listings.
 -- UI/ShoppingFrames.lua builds the tabs; UI/Shopping.lua reads, walks and buys their rows as a list's. It names no
--- price reader: the deals are the Market model's, handed over by UI/MarketFrames.lua, the upgrades Upgrades.lua's.
+-- price reader: the deals are the Market model's, handed over by UI/MarketFrames.lua, the upgrades each game's own.
 
 local _, BBB = ...
 
@@ -123,7 +123,7 @@ end
 -- The offer's figures as they stand: what the house answered, else what it was listed at.
 local function figures(offer) return offer.live or offer.row end
 
-function H.nameOf(offer) return (own.versionName(offer.itemId, offer.suffix)) end
+function H.nameOf(offer) return (own.versionName(offer.itemId, offer.suffix, offer.retailKey)) end
 
 local function versionKey(itemId, suffix) return ("%d:%s"):format(itemId, suffix or "") end
 
@@ -133,6 +133,10 @@ function H.unconfirmed()
     local out = {}
     for _, held in ipairs(ask("AHBuyPending", { market = true }) or {}) do
         local suffix = type(held.taskUid) == "string" and held.taskUid:match("^H%d+%-%d+%-?(%d*)$") or nil
+        if suffix == nil and type(held.taskUid) == "string" and type(BBB.RetailVariantItemId) == "function" then
+            local key = held.taskUid:match("^H%d+%-%d+%-([gp]:[%d:]+)$")
+            if key and BBB.RetailVariantItemId(key) == held.itemId then suffix = key end
+        end
         if suffix ~= nil and tonumber(held.itemId) ~= nil then
             out[versionKey(held.itemId, suffix)] = held.taskUid
         end
@@ -143,16 +147,17 @@ end
 -- One row's line held, or its terms moved where the row's did; nil for a row no line can hold, and for one of an
 -- item whose purchase over another row, the other tab's, is not confirmed: nothing buys that item again.
 function FEED:hold(offer, row)
-    local qty, cap, suffix = self:terms(row)
+    local qty, cap, suffix, retailKey = self:terms(row)
     if qty == nil then return nil end
-    local waits = self.unsettled[versionKey(offer.itemId, suffix)]
+    retailKey = retailKey or row.retailKey
+    local waits = self.unsettled[versionKey(offer.itemId, retailKey or suffix)]
     if waits ~= nil and waits ~= offer.key and (offer.key ~= nil or ask("ShoppingLocalLine", waits) ~= nil) then
         return nil
     end
     if offer.key == nil then
-        offer.suffix = suffix
+        offer.suffix, offer.retailKey = suffix, retailKey
         offer.key = BBB:ShoppingHoldLine({ itemId = offer.itemId, qty = qty, capCopper = cap, suffix = suffix,
-            origin = self.origin, key = waits })
+            retailKey = retailKey, origin = self.origin, key = waits })
         if offer.key == nil then return nil end
     elseif not offer.bought then
         BBB:ShoppingHeldTerms(offer.key, qty, cap)
@@ -265,7 +270,7 @@ end
 -- Whether the walk may bring the row up: its offer still stands and the player's gold covers it.
 function FEED:stands(task)
     local offer = task.offer
-    if offer.gone ~= nil or offer.passed or not self:leads(offer) then return false end
+    if offer.retailKey or offer.gone ~= nil or offer.passed or not self:leads(offer) then return false end
     local purse = own.purse()
     return purse == nil or self:cost(offer) <= purse
 end
@@ -275,7 +280,7 @@ function FEED:first()
     local spare = nil
     for _, task in ipairs(own.rowsBeside({ feed = self })) do
         if own.walkable(task) then return task.taskUid end
-        if spare == nil and task.offer.gone == nil and not own.boughtOut(task) and self:leads(task.offer) then
+        if not task.offer.retailKey and spare == nil and task.offer.gone == nil and not own.boughtOut(task) and self:leads(task.offer) then
             spare = task.taskUid
         end
     end
@@ -477,7 +482,7 @@ end
 -- has loaded it, and a saved one lacks the version's words.
 local function nameStands(offer, name)
     if (offer.suffix or 0) > 0 then return ask("ItemVersionName", offer.itemId, offer.suffix) ~= nil end
-    return name ~= "#" .. offer.itemId
+    return name:sub(1, 1) ~= "#"
 end
 
 -- The longest whole name of the visit and the longest without its suffix, each `{ words, wide }`. Every row is
@@ -492,7 +497,7 @@ function FEED:measureNames(view)
     end
     for _, offer in ipairs(self.offers) do
         if not longest.read[offer.id] then
-            local name, tail = own.versionName(offer.itemId, offer.suffix)
+            local name, tail = own.versionName(offer.itemId, offer.suffix, offer.retailKey)
             longest.read[offer.id] = nameStands(offer, name)
             for key, words in pairs({ whole = name, head = tail and name:sub(1, #name - #tail) or name }) do
                 local width = wideIn(probe, words)
@@ -669,7 +674,7 @@ H.lines = {}
 
 local function readMarks(text)
     local held = { text = text, list = {}, of = {} }
-    for id, value, at in text:gmatch("([%d:%-]+)=(%d+)@(%d+)") do
+    for id, value, at in text:gmatch("([gp%d:%-]+)=(%d+)@(%d+)") do
         if held.of[id] == nil then
             local mark = { id = id, value = tonumber(value), at = tonumber(at) }
             held.list[#held.list + 1], held.of[id] = mark, mark
@@ -806,6 +811,7 @@ function deals:offered()
 end
 
 function deals:idOf(row)
+    if row.retailKey then return row.retailKey end
     return row.suffix ~= nil and ("%d:%d"):format(row.itemId, row.suffix) or ("%d"):format(row.itemId)
 end
 
@@ -839,22 +845,27 @@ function deals:keeps() return not self.shut end
 function deals:terms(row)
     local line = H.rule().lines({ row }, serverNow())[1]
     if line == nil then return nil end
-    return line.qty, line.capCopper, line.suffix
+    return line.qty, line.capCopper, line.suffix, line.retailKey
 end
 
--- A merchant's price no sale of the player's proved (Retail) is tried by the player's own pick alone.
-function deals:leads(offer) return offer.row.kind ~= "vendor" or offer.row.proven == true end
+-- Exact Retail searches and unconfirmed vendor prices need the player's own pick.
+function deals:leads(offer)
+    return not offer.retailKey and (offer.row.kind ~= "vendor" or offer.row.proven == true)
+end
 
 -- What is left of a deal on what the press would buy (`buys`) of the house's answer, read `at` a second of
 -- the server's: the same rule that listed it, over the listing just read. A stack stops under the unit that
 -- costs what one brings (`offer.most`, own.dearLimit's); inside the `click` its press is what it showed.
 function deals:judge(task, result, buys, at, click)
+    if task.offer.retailKey ~= nil and result.retailKey ~= task.offer.retailKey then
+        return self:lose(task.offer, "less")
+    end
     local offer, steps, row = task.offer, own.priceSteps(result), nil
     offer.readAt = at
     for _ = 1, 3 do
         if buys == nil or buys.total == nil then return self:emptied(offer, result) end
         row = market.dealsLive(offer.row, { unit = buys.unit, dearest = buys.dearest,
-            quantity = buys.quantity, total = buys.total,
+            quantity = buys.quantity, total = buys.total, retailKey = result.retailKey,
             next = H.rule().nextUp(steps, buys.dearest, buys.good, buys.quantity) })
         if row == nil or not buys.good or buys.dearest < row.sells then break end
         offer.most, row = row.sells - 1, nil
@@ -1603,8 +1614,9 @@ function ups:drawRow(row, task)
 end
 
 -- A piece in an item cell, in its quality's colour, which the Market's model holds for priced items alone.
-function H.drawItem(cell, itemId, suffix, fold)
-    return draw.item(cell, { itemId = itemId, suffix = suffix, quality = own.itemQuality(itemId) }, fold)
+function H.drawItem(cell, itemId, suffix, fold, retailKey)
+    return draw.item(cell, { itemId = itemId, suffix = suffix, retailKey = retailKey,
+        quality = own.itemQuality(itemId) }, fold)
 end
 
 -- "Averys · Frost · 3 d ago", of the ones there are.
@@ -1897,6 +1909,204 @@ end
 function ups:prepareEmpty(view)
     local variant, model = self:stateOf()
     call(view.list, "SetState", variant, model)
+end
+
+-- ── The Upgrades tab (Retail) ───────────────────────────────────────────────
+
+local retail = BBB.RetailUpgrades
+if retail then
+    local levels = H.newFeed({ id = "upgrades", tabKey = "UI_DOCK_TAB_UPGRADES", tabFallback = "Upgrades",
+        wears = true, gives = "wornLevel", listMost = 370, sortKey = "buyout", sortDir = "asc" })
+    levels.keyOf, levels.scope, levels.readAt = ups.keyOf, ups.scope, ups.readAt
+    levels.emptyModel, levels.prepareEmpty, levels.lessWords = ups.emptyModel, ups.prepareEmpty, ups.lessWords
+    levels.REASONS = ups.REASONS
+
+    local function byLevel()
+        return label("HOUSE_UP_BY_LEVEL", "Higher item level than equipped")
+    end
+
+    local function itemLevel() return label("HOUSE_UP_ITEM_LEVEL", "Item level") end
+    local function noGear() return label("HOUSE_UP_NO_GEAR", "No current prices for gear by item level.") end
+    local function unread() return label("HOUSE_UP_UNREAD", "Some equipped gear could not be read.") end
+
+    levels.COLUMNS = {
+        ups.COLUMNS[1],
+        { key = "gain", titleKey = "HOUSE_UP_LEVEL_GAIN", titleFallback = "+iLvl", cell = "num",
+            sample = "+999", required = true, hint = byLevel },
+        ups.COLUMNS[3],
+        { key = "wornLevel", titleKey = "HOUSE_UP_WORN", titleFallback = "Worn now", cell = "num", sample = "999" },
+    }
+
+    function levels:offered()
+        return BBB.HOUSE_UPGRADES_TAB_ENABLED == true and retail.available()
+    end
+
+    function levels:idOf(row) return row.retailKey end
+    function levels:terms(row) return 1, nil, nil, row.retailKey end
+    function levels:sortable(key) return key == "gain" or key == "buyout" or key == "wornLevel" end
+
+    function levels:before(a, b)
+        if a[self.sortKey] ~= b[self.sortKey] then
+            if self.sortDir == "desc" then return a[self.sortKey] > b[self.sortKey] end
+            return a[self.sortKey] < b[self.sortKey]
+        end
+        if a.buyout ~= b.buyout then return a.buyout < b.buyout end
+        if a.gain ~= b.gain then return a.gain > b.gain end
+        return a.retailKey < b.retailKey
+    end
+
+    -- No first search or walk: each exact version waits for the player's pick.
+    function levels:leads() return false end
+    function levels:ready() return false end
+    function levels:keeps(offer) return offer.list == self.list end
+    function levels:onHeld(offer) offer.list = self.list end
+    function levels:find() return self.list and not H.away() and self.list.rows or {} end
+    function levels:paying(offer) H.payFor(self:scope(), offer.id, serverNow(), offer.key) end
+    function levels:onBought() self.late = true end
+
+    function levels:judge(task, result, buys, at, click)
+        local offer = task.offer
+        offer.readAt = at
+        if not buys or not buys.total then
+            if click then return "gone" end
+            return self:emptied(offer, result)
+        end
+        local key = offer.row.retailKey
+        local live = offer.list == self.list and offer.retailKey == key and task.retailKey == key
+            and result and result.retailKey == key and buys.retailKey == key
+            and buys.quantity == 1 and not buys.good and whole(buys.total) == buys.total and buys.total <= 10 ^ 12
+            and retail.live(offer.row, buys.itemLink, buys.itemKey)
+        if not live or click and (not offer.live or offer.live.worn ~= live.worn) then
+            return self:lose(offer, "less")
+        end
+        if click and offer.total ~= buys.total then
+            return offer.total and buys.total > offer.total and "dearer" or "reading"
+        end
+        live.buyout, live.at, live.ownAsOf, live.ownFromScan = buys.total, at, at, false
+        offer.live, offer.total, offer.gone = live, buys.total, nil
+        self.readGone[offer.id] = nil
+    end
+
+    function levels:ask()
+        if not self.sighted then return end
+        self.list = retail.list(function(list)
+            if list == self.list then self:moved() end
+        end)
+        self:moved()
+    end
+
+    function levels:shown(on)
+        if not on then
+            retail.cancel()
+            return
+        end
+        if not self.heard then
+            self.heard = true
+            H.hear()
+            local function moved() self:ask() end
+            ask("RegisterPriceSourcesListener", moved)
+            ask("RegisterScanSnapshotListener", moved)
+            H.ear({ "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_CHANGED", "PLAYER_SPECIALIZATION_CHANGED" },
+                function(_, event, unit)
+                    if event ~= "PLAYER_SPECIALIZATION_CHANGED" or BBB.PlainValue(unit) == "player" then moved() end
+                end)
+        end
+        self:ask()
+    end
+
+    function levels:closed()
+        retail.cancel()
+        self.list = nil
+        FEED.closed(self)
+    end
+
+    function levels:drawRow(row, task)
+        local cells, model = row.cells, figures(task.offer)
+        local below = draw.item(cells.item, { itemId = model.itemId, quality = own.itemQuality(model.itemId),
+            retailKey = model.retailKey, link = model.link }, self.fold or self.dropped)
+        call(cells.gain, "SetUntrusted", "+" .. model.gain)
+        call(cells.wornLevel, "SetUntrusted", tostring(model.wornLevel))
+        draw.money(cells.buyout, model.buyout)
+        local words = self:wordOf(task) or H.join(H.slotWord(model.slot), ask("AgeSinceText", model.at))
+        call(row.subline, "SetUntrusted", H.under(below, words))
+    end
+
+    local function change(was, now)
+        if not was then return tostring(now) end
+        return BBB.FormatLabel("HOUSE_UP_CHANGE", "%d to %d (+%d)", was, now, now - was)
+    end
+
+    function levels:facts(offer)
+        local row = figures(offer)
+        local out = {
+            { words = TEXT.worn, item = function(cell)
+                cell:BindItem(row.wornId, own.versionName(row.wornId), own.itemQuality(row.wornId), row.worn)
+            end },
+            { words = itemLevel, text = change(row.wornLevel, row.itemLevel) },
+        }
+        if row.stat then
+            out[#out + 1] = { words = function() return row.stat end, text = change(row.wornMain, row.main) }
+        end
+        return out
+    end
+
+    function levels:hover(offer, write)
+        local row = figures(offer)
+        write:Pair(TEXT.worn(), (own.versionName(row.wornId)))
+        for _, fact in ipairs(self:facts(offer)) do
+            if fact.text then write:Pair(fact.words(), fact.text) end
+        end
+        write:Pair(TEXT.buyout(), ask("FormatMoneyIcons", row.buyout))
+        write:Age(draw.phrase(row, nil, false))
+    end
+
+    function levels:build(view, root)
+        self.view, view.provider = view, self:newProvider(self.COLUMNS, { key = "buyout", dir = "asc" })
+        local header = UI.Frame(root, {})
+        view.header, view.container.header = header, header
+        header.words = UI.Label(header, { font = "body", color = "text.mid" })
+        header.words:SetResolver(byLevel)
+        header.spec = UI.Label(header, { font = "body", color = "text.hi" })
+        header.expire = function() self:ask() end
+    end
+
+    function levels:paintHeader(view)
+        local header = view.header
+        call(header.spec, "SetUntrusted", self.list and self.list.spec or "")
+        if type(UI.ArmPriceRetraction) == "function" then
+            UI.ArmPriceRetraction(header, header.expire, true)
+        end
+    end
+
+    function levels:layoutHeader(view, width)
+        local header = view.header
+        local gap = themeSpace("md", 8)
+        header.words:SetResolver(byLevel)
+        if textWidth(header.words) > width then header.words:SetResolver(itemLevel) end
+        local space = width - math.ceil(textWidth(header.words)) - gap
+        setShown(header.spec, space >= textWidth(header.spec))
+        call(header.spec, "SetWidth", math.max(1, space))
+        pin(header.words, "LEFT", header, "LEFT", 0, 0)
+        pin(header.spec, "LEFT", header.words, "RIGHT", gap, 0)
+        header._shopHeight = view.press
+        return view.press
+    end
+
+    function levels:stateOf()
+        if H.away() then return "empty", self:awayModel() end
+        if #self.offers > 0 then return nil end
+        if H.unpriced() then return "unsupported", H.noPool end
+        local list = self.list
+        if not list or list.state == "reading" then return "working", self.working end
+        if list.why == "prices" then
+            self.noPrices.becauseResolver = noGear
+            return "empty", self.noPrices
+        end
+        if list.why == "fault" then return "error", UI.StateModel("error", "shopping") end
+        self.none.becauseResolver = list.why == "unread" and unread
+            or list.unjudged > 0 and function() return TEXT.unjudged(list.unjudged) end or nil
+        return "empty", self.none
+    end
 end
 
 -- ── The Market's side ───────────────────────────────────────────────────────

@@ -200,6 +200,14 @@ end
 --- `ctx.levels` is false the scan's goods are not read yet, so a good's market value must be as
 --- fresh as its listing.
 function R.usual(q, ctx, kind)
+    if kind == "retail" then
+        local at = whole(q.usualAsOf or (not q.ownFromScan and q.rowAsOf), 1, 2 ^ 53)
+        local limit = ctx.fresh or 3600
+        if q.variantExact ~= true or q.packaged or q.notListed or q.fromPeer
+            or (whole(q.auctions, 0, 2 ^ 31) or 0) < R.MIN_AUCTIONS or not within(ctx.now, at, limit)
+            or at > ctx.now then return nil end
+        return positive(q.usualBuyout), at, limit, false
+    end
     local good = kind == "item" and q.ownFromScan == true
     local levelAt = q.levelAt or R.ownStamp(q)
     local level = good and ctx.levels == true and q.ownLevel or nil
@@ -315,7 +323,7 @@ end
 
 --- The pass's own readings: the cut, the minimum, the clock, the floor and a market value's, what
 --- the carried bags say no merchant buys, `refusalsListed`: whether such goods are listed for
---- this game (WoW Forever), so that the game's vendor price needs no sale of the player's behind
+--- this game, so that the game's vendor price needs no sale of the player's behind
 --- it, `levels`: BBB:ScanLevelsRead's answer, with `reading` where it is under way and `scanAt`
 --- when that scan was made, and `disenchants`: R.canDisenchant's. `lifted`: the player asked for
 --- what pays less, so a row need only pay something (`least` 1, `minimum` the player's own still).
@@ -338,6 +346,10 @@ end
 -- Forever green, Retail gear and pets, an unread class) is not judged, one version of it is.
 -- Answers the suffix a line names (0 for WoW Forever's plain gear), else nil, and whether to judge.
 function R.lineVersion(item)
+    if item.kind == "retail" then
+        return nil, type(item.variant) == "string" and type(BBB.RetailVariantItemId) == "function"
+            and BBB.RetailVariantItemId(item.variant) == item.itemId
+    end
     if item.kind == "item" then return nil, true end
     if item.kind == "plain" then return 0, true end
     if item.kind == "version" then
@@ -430,6 +442,13 @@ function R.judge(q, ctx, item)
     if type(q) ~= "table" or type(ctx) ~= "table" or type(item) ~= "table" then return nil end
     local suffix, judged = R.lineVersion(item)
     if not judged then return nil, "versions" end
+    if item.kind == "retail" then
+        local scanned = q.ownSource == "scan" and q.rowFromScan and q.ownFromScan and q.rowSource == "scan"
+        if not q.variantExact or not R.listing(q) or (q.ownSource ~= "delivered" and not scanned)
+            or q.ownBuyout ~= q.buyout or q.ownAsOf ~= q.rowAsOf or not R.isFresh(q, ctx)
+            or q.ownAsOf == nil or q.ownAsOf > ctx.now then return nil, "own" end
+        if item.live ~= nil and item.live.retailKey ~= item.variant then return nil, "versions" end
+    end
     if item.live ~= nil then q = liveQuote(q, item.live, ctx.now) end
     local buyout = R.listing(q)
     if buyout == nil then return nil, "own" end
@@ -452,7 +471,7 @@ function R.judge(q, ctx, item)
         if broken ~= nil then broken.sells, broken.profit = average, average - buyout end
     end
     local unit = whole(item.vendor, 1, 2 ^ 53)
-    if unit ~= nil then
+    if unit ~= nil and item.kind ~= "retail" then
         vendor, why = way("vendor", ctx, q, item, buyout, unit, nil,
             item.proven == true or ctx.refusalsListed == true)
         less = less or why == "less"
@@ -463,7 +482,7 @@ function R.judge(q, ctx, item)
         pick = vendor
     end
     -- Goods a merchant sells for as much or less are bought from him.
-    local his = (pick ~= nil or less) and (suffix or 0) == 0 and callable(item.merchant)
+    local his = (pick ~= nil or less) and item.kind ~= "retail" and (suffix or 0) == 0 and callable(item.merchant)
         and whole(item.merchant(item.itemId), 1, 2 ^ 53) or nil
     if his ~= nil and (item.live ~= nil and item.live.dearest or buyout) >= his then return nil, "short" end
     local fresh = R.isFresh(q, ctx)
@@ -476,7 +495,8 @@ function R.judge(q, ctx, item)
         proven = pick.proven,
         unconfirmed = q.ownBuyoutFarUnder == true,
         endsAt = R.ownStamp(q) + (ctx.fresh or 3600), auctions = q.auctions, suffix = suffix,
-        variant = item.kind == "version" and item.variant or nil,
+        variant = (item.kind == "version" or item.kind == "retail") and item.variant or nil,
+        retailKey = item.kind == "retail" and item.variant or nil,
         ownSource = q.ownSource, ownAsOf = q.ownAsOf, ownFromScan = q.ownFromScan == true,
         rowSource = q.rowSource, rowAsOf = q.rowAsOf, fetchedAt = q.fetchedAt,
         rowFromScan = q.rowFromScan == true,
@@ -486,6 +506,7 @@ function R.judge(q, ctx, item)
         row.market, row.marketFromScan = market, fromScan
         row.marketSource = fromScan and q.ownSource or q.marketSource
         row.marketAsOf = fromScan and marketAt or q.marketAsOf
+        if row.retailKey then row.marketSource, row.marketAsOf = "delivered", marketAt end
         row.marketAt = marketAt
         if fromScan then row.value, row.valueSource, row.valueAsOf = positive(q.market), q.marketSource, q.marketAsOf end
     elseif pick == broken then
@@ -520,6 +541,7 @@ function R.before(a, b, key, dir)
         return fa < fb
     end
     if a.profit ~= b.profit then return a.profit > b.profit end
+    if a.itemId == b.itemId then return (a.retailKey or "") < (b.retailKey or "") end
     return a.itemId < b.itemId
 end
 
@@ -549,7 +571,7 @@ function R.lines(rows, now, held)
             end
             out[#out + 1] = { itemId = row.itemId, qty = whole(row.stack, 1, 2 ^ 31) or 1,
                 capCopper = cap, basis = row.kind == "flip" and "market" or "manual", capSetAt = setAt,
-                suffix = row.suffix }
+                suffix = row.suffix, retailKey = row.retailKey }
         else
             left[#left + 1] = row
         end

@@ -40,8 +40,7 @@ local MAX_KEEP = 999999
 local MAX_CHAR_BYTES = 128
 local MAX_ITEM_ID = 9999999
 
--- `bank` is the character bank; the reagent and warband banks are not rule places.
-local BAGS, BANK = "bags", "bank"
+local BAGS, BANK, WARBAND = "bags", "bank", "warband_bank"
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
@@ -143,7 +142,9 @@ local function readRule(raw)
         char = (type(raw.char) == "string" and raw.char ~= "" and #raw.char <= MAX_CHAR_BYTES)
             and raw.char or nil,
     }
-    rule.readable = rule.k == "i" and rule.item ~= nil and rule.pol ~= nil
+    -- A separate kind stops an older reader from moving these stacks to the character bank.
+    rule.warband = rule.k == "w" and BBB.Warband ~= nil
+    rule.readable = (rule.k == "i" or rule.warband) and rule.item ~= nil and rule.pol ~= nil
     return rule
 end
 
@@ -160,6 +161,9 @@ local REFUSAL_TEXT = {
     end,
     item = function()
         return label("WAREHOUSE_REFUSE_ITEM", "Choose an item first.")
+    end,
+    warband = function()
+        return label("WAREHOUSE_WARBAND_ITEM", "Choose an item without variants.")
     end,
     policy = function()
         return label("WAREHOUSE_REFUSE_POLICY", "Choose what the rule does with the item.")
@@ -301,7 +305,12 @@ local function checkFields(fields, base)
     if bankKeep == nil then bankKeep = base.bankKeep or 0 end
     bankKeep = wholeNumber(bankKeep, 0, MAX_KEEP)
     if bankKeep == nil then return nil, "count" end
-    return { item = item, pol = pol, n = n, bankKeep = bankKeep }
+    local warband = fields.warband
+    if warband == nil then warband = base.warband end
+    if warband and (warband ~= true or not BBB.Warband or (not base.warband and not BBB.Warband.ruleItem(item))) then
+        return nil, "warband"
+    end
+    return { item = item, pol = pol, n = n, bankKeep = bankKeep, warband = warband }
 end
 
 -- What the rules keep in the bags is on no list that sells (Needs.lua, Retail and WoW Forever).
@@ -349,7 +358,7 @@ function BBB:WarehouseAddRule(fields)
     end
     seq = seq + 1
     section.seq = seq
-    local stored = { id = seq, on = true, k = "i", item = clean.item, pol = clean.pol,
+    local stored = { id = seq, on = true, k = clean.warband and "w" or "i", item = clean.item, pol = clean.pol,
         n = clean.n }
     if clean.bankKeep > 0 then stored.bankKeep = clean.bankKeep end
     if char ~= nil then stored.char = char end
@@ -368,7 +377,7 @@ function BBB:WarehouseSetRule(id, fields)
     if current == nil or not current.readable then return refuse("missing") end
     fields = type(fields) == "table" and fields or {}
     local clean, code = checkFields({ pol = fields.pol, n = fields.n,
-        bankKeep = fields.bankKeep }, current)
+        bankKeep = fields.bankKeep, warband = fields.warband }, current)
     if clean == nil then return refuse(code) end
     local char = current.char
     if fields.thisCharacter ~= nil then
@@ -383,6 +392,7 @@ function BBB:WarehouseSetRule(id, fields)
     if standing ~= nil then return refuse("duplicate", standing.id) end
     local stored = section.rules[index]
     stored.pol, stored.n = clean.pol, clean.n
+    stored.k = clean.warband and "w" or "i"
     stored.bankKeep = clean.bankKeep > 0 and clean.bankKeep or nil
     stored.char = char
     if fields.on ~= nil then stored.on = fields.on and true or false end
@@ -498,7 +508,19 @@ function BBB:WarehousePolicyText(rule)
         return label("WAREHOUSE_POLICY_UNREADABLE", "a rule this version cannot read")
     end
     local sentence = text(rule.n or 0)
-    if (rule.bankKeep or 0) > 0 and POLICY_PULLS[rule.pol] then
+    local reserve = (rule.bankKeep or 0) > 0 and POLICY_PULLS[rule.pol]
+    if rule.warband then
+        if rule.pol == "keep_bags" then
+            sentence = BBB.FormatLabel("WAREHOUSE_WARBAND_KEEP", "Up to %d in bags", rule.n or 0)
+        elseif rule.pol == "stock_bags" then
+            sentence = BBB.FormatLabel("WAREHOUSE_WARBAND_FILL", "Fill bags to %d", rule.n or 0)
+        end
+        if reserve then
+            sentence = BBB.FormatLabel("WAREHOUSE_WARBAND_RESERVE", "%s, leave %d", sentence, rule.bankKeep)
+        end
+        return label("WAREHOUSE_WARBAND_SHORT", "Warband") .. BBB.JoinSeparator() .. sentence
+    end
+    if reserve then
         sentence = BBB.FormatLabel("WAREHOUSE_POLICY_BANK_FLOOR", "%s, leave %d in bank",
             sentence, rule.bankKeep)
     end
@@ -559,17 +581,16 @@ local function routesFor(rule, bags, bank)
     local bagsTotal = bags and bags.byId[id] and bags.byId[id].total or 0
     local bankTotal = bank and (bank.byId[id] and bank.byId[id].total or 0) or nil
     local toBank, toBags = wants(rule, bagsTotal, bankTotal)
-    local routes = {}
-    for _, part in ipairs(share(bags, id, toBank)) do
-        routes[#routes + 1] = { key = moveKey(rule.id, part.key, BAGS, BANK),
-            itemKey = part.key, qty = part.qty, from = BAGS, to = BANK,
-            largest = part.largest }
+    local routes, place = {}, rule.warband and WARBAND or BANK
+    local function add(part, from, to, target)
+        local route = { key = moveKey(rule.id, part.key, from, to), itemKey = part.key,
+            qty = part.qty, from = from, to = to, largest = part.largest, manual = rule.warband or nil }
+        if not rule.warband or (target and BBB.Warband.fit(route, id, target)) then
+            routes[#routes + 1] = route
+        end
     end
-    for _, part in ipairs(share(bank, id, toBags)) do
-        routes[#routes + 1] = { key = moveKey(rule.id, part.key, BANK, BAGS),
-            itemKey = part.key, qty = part.qty, from = BANK, to = BAGS,
-            largest = part.largest }
-    end
+    for _, part in ipairs(share(bags, id, toBank)) do add(part, BAGS, place, bank) end
+    for _, part in ipairs(share(bank, id, toBags)) do add(part, place, BAGS, bags) end
     return routes, bagsTotal, bankTotal
 end
 
@@ -629,6 +650,11 @@ function BBB:WarehouseLocalMoves(needs)
         return (order[a.id] or a.id) < (order[b.id] or b.id)
     end)
     local function add(route, itemId, ruleId)
+        local blocked = blockedBy
+        if route.manual then
+            info.manual = true
+            blocked = nil
+        end
         local stacks = 1
         if (route.largest or 0) > 0 then
             stacks = math.max(1, math.ceil(route.qty / route.largest))
@@ -639,16 +665,26 @@ function BBB:WarehouseLocalMoves(needs)
             qty = route.qty, stacks = stacks, from = route.from, to = route.to,
             title = itemTitle(itemId),
             displayOrder = #rows + 1,
-            blocked = blockedBy ~= nil or nil,
-            reason = blockedBy,
-            family = info.paused and "move" or nil,
+            blocked = blocked ~= nil or nil, reason = blocked, manual = route.manual,
+            family = info.paused and not route.manual and "move" or nil,
         }
     end
+    local warband, carried
     for _, rule in ipairs(ordered) do
         info.rules = info.rules + 1
-        if bank == nil and POLICY_PULLS[rule.pol] then info.pullsWaiting = info.pullsWaiting + 1 end
-        local routes, bagsTotal, bankTotal = routesFor(rule, bags, bank)
-        local base = bags and bags.byId[rule.item] or nil
+        local source, vault = bags, bank
+        if rule.warband then
+            if warband == nil then
+                warband, carried = ask(self, "WarbandStock", rules)
+                warband = warband or false
+            end
+            if not warband then info.warbandUnread = true end
+            source, vault = carried, warband or nil
+        elseif bank == nil and POLICY_PULLS[rule.pol] then
+            info.pullsWaiting = info.pullsWaiting + 1
+        end
+        local routes, bagsTotal, bankTotal = routesFor(rule, source, vault)
+        local base = source and source.byId[rule.item] or nil
         local toBank, toBags = wants(rule, bagsTotal, bankTotal)
         for _, route in ipairs(routes) do
             if route.from == BAGS then toBank = toBank - route.qty else toBags = toBags - route.qty end
@@ -679,7 +715,7 @@ function BBB:WarehouseLocalAction(key)
     for _, candidate in pairs(rules) do
         if candidate.id == ruleId then rule = candidate end
     end
-    if ruleId ~= nil and rule == nil then return nil, "rule_gone" end
+    if ruleId ~= nil and (rule == nil or rule.warband) then return nil, "rule_gone" end
     local bags, bagsWhy = stockOf(self, BAGS)
     if bags == nil then return nil, bagsWhy or "house_closed" end
     local bank, bankWhy = stockOf(self, BANK)
@@ -713,6 +749,7 @@ end
 
 local function unitValue(self, itemId)
     if not callable(self.ItemUnitValue) then return nil end
+    if self.Warband and self.RetailRequiresVariant(itemId) ~= false then return nil end
     local copper, basis, quote = self:ItemUnitValue(itemId)
     if copper == nil or figureAge(self, quote, basis) == nil then return nil, nil, quote end
     return copper, basis, quote
@@ -779,6 +816,9 @@ local TEXT = {
     thisCharacter = function()
         return label("WAREHOUSE_THIS_CHARACTER", "This character only")
     end,
+    warband = function() return label("WAREHOUSE_WARBAND", "Warband bank") end,
+    byHand = function() return label("WAREHOUSE_WARBAND_HAND", "Drag Warband stacks by hand.") end,
+    openWarband = function() return label("WAREHOUSE_WARBAND_OPEN", "Open an available Warband tab.") end,
     count = function() return label("WAREHOUSE_COUNT", "Count") end,
     bankKeep = function() return label("WAREHOUSE_LEAVE_IN_BANK", "Leave in bank") end,
     moveAll = function() return label("WAREHOUSE_MOVE_ALL", "Move all") end,
@@ -953,12 +993,24 @@ local function widestScopeWord(measure)
     return word
 end
 
+-- A Warband rule can name both the destination and the quantity left there.
+local sharedWords
+local function longestRule(measure)
+    local widest, text = 0, nil
+    for _, word in ipairs(sharedWords or {}) do
+        local width = measure(word)
+        if width > widest then widest, text = width, word end
+    end
+    return text
+end
+
 -- Heads the shared catalog lacks are declared twice: the key and fallback for the list, the `TEXT`
 -- resolver for the locale scanner.
 local RULE_COLUMNS = {
     { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 96, sortable = true },
     { key = "rule", titleKey = "WAREHOUSE_COL_RULE", titleFallback = "Rule", width = 236,
-        minWidth = 224, cell = "text", priority = 2 },
+        minWidth = 224, cell = "text", priority = 2,
+        sample = BBB.Warband and longestRule or nil, maxWidth = BBB.Warband and 520 or nil },
     { key = "scope", titleKey = "WAREHOUSE_COL_SCOPE", titleFallback = "For", width = 64,
         sample = widestScopeWord, maxWidth = 132, cell = "text", priority = 5 },
     { key = "bags", titleKey = "WAREHOUSE_COL_BAGS", titleFallback = "Bags", width = 42,
@@ -1063,8 +1115,14 @@ end
 local function ruleRows(self)
     local rows, quotes = {}, {}
     local bags = stockOf(self, BAGS)
-    local bank = stockOf(self, BANK)
-    for _, rule in ipairs(self:WarehouseRules()) do
+    local bank, warband = stockOf(self, BANK), nil
+    local rules, shared = self:WarehouseRules(), {}
+    sharedWords = nil
+    for _, rule in ipairs(rules) do
+        if rule.warband and rule.item then shared[rule.item] = true end
+    end
+    if next(shared) then warband = ask(self, "WarbandStock", shared) end
+    for _, rule in ipairs(rules) do
         local row = { id = rule.id, item = rule.item, on = rule.on }
         row.name = rule.item and itemName(rule.item) or nil
         local text = self:WarehousePolicyText(rule) or ""
@@ -1072,6 +1130,10 @@ local function ruleRows(self)
             text = BBB.FormatLabel("WAREHOUSE_RULE_OFF_TEXT", "%s (off)", text)
         end
         row.ruleText = text
+        if rule.warband then
+            sharedWords = sharedWords or {}
+            sharedWords[#sharedWords + 1] = text
+        end
         if rule.char == nil then
             row.scopeText = TEXT.scopeAccount()
         elseif rule.here then
@@ -1081,7 +1143,9 @@ local function ruleRows(self)
         end
         if rule.item ~= nil then
             row.bags = bags and bags.byId[rule.item] and bags.byId[rule.item].total or 0
-            row.bank = bank and (bank.byId[rule.item] and bank.byId[rule.item].total or 0) or nil
+            local vault = bank
+            if rule.warband then vault = warband end
+            row.bank = vault and (vault.byId[rule.item] and vault.byId[rule.item].total or 0) or nil
             local held = (row.bags or 0) + (row.bank or 0)
             if held > 0 then
                 local unit, basis, quote = unitValue(self, rule.item)
@@ -1184,6 +1248,15 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         point = { "TOPLEFT", editor, "TOPLEFT", 160, second - boxDrop },
     }) or nil
     editor.mineLabel = editor.mine and editor.mine.text or nil
+    if owner.Warband and callable(UI.CheckBox) then
+        editor.warband = UI.CheckBox(editor, {
+            row = true, text = TEXT.warband, height = 20, fit = true,
+            onToggle = function()
+                state.refusal = nil
+                if pane.PaintEditor then pane:PaintEditor() end
+            end,
+        })
+    end
     editor.new = UI.Button(editor, {
         kind = "ghost", width = EDITOR_NEW_WIDTH, height = rowHeight,
         key = "WAREHOUSE_CLEAR_EDITOR", fallback = TEXT.clearEditor(),
@@ -1283,13 +1356,23 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         else
             place(editor.mine, boxX, second - boxDrop)
         end
+        if editor.warband then
+            local x = pulls and boxX or 0
+            state.fourth = below or (width > 0 and x + editor.warband:Measure() > width)
+            if state.fourth then
+                place(editor.warband, 0, third - rowHeight - 4 - boxDrop)
+            else
+                place(editor.warband, x, third - boxDrop)
+            end
+        end
         return below
     end
 
     local function sizeEditor(pulls, boxBelow)
         call(editor.bankKeepLabel, pulls and "Show" or "Hide")
         call(editor.bankKeep, pulls and "Show" or "Hide")
-        local height = (pulls or boxBelow) and threeRows or twoRows
+        local height = (pulls or boxBelow or editor.warband) and threeRows or twoRows
+        if state.fourth then height = height + rowHeight + 4 end
         if pane.editorSpec.height ~= height + chrome then
             pane.editorSpec.height = height + chrome
             call(editor, "SetHeight", height)
@@ -1449,7 +1532,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             thisCharacter = nil
         end
         return {
-            item = state.item, pol = policy,
+            item = state.item, pol = policy, warband = editor.warband and editor.warband:GetChecked(),
             n = POLICY_COUNTED[policy] and (editor.count and editor.count:GetValue() or 0) or 0,
             bankKeep = POLICY_PULLS[policy]
                 and (editor.bankKeep and editor.bankKeep:GetValue() or 0) or 0,
@@ -1571,8 +1654,13 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             -- The box's own words say how an item goes in.
             say(pane.status, nil)
         else
-            local preview = { id = 0, item = f.item, pol = f.pol, n = f.n, bankKeep = f.bankKeep }
-            local bank = stockOf(owner, BANK)
+            local preview = { id = 0, item = f.item, pol = f.pol, n = f.n, bankKeep = f.bankKeep, warband = f.warband }
+            local bank, carried
+            if f.warband then
+                bank, carried = ask(owner, "WarbandStock", { [f.item] = true })
+            else
+                bank = stockOf(owner, BANK)
+            end
             local name = BBB.SafeEcho(named(f.item), NAME_BYTES)
             local sentence
             local whose = other and ruleCharacterName(selected()) or nil
@@ -1586,6 +1674,21 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
                 sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW_OTHER",
                     "%s: %s. This rule is for another character, so nothing moves here.",
                     name, owner:WarehousePolicyText(preview) or "")
+            elseif f.warband then
+                if not owner.Warband.ruleItem(f.item) then
+                    sentence = REFUSAL_TEXT.warband()
+                elseif bank == nil then
+                    sentence = TEXT.openWarband()
+                else
+                    local route = routesFor(preview, carried, bank)[1]
+                    if not route then
+                        sentence = TEXT.dockRulesMet()
+                    elseif route.from == BAGS then
+                        sentence = BBB.FormatLabel("WAREHOUSE_WARBAND_IN", "Drag %d to the Warband bank.", route.qty)
+                    else
+                        sentence = BBB.FormatLabel("WAREHOUSE_WARBAND_OUT", "Drag %d from the Warband bank.", route.qty)
+                    end
+                end
             elseif bank == nil and POLICY_PULLS[f.pol] then
                 sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW_BANK_SHUT",
                     "%s: %s. Open your bank to see what that would bring to your bags.",
@@ -1644,6 +1747,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             if editor.count then editor.count:SetValue(rule.n or 0, true) end
             if editor.bankKeep then editor.bankKeep:SetValue(rule.bankKeep or 0, true) end
             if editor.mine then editor.mine:SetChecked(rule.char ~= nil) end
+            if editor.warband then editor.warband:SetChecked(rule.warband == true) end
             state.loadedMine = rule.char ~= nil
             if editor.drop and rule.item then
                 call(editor.drop, "SetContents", itemTitle(rule.item))
@@ -1654,6 +1758,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             if editor.finder and editor.finder:Typed() then editor.finder:Clear() end
             if editor.bankKeep then editor.bankKeep:SetValue(0, true) end
             if editor.mine then editor.mine:SetChecked(false) end
+            if editor.warband then editor.warband:SetChecked(false) end
         end
         if pane.list and pane.provider and callable(pane.list.SetSelection) then
             local ordinal = state.editing and pane.provider:OrdinalOf(state.editing) or nil
@@ -1863,7 +1968,8 @@ local function stepsFrom(self, rows)
     local sequence = ask(self, "LogisticsPlanSequence")
     local steps, largest = {}, {}
     for _, row in ipairs(rows or {}) do
-        local usable = type(row) == "table" and not row.blocked
+        if type(row) == "table" and row.manual then steps.manual = true end
+        local usable = type(row) == "table" and not row.blocked and not row.manual
             and type(row.itemKey) == "string" and (tonumber(row.qty) or 0) > 0
             and (type(row.localKey) == "string" or type(row.taskUid) == "string")
         -- A skip is about task list rows; a rule the player wrote still moves its item.
@@ -2239,6 +2345,7 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         UI.AttachTooltip(press.button, {
             captionFn = TEXT.moveAll,
             bodyKey = "WAREHOUSE_MOVE_ALL_TIP", bodyFallback = TEXT.moveAllTip(),
+            bodyFn = function() if press.manual then return TEXT.byHand() end end,
             -- This hover draws after the press's own, so a greyed press's reason is said
             -- here or nowhere.
             reasonFn = function()
@@ -2313,6 +2420,7 @@ function BBB.WarehouseRunPress(owner, bar, opts)
     --- Arms the press with exactly the steps shown. In `paintOpts`, `bannerSaysRelease` and
     --- `listSaysEmpty` mean the host already says it, so the bar stays quiet.
     function press:Paint(steps, paintOpts)
+        self.manual = steps.manual
         local button = self.button
         local state = owner:MoveRunState()
         local working = type(state) == "table"
@@ -2365,6 +2473,11 @@ function BBB.WarehouseRunPress(owner, bar, opts)
             sayNote(nil)
             local said = self.said
             local because = said and said.because or nil
+            if steps.manual then
+                bar:SetPrimary(nil)
+                bar:SetState("idle")
+                return
+            end
             -- Moves waiting on a shut bank are not "nothing", and the section's banner says so.
             if because == nil and (paintOpts.listSaysEmpty or waitsOnBank()) then
                 bar:SetState("idle")
@@ -2410,6 +2523,7 @@ local DOCK_COLUMNS = {
 local PLACE_WORD = {
     bags = function() return label("LOGISTICS_PLACE_BAGS", "bags") end,
     bank = function() return label("LOGISTICS_PLACE_BANK", "bank") end,
+    warband_bank = function() return label("WAREHOUSE_WARBAND_SHORT", "Warband") end,
 }
 
 local function makeDockProvider()
@@ -2458,6 +2572,10 @@ end
 
 local DOCK_EVENTS = { "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED", "BANKFRAME_CLOSED",
     "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }
+if BBB.Warband then
+    DOCK_EVENTS[#DOCK_EVENTS + 1] = "BANK_TABS_CHANGED"
+    DOCK_EVENTS[#DOCK_EVENTS + 1] = "PLAYER_ACCOUNT_BANK_TAB_SLOTS_CHANGED"
+end
 
 -- A hover that says how many moves the item lock left out; it draws nothing while none is.
 local function lockHover(parent, region, count)
@@ -2516,6 +2634,7 @@ local function buildDock(owner, container)
     container.list = UI.List(host, {
         stateFill = true,
         emptyState = { becauseResolver = function()
+            if container.warbandUnread then return TEXT.openWarband() end
             if container.waitsOnBank then
                 return ask(owner, "MoveRefusalText", "house_closed") or TEXT.dockNothing()
             end
@@ -2570,7 +2689,8 @@ local function buildDock(owner, container)
         info = type(info) == "table" and info or { rules = 0, bankOpen = false }
         -- Moves switched off for this release stay listed, for the player to drag by hand.
         local listed = steps
-        if info.paused and type(rows) == "table" then listed = rows end
+        if (info.paused or info.manual) and type(rows) == "table" then listed = rows end
+        container.warbandUnread = info.warbandUnread
         -- Moves waiting on a bank that cannot be read yet are not "already match".
         container.waitsOnBank = #steps == 0 and not info.bankOpen
             and ((type(rows) == "table" and #rows > 0) or (info.pullsWaiting or 0) > 0)
@@ -2587,7 +2707,9 @@ local function buildDock(owner, container)
         else
             say(container.tasks, nil)
         end
-        if (info.rules or 0) == 0 and #listed == 0 then
+        if info.manual then
+            say(container.head, TEXT.byHand())
+        elseif (info.rules or 0) == 0 and #listed == 0 then
             say(container.head, TEXT.dockNoRules())
         elseif #listed == 0 then
             say(container.head, nil)
@@ -2691,7 +2813,7 @@ local function buildDock(owner, container)
         if container.bagsDue then container:Repaint() end
     end
     local function onDockEvent(_, event)
-        if event ~= "BAG_UPDATE_DELAYED" then
+        if event ~= "BAG_UPDATE_DELAYED" and event ~= "PLAYER_ACCOUNT_BANK_TAB_SLOTS_CHANGED" then
             container:Repaint()
             return
         end

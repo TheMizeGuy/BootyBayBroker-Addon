@@ -635,7 +635,7 @@ end
 -- player changed the quantity since. A mark with no `wrote` holds only while the line's revision
 -- does.
 function B.ours(mark, entry)
-    if mark == nil or entry.suffix ~= nil or mark.item ~= entry.itemId then return nil end
+    if mark == nil or entry.suffix ~= nil or entry.retailKey or mark.item ~= entry.itemId then return nil end
     if mark.wrote == nil then
         if mark.rev ~= entry.rev then return nil end
         return entry.qty, 0
@@ -702,7 +702,7 @@ function BBB:BoughtListPlan(listName, want, rows)
     for _, entry in ipairs(plan.lines) do
         local id = whole(entry.itemId, 1)
         entry.left = leftOf(self, entry)
-        if id ~= nil then onList[id] = (onList[id] or 0) + entry.left end
+        if id ~= nil and not entry.retailKey then onList[id] = (onList[id] or 0) + entry.left end
     end
     for _, row in ipairs(rows or {}) do
         local qty = row.qty - (onList[row.itemId] or 0)
@@ -787,7 +787,7 @@ function BBB:BoughtListWrite(listName, want, rows, addOnly)
                 and self:ShoppingLocalResetBought(entry.key, entry.remaining - was.covered) == true then
                 entry = self:ShoppingLocalLine(entry.key) or entry
             end
-            if entry.suffix == nil and (was == nil or was.rev ~= entry.rev) then
+            if entry.suffix == nil and not entry.retailKey and (was == nil or was.rev ~= entry.rev) then
                 self:BoughtSetLineMark(entry.id, entry.itemId, entry.rev, entry.qty, was and was.had or 0)
                 net[entry.key] = entry.qty
             end

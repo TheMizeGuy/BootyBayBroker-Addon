@@ -1300,24 +1300,6 @@ end
 
 -- ── A held verdict for a listing no check has read ──────────────────────────
 
--- Item classes (weapons, armor, battle pets, profession gear) whose Retail price blends every
--- version of an item, so it describes no single one. Item 82800, below, is the Pet Cage. Keep equal
--- to `ownScanPriceable` in `ScanStore.lua`; a test compares them.
-surface.HELD_BLENDED_CLASSES = { [2] = true, [4] = true, [17] = true, [19] = true }
-
-function surface.retailOneVersion(itemId)
-    if itemId == 82800 then return false end
-    local ns, reader = rawget(_G, "C_Item"), nil
-    if type(ns) == "table" then
-        local ok, fn = pcall(function() return ns.GetItemInfoInstant end)
-        if ok and type(fn) == "function" then reader = fn end
-    end
-    if reader == nil then reader = rawget(_G, "GetItemInfoInstant") end
-    if type(reader) ~= "function" then return false end
-    local ok, _, _, _, _, _, classID = pcall(reader, itemId)
-    return ok and type(classID) == "number" and not surface.HELD_BLENDED_CLASSES[classID]
-end
-
 -- Where a WoW Forever link names no version, the item key's suffix does. False for a suffix we have
 -- no version for.
 function surface.keyVariant(row)
@@ -1342,6 +1324,7 @@ end
 -- that item. `variant` false is a version no held price can describe.
 function surface.heldKey(row, version)
     local containers, link, itemId = BBB.Containers, row.link, row.itemId
+    if version == "retail" and ask("RetailItemHasOnePrice", itemId) ~= true then return nil end
     if type(link) ~= "string" then
         -- The modern house gives no link for the player's own commodity listings.
         if (tonumber(row.itemSuffix) or 0) <= 0 and surface.commodity(itemId) then
@@ -1369,7 +1352,6 @@ function surface.heldKey(row, version)
     if priceVariant ~= nil then return itemId .. ":" .. priceVariant, itemId, priceVariant end
     if forever and ask("ItemRollsSuffixes", itemId) == false then return itemId, itemId, nil end
     if representable ~= true or variant ~= nil then return nil end
-    if version == "retail" and not surface.retailOneVersion(itemId) then return nil end
     -- This item comes in versions, but the link names none.
     if forever and ask("ItemVersionKind", itemId) == "versions" then return nil end
     return itemId, itemId, nil
@@ -1624,8 +1606,22 @@ function surface.orderMine(snapshot, models)
     return models
 end
 
-function BBB:MyAuctionRowModels()
+-- Retail waits for a pause in posting before it asks the house. In the meantime show
+-- confirmed posts beside the last read, without giving them a market verdict.
+function surface.myRead()
     local snapshot = ask("AHOwnedSnapshot")
+    if not visitOpen or BBB.IS_RETAIL ~= true then return snapshot end
+    local current = type(snapshot) == "table" and snapshot.current ~= false
+    if current and not snapshot.pending then return snapshot end
+    local posts = ask("AHPostConfirmedListings", current and snapshot or nil)
+    if posts == nil then return snapshot end
+    if not current then snapshot = { current = true, rows = {}, pending = true } end
+    snapshot.posts = posts
+    return snapshot
+end
+
+function BBB:MyAuctionRowModels()
+    local snapshot = surface.myRead()
     if type(snapshot) ~= "table" or type(snapshot.rows) ~= "table" then return {} end
     local verdicts = scanVerdicts()
     local out, held = {}, nil
@@ -1668,18 +1664,23 @@ function BBB:MyAuctionRowModels()
             held = heldFor,
         }
     end
+    for _, post in ipairs(snapshot.posts or {}) do
+        out[#out + 1] = { index = "post:" .. post.auctionId, auctionId = post.auctionId,
+            itemId = post.itemId, link = post.link, count = post.count, ownUnitCopper = post.unitCopper,
+            status = "unknown", checked = false }
+    end
     return surface.orderMine(snapshot, out)
 end
 
---- Pane 1's own state: the auction house being open and this visit's read having
---- answered, and nothing else. Rows of this visit's read are shown while a fresher one
+--- Rows of this visit's read and confirmed Retail posts are shown while a fresher read
 --- is coming; an empty read says "nothing posted" only once it is whole and nothing
 --- newer is on its way (AHCancel.lua AHOwnedSnapshot's `current`, `pending` and `soldUnread`).
 --- A list that is awaited and not coming is "unanswered" (AHOwnedReadLost).
 function BBB:MyAuctionsState()
     if not visitOpen then return "ah_closed" end
-    local snapshot = ask("AHOwnedSnapshot")
+    local snapshot = surface.myRead()
     if type(snapshot) == "table" and snapshot.current ~= false then
+        if snapshot.posts ~= nil then return "ready" end
         if type(snapshot.rows) == "table" and #snapshot.rows > 0 then return "ready" end
         if snapshot.truncated or snapshot.incomplete then return "reading" end
         if not (snapshot.pending or snapshot.soldUnread) then return "ready" end
@@ -2099,7 +2100,8 @@ function BBB:AuctioningConfirmClient(post)
     surface.noteActive()
     local shown = nil
     if shownHeld ~= nil and shownHeld.taskUid == selected then
-        shown = { quantity = shownHeld.quantity, unitCopper = shownHeld.unitCopper }
+        shown = { quantity = shownHeld.quantity, unitCopper = shownHeld.unitCopper,
+            retailKey = shownHeld.retailKey }
     end
     surface.notePostSent(selected, { opts = shown })
     local ok, reason = Surface.send(surface.postCalls, "AHPostConfirmPostItem", selected, shown)
@@ -4409,7 +4411,7 @@ function surface.filterOffered()
 end
 
 function surface.filterActive()
-    return (surface.filterQuery ~= "" or surface.filterState ~= "all")
+    return (surface.exactFilter ~= nil or surface.filterQuery ~= "" or surface.filterState ~= "all")
         and surface.filterOffered()
 end
 
@@ -4419,12 +4421,14 @@ function surface.rowName(model)
     local ns = rawget(_G, "C_Item")
     if model.itemId ~= nil and type(ns) == "table" and type(ns.GetItemNameByID) == "function" then
         local ok, read = pcall(ns.GetItemNameByID, model.itemId)
+        read = BBB.PlainValue(read)
         if ok and type(read) == "string" and read ~= "" then return read end
     end
     if model.itemId ~= nil then
         local get = type(ns) == "table" and ns.GetItemInfo or rawget(_G, "GetItemInfo")
         if type(get) == "function" then
             local ok, read = pcall(get, model.itemId)
+            read = BBB.PlainValue(read)
             if ok and type(read) == "string" and read ~= "" then return read end
         end
     end
@@ -4433,12 +4437,18 @@ function surface.rowName(model)
     return nil
 end
 
+function surface.variantMatches(model, exact)
+    return type(model) == "table" and model.itemId == exact.itemId and model.source == "local"
+        and ask("AHPostRetailKey", model.taskUid) == exact.key
+end
+
 function surface.filterPasses(model)
     if not surface.filterActive() then return true end
     if surface.filterState ~= "all" and rowBadgeKey(model, surface.postingOff,
         surface.queueRunning, surface.away, surface.searchesSpent) ~= surface.filterState then
         return false
     end
+    if surface.exactFilter then return surface.variantMatches(model, surface.exactFilter) end
     if surface.filterQuery ~= "" then
         local name = surface.rowName(model)
         if name == nil or not UI.SearchFold(name):find(surface.filterQuery, 1, true) then
@@ -4469,7 +4479,7 @@ function surface.filterNeed()
     return surface.pressHeight("dock") + themeSpace("sm", 4)
 end
 
-function surface.setFilter(query, state)
+function surface.setFilter(query, state, exact)
     local changed, ours = false, selected ~= nil and selected == surface.ownPick
     if query ~= nil then
         -- The player is choosing for themselves, so the page picks nothing.
@@ -4477,6 +4487,7 @@ function surface.setFilter(query, state)
         local raw = tostring(query)
         local folded = UI.SearchFold((raw:gsub("^%s+", ""):gsub("%s+$", "")))
         surface.filterRaw = raw
+        if surface.exactFilter ~= exact then surface.exactFilter, changed = exact, true end
         if folded ~= surface.filterQuery then surface.filterQuery, changed = folded, true end
     end
     if state ~= nil and state ~= surface.filterState then
@@ -4493,13 +4504,30 @@ function surface.setFilter(query, state)
 end
 
 -- Only narrows the list: it picks, prices and posts nothing.
-function BBB:AuctioningShowItem(itemId)
+function BBB:AuctioningShowItem(itemId, retailKey)
+    itemId = BBB.PlainValue(itemId)
     if type(itemId) ~= "number" or not surface.filterOffered() then return false end
+    local exact
+    if type(retailKey) ~= "nil" then
+        retailKey = BBB.PlainValue(retailKey)
+        if BBB.IS_RETAIL ~= true or type(BBB.RetailVariantItemId) ~= "function"
+            or BBB.RetailVariantItemId(retailKey) ~= itemId then return false end
+        exact = { itemId = itemId, key = retailKey }
+        local found = false
+        for _, model in ipairs(queueRows()) do
+            if surface.variantMatches(model, exact) then found = true break end
+        end
+        if not found then return false end
+    end
     local name = surface.rowName({ itemId = itemId })
+    if exact and type(BBB.RetailVariantName) == "function" then
+        local ok, full = pcall(BBB.RetailVariantName, exact.key, name)
+        if ok and type(full) == "string" and full ~= "" then name = full end
+    end
     if not name or (rulesOpen and self:AuctioningToggleRules(false)) then return false end
     surface.releaseSearchFocus()
     if selected then moveFocus(nil, false) end
-    if not surface.setFilter(name, "all") then self:AuctioningRefresh() end
+    if not surface.setFilter(name, "all", exact) then self:AuctioningRefresh() end
     return true
 end
 
@@ -6592,7 +6620,8 @@ function surface.settleEdge(view, bar, primary)
         -- Another held post makes this a new press.
         local held = (shownHeld ~= nil and shownHeld.taskUid == selected) and shownHeld or nil
         key = table.concat({ "client", tostring(selected),
-            tostring(held and held.quantity), tostring(held and held.unitCopper) }, "\1")
+            tostring(held and held.quantity), tostring(held and held.unitCopper),
+            tostring(held and held.retailKey) }, "\1")
     elseif edge == bar.build then
         key = "build"
     end
@@ -6732,7 +6761,7 @@ function surface.figuresKey(uid, row, quantity, unit, acceptDiff)
     return table.concat({ tostring(uid), tostring(row.itemId), tostring(row.variant),
         tostring(row.shapeKey), tostring(quantity), tostring(row.stackSize),
         tostring(row.numStacks), tostring(unit), tostring(row.durationHours),
-        tostring(acceptDiff == true) }, "\1")
+        tostring(acceptDiff == true), tostring(surface.exactFilter and surface.exactFilter.key) }, "\1")
 end
 
 function surface.pressFigures(ctx)
@@ -6795,6 +6824,9 @@ function surface.boxStop(ctx)
         return { reason = "price_refused" }
     end
     local opts = (uid ~= nil and type(ctx.opts) == "table") and ctx.opts or nil
+    if opts and opts.retailKey ~= (surface.exactFilter and surface.exactFilter.key) then
+        return { reason = "quote_changed" }
+    end
     local row = uid ~= nil and ask("AHPostRow", uid) or nil
     if opts ~= nil and opts.termsKey ~= nil and type(row) == "table"
         and row.termsKey ~= opts.termsKey then
@@ -7268,6 +7300,7 @@ end
 local function buildBar(view, host)
     local bar = UI.ActionBar(host, {
         family = "post",
+        coinRoom = BBB.IS_RETAIL and UI.LIST_FIGURES_COIN_ROOM or nil,
         -- Keeps the word "total" where the figures do not all fit.
         labelFigures = true,
         combatSentence = TEXT.combat,
@@ -8617,7 +8650,7 @@ local function readingKey(uid, row, sourceName)
         tostring(row.durationHours),
         tostring(diff and diff.kind), tostring(diff and diff.was),
         tostring(diff and diff.now),
-        tostring(sourceName), tostring(row.termsKey),
+        tostring(sourceName), tostring(row.termsKey), tostring(surface.exactFilter and surface.exactFilter.key),
     }, "\1")
 end
 
@@ -10298,8 +10331,8 @@ local function paintBar(view, state)
         -- For a held post, these are the figures its press hands back.
         local quantity, unit, total, held = pressPost(row)
         if held ~= nil then
-            shownHeld = { taskUid = uid, quantity = held.quantity,
-                unitCopper = held.unitCopper }
+            shownHeld = { taskUid = uid, quantity = held.quantity, unitCopper = held.unitCopper,
+                retailKey = surface.exactFilter and surface.exactFilter.key or held.retailKey }
         elseif shownHeld ~= nil and shownHeld.taskUid == uid then
             shownHeld = nil
         end
@@ -10366,7 +10399,8 @@ local function paintBar(view, state)
             -- The quantity goes along, so a press that would list another count than the bar showed
             -- posts nothing.
             local opts = { unitCopper = unit, termsKey = row.termsKey, shapeKey = row.shapeKey,
-                figures = figures, quantity = tonumber(quantity) }
+                figures = figures, quantity = tonumber(quantity),
+                retailKey = surface.exactFilter and surface.exactFilter.key }
             if acceptDiff then opts.acceptDiff = true end
             -- Set before arming, so the press is not drawn ready for a moment while the gate is
             -- shut.
@@ -10659,13 +10693,16 @@ function BBB:AuctioningRefresh()
         advanceFrom = nil
         advanceAfterPost(from)
     end
-    -- A lock can take the picked row off the list; then drop the pick without a message.
+    -- A lock can hide the pick, or a bag change can replace it with another version.
     local lockMoved = surface.lockMoved or surface.pickedLocked()
     surface.lockMoved = nil
-    if lockMoved and selected ~= nil and not pressInFlight()
-        and type(ask("AHPostRow", selected)) ~= "table" then
-        surface.ownPick = nil
-        moveFocus(nil, true)
+    if (lockMoved or surface.exactFilter) and selected ~= nil and not pressInFlight() then
+        local row = ask("AHPostRow", selected)
+        if type(row) ~= "table"
+            or (surface.exactFilter and not surface.variantMatches(row, surface.exactFilter)) then
+            surface.ownPick = nil
+            moveFocus(nil, true)
+        end
     end
     -- Set the money form first: the refill writes the rows' sentences with it.
     for _, view in ipairs(views) do
@@ -10882,6 +10919,13 @@ syncDataEvents = function()
     if type(method) ~= "function" then return dataRegistered end
     for _, event in ipairs(DATA_EVENTS) do
         pcall(method, frame, event)
+    end
+    if BBB.IS_RETAIL == true then
+        -- A confirmed post can leave before the house first lists it.
+        for _, event in ipairs({ "AUCTION_CANCELED", "AUCTION_HOUSE_AUCTIONS_EXPIRED",
+            "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION" }) do
+            pcall(method, frame, event)
+        end
     end
     dataRegistered = want
     -- On Retail and WoW Forever the press follows the game's gate as Blizzard's own Sell tab does.

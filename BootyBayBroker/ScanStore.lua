@@ -51,7 +51,7 @@ end
 -- What one flat or nested row weighs in packed rows, by its size in the file.
 local EXPORT_FLAT_ROW_WEIGHT = 4
 -- Set only for a known client. WoW Forever's cap per scan stays unset because it follows
--- `APP_INFO`, which loads after this file; Retail writes no export.
+-- `APP_INFO`, which loads after this file; Retail uses a separate store.
 if BBB.INTERFACE and BBB:GetGameVersion() ~= "retail" then
     if BBB:GetGameVersion() ~= "forever" then
         BBB.SCAN_MAX_ROWS = BBB.SCAN_MAX_ROWS or defaultScanMaxRows()
@@ -138,8 +138,7 @@ shared.registerExportStoredListener = registerExportStoredListener
 -- until a newer scan replaces it.
 local LOCAL_SCAN_STORE = "localScanPrices"
 
--- Whether a scan stays on this computer. Retail is decided by edition alone, so no other rule can
--- send a Retail scan to the export.
+-- Retail always writes its own summary here. A whole listing upload has a separate store.
 local function localStoreOnly(region)
     if type(BBB.IsStandalone) == "function" and BBB:IsStandalone() then return true end
     local okVersion, version = pcall(BBB.GetGameVersion, BBB)
@@ -1657,8 +1656,7 @@ records.maxRows = scanMaxRows
 
 records.variantsOpen = variantsOpen
 
--- Only WoW Forever's scans become published prices, item by item. An unreadable version counts as
--- another edition.
+-- Only WoW Forever sends the item-by-item feed in an ordinary scan export.
 function records.sweepIsFeed()
     local ok, version = pcall(BBB.GetGameVersion, BBB)
     return ok and version == "forever"
@@ -1681,13 +1679,6 @@ end
 
 -- ── What a Retail scan may price ─────────────────────────────────────────────
 --
--- One price per item id is true only where listings do not differ by item level, bonus or species.
--- So weapons (class 2), armor (4), battle pets (17), profession equipment (19) and Pet Cages
--- (82800) get none, nor does an item whose class cannot be read. `ScanPrices.lua` applies this
--- again when it rebuilds prices at login.
-local OWN_SCAN_VARIANT_CLASSES = { [2] = true, [4] = true, [17] = true, [19] = true }
-local OWN_SCAN_VARIANT_ITEM_IDS = { [82800] = true }
-
 -- `C_Item`'s function, or the global that older clients have instead.
 function records.itemClassReader()
     local ns = rawget(_G, "C_Item")
@@ -1700,10 +1691,8 @@ function records.itemClassReader()
 end
 
 function records.ownScanPriceable(itemId, reader)
-    if OWN_SCAN_VARIANT_ITEM_IDS[itemId] or type(reader) ~= "function" then return false end
-    local ok, _, _, _, _, _, classID = pcall(reader, itemId)
-    if not ok or type(classID) ~= "number" then return false end
-    return not OWN_SCAN_VARIANT_CLASSES[classID]
+    if type(BBB.RetailItemHasOnePrice) ~= "function" or type(reader) ~= "function" then return false end
+    return BBB:RetailItemHasOnePrice(itemId, reader)
 end
 
 -- Stores a scan, adopts its prices and reports it. Returns whether it was stored, the refusal, and
@@ -1740,6 +1729,9 @@ function records.store(rows, opts)
     if stored and type(envelope) == "table"
         and (envelope.auctionsPacked ~= nil or envelope.auctionsFlat ~= nil) then
         sharedRows = exportRowCount(envelope)
+    elseif stored and opts.retailVisit and shared.retail then
+        local ok, saved = pcall(shared.retail.saveCapture, opts.retailVisit, envelope)
+        if ok then sharedRows = saved end
     end
     local priced = opts.priced == "none" and "none"
         or (stored and opts.priced == "whole" and "whole") or nil

@@ -223,11 +223,30 @@ function PostSteps.paint(editor, row, lines, width, take, priceLine, floor)
     call(strip.lead, "SetPoint", "LEFT", editor, "TOPLEFT", x, -0.5 * line)
     call(strip.lead, "SetWidth", math.max(1, lead))
     call(strip.lead, "Show")
-    for _, spot in ipairs(placed) do
+    -- Share spare room only after choosing the steps, so wider coins never cost a price or a count.
+    local last, shift = placed[#placed], 0
+    local spare = BBB.IS_RETAIL and right - last.x - last.width or 0
+    for index, spot in ipairs(placed) do
+        local extra = 0
+        if spare > 0 then
+            local text = BBB.PlainValue(call(spot.chip.money, "GetText"))
+            local coins = 0
+            if type(text) == "string" then
+                for size in text:gmatch("|TInterface\\MoneyFrame\\UI%-%a+Icon:%d+:(%d+)") do
+                    coins = coins + tonumber(size)
+                end
+            end
+            extra = math.min(math.floor(spare / (#placed - index + 1)),
+                math.ceil(coins * (UI.LIST_FIGURES_COIN_ROOM - 1)))
+            if extra > 0 then
+                call(spot.chip.money, "SetWidth", math.ceil(textWidth(spot.chip.money)) + extra)
+            end
+        end
         call(spot.chip, "ClearAllPoints")
-        call(spot.chip, "SetPoint", "LEFT", editor, "TOPLEFT", spot.x, -0.5 * line)
-        call(spot.chip, "SetWidth", spot.width)
+        call(spot.chip, "SetPoint", "LEFT", editor, "TOPLEFT", spot.x + shift, -0.5 * line)
+        call(spot.chip, "SetWidth", spot.width + extra)
         call(spot.chip, "Show")
+        shift, spare = shift + extra, spare - extra
     end
     -- A chip that was filled but did not fit is cleared.
     for index = #placed + 1, #strip.chips do

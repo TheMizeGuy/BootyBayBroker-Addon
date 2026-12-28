@@ -668,8 +668,8 @@ function own.buildHeader(view, root)
     if header.drop == nil then
         header.drop = UI.ItemDropTarget(header, {
             height = press,
-            onItem = function(itemId)
-                BBB:ShoppingAddItem(itemId, 1)
+            onItem = function(itemId, link)
+                BBB:ShoppingAddItem(itemId, 1, nil, nil, nil, { retailKey = own.retailPick(itemId, link) })
                 if header.drop ~= nil then header.drop:Clear() end
             end,
         })
@@ -735,6 +735,16 @@ function own.buildHeader(view, root)
         header.messageRoom = UI.TextBlock(header, { maxLines = 1, font = "small",
             color = "text.mid" })
         call(header.messageRoom, "Hide")
+        if type(BBB.RetailVariantName) == "function" then
+            call(header.message, "HookScript", "OnEnter", function(self)
+                if not own.message or self._variantHover ~= own.message then return end
+                local tip, full = _G.GameTooltip, own.safeText(own.message.text)
+                if full and call(tip, "SetOwner", self, "ANCHOR_TOP") then
+                    own.tipLine(tip, "title", full)
+                    call(tip, "Show")
+                end
+            end)
+        end
     end
 
     return header
@@ -1334,6 +1344,7 @@ local function buildDetail(view, root)
     -- The bar may gain or lose a row after the paint (combat, a stale reading). `OnHeight` then
     -- lays the pane out again, but never from inside this file's own paint.
     detail.bar = UI.ActionBar(detail, { family = "buy", contextYields = true, splitName = true,
+        coinRoom = BBB.FIRST_OPEN and UI.LIST_FIGURES_COIN_ROOM or nil,
         -- Watch's states, and a feed's, swap Enable Buy next and Buy next: one place for both.
         tryAtPrimary = view.kind == "watch" or view.feed ~= nil,
         -- Names the button that comes back after combat; on a row the player buys by hand no Buy
@@ -1920,6 +1931,7 @@ local function buildView(container, host, kind)
                 and own.viewTask(view) or nil
             if held ~= nil and view.provider.indexOf[held.taskUid] ~= nil then
                 if held.feed ~= nil then own.feedAgain(held) end
+                if held.retailKey then own.readPicked(held.taskUid) end
                 -- A line that was brought up because a merchant sells it for less is now the
                 -- player's own pick.
                 if own.atMerchant(held) then
@@ -2530,6 +2542,23 @@ function own.layoutHeader(view, width, squeeze, toggle, fresh)
     return height
 end
 
+-- Drop the picker's list name first. If the version still runs over, keep the full message on hover.
+function own.fitListMessage(line, width)
+    local message = own.message
+    if line._variantHover and message then line:SetUntrusted(message.text) end
+    line._variantHover = nil
+    if message and textWidth(line.text) > width then
+        local short = message.short or own.addedShort(message.text)
+        if short then line:SetUntrusted(short) end
+        if message.variantSummary and textWidth(line.text) > width then
+            line:SetUntrusted(message.variantSummary)
+            line._variantHover = message
+        end
+    end
+    own.messageHover(line)
+    if line._variantHover then own.setHover(line, true) end
+end
+
 -- The header on Retail and WoW Forever; answers its height. Everything has a place of its own
 -- whatever is drawn, so no row of the list under it moves on a pick, an add or a sentence. Where a
 -- list's name could not stand whole beside New list and the menu, those go to a row of their own
@@ -2626,13 +2655,7 @@ function own.layoutListHeader(view, width, squeeze, toggle, fresh)
     if shownFlag(line) then
         line:SetTextWidth(lineWidth)
         call(line, "SetWidth", lineWidth)
-        -- An add too long for the one line says it without the list's name, which the picker
-        -- over it already shows; only then is the item's name cut.
-        if textWidth(line.text) > lineWidth then
-            local short = own.message and (own.message.short or own.addedShort(own.message.text)) or nil
-            if short ~= nil then line:SetUntrusted(short) end
-        end
-        own.messageHover(line)
+        own.fitListMessage(line, lineWidth)
         height = line:ContentHeight() or 0
         call(line, "SetHeight", height)
     end
@@ -2664,6 +2687,9 @@ function own.awayLine(view, width)
     if line == nil or not header._lineAway then return 0 end
     line:SetTextWidth(width)
     call(line, "SetWidth", width)
+    if line._variantHover or (own.message and own.message.variantSummary) then
+        own.fitListMessage(line, width)
+    end
     local height = line:ContentHeight() or 0
     call(line, "SetHeight", height)
     return height > 0 and (height + themeSpace("sm", 4)) or 0
@@ -3529,13 +3555,15 @@ function own.fitWatchSubline(view, pane)
     if (call(list, "HasSubline") == true) ~= want then list:SetSubline(want) end
 end
 
--- The same second line for Shopping on WoW Forever. Once shown it stays until the view is shown
+-- The same second line for Shopping. Once shown it stays until the view is shown
 -- again or resized, so an arriving answer never moves a row.
 function own.fitShopSubline(view, pane)
     local list = view.list
     if type(list) ~= "table" or type(list.SetSubline) ~= "function" then return end
     local want, changed = false, false
-    if pane == true and own.versionLines() then want, changed = own.shopNamesFold(view) end
+    if pane == true and (own.versionLines() or type(BBB.RetailVariantKey) == "function") then
+        want, changed = own.shopNamesFold(view)
+    end
     if want then
         view._sublineHeld = true
     elseif pane == true and view._sublineHeld then
@@ -3628,7 +3656,20 @@ function own.shopNamesFold(view)
     local folds = false
     for index, task in ipairs(rows) do
         local suffix, itemId = tonumber(task.suffix), provider.itemIds[index]
-        if itemId ~= nil and (suffix == nil or suffix == 0) and view._openingNames
+        if task.retailKey then
+            folds = true
+            if provider.nameFolds[task.retailKey] == nil then
+                -- Split only a client name. Two cages can name different species.
+                local ok, name, tail = pcall(BBB.RetailVariantName, task.retailKey, nil, true)
+                local split = ok and name and tail and splitPlainName(probe,
+                    name:sub(1, #name - #tail), room, laid) or false
+                if split then
+                    split.whole, split.below = name, split.below .. tail
+                    changed = true
+                end
+                provider.nameFolds[task.retailKey] = split
+            end
+        elseif itemId ~= nil and (suffix == nil or suffix == 0) and view._openingNames
             and not view._openingNames[itemId] then
             local split = provider.nameFolds[itemId]
             if split == nil then
@@ -3820,7 +3861,10 @@ function own.watchHeadsNeed(view)
         local itemId, suffix = provider.itemIds[index], tonumber(task.suffix)
         if itemId ~= nil then
             local name = nil
-            if suffix ~= nil and suffix > 0 then
+            if task.retailKey then
+                local got, tail = own.versionName(itemId, nil, task.retailKey)
+                name = folded and got:sub(1, #got - #tail) or got
+            elseif suffix ~= nil and suffix > 0 then
                 local got, _, tail = ask("ItemVersionName", itemId, suffix)
                 if type(got) == "string" and got ~= "" then
                     name = (folded and tail ~= nil) and got:sub(1, #got - #tail) or got
@@ -5327,6 +5371,12 @@ local function paintRunStrip(view)
     -- With nothing to run there is no button and no empty bar, but a run in progress always keeps
     -- its Stop.
     local offered = state.running or #view.provider.rows > 0
+    local manualOnly = offered and not state.running and view.provider.rows[1].retailKey ~= nil
+    if manualOnly then
+        for _, row in ipairs(view.provider.rows) do
+            if not row.retailKey then manualOnly = false break end
+        end
+    end
     view.runOffered = offered and true or false
     local compact = view.mode == "compact"
     setShown(strip.toggle, offered and not compact)
@@ -5360,6 +5410,8 @@ local function paintRunStrip(view)
         if releaseOff then
             call(toggle, "SetReason", "SHOP_RELEASE_OFF", "Buying from lists is paused for now;"
                 .. " buy in the auction house's own window meanwhile.")
+        elseif manualOnly and not over then
+            call(toggle, "SetReason", "SHOP_SEARCH", "Search this item")
         elseif away then
             call(toggle, "SetReason", "SHOP_RUN_AT_HOUSE",
                 "Open the auction house to run the list.")
@@ -5419,6 +5471,9 @@ local function paintRunStrip(view)
         sentenceOnly = true
     elseif state.stopped == "done" and own.summed then
         clearBlock(strip.progress)
+        sentenceOnly = true
+    elseif state.stopped == "done" and (state.manual or 0) > 0 then
+        strip.progress:SetResolver(function() return TEXT.runProgress(state.searched, state.total + state.manual) end)
         sentenceOnly = true
     elseif state.stopped == "done" then
         strip.progress:SetResolver(TEXT.runDone)

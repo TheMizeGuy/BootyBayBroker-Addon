@@ -34,6 +34,13 @@ local INVOICE_ABSENT_COMPONENT = "nil"
 local INVOICE_BUCKET_SECONDS = 300
 -- How far apart two readings of one letter may name its expiry.
 local INVOICE_EXPIRY_SLACK_SECONDS = 5
+-- A stale reading may fit an otherwise unmatched receipt after the precise matches are settled.
+local INVOICE_RECHECK_SECONDS = 30
+-- What an auction house's letter has to live as it is sent, and after how long a complete list has it: the
+-- client asks for new mail once a minute, and two readings of an expiry differ.
+local INVOICE_LIFE_SECONDS, INVOICE_LISTED_SECONDS = 30 * 86400, 60 + 2 * INVOICE_EXPIRY_SLACK_SECONDS
+-- A take answers for the letter that reads its expiry, or else for one up to a step off: the days left are coarse.
+local TAKE_REACH = { INVOICE_EXPIRY_SLACK_SECONDS, INVOICE_BUCKET_SECONDS }
 local LATE_TAKE_SECONDS = 5
 
 local MAX_INVOICE_TEXT_BYTES = 1024
@@ -148,6 +155,7 @@ local function freshState(owner)
         rescanAt = nil,
         rescanArmed = false,
         invoicePresent = nil,
+        invoiceWhole = false,
         invoiceRetired = {},
         invoiceRetiredOrder = {},
         invoiceVisible = nil,
@@ -360,7 +368,7 @@ local function fullCollection(self)
     if not ok or not region then return false end
     local allowed
     ok, allowed = pcall(self.CharacterCollectionAllowed, self, region)
-    return ok and allowed and true or false
+    return ok and allowed and not self:RegionUnsettled() and true or false
 end
 
 -- ── The invoice pass ────────────────────────────────────────────────────────
@@ -478,7 +486,7 @@ end
 -- whole. The server may refuse a take, and no event says which one it answers, so the proof is the
 -- letter itself, listed emptied after the player asked for it, or the purse just past the close.
 
--- `invoiceTakes`: proven takes that no identity has answered for yet. `invoiceAsked`: takes without
+-- `invoiceTakes`: proven takes that no letter has answered for yet. `invoiceAsked`: takes without
 -- proof, none further down the list than `invoiceReach`. `invoiceEmptied`: the letters that stood
 -- emptied at the last look. `invoiceShows`: this client lists such letters. `invoiceLate`: what
 -- the close at `invoiceShutAt` left without proof. `purse`: the gold last read, which `untold` copper
@@ -528,10 +536,17 @@ local function pullLike(ask, letters)
     return at ~= nil and table.remove(letters, at) ~= nil
 end
 
-local function creditInvoiceTake(tuple, bucket)
-    local credits = state.invoiceTakes[tuple] or {}
-    state.invoiceTakes[tuple] = credits
-    credits[bucket] = (credits[bucket] or 0) + 1
+-- How far a take is from being of this letter, or nil. Equal sales differ in nothing but their expiry, and each keeps
+-- its receipt by it, so a take that went to the wrong one would double the letter that is still there. The receipts
+-- of equal purchases move along the list, so any of the same five minutes' step answers.
+local function takeFrom(take, mail)
+    if take.tuple ~= mail.tuple then return nil end
+    if mail.sale then return math.abs(take.epoch - mail.epoch) end
+    return math.abs(take.bucket - mail.bucket) * INVOICE_BUCKET_SECONDS
+end
+
+local function creditInvoiceTake(ask)
+    state.invoiceTakes[#state.invoiceTakes + 1] = ask
 end
 
 -- Credits the takes whose letters stand emptied now and did not at the last look, one take a letter:
@@ -552,7 +567,7 @@ local function proveInvoiceTakes(stood)
         for i = 1, #state.invoiceAsked do
             local ask = state.invoiceAsked[turn == 1 and i or #state.invoiceAsked + 1 - i]
             if not proven[ask] and (turn == 2 or not ask.doubted) and pullLike(ask, fresh) then
-                creditInvoiceTake(ask.tuple, ask.bucket)
+                creditInvoiceTake(ask)
                 state.invoiceShows, state.untold, proven[ask] = true, state.untold + ask.money, true
             end
         end
@@ -568,20 +583,21 @@ end
 local function proveLateTakes(rise)
     local late = state.invoiceLate
     if #late == 0 or nowSeconds() - state.invoiceShutAt > LATE_TAKE_SECONDS then return end
-    local sum, found = 0, nil
+    local sum, found, equal = 0, nil, nil
     for i, ask in ipairs(late) do
         sum = sum + ask.money
         if ask.money == rise then
             -- Two sales of the same gold that differ, if only in their expiry: it names neither.
             if found and (late[found].tuple ~= ask.tuple or late[found].bucket ~= ask.bucket) then return end
-            found = found or i
+            found, equal = found or i, found ~= nil
         end
     end
     if found then
-        local ask = table.remove(late, found)
-        creditInvoiceTake(ask.tuple, ask.bucket)
+        -- Of equals within one step the first is credited, but the gold may be of any.
+        late[found].either = equal
+        creditInvoiceTake(table.remove(late, found))
     elseif sum == rise then
-        for _, ask in ipairs(late) do creditInvoiceTake(ask.tuple, ask.bucket) end
+        for _, ask in ipairs(late) do creditInvoiceTake(ask) end
         state.invoiceLate = {}
     end
 end
@@ -793,6 +809,10 @@ local function considerInvoice(self, pass, invoice, serverNow)
         emptied = invoice.emptied,
         bucket = bucket,
         claimed = claimed,
+        tuple = cells.tuple,
+        epoch = epoch,
+        sale = not pass.hold and invoice.invoiceType == "seller",
+        paid = not pass.hold and (invoice.money or 0) > 0,
         details = details,
     }
     pass.candidates[#pass.candidates + 1] = candidate
@@ -842,7 +862,146 @@ local function observeInvoice(self, pass, index, sender, subject, attachedMoney,
 end
 
 -- ── Identity: which pre-image each mail of a sweep holds ─────────────────────
--- Matched in three passes over the whole sweep, never taken from a mail's position, which moves:
+function HELD.family(candidate, bucket)
+    return candidate.prefix .. tostring(bucket) .. candidate.suffix
+end
+
+-- For equal prices the order of expiry never needs to cross. Pair as many dates as possible,
+-- then take the smallest total drift. The closest pair alone can strand its neighbour.
+function HELD.matchGroup(group, held, seen, slack)
+    local letters, rows = group.letters, group.rows
+    if #rows == 0 then return 0 end
+    table.sort(letters, function(a, b)
+        if a.details.expiryEpoch ~= b.details.expiryEpoch then return a.details.expiryEpoch < b.details.expiryEpoch end
+        return a.order < b.order
+    end)
+    table.sort(rows, function(a, b)
+        if a.expiry ~= b.expiry then return a.expiry < b.expiry end
+        if a.bucket ~= b.bucket then return a.bucket < b.bucket end
+        return a.occurrence < b.occurrence
+    end)
+    local function pair(c, row)
+        c.holds, c.holdsBucket, held[row.key] = row.key, row.bucket, true
+        -- A change of account or consent can require another booking under the original key.
+        if not seen(row.key) then c.renew = row.occurrence end
+    end
+    local function distance(c, row)
+        return math.abs(c.details.expiryEpoch - row.expiry)
+    end
+    -- The ordinary re-read needs no table of alternatives, even for fifty identical letters.
+    if #letters == #rows then
+        local all = true
+        for i, c in ipairs(letters) do
+            if distance(c, rows[i]) > slack then all = false break end
+        end
+        if all then
+            for i, c in ipairs(letters) do pair(c, rows[i]) end
+            return #letters
+        end
+    end
+    -- One more match outweighs the drift of every letter together.
+    local score, worth = { [0] = {} }, #letters * slack + 1
+    for j = 0, #rows do score[0][j] = 0 end
+    for i, c in ipairs(letters) do
+        local best, before = { [0] = 0 }, score[i - 1]
+        for j, row in ipairs(rows) do
+            local gap = distance(c, row)
+            local skip = math.max(before[j], best[j - 1])
+            best[j] = gap <= slack and math.max(skip, before[j - 1] + worth - gap) or skip
+        end
+        score[i] = best
+    end
+    local i, j, matched = #letters, #rows, 0
+    while i > 0 and j > 0 do
+        if score[i][j] == score[i - 1][j] then
+            i = i - 1
+        elseif score[i][j] == score[i][j - 1] then
+            j = j - 1
+        else
+            pair(letters[i], rows[j])
+            matched = matched + 1
+            i, j = i - 1, j - 1
+        end
+    end
+    return matched
+end
+
+-- Whether a complete list read at `at` shows every sale that runs out with this one, since they were sent together.
+function HELD.sentBefore(epoch, at)
+    return type(at) == "number" and at - (epoch - INVOICE_LIFE_SECONDS) > INVOICE_LISTED_SECONDS
+end
+
+-- An identity that only a list without its letter had retired is live again.
+function HELD.revive(self, preImage)
+    state.invoiceRetired[preImage] = nil
+    for i = #state.invoiceRetiredOrder, 1, -1 do
+        if state.invoiceRetiredOrder[i] == preImage then table.remove(state.invoiceRetiredOrder, i) end
+    end
+    addonAnswer(self, "ReviveLedgerObservation", preImage)
+end
+
+-- Each pass has a single character and market. Gather the three possible buckets only once
+-- per sale tuple, so a stack of identical letters costs one lookup per identity.
+function HELD.matchDated(self, candidates, held, seen, retired, previous, lost)
+    local wanted, groups = {}, {}
+    for order, c in ipairs(candidates) do
+        if not c.claimed and c.details.invoiceType == "seller" then
+            local group = groups[c.suffix]
+            if not group then
+                group = { letters = {}, rows = {}, gone = {}, buckets = {} }
+                groups[c.suffix] = group
+            end
+            c.order = order
+            group.letters[#group.letters + 1] = c
+            -- A damaged saved expiry can overflow. Adding one to it would never advance a numeric loop.
+            for _, bucket in ipairs({ c.bucket, c.bucket - 1, c.bucket + 1 }) do
+                if not group.buckets[bucket] then
+                    local family = HELD.family(c, bucket)
+                    group.buckets[bucket], wanted[family] = family, true
+                end
+            end
+        end
+    end
+    if not next(wanted) then return {} end
+    local dates = addonAnswer(self, "LedgerInvoiceExpiries", wanted) or {}
+    for _, group in pairs(groups) do
+        for bucket, family in pairs(group.buckets) do
+            for n, expiry in pairs(dates[family] or {}) do
+                local key = family .. n
+                local live = not held[key] and not retired(key) and (not previous or previous[key])
+                if live or not held[key] and lost(key, expiry) then
+                    local rows = live and group.rows or group.gone
+                    rows[#rows + 1] = { key = key, bucket = bucket, occurrence = n, expiry = expiry }
+                end
+            end
+        end
+        local matched = HELD.matchGroup(group, held, seen, INVOICE_EXPIRY_SLACK_SECONDS)
+        if matched < #group.letters and #group.gone > 0 then
+            -- A letter that still holds its money was never collected, whatever list left it out.
+            local back = { letters = {}, rows = group.gone }
+            for _, c in ipairs(group.letters) do
+                if c.paid and not c.holds then back.letters[#back.letters + 1] = c end
+            end
+            matched = matched + HELD.matchGroup(back, held, seen, INVOICE_EXPIRY_SLACK_SECONDS)
+            for _, c in ipairs(back.letters) do
+                if c.holds then HELD.revive(self, c.holds) end
+            end
+        end
+        if matched < #group.letters and #group.rows > 0 then
+            local left = { letters = {}, rows = {} }
+            for _, c in ipairs(group.letters) do
+                if not c.holds then left.letters[#left.letters + 1] = c end
+            end
+            for _, row in ipairs(group.rows) do
+                if not held[row.key] then left.rows[#left.rows + 1] = row end
+            end
+            HELD.matchGroup(left, held, seen, INVOICE_RECHECK_SECONDS)
+        end
+    end
+    return dates
+end
+
+-- For letters that could not be matched by their dates:
 -- 1. a mail takes the lowest known identity of its own bucket that is free and not retired;
 -- 2. else one in a neighbouring bucket, since `daysLeft` is coarse, but only one the last sweep
 --    held;
@@ -870,20 +1029,21 @@ local function resolveInvoiceIdentities(self, pass)
     end
     local retiredCache = {}
     local function retired(preImage)
-        if state.invoiceRetired[preImage] then return true end
+        local mark = state.invoiceRetired[preImage]
+        if mark == true then return true end
         local known = retiredCache[preImage]
         if known == nil then
             if journal then
                 known = journal[preImage] ~= nil and journal[preImage].g == true
             else
-                known = addonAnswer(self, "LedgerObservationRetired", preImage) and true or false
+                known = addonAnswer(self, "LedgerObservationRetired", preImage) or false
             end
             retiredCache[preImage] = known
         end
-        return known
+        return known or mark or false
     end
     local function preImageOf(candidate, bucket, occurrence)
-        return candidate.prefix .. tostring(bucket) .. candidate.suffix .. tostring(occurrence)
+        return HELD.family(candidate, bucket) .. tostring(occurrence)
     end
     -- The lowest free identity, up to the first counter never used. That works only while the
     -- ledger forgets such a family as a whole, never a lower counter alone.
@@ -906,13 +1066,21 @@ local function resolveInvoiceIdentities(self, pass)
 
     -- An emptied letter whose take has retired its identity was read before that. It is no new sale, and
     -- must not hold the identity of a mail like it.
+    local reserved = {}
     local function collected(candidate)
         if not candidate.emptied then return false end
-        local buckets = { candidate.bucket, candidate.bucket - 1, candidate.bucket + 1 }
-        -- With its proof still unspent, the retired identity is another's.
-        local credits = state.invoiceTakes[candidate.suffix] or {}
-        for _, bucket in ipairs(buckets) do if credits[bucket] then return false end end
-        for _, bucket in ipairs(buckets) do
+        -- One unspent take can keep only one emptied letter on this list. Settlement needs
+        -- the proof itself, so count reservations for this sweep alone.
+        for _, reach in ipairs(TAKE_REACH) do
+            for _, take in ipairs(state.invoiceTakes) do
+                local far = not reserved[take] and takeFrom(take, candidate)
+                if far and far <= reach then
+                    reserved[take] = true
+                    return false
+                end
+            end
+        end
+        for _, bucket in ipairs({ candidate.bucket, candidate.bucket - 1, candidate.bucket + 1 }) do
             for occurrence = 1, MAX_INVOICE_OCCURRENCE do
                 local preImage = preImageOf(candidate, bucket, occurrence)
                 if retired(preImage) then return true end
@@ -925,10 +1093,20 @@ local function resolveInvoiceIdentities(self, pass)
     for _, candidate in ipairs(pass.candidates) do
         if not collected(candidate) then candidates[#candidates + 1] = candidate end
     end
+    -- After a reload the first list may hide a letter. Once a complete list has stood, the
+    -- identities held over from it include every sale that can still be in this mailbox.
+    local whole = state.invoiceWhole and previous
+    -- Whether nothing but a list without its letter speaks against this sale.
+    local function lost(preImage, expiry)
+        local mark = retired(preImage)
+        return mark == "lost" or not mark and HELD.sentBefore(expiry, state.invoiceWhole)
+    end
+    local dates = not journal and HELD.matchDated(self, candidates, held, seen, retired, whole, lost) or {}
     for _, claimedTurn in ipairs({ false, true }) do
         for _, candidate in ipairs(candidates) do
-            if candidate.claimed == claimedTurn then
-                local preImage = firstHoldable(candidate, candidate.bucket, false)
+            if candidate.claimed == claimedTurn and not candidate.holds then
+                local needPrevious = whole and candidate.details.invoiceType == "seller"
+                local preImage = firstHoldable(candidate, candidate.bucket, needPrevious)
                 if preImage then
                     candidate.holds = preImage
                     candidate.holdsBucket = candidate.bucket
@@ -951,15 +1129,18 @@ local function resolveInvoiceIdentities(self, pass)
         end
     end
     local function lowestFree(candidate, bucket)
+        local known = dates[HELD.family(candidate, bucket)]
         for occurrence = 1, MAX_INVOICE_OCCURRENCE do
             local preImage = preImageOf(candidate, bucket, occurrence)
-            if not held[preImage] and not retired(preImage) and not seen(preImage) then
+            if not (known and known[occurrence]) and not held[preImage]
+                and not retired(preImage) and not seen(preImage) then
                 return preImage, occurrence
             end
         end
         return nil
     end
     local function identityFor(candidate)
+        if candidate.renew then return candidate.holds, candidate.holdsBucket, candidate.renew end
         local own = candidate.bucket
         for _, bucket in ipairs(journal and {} or { own, own - 1, own + 1 }) do
             local preImage, occurrence = lowestFree(candidate, bucket)
@@ -970,7 +1151,8 @@ local function resolveInvoiceIdentities(self, pass)
         local beside = not journal and bucketBeside(candidate.details.expiryEpoch) or nil
         for _, bucket in ipairs(beside and { own, beside } or {}) do
             local preImage, occurrence = lowestFree(candidate, bucket)
-            if preImage and addonAnswer(self, "LedgerObservationForgotten", preImage) then
+            if preImage and addonAnswer(self, "LedgerObservationForgotten", preImage,
+                dates[HELD.family(candidate, bucket)]) then
                 return preImage, bucket, occurrence
             end
         end
@@ -979,7 +1161,7 @@ local function resolveInvoiceIdentities(self, pass)
     end
     for _, candidate in ipairs(candidates) do
         -- `AHBuy.lua` has booked a claimed one.
-        if not candidate.holds and not candidate.claimed then
+        if (not candidate.holds or candidate.renew) and not candidate.claimed then
             local preImage, bucket, occurrence = identityFor(candidate)
             if preImage then
                 held[preImage] = true
@@ -1000,22 +1182,25 @@ local function resolveInvoiceIdentities(self, pass)
     local visible = {}
     for _, candidate in ipairs(candidates) do
         if candidate.holds then
-            visible[candidate.holds] = { tuple = candidate.suffix, bucket = candidate.holdsBucket,
-                claimed = candidate.claimed, emptied = candidate.emptied }
+            visible[candidate.holds] = { tuple = candidate.tuple, bucket = candidate.holdsBucket,
+                epoch = candidate.epoch, sale = candidate.sale, claimed = candidate.claimed,
+                emptied = candidate.emptied, paid = candidate.paid }
         end
     end
     return held, visible
 end
 
--- A bounded list in memory, and the ledger store's copy, which survives a reload.
-local function retireInvoice(self, preImage)
+-- A bounded list in memory, and the ledger store's copy, which survives a reload. `lost`: a list only
+-- left the letter out.
+local function retireInvoice(self, preImage, lost)
     if preImage:sub(1, #HELD.PREFIX) == HELD.PREFIX then
         HELD.markGone(preImage)
     else
-        addonAnswer(self, "RetireLedgerObservation", preImage)
+        addonAnswer(self, "RetireLedgerObservation", preImage, lost)
     end
-    if state.invoiceRetired[preImage] then return end
-    state.invoiceRetired[preImage] = true
+    local known = state.invoiceRetired[preImage]
+    state.invoiceRetired[preImage] = lost and known ~= true and "lost" or true
+    if known then return end
     local order = state.invoiceRetiredOrder
     order[#order + 1] = preImage
     while #order > MAX_INVOICE_RETIRED do
@@ -1036,55 +1221,50 @@ local function noteAnswered()
     for _, ask in ipairs(state.invoiceAsked) do ask.answered = ask.answered or not ask.doubted end
 end
 
-local function spendAsked(tuple, bucket, unanswered)
-    for i, ask in ipairs(state.invoiceAsked) do
-        if ask.tuple == tuple and ask.bucket == bucket and (unanswered or ask.answered) then
-            state.untold = state.untold + ask.money
-            table.remove(state.invoiceAsked, i)
-            return true
-        end
+-- Takes out of `takes` the one asked of this letter.
+local function pullTake(takes, mail, reach)
+    local at, off = nil, reach
+    for i, take in ipairs(takes) do
+        local far = takeFrom(take, mail)
+        if far and far <= off and (at == nil or far < off) then at, off = i, far end
     end
-    return false
+    return at and table.remove(takes, at) or nil
 end
 
-local function spendInvoiceTake(takes, tuple, bucket)
-    local credits = takes[tuple]
-    local left = credits and credits[bucket]
-    if not left then return false end
-    credits[bucket] = (left > 1) and (left - 1) or nil
-    if next(credits) == nil then takes[tuple] = nil end
-    return true
+local function spendAsked(asks, mail)
+    local ask = pullTake(asks, mail, TAKE_REACH[mail.sale and 1 or 2])
+    if ask then state.untold = state.untold + ask.money end
+    return ask
 end
 
 -- An identity that no mail holds any more is retired only after a complete sweep or a take that
 -- matches it; otherwise it is carried forward, because retiring one too early books the sale twice.
 -- Held and booked identities cannot see each other's mails leave, so each kind settles only its
 -- own.
--- A proof whose like no letter of the list and no identity carried on has left is of a letter that never
--- had one, such as a purchase of our own press. Kept, it would retire the next letter like it.
+-- A proof whose own letter is neither on the list nor carried on is of one that never had an identity, such as
+-- a purchase of our own press, or whose identity a new letter has taken. Kept, it would retire the next like it.
 local function dropSpentTakes(visible)
-    local function stands(tuple, bucket)
+    local function stands(take)
         for _, mail in pairs(visible) do
-            if mail.tuple == tuple and math.abs(mail.bucket - bucket) <= 1 then return true end
+            local far = takeFrom(take, mail)
+            if far and far <= TAKE_REACH[mail.sale and not mail.emptied and 1 or 2] then return true end
         end
         return false
     end
-    for tuple, credits in pairs(state.invoiceTakes) do
-        for bucket in pairs(credits) do
-            if not stands(tuple, bucket) then credits[bucket] = nil end
-        end
-        if next(credits) == nil then state.invoiceTakes[tuple] = nil end
+    for i = #state.invoiceTakes, 1, -1 do
+        if not stands(state.invoiceTakes[i]) then table.remove(state.invoiceTakes, i) end
     end
     for i = #state.invoiceAsked, 1, -1 do
         local ask = state.invoiceAsked[i]
-        if ask.answered and not stands(ask.tuple, ask.bucket) then
+        if ask.answered and not stands(ask) then
             state.untold = state.untold + ask.money
             table.remove(state.invoiceAsked, i)
         end
     end
 end
 
-local function settleInvoicePresence(self, held, visible, complete, hold)
+-- `at`: when the list was read.
+local function settleInvoicePresence(self, held, visible, complete, hold, at)
     local previous = state.invoicePresent
     local shown = state.invoiceVisible
     local takes = state.invoiceTakes
@@ -1102,36 +1282,48 @@ local function settleInvoicePresence(self, held, visible, complete, hold)
         end
         table.sort(gone)
         local taken = {}
+        -- A take is of the nearest letter, among equals of one that was listed emptied. Where the last list showed the
+        -- very letter of a sale, it is of no other.
+        local function settleTakes(asks, reach, answered)
+            for i = #asks, 1, -1 do
+                local ask, own, off = asks[i], nil, reach + 1
+                local open = shown and (ask.answered or not answered)
+                for _, mail in pairs(open and not ask.either and reach > TAKE_REACH[1] and shown or {}) do
+                    open = open and not (mail.sale and (takeFrom(ask, mail) or reach) <= TAKE_REACH[1])
+                end
+                for _, preImage in ipairs(open and gone or {}) do
+                    local mail = shown[preImage]
+                    local far = mail and not taken[preImage] and takeFrom(ask, mail)
+                    far = far and far + (mail.emptied and 0 or 0.5)
+                    if far and far < off then own, off = preImage, far end
+                end
+                if own then
+                    taken[own] = true
+                    if answered then state.untold = state.untold + ask.money end
+                    table.remove(asks, i)
+                end
+            end
+        end
         -- The proof of a letter that still stands emptied is for that one.
         local standing = {}
-        for _, mail in pairs(visible) do
-            for _, reach in ipairs(mail.emptied and { 0, -1, 1 } or {}) do
-                if spendInvoiceTake(takes, mail.tuple, mail.bucket + reach) then
-                    standing[#standing + 1] = { mail.tuple, mail.bucket + reach }
-                    break
-                end
-            end
-        end
         noteAnswered()
-        for _, reach in ipairs({ 0, -1, 1 }) do
-            for _, preImage in ipairs(gone) do
-                local mail = shown and shown[preImage]
-                if mail and not taken[preImage]
-                    and (spendInvoiceTake(takes, mail.tuple, mail.bucket + reach)
-                        or not state.invoiceShows and spendAsked(mail.tuple, mail.bucket + reach)) then
-                    taken[preImage] = true
-                end
+        for _, reach in ipairs(TAKE_REACH) do
+            for preImage, mail in pairs(visible) do
+                standing[preImage] = standing[preImage] or mail.emptied and pullTake(takes, mail, reach) or nil
             end
+            settleTakes(takes, reach)
+            if not state.invoiceShows then settleTakes(state.invoiceAsked, reach, true) end
         end
-        for _, credit in ipairs(standing) do creditInvoiceTake(credit[1], credit[2]) end
+        for _, take in pairs(standing) do creditInvoiceTake(take) end
         for _, preImage in ipairs(gone) do
             if complete or taken[preImage] then
-                retireInvoice(self, preImage)
                 -- Its take is settled too, and must not retire another once the purse tells of it.
                 local mail = not taken[preImage] and shown and shown[preImage]
-                for _, reach in ipairs(mail and { 0, -1, 1 } or {}) do
-                    if spendAsked(mail.tuple, mail.bucket + reach, true) then break end
-                end
+                local ask = mail and (spendAsked(state.invoiceAsked, mail)
+                    or mail.sale and spendAsked(state.invoiceLate, mail))
+                -- Where nobody asked for the money it held, or the server may have refused it, this list only left it out.
+                retireInvoice(self, preImage, mail and mail.paid and not (ask and not ask.doubted)
+                    and HELD.sentBefore(mail.epoch, at))
             else
                 held[preImage] = true
                 if shown then visible[preImage] = shown[preImage] end
@@ -1139,6 +1331,7 @@ local function settleInvoicePresence(self, held, visible, complete, hold)
         end
     end
     state.invoicePresent = held
+    if complete and not hold then state.invoiceWhole = at or true end
     state.invoiceVisible = visible
     dropSpentTakes(visible)
 end
@@ -1172,10 +1365,10 @@ local function flushInvoicePass(self, pass, truncated, empty)
         if empty and not state.listRead then
             local first = state.emptyUnsettled
             state.emptyUnsettled = { complete = complete, hold = pass.hold,
-                at = first and first.at or nowSeconds() }
+                at = first and first.at or nowSeconds(), read = first and first.read or pass.serverNow }
         else
             state.emptyUnsettled = nil
-            settleInvoicePresence(self, held, visible, complete, pass.hold)
+            settleInvoicePresence(self, held, visible, complete, pass.hold, pass.serverNow)
         end
     end
     local partial = truncated or pass.partial
@@ -1322,7 +1515,7 @@ local function settleEmptyReading(self)
     if not empty then return end
     -- A visit can end before its list came, and then the empty answer is no evidence beside a take's own.
     local stood = nowSeconds() - (empty.at or math.huge) >= EMPTY_READING_HOLD_SECONDS
-    settleInvoicePresence(self, {}, {}, empty.complete and stood, empty.hold)
+    settleInvoicePresence(self, {}, {}, empty.complete and stood, empty.hold, empty.read)
 end
 
 -- Whether the game deletes this letter when it runs out instead of sending it back. Asked once a
@@ -1675,7 +1868,9 @@ end
 
 -- A refusal does not name its take, so none that waits counts without its proof any more.
 function BBB:OnMailFailed()
-    for _, ask in ipairs(state.invoiceAsked) do ask.doubted = true end
+    for _, asks in ipairs({ state.invoiceAsked, state.invoiceLate }) do
+        for _, ask in ipairs(asks) do ask.doubted = true end
+    end
 end
 
 function BBB:OnMailMoney()

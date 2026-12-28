@@ -140,6 +140,23 @@ local function isMine(head, mine, myFaction)
     return head.faction == nil or myFaction == nil or head.faction == myFaction
 end
 
+-- A connected realm is an auction market. Mail and transfer advice still use isMine.
+function BBB:RetailHoldingMarket(me, key)
+    if self.Warband == nil or self:GetGameVersion() ~= "retail" then return nil end
+    local mine, theirs = placeOf(me), placeOf(key)
+    if not mine or not mine.realm or not theirs or not theirs.realm or mine.region ~= theirs.region
+        or mine.region ~= self:GetUploadRegionKey() or mine.world or theirs.world then return "unknown" end
+    if mine.realm == theirs.realm then return "here" end
+    local api = _G.C_AutoComplete
+    local realms = type(api) == "table" and BBB.PlainValue(BBB.ClientCall(api.GetAutoCompleteRealms))
+    if type(realms) == "table" then
+        for i = 1, math.min(128, #realms) do
+            if realmKey(BBB.PlainValue(realms[i])) == theirs.realm then return "here" end
+        end
+    end
+    return "regional"
+end
+
 -- ── What this character knows of itself ─────────────────────────────────────
 
 -- Read while the world is up and kept, because the roll-up is written as the character leaves it,

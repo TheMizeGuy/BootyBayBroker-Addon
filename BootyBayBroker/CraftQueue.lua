@@ -157,7 +157,7 @@ local function readableRow(row)
     if qty == nil then return nil end
     if READERS_WORDS[row.line] then row.line = BBB:CraftKnownLineOf(row.k) end
     return {
-        key = row.k, qty = qty,
+        key = row.k, qty = qty, allocation = row.qa,
         line = validLine(row.line) and row.line or nil,
         at = positiveInt(row.at) or 0,
         castName = validLine(row.cn) and row.cn or nil,
@@ -241,11 +241,20 @@ function BBB:CraftQueueQty(key)
     return row and row.qty or 0
 end
 
+function BBB:CraftQueuedAllocation(key)
+    local store = storedQueue()
+    if store == nil or not validKey(key) then return nil end
+    local _, row = rowIndex(store, key)
+    if row then return row.allocation end
+end
+
 --- Adds to the existing row, or appends one. `castName` is what the game casts an item-keyed recipe
 --- of the separate enchanting window as; it lets the player's own cast count the row down. Answers
 --- the row's new quantity, or `nil, code, sentence`.
-function BBB:CraftQueueAdd(key, qty, line, castName)
+function BBB:CraftQueueAdd(key, qty, line, castName, allocation)
     return guarded(function()
+        if allocation ~= nil and (not callable(self.CraftQualitySaved)
+            or not self:CraftQualitySaved(key, allocation)) then return refuse("recipe_invalid") end
         if not validKey(key) then return refuse("recipe_invalid") end
         qty = positiveInt(qty == nil and 1 or qty, queueQtyMax())
         if qty == nil then return refuse("qty_invalid") end
@@ -258,6 +267,7 @@ function BBB:CraftQueueAdd(key, qty, line, castName)
             local total = row.qty + qty
             if total > queueQtyMax() then return refuse("qty_invalid") end
             store.rows[index].q = total
+            if allocation then store.rows[index].qa = allocation end
             if validLine(line) then store.rows[index].line = line end
             if named then store.rows[index].cn = named end
             armCastWatch(self)
@@ -266,7 +276,7 @@ function BBB:CraftQueueAdd(key, qty, line, castName)
         end
         if countReadable(store) >= queueRowsMax() then return refuse("queue_full") end
         store.rows[#store.rows + 1] = {
-            k = key, q = qty, line = validLine(line) and line or nil, at = now(), cn = named,
+            k = key, q = qty, line = validLine(line) and line or nil, at = now(), cn = named, qa = allocation,
         }
         armCastWatch(self)
         queueMoved()
@@ -275,8 +285,10 @@ function BBB:CraftQueueAdd(key, qty, line, castName)
 end
 
 --- Zero or less removes the row. Answers the quantity that now stands.
-function BBB:CraftQueueSet(key, qty)
+function BBB:CraftQueueSet(key, qty, allocation)
     return guarded(function()
+        if allocation ~= nil and (not callable(self.CraftQualitySaved)
+            or not self:CraftQualitySaved(key, allocation)) then return refuse("recipe_invalid") end
         if not validKey(key) then return refuse("recipe_invalid") end
         local wanted = tonumber(qty)
         if wanted == nil or wanted ~= wanted then return refuse("qty_invalid") end
@@ -292,6 +304,7 @@ function BBB:CraftQueueSet(key, qty)
         local index = rowIndex(store, key)
         if index == nil then return refuse("not_queued") end
         store.rows[index].q = wanted
+        if allocation then store.rows[index].qa = allocation end
         queueMoved()
         return wanted
     end)
@@ -447,6 +460,10 @@ local function planLaneCast(spellId, castGUID)
 end
 
 local function onCastEvent(frame, event, unit, castGUID, spellId)
+    if event == "TRADE_SKILL_ITEM_CRAFTED_RESULT" and callable(BBB.CraftQualityResult) then
+        BBB:CraftQualityResult(unit)
+        return
+    end
     if event ~= "UNIT_SPELLCAST_SUCCEEDED" then return end
     local index = castIndexNow()
     if next(index.spells) == nil and not index.named then
@@ -454,6 +471,9 @@ local function onCastEvent(frame, event, unit, castGUID, spellId)
         -- again.
         if callable(frame.UnregisterEvent) then
             pcall(frame.UnregisterEvent, frame, "UNIT_SPELLCAST_SUCCEEDED")
+            if callable(BBB.CraftQualityResult) then
+                pcall(frame.UnregisterEvent, frame, "TRADE_SKILL_ITEM_CRAFTED_RESULT")
+            end
         end
         castArmed = false
         return
@@ -462,7 +482,10 @@ local function onCastEvent(frame, event, unit, castGUID, spellId)
     if BBB.PlainValue(unit) ~= "player" or type(BBB.PlainValue(spellId)) ~= "number" then return end
     local key = queuedSpell(spellId)
     if key == nil then return end
-    if planLaneCast(spellId, castGUID) then return end
+    local task = planLaneCast(spellId, castGUID)
+    if callable(BBB.CraftQualityCredit) then
+        if not BBB:CraftQualityCredit(key, spellId, BBB.PlainValue(castGUID), task) then return end
+    elseif task then return end
     BBB:CraftQueueRecordCrafted(key, 1)
     if callable(BBB.RefreshCraftingSection) then pcall(BBB.RefreshCraftingSection, BBB) end
 end
@@ -495,6 +518,9 @@ armCastWatch = function(_self)
             "UNIT_SPELLCAST_SUCCEEDED", "player")
     elseif callable(castFrame.RegisterEvent) then
         registered = pcall(castFrame.RegisterEvent, castFrame, "UNIT_SPELLCAST_SUCCEEDED")
+    end
+    if registered and callable(BBB.CraftQualityResult) and callable(castFrame.RegisterEvent) then
+        pcall(castFrame.RegisterEvent, castFrame, "TRADE_SKILL_ITEM_CRAFTED_RESULT")
     end
     castArmed = registered == true
     return castArmed
@@ -1599,7 +1625,7 @@ function BBB:CraftForeignRead()
             fn = rawget(_G, read.name)
         end
         if callable(fn) then
-            local answer = BBB.ClientCall(fn)
+            local answer = BBB.PlainValue(BBB.ClientCall(fn))
             if answer == true or answer == 1 then
                 return read.space ~= nil and (read.space .. "." .. read.name) or read.name
             end
@@ -1758,16 +1784,16 @@ local function onceFigure(memo, itemId, quote, copper, basis)
     return copper, basis
 end
 
-local function marketFigure(self, memo, itemId)
-    local held = memo.figures[itemId]
+local function marketFigure(self, memo, itemId, variant)
+    local held = memo.figures[variant or itemId]
     if held ~= nil then return held or nil end
     if not callable(self.ItemUnitValue) then
         memo.closed = true
-        memo.figures[itemId] = false
+        memo.figures[variant or itemId] = false
         return nil
     end
     local lead = memo.basisFor and memo.basisFor[itemId] or memo.basis
-    local ok, copper, basis, quote = pcall(self.ItemUnitValue, self, itemId, nil, nil, lead)
+    local ok, copper, basis, quote = pcall(self.ItemUnitValue, self, itemId, nil, variant, lead)
     -- WoW Forever only: other clients' scans carry no usual level by which to reject one bait
     -- listing.
     local forever = false
@@ -1791,7 +1817,7 @@ local function marketFigure(self, memo, itemId)
     if quote == nil then
         if memo.open ~= nil then memo.broken = true end
         memo.closed = true
-        memo.figures[itemId] = false
+        memo.figures[variant or itemId] = false
         return nil
     end
     local deliveredOpen, scanOpen = quote.deliveredOpen == true, quote.scanOpen == true
@@ -1807,7 +1833,7 @@ local function marketFigure(self, memo, itemId)
     if type(copper) == "number" and copper > 0 then
         figure = { copper = math.floor(copper), basis = basis, quote = quote }
     end
-    memo.figures[itemId] = figure
+    memo.figures[variant or itemId] = figure
     return figure or nil
 end
 
@@ -2601,6 +2627,12 @@ local function makerIndex(self)
     local byItem, taken = {}, {}
     local function add(key, source)
         if taken[key] or self:CraftKnownOnTarget(key) then return end
+        -- A tiered recipe cannot promise a subcraft of the schematic's base item.
+        if source and callable(self.CraftQualityProject)
+            and (source.qualityRecipe or self:CraftQualityIsRanked(key, source)) then
+            taken[key] = true
+            return
+        end
         local entry = makerEntry(key, source)
         if entry == nil then return end
         taken[key] = true
@@ -3003,6 +3035,18 @@ function BBB:CraftMakeRows(recipe, crafts, sums, carried, stored)
     return rows, covered
 end
 
+-- A shared item id cannot price a specific crafted level or secondary stats.
+local function craftedGearFigure(plan, memo)
+    if not plan.link or not callable(BBB.RetailVariantKey) or not callable(BBB.GetRetailVariantPrice) then
+        return nil
+    end
+    local ok, key = pcall(BBB.RetailVariantKey, plan.link)
+    if not ok or type(key) ~= "string" then return nil end
+    local item, level, rank = key:match("^g:(%d+):(%d+):(%d+):%d+:%d+$")
+    if tonumber(item) ~= plan.output or tonumber(rank) ~= plan.quality or tonumber(level) < 1 then return nil end
+    return marketFigure(BBB, memo, plan.output, key)
+end
+
 --- One craft's money in copper. A material with no price leaves `cost` nil and stands in `missing`;
 --- it never counts as zero.
 --- - `crafts`: how many are made at once, which decides make or buy
@@ -3055,8 +3099,13 @@ function BBB:CraftRowMath(recipe, memo)
     if outputId == nil then
         out.noOutput = true
     else
-        local figure = self:CraftQuote(outputId, memo, false)
-        local own = typed and typedCopper(typed.p) or nil
+        local figure
+        if recipe.allocation and recipe.allocation.gear then
+            figure = craftedGearFigure(recipe.allocation, memo)
+        else
+            figure = self:CraftQuote(outputId, memo, false)
+        end
+        local own = typed and not recipe.allocation and typedCopper(typed.p) or nil
         if own ~= nil then
             out.quoteFigure = figure
             figure = { copper = own, basis = "typed" }
@@ -3068,6 +3117,10 @@ function BBB:CraftRowMath(recipe, memo)
             if out.cost ~= nil then out.profit = out.value - out.cut - out.cost end
         end
         if first and recipe.outlet == true then countOutlets(self, memo, out, outputId, outputQty) end
+    end
+    local plan = recipe.allocation
+    if plan and plan.spend > 0 and out.profit then
+        out.perPoint = math.floor(out.profit / plan.spend)
     end
     return out
 end
@@ -3097,7 +3150,7 @@ function BBB:CraftMathForRecord(record, memo)
         outputItemId = record.produces == "item" and record.qtyUnknown ~= true
             and record.outputItemId or nil,
         outputQty = record.outputQty,
-        key = record.key,
+        key = record.key, allocation = record.allocation,
         outlet = true,
     }
     local result = self:CraftRowMath(input, memo)
@@ -3403,6 +3456,12 @@ function BBB:CraftQueueNeeds(covered, carried, others)
     for _, row in ipairs(self:CraftQueueLocalRows()) do
         local crafts = row.qty - (tonumber(covered[row.key]) or 0)
         local recipe = crafts > 0 and queuedRecipe(self, row.key) or nil
+        if crafts > 0 and row.allocation and callable(self.CraftQualitySaved) then
+            local selected = self:CraftQualitySaved(row.key, row.allocation)
+            if selected then
+                recipe = { reagents = selected.reagents, resultItemId = selected.output, resultQty = selected.makes }
+            end
+        end
         if recipe ~= nil then
             rows[#rows + 1] = { recipe = recipe, crafts = crafts }
             own.keys[row.key] = true
@@ -3467,7 +3526,7 @@ function BBB:CraftShopShortfall(lines)
                     for _, line in ipairs(type(list.lines) == "table" and list.lines or {}) do
                         local id = positiveInt(line.itemId)
                         local left = tonumber(line.remaining) or tonumber(line.qty) or 0
-                        if id ~= nil then onList[id] = (onList[id] or 0) + left end
+                        if id ~= nil and not line.retailKey then onList[id] = (onList[id] or 0) + left end
                     end
                 end
             end
