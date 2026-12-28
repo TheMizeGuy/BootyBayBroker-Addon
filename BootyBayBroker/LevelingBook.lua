@@ -266,12 +266,6 @@ local function lineIds(d)
     return ids
 end
 
-function BBB:LevelingBookBuild()
-    local d = book()
-    if not d or type(d.build) ~= "string" or not d.build:find("^%d+%.%d+%.%d+%.%d+$") then return nil end
-    return d.build
-end
-
 function BBB:LevelingBookLines()
     local d = book()
     if not d then return {} end
@@ -335,9 +329,22 @@ function BBB:LevelingBookReagent(itemId)
     return memo.reagents[itemId] == true
 end
 
+-- Whether anybody makes `spell`, whose teaching item the game no longer gives out (a line's " u" tag): a
+-- trainer may teach it yet, which one of the player's characters has to have seen or learned.
+function BBB:LevelingBookStillMade(spell)
+    local key = "s:" .. spell
+    for _, one in ipairs({ { self.CraftKnownLineOf, key }, { self.LevelingTrainerFact, spell },
+        { self.LevelingTrainerFeeSeenElsewhere, spell } }) do
+        local ok, answer = pcall(one[1], self, one[2])
+        if ok and answer ~= nil then return true end
+    end
+    local ok, others = pcall(self.CraftKnownBy, self, key)
+    return ok and next(others) ~= nil
+end
+
 -- How many recipes of each profession take the item, `{ { line, recipes } }` with the most first, or
--- nil. Read off the text at every ask, so it is for a page and not for a list. A recipe that nothing
--- in the game teaches is no use of the item.
+-- nil. Read off the text at every ask, so it is for a page and not for a list. A recipe that nobody
+-- makes any more is no use of the item.
 function BBB:LevelingBookUses(itemId)
     local d = book()
     if not d or type(itemId) ~= "number" then return nil end
@@ -346,8 +353,9 @@ function BBB:LevelingBookUses(itemId)
     for _, id in ipairs(lineIds(d)) do
         local recipes = 0
         if d[id]:find(own, 1, true) then
-            for cells, rest in d[id]:gmatch("\n%d+ %d+ %d+ ([%dx,]+)([^\n]*)") do
-                if ("," .. cells .. ","):find(cell) and not rest:find(" u", 1, true) then
+            for spell, cells, rest in d[id]:gmatch("\n(%d+) %d+ %d+ ([%dx,]+)([^\n]*)") do
+                if ("," .. cells .. ","):find(cell)
+                    and (not rest:find(" u", 1, true) or self:LevelingBookStillMade(tonumber(spell))) then
                     recipes = recipes + 1
                 end
             end

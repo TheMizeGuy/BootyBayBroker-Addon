@@ -16,8 +16,7 @@
 -- only through its one door (F.ask) and moves no money. Registered on WoW Forever but Hardcore
 -- where the routes are offered or the shipped document lists a farm; nothing is decoded or
 -- ranked until it shows. With Farms switched off in Settings the page is one line and the press
--- that turns Farms on, and its sidebar row stands only where Farms was on when the sidebar was
--- built.
+-- that turns Farms on; its sidebar row comes with Farms and then stays until a /reload.
 local _, BBB = ...
 
 local UI = BBB.UI
@@ -34,7 +33,7 @@ local SECTION_ID = "routes"
 -- the names of its first `ASKED` creatures and says `MORE` of them past the one it is named by.
 local M = {
     ROW = 20, HEADER = 22, LEAST = 3, SHORT = 7, TALL = 600, PANE = 265, PAD = 8, GAP = 4,
-    LINE = 18, STAMP = 12, MARK = 14, BAR = 22, BAR_GAP = 8, NOW_NAME = 48, NOW_LEAST = 16,
+    STAMP = 12, MARK = 14, BAR = 22, BAR_GAP = 8, NOW_NAME = 48, NOW_LEAST = 16,
     NAMES = 0.25, IDENTITY = 5, NEAR = 300, SLACK = 6, TICK = 2, SETTLE = 5,
     ZONES_MIN = 120, ZONES_MAX = 220, ZONES_POPUP = 220, ZONES_ROWS = 10, ZONE_BYTES = 120,
     BAND = 42, KPI_W = 124, KPI_H = 32, KPI_GAP = 8, LEFT = 0.62, COLUMN_GAP = 16, TWO = 600,
@@ -298,14 +297,14 @@ end
 -- where the caller says each row's drop beside it (`said`) and the client has sent the name;
 -- until then, and where it does not, "zone · lead item" or "zone · Coin, vendor goods", the band
 -- added where two kill areas of one zone share a lead and the centre where they share the band
--- too. A mining or herbalism zone's is the zone alone (V.names adds its kind where two shown rows
--- would share it), and a dungeon's its instance alone (V.names adds its method where two shown
+-- too. A mining or herbalism zone's is the zone alone (V.nameAt adds its kind where two shown rows
+-- would share it), and a dungeon's its instance alone (V.nameAt adds its method where two shown
 -- rows share the instance); a route's "zone · 9-min route".
 function W.name(row, onArrive, said)
     local name = row.name or {}
     local zone = W.zone(name.zone)
     if row.kind == "r" then
-        return BBB.FormatLabel("FARM_ROUTE_NAME", "%s · %d-min route", zone, W.minutes(row))
+        return BBB.FormatLabel("FARM_ROUTE_NAME", "%s · %d-min route", zone, row.minutes)
     end
     if row.kind == "m" or row.kind == "h" or row.kind == "d" then return zone end
     local creature = said and W.creature(row.creature, onArrive) or nil
@@ -325,11 +324,6 @@ function W.name(row, onArrive, said)
         text = BBB.FormatLabel("FARMS_NAME_COORDS", "%s · %d, %d", text, where.x, where.y)
     end
     return text
-end
-
-function W.minutes(row)
-    if type(row.minutes) == "number" then return row.minutes end
-    return math.max(1, floor((tonumber(row.lap) or 0) / 60 + 0.5))
 end
 
 -- An item's name as the client gives it, its number until it has.
@@ -444,14 +438,25 @@ V.COLUMNS = {
         end },
 }
 
--- The columns of list `vm`: Needs wide enough for a dungeon's words where one is listed, and, on
--- a list held to an item, how many of it an active hour with its art in the main drop's place. That
--- count is what such a list was opened for, so Needs gives way before it. One table a set, so
+-- The Gold column's heading over dungeons alone, whose hour has its resets in it and is no active hour.
+V.GOLD_RUNS = { titleKey = "FARMS_COL_GOLD_RUNS", titleFallback = "Gold an hour" }
+
+-- Whether some of the rows list `vm` shows are dungeons, and whether all are.
+function V.runsShown(vm)
+    local header = vm ~= nil and vm.header or {}
+    local runs = header.runs or 0
+    return runs > 0, runs > 0 and runs == header.shown
+end
+
+-- The columns of list `vm`: Needs wide enough for a dungeon's words where one is listed, a heading for
+-- dungeons alone and, on a list held to an item, how many of it an hour with its art in the main drop's
+-- place. That count is what such a list was opened for, so Needs gives way before it. One table a set, so
 -- UI.List measures each once.
 function V.columnsOf(vm)
     local dungeons, held = vm.dungeons == true, vm.item ~= nil
     if not dungeons and not held then return V.COLUMNS end
-    local key = (dungeons and "dungeons" or "") .. (held and "held" or "")
+    local _, alone = V.runsShown(vm)
+    local key = (dungeons and "dungeons" or "") .. (alone and "alone" or "") .. (held and "held" or "")
     V.columnSets = V.columnSets or {}
     local cols = V.columnSets[key]
     if cols ~= nil then return cols end
@@ -466,6 +471,9 @@ function V.columnsOf(vm)
             copy.titleKey, copy.titleFallback, copy.width, copy.dropOrder = "FARMS_COL_COUNT", "Count", nil, 2
             copy.sample = "9999"
             copy.hint = function()
+                local some, all = V.runsShown(V.vm)
+                if all then return label("FARMS_COL_COUNT_TIP_RUNS", "How many an hour, resets included.") end
+                if some then return label("FARMS_COL_COUNT_TIP_MIXED", "How many an hour.") end
                 local header = V.vm ~= nil and V.vm.header or {}
                 if (header.loops or 0) > 0 then
                     return label("FARMS_COL_COUNT_TIP_ROUTES",
@@ -473,6 +481,8 @@ function V.columnsOf(vm)
                 end
                 return label("FARMS_COL_COUNT_TIP", "How many an active hour.")
             end
+        elseif col.key == "gold" and alone then
+            for k, v in pairs(V.GOLD_RUNS) do copy[k] = v end
         end
         cols[i] = copy
     end
@@ -492,13 +502,13 @@ function V.ink(region, token)
     local theme = UI.Theme
     if region == nil or type(theme) ~= "table" then return end
     -- A state's hue is no palette token, so a pooled cell keeps a neutral ink under it.
-    local hued = token == "warn" or token == "info"
+    local hued = token == "warn"
     if callable(region.SetInk) then
         pcall(region.SetInk, region, hued and "text.mid" or token)
         if not hued then return end
     end
     local r, g, b, a
-    if (token == "warn" or token == "info") and callable(theme.state) then
+    if hued and callable(theme.state) then
         local ok, state = pcall(theme.state, token)
         if ok and type(state) == "table" then r, g, b = state.r, state.g, state.b end
     elseif callable(theme.color) then
@@ -536,7 +546,6 @@ function V.makeProvider()
     end
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
     function provider:indexOfId(id) return self.rows[id] ~= nil and id or nil end
     function provider:bind(row, i)
         local id = self.index[i]
@@ -629,7 +638,7 @@ end
 
 -- Compares ids, never words, since item names arrive late.
 function V.clashKey(row)
-    if row.kind == "r" then return ("r:%s:%s"):format(tostring(row.map), tostring(W.minutes(row))) end
+    if row.kind == "r" then return ("r:%s:%s"):format(tostring(row.map), tostring(row.minutes)) end
     if row.kind == "m" or row.kind == "h" then return "z:" .. tostring(row.map) end
     if row.kind == "d" then return "d:" .. tostring(row.map) end
     if row.kind ~= "k" then return row.id end
@@ -700,12 +709,6 @@ function V.nameAt(rows, clash, i, onArrive)
         name = BBB.FormatLabel("FARMS_NAME_COORDS", "%s · %d, %d", name, where.x, where.y)
     end
     return name
-end
-
-function V.names(rows, onArrive)
-    local clash, names = V.clashes(rows), {}
-    for i in ipairs(rows) do names[i] = V.nameAt(rows, clash, i, onArrive) end
-    return names
 end
 
 V.LAZY = { name = true, lead = true, needs = true }
@@ -955,7 +958,6 @@ function V.makeItemProvider(listOf)
     provider.cache = UI.RowCache(provider.columns)
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
     function provider:bind(row, i)
         local id = self.index[i]
         local cells = row.cells
@@ -1132,6 +1134,9 @@ end
 W.LAP_TIP = function() return label("FARM_ROUTE_LAP_TIP", "Riding, mining and fights included.") end
 W.NEEDS_UNKNOWN_TIP = function() return label("FARMS_NEEDS_UNKNOWN_TIP", "Some nodes have no known skill.") end
 
+-- Whole minutes of active time, as every text of them says.
+function W.activeMinutes(seconds) return floor((tonumber(seconds) or 0) / 60) end
+
 -- This player's own loot on the row's map this session: a total, or a rate once there are 30 active
 -- minutes.
 function W.session(yours)
@@ -1141,8 +1146,7 @@ function W.session(yours)
         return rate and BBB.FormatLabel("FARMS_KPI_YOURS", "Yours %s an active hour", rate)
     end
     local coins = W.exact(W.rounded(yours.copper))
-    local minutes = floor((tonumber(yours.seconds) or 0) / 60)
-    return coins and BBB.FormatLabel("FARMS_KPI_LOOTED", "Looted %s · %d min", coins, minutes)
+    return coins and BBB.FormatLabel("FARMS_KPI_LOOTED", "Looted %s · %d min", coins, W.activeMinutes(yours.seconds))
 end
 
 -- This character's last finished run in the row's zone, kept over a logout: the words its session's
@@ -1154,7 +1158,7 @@ function W.lastRun(last)
     if type(ago) ~= "string" or ago == "" then return nil end
     return words,
         BBB.FormatLabel("FARMS_LAST_TIP", "%d active minutes, %s, at that day's prices.",
-            math.max(1, floor(last.seconds / 60 + 0.5)), ago)
+            W.activeMinutes(last.seconds), ago)
 end
 
 W.YOURS_TIP = {
@@ -1457,7 +1461,6 @@ function V.makeRareProvider()
     local provider = { columns = columns, cache = UI.RowCache(columns), index = {}, tips = {} }
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
     function provider:bind(row, i)
         local id = self.index[i]
         local cells = row.cells
@@ -1538,13 +1541,13 @@ function V.paintRoutes(block, rows, zone)
     block.head:SetUntrusted(block.headText)
     -- Two routes of one length are told apart by their spot counts.
     local lengths = {}
-    for _, row in ipairs(rows) do lengths[W.minutes(row)] = (lengths[W.minutes(row)] or 0) + 1 end
+    for _, row in ipairs(rows) do lengths[row.minutes] = (lengths[row.minutes] or 0) + 1 end
     for i, press in ipairs(block.lines) do
         local row = rows[i]
         block.ids[i] = row and row.id or nil
         if row ~= nil then
-            local words = BBB.FormatLabel("FARM_ROUTE_MINUTES", "%d-min route", W.minutes(row))
-            if lengths[W.minutes(row)] > 1 and type(row.spots) == "number" then
+            local words = BBB.FormatLabel("FARM_ROUTE_MINUTES", "%d-min route", row.minutes)
+            if lengths[row.minutes] > 1 and type(row.spots) == "number" then
                 words = BBB.FormatLabel("FARMS_NAME_BAND", "%s (%s)", words,
                     BBB.FormatLabel("FARM_ROUTE_SPOTS", "%d spots", row.spots))
             end
@@ -1566,9 +1569,9 @@ end
 function V.buildBody(host)
     local body = UI.Frame(host, { height = 1 })
     if body == nil then return nil end
-    body.items = UI.List(body, { sectionId = SECTION_ID, selectionMode = "none", zebra = true,
+    body.items = UI.List(body, { sectionId = SECTION_ID, selectionMode = "none",
         emptyState = V.EMPTY })
-    body.rare = UI.List(body, { sectionId = SECTION_ID, selectionMode = "none", zebra = true,
+    body.rare = UI.List(body, { sectionId = SECTION_ID, selectionMode = "none",
         emptyState = V.EMPTY })
     body.routes = V.buildRoutes(body)
     body.counts = { items = 0, rare = 0, routes = 0 }
@@ -1717,7 +1720,6 @@ function V.buildHead(host)
         if type(width) == "number" then self.width = width end
         V.layHead(self)
     end
-    function band:ContentHeight() return M.BAND end
     setShown(band, false)
     return band
 end
@@ -1771,7 +1773,6 @@ function V.buildPane(host, container)
         end)
         atHead(container.card)
     end
-    container.loop = container.card
     local flow = UI.Stack(pane, { gap = M.PAD, padding = M.PAD, scroll = true, scrollBand = "auto",
         point = { { "TOPLEFT", pane, "TOPLEFT", 0, -(M.PAD + M.BAND) },
             { "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0 } } })
@@ -2380,13 +2381,13 @@ function V.tripsPlace(trip, map, x, y)
 end
 
 -- Where a farm's trip stands: "leading" while it waits for its frame, while Ferryman holds it
--- under the farms' source and it is not over, or while it was asked for under SETTLE seconds
--- ago and Ferryman reports no trip of its place over (nothing decided in the frame it was
--- asked for, when Ferryman still holds what it held before); once it is over, "at" while the
--- player stands on the farm's map within NEAR yards of its centre, else "ended"; nil once the
--- player has left the farm the trip reached, and for one gone from Ferryman while the page was closed
--- (`unseen`), as one that reached the farm is. A trip seen over is stopped once, so Ferryman forgets
--- it and the same press again is a new trip.
+-- under the farms' source and it is not over or may keep it for after what it leads to now, or while
+-- it was asked for under SETTLE seconds ago and Ferryman reports no trip of its place over (nothing
+-- decided in the frame it was asked for, when Ferryman still holds what it held before); once it is
+-- over, "at" while the player stands on the farm's map within NEAR yards of its centre, else "ended";
+-- nil once the player has left the farm the trip reached, and for one gone from Ferryman while the
+-- page was closed (`unseen`), as one that reached the farm is. A trip seen over is stopped once, so
+-- Ferryman forgets it and the same press again is a new trip.
 function V.tripPhase(trip)
     if trip.pending then return "leading" end
     if not trip.ended then
@@ -2395,6 +2396,7 @@ function V.tripPhase(trip)
             and t - trip.at < M.SETTLE
         if fresh and t == trip.at then return "leading" end
         local state, map, x, y = V.tripRead()
+        if state == "aside" then return "leading" end
         local ours = state ~= nil and (trip.seen or V.tripsPlace(trip, map, x, y))
         if ours and not BBB:FarmTripOver(state) then
             trip.seen = true
@@ -2777,7 +2779,7 @@ function V.build(container, win)
         titleResolver = function() return UI.SectionLabel(SECTION_ID) end,
     })
     if header == nil then return true end
-    container.header, V.header = header, header
+    container.header = header
     stack:Add(header, { measure = true })
     container.now = V.buildNow(header)
     if container.now ~= nil and callable(header.Mount) then header:Mount("status", container.now) end
@@ -3399,11 +3401,16 @@ V.OFF = {
 -- Taken down by the farm off list or on Hardcore: the same state with no press to turn it on.
 V.WITHHELD = { titleResolver = V.OFF.titleResolver, becauseResolver = V.OFF.becauseResolver }
 
+-- Whether the page is off, and whether by the farm off list or Hardcore.
+function V.isOff()
+    local withheld = BBB:FarmsWithheld() or not BBB:FarmsOffered()
+    return BBB:FarmsOn() == false or withheld, withheld
+end
+
 -- Three states are kept apart, so that a move between "off" and "withheld" redraws the page.
 -- Answers whether it is off.
 function V.offState()
-    local withheld = BBB:FarmsWithheld() or not BBB:FarmsOffered()
-    local off = BBB:FarmsOn() == false or withheld
+    local off, withheld = V.isOff()
     local state = withheld and "withheld" or (off and "off") or "on"
     if state == (V.off or "on") then return off end
     V.off = state
@@ -3438,7 +3445,6 @@ function V.refresh(now)
     if not V.visible() then return false end
     V.dirty = false
     local ok, job = pcall(function()
-        BBB:FarmsShowing(true)
         local memo = BBB:FarmsPaintMemo()
         return type(memo) == "table" and BBB:FarmsJob(memo) or nil
     end)
@@ -3797,7 +3803,7 @@ end
 
 local entry = {
     build = function(container, win) return V.build(container, win) end,
-    -- The sidebar is built once, so this is read once. `BBB:FarmsPageHolds` opens the yields
+    -- Asked as the sidebar is built and by V.rowArrives. `BBB:FarmsPageHolds` opens the yields
     -- document, so a document refused on reading gives the page no row.
     navShown = function()
         local ok, shown = pcall(function()
@@ -3816,7 +3822,6 @@ local entry = {
         if V.trip ~= nil and V.trip.ended and not V.trip.arrived then V.trip = nil end
         if V.trip ~= nil then V.trip.unseen = true end
         BBB:FarmsSetItem(nil)
-        BBB:FarmsShowing(false)
         BBB:FarmRouteForgetEnded()
         pcall(V.clear)
         V.dirty = true
@@ -3835,6 +3840,11 @@ V.themeListener = {
 }
 if callable(UI.OnThemeChange) then UI.OnThemeChange(V.themeListener) end
 
+-- The page's row in a sidebar that was built before the page was offered or Farms came on.
+function V.rowArrives()
+    if callable(UI.SectionRowArrived) then pcall(UI.SectionRowArrived, SECTION_ID) end
+end
+
 -- Reads only the yields document's header, nothing decoded. Asked at load and again when routes are
 -- offered or identity may have changed, since the desktop app's copy can arrive after load.
 function V.offer()
@@ -3843,6 +3853,7 @@ function V.offer()
     if not (BBB:FarmsListed() or BBB:FarmRouteOffered()) then return false end
     local ok, held = pcall(UI.RegisterSection, SECTION_ID, entry)
     V.registered = ok and held == true
+    if V.registered then V.rowArrives() end
     return V.registered
 end
 
@@ -3897,9 +3908,10 @@ BBB:FarmsListen(function(reason, map)
         return
     end
     if not V.registered and reason == "identity" then V.offer() end
-    -- Forget what the page led to; `FarmRoute.lua` stops the trip itself.
     if reason == "farms" or reason == "ruleset" then
-        V.trip, V.refused, V.pendingRide = nil, nil, nil
+        -- Taken down, it forgets what it led to: `FarmRoute.lua` stops the trip itself.
+        if V.isOff() then V.trip, V.refused, V.pendingRide = nil, nil, nil end
+        V.rowArrives()
         if V.container == nil then return end
         if V.shown then
             V.refresh()

@@ -28,8 +28,6 @@ BBB.BAG_SPACE_REFUSALS = {
     "action_forbidden", "action_blocked", "call_refused_unattributed", "combine_changed",
 }
 
-BBB.BAG_SPACE_OUTCOMES = { "confirmed", "failed", "unknown" }
-
 local A = {}
 
 A.REFUSAL_SET = {}
@@ -75,9 +73,7 @@ function A.frameNow()
     return nil
 end
 
--- Truth tests run inside a pcall, because a value the client marks secret raises when tested.
-function A.set(fn) if fn() then return true end return false end
-function A.present(fn) return fn() ~= nil end
+-- Runs inside a pcall, because a value the client marks secret raises when tested.
 function A.shown(frame) if frame:IsShown() then return true end return false end
 
 function A.refuse(reason, fields, prepared)
@@ -494,10 +490,6 @@ function BBB:BagSpaceReady(kind)
     return true
 end
 
-function BBB:BagSpaceLatched()
-    return A.latched
-end
-
 --- Reads only. Returns the prepared record, or nil, the refusal and the confirm kit's difference.
 --- `take` is `{ slot, link }`, the drop in the open loot window that the click makes room for.
 function BBB:BagSpacePrepare(frozen, take)
@@ -547,14 +539,6 @@ function BBB:BagSpaceBindCommit(button, context)
     end))
 end
 
---- The flight's outcome and its detail, or nil while it settles or when nothing is in flight.
---- Changes no outcome.
-function BBB:BagSpaceObserve()
-    local flight = A.flight
-    if flight == nil then return nil end
-    return A.observe(self, flight)
-end
-
 --- Records the outcome once and closes the flight; nil while it settles. An unknown delete blocks
 --- later presses. A confirmed press takes its drop, and `took` says whether the game was asked for
 --- it.
@@ -578,17 +562,9 @@ end
 --- What stands between the player and the next press, or nil. `held` is true while an unknown
 --- delete blocks it.
 function BBB:BagSpacePending()
-    local flight = A.flight
     local held = A.holdStanding()
-    if flight == nil and not held then return nil end
-    local out = { held = held }
-    if flight ~= nil then
-        ActionKit.settleDone(self, flight, BBB.BAG_SPACE_SETTLE_SECONDS)
-        out.kind, out.reported = flight.kind, flight.reported
-        out.timedOut = flight.timedOut == true
-        out.counterOpened, out.aborted = flight.counterOpened, flight.aborted
-    end
-    return out
+    if A.flight == nil and not held then return nil end
+    return { held = held }
 end
 
 -- ── The listener ────────────────────────────────────────────────────────────

@@ -599,15 +599,14 @@ local function deliveredLeadWords(itemId, expiresAt, downloadTime, observedAt, s
     return age, true, ends
 end
 
--- Set once a price row has drawn this session: the notice below is only for a player who was seeing
--- prices.
+-- Set once a price row has drawn since the notice below was last said: it is only for a player who was
+-- seeing prices.
 local windowSeen = false
 
--- The once-per-session sentence for a player whose tooltips went quiet, only where they
--- were seeing prices, with what brings them back as /bbb status says it: the desktop app's
--- next delivery where it delivers with no scan (Bridge.lua PricesDeliveredWithoutScan), else
--- a scan where one can run (ScanSweepAllowed), else neither, for a Classic player signed out
--- of the app.
+-- The sentence for a player whose tooltips went quiet, once each time the prices they were seeing
+-- end, with what brings them back as /bbb status says it: the desktop app's next delivery where it
+-- delivers with no scan (Bridge.lua PricesDeliveredWithoutScan), else a scan where one can run
+-- (ScanSweepAllowed), else neither, for a Classic player signed out of the app.
 local function noteWindowClosed()
     if not windowSeen then return end
     if not BBB.Print then return end
@@ -651,12 +650,20 @@ local function retailOrForever(addon)
     return version == "retail" or version == "forever"
 end
 
--- At an open goblin auction house on WoW Forever, the faction whose house every held price is from,
--- because goblin houses are markets of their own. Nil otherwise.
+local function answersTrue(name)
+    local ok, answer = pcall(BBB[name], BBB)
+    return ok and answer == true
+end
+
+-- At an open auction house on WoW Forever that may not be the player's own, the faction whose house every
+-- held price is from: a goblin house is a market of its own, and one the addon cannot name may be one,
+-- unless this visit's list shows that it is his. Nil otherwise.
 function layout.homeSide()
-    if type(BBB.IsNeutralAuctionHouse) ~= "function" or gameVersion(BBB) ~= "forever" then return nil end
-    local ok, goblin = pcall(BBB.IsNeutralAuctionHouse, BBB)
-    if not ok or goblin ~= true then return nil end
+    if gameVersion(BBB) ~= "forever" then return nil end
+    if not answersTrue("IsNeutralAuctionHouse")
+        and (not answersTrue("IsUnidentifiedAuctionHouse") or answersTrue("OwnListAtHome")) then
+        return nil
+    end
     local okSide, side = pcall(BBB.GetUploadFaction, BBB)
     if not okSide or (side ~= "Alliance" and side ~= "Horde") then return nil end
     return readableString(rawget(_G, "FACTION_" .. side:upper())) or side
@@ -1498,8 +1505,10 @@ end
 -- an item with neither reads no slot.
 function copy.shut()
     if draw.never == nil then draw.never = copy.neverListed() end
-    draw.shut = draw.never and not (switch.bound or longForm())
-    if draw.shut then unfolds[draw.tooltip] = true end
+    local waits = draw.never and not switch.bound
+    -- In the long form too, since those prices go with the key.
+    if waits then unfolds[draw.tooltip] = true end
+    draw.shut = waits and not longForm()
     return draw.shut
 end
 
@@ -1613,8 +1622,6 @@ local function heldLine(bag, slot)
     return BBB.ItemLockMark(label("TOOLTIP_ITEM_LOCK", "Locked"))
 end
 
-function BBB:TooltipFoldsOut(tooltip) return tooltip ~= nil and unfolds[tooltip] == true end
-
 --- Only a count of the plain item, not of a variant. It lets the Market's row hover leave out its
 --- own.
 function BBB:TooltipCountsAuctions(itemId)
@@ -1656,7 +1663,7 @@ end
 local materials = { link = nil, bag = nil, slot = nil, at = nil, made = nil }
 
 local function readMaterials(itemId, link)
-    if BBB:CanDisenchant(itemId, link) ~= true then return nil end
+    if BBB:CanDisenchant() ~= true then return nil end
     local made = BBB:DisenchantFigures(itemId, link)
     if type(made) ~= "table" then return nil end
     local page = draw.bag and BBB.DestroyLocal
@@ -2004,11 +2011,11 @@ local rowHooks, rowBlocks = { detail = {}, rows = {}, last = {} }, {}
 local hookRows = { n = 0, kinds = {}, texts = {}, money = {}, dim = {}, open = false }
 local hookWriter = {}
 
--- What a hook may read of the fill. `at`: the instant the block is dated by. `lines`: how many the
--- tooltip had before ours. `stack()`: the count, whether it is bound, whether no merchant buys it.
--- `ways()`: what the stack brings at auction after the cut, and at a vendor. `older(at)`: " · 3 h
--- ago" for an older figure, else empty. `words`: the closing row's source and age.
-local fill = { stack = shownStack, older = function(at) return olderAge(at, draw.at) end }
+-- What a hook may read of the fill. `lines`: how many the tooltip had before ours, and `data` what the
+-- game filled its own of them with. `ways()`: what the stack brings at auction after the cut, and at a
+-- vendor. `older(at)`: " · 3 h ago" for an older figure, else empty. `words`: the closing row's source
+-- and age.
+local fill = { older = function(at) return olderAge(at, draw.at) end }
 
 -- Nil where the closing row dates the delivered rows alone.
 local function closingWords() return draw.closes == "named" and draw.words or nil end
@@ -2043,9 +2050,9 @@ function fill.ways()
     return auction and auction >= 1 and auction or nil, vendor and vendor >= 1 and vendor or nil
 end
 
-local function readFill(tooltip)
-    fill.link, fill.variant, fill.bag, fill.slot = draw.link, draw.variant, draw.bag, draw.slot
-    fill.at, fill.lines = draw.at, draw.lines
+local function readFill(data)
+    fill.link, fill.bag, fill.slot = draw.link, draw.bag, draw.slot
+    fill.lines, fill.data = draw.lines, data
     fill.words = closingWords()
     fill.materials = draw.made
     fill.long = longForm()
@@ -2159,13 +2166,13 @@ function BBB:TooltipRowText(text)
     return alone and layout.named(text) or layout.opened(text)
 end
 
-local function addHookedRows(tooltip, itemId, place)
+local function addHookedRows(tooltip, itemId, place, data)
     local hooks = rowHooks[place]
     if #hooks == 0 or not itemId then return end
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
     if (tooltip ~= GameTooltip and place ~= "detail") or bareOwner(tooltip) then return end
     if not switchedOn() or not BBB:TooltipKeyHeld() then return end
-    readFill(tooltip)
+    readFill(data)
     for i = 1, #hooks do
         if runRowHook(hooks[i], tooltip, itemId, place) then flushHookRows(tooltip) end
     end
@@ -2241,15 +2248,15 @@ local function drawRows(tooltip, itemId, slotOf, data)
     draw.lines = readableNumber(answerOf(methodOf(tooltip, "NumLines"), tooltip))
     addPriceLine(tooltip, itemId, slotOf)
     if data ~= nil then
-        addHookedRows(tooltip, itemId, "detail")
+        addHookedRows(tooltip, itemId, "detail", data)
         if draw.list then
             addVariantRows(tooltip, itemId, draw.variant, draw.listAt, draw.listScan, switch.buyout,
                 switch.market, draw.saidNoPrice)
         end
         addListRow(tooltip, itemId)
-        addHookedRows(tooltip, itemId, "rows")
+        addHookedRows(tooltip, itemId, "rows", data)
         for i = 1, #rowBlocks do pcall(rowBlocks[i], tooltip, data, closingWords()) end
-        addHookedRows(tooltip, itemId, "last")
+        addHookedRows(tooltip, itemId, "last", data)
     end
     closeBlock(tooltip)
 end

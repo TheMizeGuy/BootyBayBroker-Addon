@@ -5,8 +5,9 @@
 
 local _, BBB = ...
 
--- Must match the desktop's `MAX_ITEM_NAMES` (savedvars.rs), which stops at its cap in ascending id
--- order and would silently lose the highest ids. The saved-file budget counts these too.
+-- Must match the desktop's `MAX_ITEM_NAMES` (savedvars/account/item_names.rs), which stops at its
+-- cap in ascending id order and would silently lose the highest ids. The saved-file budget counts
+-- these too.
 BBB.ITEM_NAMES_MAX = BBB.ITEM_NAMES_MAX or 20000
 
 -- Must match the desktop's `MAX_NAME_LOCALES`: it keeps the first 8 buckets in file order, so a
@@ -143,9 +144,8 @@ local function recordSell(bucket, itemId, sell)
     bucket.sell[itemId] = sell
 end
 
--- Pass only the id: the client's own name is then used. A `name` passed in overrides it and must be
--- the base item's, which an auction row's name may not be.
-function BBB:RecordItemName(itemId, name)
+-- By id alone: the client's name for it is the base item's, which an auction row's may not be.
+function BBB:RecordItemName(itemId)
     itemId = tonumber(itemId)
     -- The desktop keeps ids up to 2^31 - 1.
     if not itemId or itemId <= 0 or itemId >= 2 ^ 31 or itemId ~= math.floor(itemId) then
@@ -156,21 +156,18 @@ function BBB:RecordItemName(itemId, name)
     local ok, global = pcall(globalSection, self)
     if not ok or type(global) ~= "table" then return end
     local locale = currentLocale()
-    local sell = nil
-    if type(name) ~= "string" or name == "" then
-        -- An id whose name is not cached yet must leave the saved data untouched. Skip only when
-        -- name and price are both known; a name alone is tried again.
-        local existing = existingBucket(self, locale)
-        -- First, because it drops prices from before a patch.
-        if existing then cursorFor(existing) end
-        local seen = existing and existing.names[itemId]
-        if type(seen) == "string" and seen ~= ""
-            and existing.sell and existing.sell[itemId] ~= nil then
-            return
-        end
-        name, sell = resolveItem(itemId)
+    -- An id whose name is not cached yet must leave the saved data untouched. Skip only when name
+    -- and price are both known; a name alone is tried again.
+    local existing = existingBucket(self, locale)
+    -- First, because it drops prices from before a patch.
+    if existing then cursorFor(existing) end
+    local seen = existing and existing.names[itemId]
+    if type(seen) == "string" and seen ~= ""
+        and existing.sell and existing.sell[itemId] ~= nil then
+        return
     end
-    if type(name) ~= "string" or name == "" then return end
+    local name, sell = resolveItem(itemId)
+    if name == nil then return end
 
     local bucket = bucketFor(self, locale)
     if not bucket then return end

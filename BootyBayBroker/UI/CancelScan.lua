@@ -16,9 +16,6 @@ local SECTION_ID = "cancel"
 -- The least height, used until the section's own height is known: the header and six rows.
 UI.CANCEL_SCAN_LIST_HEIGHT = 142
 
--- Two detail rows, the action bar's two rows and the gaps above each (8 + 40 + 4 + 48).
-UI.CANCEL_SCAN_CONFIRM_HEIGHT = 100
-
 UI.CANCEL_SCAN_DETAIL_HEIGHT = 20
 
 -- Used where the dock has not published `UI.DOCK_COMPACT_CONTENT_WIDTH`.
@@ -38,12 +35,6 @@ end
 
 function TEXT.empty()
     return label("AUC_CANCEL_NOTHING", "None of your listings is undercut.")
-end
-
-function TEXT.noListings()
-    return label("AUC_CANCEL_NO_LISTINGS",
-        "You have nothing listed here. Post from your"
-        .. " bags on the Auctioning tab, then scan.")
 end
 
 function TEXT.unscanned()
@@ -169,14 +160,8 @@ function TEXT.scanning()
     return label("AUC_CANCEL_SCANNING", "checking the market.")
 end
 
--- The auction house mails a cancelled item back on every client.
-function TEXT.done()
-    return label("AUC_CANCEL_DONE",
-        "cancelled; the item comes back to you in the mail.")
-end
-
 -- Names the listing because the bar already shows the next one, which "cancelled" alone would seem
--- to describe.
+-- to describe. The auction house mails a cancelled item back on every client.
 function TEXT.doneNamed(name, count)
     return BBB.FormatLabel("AUC_CANCEL_DONE_NAMED",
         "cancelled %s ×%d, which comes back to you in the mail.", name, count)
@@ -305,10 +290,7 @@ local CAPTION = {
 }
 
 local COLUMN_TEXT = {
-    item = function() return UI.ColumnLabel("ITEM") end,
     qty = function() return UI.ColumnLabel("QTY") end,
-    timeLeft = function() return UI.ColumnLabel("TIME_LEFT") end,
-    verdict = function() return UI.ColumnLabel("REASON") end,
     yourPrice = function() return label("AUC_COL_YOUR_PRICE", "Your price") end,
     lowest = function() return label("AUC_COL_LOWEST", "Lowest") end,
     cheaper = function() return label("AUC_COL_CHEAPER", "Cheaper") end,
@@ -407,9 +389,8 @@ local function coinsText(copper)
     local ok, coins = pcall(BBB.FormatMoneyIcons, BBB, copper)
     if not ok or type(coins) ~= "string" then return nil end
     if type(UI.CompactMoney) == "function" then
-        local fine, face = pcall(function() return UI.Theme.font("small") end)
-        coins = UI.CompactMoney(coins, fine and type(face) == "table" and tonumber(face.size)
-            or nil) or coins
+        local fine, size = pcall(function() return UI.Theme.fontSize("small") end)
+        coins = UI.CompactMoney(coins, fine and tonumber(size) or nil) or coins
     end
     return coins
 end
@@ -526,12 +507,12 @@ local function textWidthIn(font, text)
     return UI.TextWidth(region, 0)
 end
 
-local function widestWord(words, font)
+local function widestWord(words)
     local best, bestWidth = "", -1
     for _, word in pairs(words) do
         local ok, text = pcall(word)
         if ok and type(text) == "string" then
-            local w = textWidthIn(font, text)
+            local w = textWidthIn("body", text)
             if w > bestWidth then best, bestWidth = text, w end
         end
     end
@@ -555,11 +536,11 @@ local function leftAlone(model)
 end
 
 -- `cancelWatch` is the cancel the game has yet to answer, with the lane's last outcome at the
--- press: the lane has no "observing" flag, so a new outcome is how the paint learns of the answer.
+-- press: a new outcome is how the paint learns of the answer.
 -- `cancelReconcile` is an unknown the press's own deadline settled first.
 local cancelWatch = nil
 local cancelReconcile = nil
--- How the last cancel ended: { press, result, code, index }, and `itemId` and `count` when
+-- How the last cancel ended: { press, result, code, index }, and `itemId`, `suffix` and `count` when
 -- confirmed. If the listing left the queue, the next proposal is armed under these words; if it is
 -- still up, they stay until the player moves on.
 local lastEnding = nil
@@ -568,9 +549,9 @@ local endingState
 -- armed. That listing takes a click only after it stood on screen for `UI.CONFIRM_SETTLE_SECONDS`.
 local afterStop = nil
 local rescanRefused = false
--- The re-read of one listing's market. `current` is { index, pending, refusal, led, itemId }:
--- `refusal` says why nothing was read, `led` is the verdict that took the listing out of the
--- proposals.
+-- The re-read of one listing's market. `current` is { index, pending, refusal, led, itemId,
+-- houseSuffix }: `refusal` says why nothing was read, `led` is the verdict that took the listing out
+-- of the proposals.
 local rereads = { current = nil }
 local readiness = {}
 -- The search a repaint is already booked for, so a stalled search is reported without polling.
@@ -592,6 +573,7 @@ local fighting = false
 -- - `unseen`: a check asked for out of view, which still runs.
 -- - `pick`: the auction My auctions opened the section for.
 -- - `selectedId`: the selection's auction number; `selected` is a key of one run only.
+-- - `task`: the task Go to was pressed for, until a scan press has taken it.
 local check = { wanted = false, stopped = false, fresh = false, unseen = false }
 
 local displayedItems = {}
@@ -606,9 +588,8 @@ local ROW_BEARING_STATES = { ready = true, partial_scan = true }
 -- can sweep.
 local planCancelTasks, notePlanSequence = Surface.planTasks("cancel_scan")
 
--- Drops tasks past their `validUntil`, on every call because the memo lives as long as the plan.
--- The scan press starts the first task, and an expired one would be refused in place of the
--- player's own listings.
+-- Drops tasks past their `validUntil`, on every call because the memo lives as long as the plan. An
+-- expired one would be refused in place of the player's own listings.
 local function liveTasks(list)
     local now, out = nil, nil
     for index, task in ipairs(list) do
@@ -649,14 +630,28 @@ local function neutralRefused(uid)
     return ok and block == nil and cause == "neutral_house"
 end
 
--- The first task in scope, else the lane's own over the player's listings, also where a neutral
--- house refuses the first.
-local function startTaskUid()
+-- The tasks in scope in the order a scan press tries them: from the one Go to was pressed for, else
+-- from the one after the task whose check ran to its end, so that each gets its turn, or from the one
+-- cut short. The lane's own over the player's listings where there is none, and at a neutral house,
+-- which refuses them all.
+local function startTaskUids()
     local own = type(BBB.AH_CANCEL_LOCAL_UID) == "string" and BBB.AH_CANCEL_LOCAL_UID or nil
-    local first = BBB:CancelScanTasks()[1]
-    if first and not (own ~= nil and neutralRefused(first.taskUid)) then return first.taskUid end
-    return own
+    local tasks = BBB:CancelScanTasks()
+    if #tasks == 0 or (own ~= nil and neutralRefused(tasks[1].taskUid)) then return { own } end
+    local lane, from, uids = ask("AHCancelScanState"), 0, {}
+    for i, task in ipairs(tasks) do
+        if type(lane) == "table" and task.taskUid == lane.taskUid then
+            from = lane.reason == "complete" and i or i - 1
+        end
+    end
+    for i, task in ipairs(tasks) do
+        if task.taskUid == check.task then from = i - 1 end
+    end
+    for i = 1, #tasks do uids[i] = tasks[(from + i - 1) % #tasks + 1].taskUid end
+    return uids
 end
+
+local function startTaskUid() return startTaskUids()[1] end
 
 -- The last sweep's task, whose rows the queue holds, else the one a scan press would start.
 local function currentTaskUid()
@@ -768,7 +763,7 @@ function BBB:CancelScanState()
         end
     end
     local why = state.reason
-    if why == "owned_stale" or why == "visit_query" then return "reading" end
+    if why == "owned_stale" then return "reading" end
     -- A sweep cut short still shows and arms what it checked.
     if (why == "budget_spent" or why == "throttled" or why == "scan_running")
         and queued > 0 then
@@ -781,9 +776,11 @@ function BBB:CancelScanState()
     if why == "adapter_disabled" then return "adapter_disabled" end
     if why == "adapter_unsupported" then return "adapter_unsupported" end
 
-    if queued == 0 and why == "rescan_required" then return "rescan" end
-    -- The sweep gave its search way before it checked anything, so the press is what to do next.
-    if queued == 0 and ask("AHSearchPreempted", why) == true then return "unscanned" end
+    -- The sweep gave its search way, or met a fight, before it checked anything, so the press is
+    -- what to do next.
+    if queued == 0 and (why == "combat" or ask("AHSearchPreempted", why) == true) then
+        return "unscanned"
+    end
     -- The press started nothing; `stateResolver` says why.
     if queued == 0 and state.startRefused == true then return "unscanned" end
     -- No sweep yet, or one stopped before its first answer: not a claim that nothing is undercut.
@@ -885,8 +882,8 @@ local function selectRow(index, fromList)
     return true
 end
 
---- --- Opens Undercuts with one of the player's auctions read first and picked once the list shows
---- it. Answers whether the section opened. Retail and WoW Forever only.
+-- Opens Undercuts with one of the player's auctions read first and picked once the list shows
+-- it. Answers whether the section opened. Retail and WoW Forever only.
 function BBB:CancelScanPick(auctionId)
     if not check.on() or auctionId == nil or type(UI.ShowSection) ~= "function" then return false end
     local stopped, before = check.stopped, selected
@@ -909,6 +906,11 @@ function check.forget()
     standDownPresses()
 end
 
+--- The next scan press starts from task `uid`, whatever its turn.
+function BBB:CancelScanTaskNext(uid)
+    check.task = uid
+end
+
 -- The player's scan press: `Rescan` re-runs the sweep from the top. Answers whether it
 -- started, or the lane's refusal word. A RESCAN IS THE RE-READ AN UNKNOWN WAITS FOR (a
 -- cancelled listing is not on the owned list), so the unknown latch is released here, and
@@ -916,7 +918,8 @@ end
 function BBB:CancelScanRescan()
     -- Not the last sweep's task: its list may have run out or been replaced, and every press over
     -- it would be refused until a /reload.
-    local uid = startTaskUid()
+    local uids = startTaskUids()
+    local uid = uids[1]
     if uid == nil then
         BBB:CancelScanRefresh()
         return false, "plan_stale"
@@ -924,11 +927,17 @@ function BBB:CancelScanRescan()
     -- The lane refuses a second start while a sweep runs.
     if laneState().running == true then ask("AHCancelScanStop", "stopped") end
     check.wanted, check.stopped, check.unseen = false, false, not check.seen()
-    local started, reason = ask("AHCancelScanStart", uid, true)
+    local started, reason
+    for i = 1, #uids do
+        uid = uids[i]
+        started, reason = ask("AHCancelScanStart", uid, true)
+        -- A task that names nothing the player lists leaves the press to the next.
+        if reason ~= "no_items" then break end
+    end
     local lane = laneState()
     if started or lane.pending then
         if type(UI.ClearUnknownLatch) == "function" then pcall(UI.ClearUnknownLatch, uid) end
-        skipped = {}
+        skipped, check.task = {}, nil
         check.forget()
     end
     -- The refused press left the checked rows armed, so the state says nothing of it and the bar
@@ -991,15 +1000,12 @@ function BBB:CancelScanSkip(index, auctionId)
     return stored
 end
 
-function BBB:CancelScanIsSkipped(index)
-    local at = tonumber(index)
-    if at == nil then return false end
-    if skipped[at] == true then return true end
-    if BBB.FIRST_OPEN ~= true then return false end
+-- For the tests: whether the listing at `index` is left alone.
+BBB._seams.CancelScanIsSkipped = function(index)
     for _, row in ipairs(queueRows()) do
-        if row.index == at then return leftAlone(row) end
+        if row.index == index then return leftAlone(row) end
     end
-    return false
+    return skipped[index] == true
 end
 
 -- `priority` is the drop order in a narrow list, the highest first; the item takes the width that
@@ -1018,22 +1024,11 @@ local COLUMNS = {
       titleFallback = "Lowest each", priority = 3, sortable = false },
     { key = "timeLeft", cell = "text", titleId = "TIME_LEFT", width = 60, priority = 4,
       sortable = false, lead = true,
-      sample = function() return widestWord(TIME_LEFT_TEXT, "body") end },
+      sample = function() return widestWord(TIME_LEFT_TEXT) end },
     { key = "verdict", cell = "badge", titleId = "REASON", width = 48,
       sortable = false,
-      sample = function() return widestWord(VERDICT_WORD, "body") end },
+      sample = function() return widestWord(VERDICT_WORD) end },
 }
-
--- Uses the list's own arithmetic, so the two cannot disagree on the width.
-local function declaredListWidth(columns)
-    if type(UI.ListDeclaredWidth) == "function" then
-        local ok, width = pcall(UI.ListDeclaredWidth, columns)
-        if ok and type(width) == "number" and width == width and width > 0 then
-            return width
-        end
-    end
-    return tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or UI.CANCEL_SCAN_COMPACT_WIDTH
-end
 
 local provider = {
     columns = COLUMNS,
@@ -1063,12 +1058,12 @@ function provider.fitClient()
         if column.key == "timeLeft" then
             column.priority, column.yields, column.sample = 5, "words", function()
                 if type(BBB.AuctionTimeLeftText) ~= "function" then
-                    return widestWord(TIME_LEFT_TEXT, "body")
+                    return widestWord(TIME_LEFT_TEXT)
                 end
                 return widestWord({
                     function() return BBB.AuctionTimeLeftText(23 * 3600 + 59 * 60, 0) or "" end,
                     function() return BBB.AuctionTimeLeftText(47 * 3600, 0) or "" end,
-                }, "body")
+                })
             end
             table.insert(COLUMNS, index, { key = "cheaper", cell = "num", width = 44,
                 titleKey = "AUC_COL_CHEAPER", titleFallback = "Cheaper", priority = 4,
@@ -1472,7 +1467,7 @@ function rereads.ask(press, uid, at, auctionId)
     end
     local asking = { index = at, pending = true }
     for _, row in ipairs(queueRows()) do
-        if row.index == at then asking.itemId = row.itemId end
+        if row.index == at then asking.itemId, asking.houseSuffix = row.itemId, row.houseSuffix end
     end
     rereads.current = asking
     local asked, why = ask("AHCancelRecheck", uid, at, function(read, flipped)
@@ -1506,8 +1501,8 @@ function rereads.ledText()
     local current = rereads.current
     if current == nil or current.led == nil then return "" end
     local itemId = tonumber(current.itemId)
-    local name = itemId ~= nil and type(UI.ItemName) == "function"
-        and UI.ItemName(itemId, scheduleRefresh) or nil
+    local name = versionName(itemId, current.houseSuffix) or itemId ~= nil
+        and type(UI.ItemName) == "function" and UI.ItemName(itemId, scheduleRefresh) or nil
     if type(name) ~= "string" or name == "" then
         name = itemId ~= nil and TEXT.itemFallback(itemId) or ""
     end
@@ -1591,8 +1586,8 @@ local function ownedReadingAsOf()
     return now - age
 end
 
---- --- A copy of the row a press would act on, or nil. Refills first, because the sweep re-orders
---- its queue with every listing it judges.
+-- A copy of the row a press would act on, or nil. Refills first, because the sweep re-orders
+-- its queue with every listing it judges.
 function BBB:CancelScanArmable()
     refill()
     local model = armableRow()
@@ -1912,18 +1907,18 @@ end
 -- Seconds before the check looks again while the pointer is on Cancel next.
 check.POINTER_LOOK = 0.5
 
---- --- The auction key met Cancel next while it waits, so the check gives way and the key's next
---- press finds it ready.
+-- The auction key met Cancel next while it waits, so the check gives way and the key's next
+-- press finds it ready.
 function BBB:CancelScanDeadPress()
     if not check.on() or not visitOpen or not check.seen() or armableRow() == nil then return false end
     check.askedAt = frameNow()
     return true
 end
 
---- --- Why the check's next search must wait, and in how many seconds to look again; nil to go on.
---- The game takes one message at a time, so a ready listing leaves it to the player: while the
---- pointer is on Cancel next, for some seconds after a cancel, a waiting key press or an auction
---- clicked on My auctions, and once per check when the first proposals are in.
+-- Why the check's next search must wait, and in how many seconds to look again; nil to go on.
+-- The game takes one message at a time, so a ready listing leaves it to the player: while the
+-- pointer is on Cancel next, for some seconds after a cancel, a waiting key press or an auction
+-- clicked on My auctions, and once per check when the first proposals are in.
 function BBB:CancelScanHoldsCheck()
     local seen = false
     -- Counts what the last answer found.
@@ -1964,7 +1959,7 @@ check.WHY = {
     none = { "AUC_CANCEL_HEAD_NONE", "Nothing to cancel" },
 }
 -- Nothing was checked and no check is under way, so the scan press leads.
-check.UNCHECKED = { unscanned = true, rescan = true, budget_spent = true }
+check.UNCHECKED = { unscanned = true, budget_spent = true }
 
 function check.busy(lane)
     return lane.running == true or lane.holding ~= nil or lane.pending == true
@@ -2028,6 +2023,14 @@ function check.settling(at)
         and now - at < (tonumber(UI.CONFIRM_SETTLE_SECONDS) or 0.4)
 end
 
+-- What moves once the game has a cancel of the lane's: the watch it keeps, or the outcome that watch
+-- closed on.
+function check.cancels()
+    if ask("AHCancelObserving") == true then return true end
+    local outcome = ask("AHCancelOutcome")
+    return type(outcome) == "table" and outcome.serial or nil
+end
+
 local function mountCancelConfirm(view)
     local bar = type(view) == "table" and view.bar or nil
     if type(bar) ~= "table" then return false end
@@ -2044,6 +2047,8 @@ local function mountCancelConfirm(view)
         family = "cancel",
         mechanism = (type(UI.ConfirmMechanism) == "function"
             and UI.ConfirmMechanism("cancel")) or "insecure-call",
+        -- The game may name a refused call a moment after it.
+        calls = check.on() and BBB.AH_CANCEL_CALLS or nil,
         caption = "CANCEL_NEXT",
         width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
         actionBar = bar,
@@ -2072,7 +2077,7 @@ local function mountCancelConfirm(view)
         end,
         -- `attempted` opens the watch the paint settles from; an ending stays on the bar until the
         -- player moves on.
-        outcome = function(ctx, result, code)
+        outcome = function(ctx, result, code, refusedBy)
             if result == "attempted" then
                 afterStop = nil
                 rescanRefused = false
@@ -2100,6 +2105,11 @@ local function mountCancelConfirm(view)
                 call(press, "Disarm")
                 scheduleRefresh()
                 return
+            end
+            -- Refused after the call had returned, which the lane took for a cancel on its way.
+            if refusedBy ~= nil then
+                ask("AHCancelRefused", refusedBy == "ADDON_ACTION_FORBIDDEN" and "action_forbidden"
+                    or "action_blocked")
             end
             local index = type(ctx) == "table" and ctx.index or nil
             -- Whether the game was handed the cancel that failed; the repainted ending keeps saying
@@ -2159,7 +2169,7 @@ local function mountCancelConfirm(view)
         end,
         perform = function(ctx)
             local uid = currentTaskUid()
-            local ok, reason, detail = ask("AHCancelConfirm", uid, {
+            local ok, reason, detail = Surface.send(check.cancels, "AHCancelConfirm", uid, {
                 index = ctx and ctx.index or nil,
                 auctionId = ctx and ctx.auctionId or nil,
                 shownCostCopper = ctx and ctx.shownCostCopper or nil,
@@ -2175,6 +2185,10 @@ local function mountCancelConfirm(view)
                 -- brings.
                 if cancelWatch ~= nil and cancelWatch.press == press then cancelWatch = nil end
                 return false, reason, nil, true
+            end
+            -- The lane left the family on its guided row; the widget's own word mounts it.
+            if check.on() and (reason == "action_blocked" or reason == "action_forbidden") then
+                return false, "refused_by_client"
             end
             return false, (type(reason) == "string" and reason) or "client_error"
         end,
@@ -2200,20 +2214,10 @@ end
 local REFUSAL_RESOLVERS = { "AHCancelRefusalText", "AHReadyText", "ActionReasonText",
     "ActionArmRefusalText" }
 
--- Whether the scan press would start a plan task that this neutral house refuses.
-local function refusedAtThisHouse(lane)
-    if lane.running == true then return false end
-    return neutralRefused(startTaskUid())
-end
-
 local function startRefusalText()
     local lane = laneState()
     local word = lane.startRefusal or lane.reason
-    if lane.startRefused ~= true or type(word) ~= "string" then
-        -- Said before the press, which stands greyed under the same words.
-        if not refusedAtThisHouse(lane) then return nil end
-        word = "neutral_house"
-    end
+    if lane.startRefused ~= true or type(word) ~= "string" then return nil end
     if word == "neutral_house" then
         local text = ask("WorkflowNeutralHouseText")
         if type(text) == "string" and text ~= "" then return text end
@@ -2242,9 +2246,7 @@ end
 
 local function refusedNeutral()
     local lane = laneState()
-    local word = lane.startRefusal or lane.reason
-    if lane.startRefused == true and word == "neutral_house" then return true end
-    return lane.startRefused ~= true and refusedAtThisHouse(lane)
+    return lane.startRefused == true and (lane.startRefusal or lane.reason) == "neutral_house"
 end
 
 -- The last sweep gave its search way before it checked anything.
@@ -2253,22 +2255,8 @@ local function yieldedUnread()
     return queuedCount(lane) == 0 and ask("AHSearchPreempted", lane.reason) == true
 end
 
+-- What the bar says of a wait and of a check cut short; the list's own view words the other states.
 local function stateResolver(state)
-    if state == "no_listings" then return TEXT.noListings end
-    if state == "unscanned" then
-        return function()
-            local refusal = startRefusalText()
-            if refusal == nil and yieldedUnread() then return TEXT.yielded() end
-            return refusal or TEXT.unscanned()
-        end
-    end
-    if state == "wrong_scope" then return TEXT.wrongScope end
-    if state == "empty" then
-        return function()
-            if (tonumber(laneState().cancelled) or 0) > 0 then return TEXT.cleared() end
-            return TEXT.empty()
-        end
-    end
     if state == "scanning" then return TEXT.scanning end
     -- Each refusal has one sentence, in the module that owns the word: a second wording would read
     -- as a different state.
@@ -2372,7 +2360,7 @@ local STATE_MODELS = {
 }
 
 local STATE_MODEL_FOR = { reading = "read", scanning = "working", throttled = "working",
-    budget_spent = "stood", rescan = "stood", partial_scan = "stood" }
+    budget_spent = "stood" }
 
 -- The auction house's pane: the head carries a state's title, so the list's well does not move, and
 -- the bar stays even over a state the scan cannot run in.
@@ -2396,7 +2384,7 @@ function paneMount.model(key, model)
     return copy
 end
 
--- Hands the press back to a fight's or the house's own reason when the state moves on.
+-- Hands the press back to a fight's own reason when the state moves on.
 function paneMount.grey(press, state)
     if state == "no_listings" or state == "wrong_scope" then
         if press._paneGreyed == state and call(press, "IsUIEnabled") ~= true then return end
@@ -2408,13 +2396,7 @@ function paneMount.grey(press, state)
         end
     elseif press._paneGreyed ~= nil then
         press._paneGreyed = nil
-        if press._fightGreyed == true then
-            call(press, "SetReason", "IN_COMBAT")
-        elseif press._houseRefused == true then
-            call(press, "SetReason", "AH_TASK_NEUTRAL_HOUSE", ask("WorkflowNeutralHouseText") or "")
-        else
-            call(press, "SetReason", nil)
-        end
+        call(press, "SetReason", press._fightGreyed == true and "IN_COMBAT" or nil)
     end
 end
 
@@ -2630,7 +2612,6 @@ local function buildView(container, host)
         call(detail, "Hide")
     end
 
-    -- The difference panel gets no `onSkip`: a stop is taken or skipped with the bar's own presses.
     local bar = UI.ActionBar(stackHost, {
         family = "cancel",
         -- `layout` takes this back in the separate window, whose column has no room for it.
@@ -2997,7 +2978,7 @@ local function paintDetail(view, model, notice, gone)
     if tight == nil then
         local laid = innerWidth(view)
         tight = laid ~= nil and type(UI.ListMoneyTight) == "function"
-            and UI.ListMoneyTight(COLUMNS, laid) == true
+            and UI.ListMoneyTight(COLUMNS, laid, view.pane and view.pane.list) == true
     end
     if view.tightMoney ~= tight then
         view.tightMoney = tight
@@ -3133,8 +3114,7 @@ local function paintScanPress(bar, lane, rows)
     press._stopAt = stops and (press._stopAt or beltNow()) or nil
     if stops then
         press:SetKey("AUC_CANCEL_STOP", "Stop")
-    elseif #rows == 0 and lane.reason ~= "rescan_required"
-        and (tonumber(lane.cancelled) or 0) == 0 then
+    elseif #rows == 0 and (tonumber(lane.cancelled) or 0) == 0 then
         press:SetKey("AUC_CANCEL_START", "Scan my auctions")
     else
         press:SetKey("UI_BTN_RESCAN", "Rescan")
@@ -3154,7 +3134,6 @@ local function paintScanPress(bar, lane, rows)
     return true
 end
 
--- After the fight the press goes back to the house's refusal where one stands.
 local function greyInCombat(press, inFight)
     if type(press) ~= "table" then return false end
     if inFight then
@@ -3164,26 +3143,6 @@ local function greyInCombat(press, inFight)
         end
     elseif press._fightGreyed == true then
         press._fightGreyed = nil
-        if press._houseRefused == true then
-            call(press, "SetReason", "AH_TASK_NEUTRAL_HOUSE",
-                ask("WorkflowNeutralHouseText") or "")
-        else
-            call(press, "SetReason", nil)
-        end
-    end
-    return true
-end
-
-local function greyAtThisHouse(press, refused)
-    if type(press) ~= "table" then return false end
-    if refused then
-        if press._houseRefused ~= true then
-            press._houseRefused = true
-            call(press, "SetReason", "AH_TASK_NEUTRAL_HOUSE",
-                ask("WorkflowNeutralHouseText") or "")
-        end
-    elseif press._houseRefused == true then
-        press._houseRefused = nil
         call(press, "SetReason", nil)
     end
     return true
@@ -3194,8 +3153,10 @@ local function doneText()
     local ending = lastEnding
     local itemId = type(ending) == "table" and tonumber(ending.itemId) or nil
     local count = type(ending) == "table" and tonumber(ending.count) or nil
-    if itemId == nil or count == nil then return TEXT.done() end
-    local name = type(UI.ItemName) == "function" and UI.ItemName(itemId, scheduleRefresh) or nil
+    -- An ending that was let go under a hidden bar.
+    if itemId == nil or count == nil then return "" end
+    local name = versionName(itemId, ending.suffix)
+        or type(UI.ItemName) == "function" and UI.ItemName(itemId, scheduleRefresh) or nil
     if type(name) ~= "string" or name == "" then name = TEXT.itemFallback(itemId) end
     local fee = BBB.FIRST_OPEN == true and tonumber(ending.fee) or nil
     local feeCoins = fee ~= nil and fee > 0 and coinsText(fee) or nil
@@ -3215,6 +3176,7 @@ end
 local function noteDone(press, outcome)
     lastEnding = { press = press, result = "confirmed",
         itemId = type(outcome) == "table" and outcome.itemId or nil,
+        suffix = type(outcome) == "table" and outcome.suffix or nil,
         count = type(outcome) == "table" and outcome.count or nil,
         fee = type(outcome) == "table" and outcome.cancelCostCopper or nil }
 end
@@ -3225,11 +3187,12 @@ endingState = function(ending, cleared)
     if result == "confirmed" then
         return "done", { becauseResolver = cleared and check.doneAll or doneText }
     end
-    if result == "unknown" then return "unknown", { becauseResolver = TEXT.unknown } end
-    local code = ending and ending.code
+    local refused = ending and ending.refused
+    if result == "unknown" and refused == nil then return "unknown", { becauseResolver = TEXT.unknown } end
+    local code = refused or ending and ending.code
     return "disarmed", { becauseResolver = function()
         return failureWords(code) or UI.DisarmedText()
-    end, failed = ending and ending.handed or nil }
+    end, failed = refused ~= nil or ending and ending.handed or nil }
 end
 
 -- Whether the next proposal may be armed: only when the listing that ended is off the queue, so it
@@ -3300,6 +3263,11 @@ local function reconcileCancel()
         if bar ~= nil then bar:SetState("done", { becauseResolver = doneText }) end
     elseif now.outcome == "failed" then
         if clear ~= nil and pending.taskUid ~= nil then pcall(clear, pending.taskUid) end
+        -- The lane knows of a refusal by the end of its own window, on the second the press gave up.
+        if type(lastEnding) == "table" and lastEnding.press == pending.press and lastEnding.result == "unknown" then
+            lastEnding.refused = now.blockReason or now.reasonCode or "client_error"
+            if bar ~= nil then bar:SetState(endingState(lastEnding)) end
+        end
     end
     return true
 end
@@ -3330,7 +3298,7 @@ local function headWords(view, state, lane)
     local sweeping = lane.running == true and (tonumber(lane.total) or 0) > 0
     local cancelled = tonumber(lane.cancelled) or 0
     local meta = nil
-    if rowBearing or state == "rescan" or sweeping or state == "empty" then
+    if rowBearing or sweeping or state == "empty" then
         local scanned = tonumber(lane.scanned) or 0
         local total = tonumber(lane.total) or 0
         local _, _, remaining = ask("WorkflowSearchBudget")
@@ -3415,7 +3383,7 @@ local function paintView(view)
     settleCancel()
     reconcileCancel()
 
-    -- The scan press is also offered over `empty` and `rescan`, which render no row.
+    -- The scan press is also offered over `empty`, which renders no row.
     local hard = state == "ah_closed" or state == "no_listings" or state == "wrong_scope"
         or state == "adapter_disabled" or state == "adapter_unsupported"
         or state == "in_combat"
@@ -3427,8 +3395,6 @@ local function paintView(view)
         bar:SetSecondary(secondary, { mayDrop = check.on() })
     end
     if secondary ~= nil then paintScanPress(bar, lane, provider.rows) end
-    local refusedHere = secondary ~= nil and refusedAtThisHouse(lane)
-    if secondary ~= nil then greyAtThisHouse(bar.rescan, refusedHere) end
     -- A running sweep's Stop stays offered in a fight; the check that starts itself waits the fight
     -- out.
     if secondary ~= nil then
@@ -3474,15 +3440,15 @@ local function paintView(view)
     call(bar, "HoldPrimaryPlace", check.on() and (plain or tryInSlot(view)))
     if bar:Primary() ~= primary then bar:SetPrimary(primary) end
     if waits then check.grey(press, state, lane) end
-    -- The scan press looks primary where it is the next step: not over a sweep in flight, a held
-    -- press or a refusing house. Under the market sweep's hold the pause is the way on.
+    -- The scan press looks primary where it is the next step: not over a sweep in flight or a held
+    -- press. Under the market sweep's hold the pause is the way on.
     local held = not hard and sweepHeld(lane)
     local pause = held and UI.SweepHold.offer(bar.pause) or nil
     if secondary ~= nil and type(bar.rescan.SetKind) == "function" then
         local leads = primary == nil
         if check.on() then leads = model == nil and check.UNCHECKED[state] == true end
         leads = leads and lane.running ~= true and lane.pending ~= true
-            and not refusedHere and pause == nil and not footed
+            and pause == nil and not footed
         pcall(bar.rescan.SetKind, bar.rescan, leads and "primary" or "secondary")
     end
     local tertiary = (model ~= nil and bar.skip ~= nil) and bar.skip or nil
@@ -3649,7 +3615,7 @@ local function paintView(view)
             -- Says how the last cancel ended, over the listing now armed, until the player presses
             -- again.
             bar:SetState(endingState(lastEnding, cleared))
-        elseif state == "budget_spent" or state == "rescan" then
+        elseif state == "budget_spent" then
             bar:SetState("disarmed", { becauseResolver = stateResolver(state) })
         elseif rowBearing and model == nil and selectedMoved() then
             bar:SetState("disarmed", { becauseResolver = TEXT.moved })
@@ -3784,12 +3750,6 @@ local function viewFor(container)
     return nil
 end
 
-local function modeFor(container, mode)
-    if mode == "compact" or mode == "wide" then return mode end
-    local view = viewFor(container)
-    return view ~= nil and view.mode or nil
-end
-
 -- The legacy well needs a gutter inside its card's border; the modern pane already has one.
 local function wellInset(mode, view)
     if mode ~= "wide" or (view ~= nil and call(view.host, "Mode") == "pane") then return 0 end
@@ -3820,20 +3780,11 @@ local function compactNeed(container)
 end
 
 local entry = {
-    contentWidth = function(container, mode)
-        mode = modeFor(container, mode)
-        if mode == "compact" then
-            return tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or UI.CANCEL_SCAN_COMPACT_WIDTH
-        end
-        return declaredListWidth(COLUMNS) + 2 * wellInset(mode, viewFor(container))
+    -- The dock asks for both in its separate window alone, which is always compact.
+    contentWidth = function()
+        return tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or UI.CANCEL_SCAN_COMPACT_WIDTH
     end,
-    contentHeight = function(container, mode)
-        mode = modeFor(container, mode)
-        if mode == "compact" then return compactNeed(container) end
-        return (UI.SECTION_TITLE_ROW or 24) + themeSpace("sm", 4)
-            + UI.CANCEL_SCAN_LIST_HEIGHT + UI.CANCEL_SCAN_CONFIRM_HEIGHT
-            + 2 * wellInset(mode, viewFor(container))
-    end,
+    contentHeight = compactNeed,
     contentMinimum = true,
     build = function(container, host)
         local view = buildView(container, host)

@@ -2,13 +2,14 @@
 -- target, which recipe to craft at each skill point so the route's objective is the
 -- lowest, with the expected spread of its cost. Pure: everything it knows arrives in one
 -- instance table and everything it answers is one route table; no game call, no stored
--- state, no price reader. It never raises on bad input: what it cannot use it names in
--- `dropped`.
+-- state, no price reader. It never raises on bad input: what it cannot use, or only while the
+-- units in the bags last ("held_only"), it names in `dropped`.
 --
--- The model (one skill point at a time, crafts per point 1/chance, convex item costs over
--- buy, sell, held stock and its own price, fees and one-offs paid once) and the answer's
--- shape are the solver specification's; addon/tests/tools/leveling_reference holds an
--- independent reference that the suite holds this file to.
+-- The model: one skill point at a time, crafts per point 1/chance, convex item costs over buy,
+-- sell, held stock and its own price, fees and one-offs paid once. Its rules stand in full at the
+-- head of addon/tests/tools/leveling_reference/model.mjs, an independent reference that the suite
+-- holds this file to. Of the answer, `work`, `capped`, a step's `effort` and the totals' `surplus`
+-- are for that suite alone.
 --
 -- The objective is the expected net cost (the money: spend plus fees less what leftovers
 -- recoup), plus every craft's `effort` (a recipe's own price for one craft, side crafts
@@ -38,7 +39,7 @@
 -- On short routes a last pass gives runs of points across steps to one recipe.
 -- An instance with few enough assignments has every one walked instead.
 --
--- A side craft gives points (spec § 19): every cast at s, a maker's on the way included, gives
+-- A side craft gives points: every cast at s, a maker's on the way included, gives
 -- a point with its own chance there, so a point's crafts n solve p * n + (its side casts'
 -- chances) = 1, the made and held units drawn first giving none, and the acquisition weighs
 -- a maker's points at the point value of the point's recipe (`pointValue`). A cooldown
@@ -47,8 +48,7 @@
 -- Given `instance.tidy` (shares of the objective per change, per change removing a tentative
 -- recipe, and in all), a last phase trades those few copper for fewer steps: it merges a
 -- step into a neighbour, splits it between both, or rejoins two uses of one recipe, each
--- change judged by the walk, and reports `route.tidied`. Without it the route is the
--- best found, unchanged.
+-- change judged by the walk. Without it the route is the best found, unchanged.
 --
 -- A solve can be paused: `instance.tick(work)` is called at safe points, never more than
 -- TICK_WORK plus one walk apart, and the caller may yield a coroutine inside it; all
@@ -238,10 +238,6 @@ end
 
 -- ── 2.1 Windows: normalise the instance ────────────────────────────────────
 
-local KNOWN_FIELDS = {
-    id = true, yellow = true, grey = true, from = true, fee = true, needs = true,
-    reagents = true, output = true, effort = true, bars = true, cooldown = true,
-}
 -- Newton's steps a point's crafts may take, and how near its point they stop.
 local NEWTON_STEPS, NEWTON_TOL = 16, 1e-12
 -- Rounds of the point value's iteration.
@@ -361,10 +357,10 @@ local function pointMakers(P, item, path, depth, lo, hi)
 end
 
 -- Whether an item has some source along a chain of makers `path` (a set, the point
--- recipe included) that is `depth` makers deep: bought, held, or made.
-local function sourceable(P, item, path, depth)
+-- recipe included) that is `depth` makers deep: bought, held (not with `lasting`), or made.
+local function sourceable(P, item, path, depth, lasting)
     local it = P.items[item]
-    if it and (it.buy or it.have > 0) then return true end
+    if it and (it.buy or it.have > 0 and not lasting) then return true end
     if depth >= MAX_MAKER_DEPTH then return false end
     local makers = P.makersOf[item]
     if not makers then return false end
@@ -374,7 +370,7 @@ local function sourceable(P, item, path, depth)
             path[m] = true
             local ok = true
             for j = 1, #m.reagents do
-                if not sourceable(P, m.reagents[j].item, path, depth + 1) then
+                if not sourceable(P, m.reagents[j].item, path, depth + 1, lasting) then
                     ok = false
                     break
                 end
@@ -554,6 +550,13 @@ local function prepare(instance)
             rec.khi = rec.hi - skill
             usable[#usable + 1] = rec
             rec.ui = #usable
+            for j = 1, #rec.reagents do
+                local item = rec.reagents[j].item
+                if not (P.items[item] and P.items[item].buy) and not sourceable(P, item, { [rec] = true }, 0, true) then
+                    P.dropped[#P.dropped + 1] = { recipe = rec.id, why = "held_only", item = item }
+                    break
+                end
+            end
         else
             local out = rec.output and P.consumers[rec.output.item]
             local needed = false
@@ -663,7 +666,7 @@ local function newSourcing(P, isOpen, pointless)
     local anyPoints = P.pointy or P.castable ~= nil
     -- One acquisition at point value `lam`: buying, or the open maker of the least value (its
     -- unit cost less lam times the points one unit of it gives), else the closed one; `cache`
-    -- is the one for that value. Answers kind, unit, maker, money, made, pts, value. A round of
+    -- is the one for that value. Answers kind, unit, maker, money, made, pts. A round of
     -- the point value (`round`) is bounded by its own chain and spends none of the guard, so
     -- every walk of one rule sees the same makers.
     local choose
@@ -672,7 +675,7 @@ local function newSourcing(P, isOpen, pointless)
         local buy = it and it.buy
         local makers = P.makersOf[item]
         if not makers then
-            if buy then return "buy", buy, nil, buy, nil, 0, buy end
+            if buy then return "buy", buy, nil, buy, nil, 0 end
             return nil
         end
         local byItem = cache[item]
@@ -689,7 +692,7 @@ local function newSourcing(P, isOpen, pointless)
         local hit = slot[key]
         if hit then
             if not hit[1] then return nil end
-            return hit[1], hit[2], hit[3], hit[4], hit[5], hit[6], hit[7]
+            return hit[1], hit[2], hit[3], hit[4], hit[5], hit[6]
         end
         local open, openVal, openUnit, openMoney, openPts
         local closed, closedVal, closedUnit, closedMoney, closedPts
@@ -733,18 +736,18 @@ local function newSourcing(P, isOpen, pointless)
                 end
             end
         end
-        local kind, unit, maker, money, pts, val = false, nil, nil, nil, 0, nil
+        local kind, unit, maker, money, pts = false, nil, nil, nil, 0
         if buy and (not open or lessEq(buy, openVal)) then
-            kind, unit, money, val = "buy", buy, buy, buy
+            kind, unit, money = "buy", buy, buy
         elseif open then
-            kind, unit, maker, money, pts, val = "make", openUnit, open, openMoney, openPts, openVal
+            kind, unit, maker, money, pts = "make", openUnit, open, openMoney, openPts
         elseif closed then
-            kind, unit, maker, money, pts, val = "make", closedUnit, closed, closedMoney, closedPts, closedVal
+            kind, unit, maker, money, pts = "make", closedUnit, closed, closedMoney, closedPts
         end
         local made = openMoney or closedMoney
-        slot[key] = { kind, unit, maker, money, made, pts, val }
+        slot[key] = { kind, unit, maker, money, made, pts }
         if not kind then return nil end
-        return kind, unit, maker, money, made, pts, val
+        return kind, unit, maker, money, made, pts
     end
     -- The point value of a point's recipe at s: from 0, the cost per point of one craft at the
     -- values the last round chose (its effort and reagents, less what a vendor pays for its
@@ -863,23 +866,24 @@ end
 local function statOf(W, item)
     local st = W.stats[item]
     if not st then
-        st = { consumed = 0, made = 0, fromStock = 0, bought = 0, spent = 0, variance = 0, boughtVar = 0 }
+        st = { consumed = 0, fromStock = 0, bought = 0, boughtVar = 0 }
         W.stats[item] = st
     end
     return st
 end
 
--- A recipe's first use, for a point or as a maker: its fee and the one-offs it needs, each paid once.
-local function useRecipe(W, rec, s)
+-- A recipe's first use, for a point or as a maker: its fee and the one-offs it needs, each paid once, at the
+-- skill `W.at` whose step uses it.
+local function useRecipe(W, rec)
     if not W.firstUse[rec] then
-        W.firstUse[rec] = s
+        W.firstUse[rec] = W.at
         W.fees = W.fees + rec.fee
         if W.detail then W.useOrder[#W.useOrder + 1] = rec end
         local oneOffs = W.P.oneOffs
         for j = 1, #rec.needs do
             local key = rec.needs[j]
             if not W.oneOffUse[key] then
-                W.oneOffUse[key] = s
+                W.oneOffUse[key] = W.at
                 if W.detail then W.oneOffOrder[#W.oneOffOrder + 1] = key end
                 W.fees = W.fees + oneOffs[key].fee
             end
@@ -977,7 +981,6 @@ take = function(W, item, d, s, path, q)
         W.charge = W.charge + c
         if st then
             st.fromStock = st.fromStock + u
-            st.spent = st.spent + c
             noteAcq(W, item, "stock", u)
         end
         d = d - u
@@ -1006,7 +1009,6 @@ take = function(W, item, d, s, path, q)
             if st then
                 st.fromStock = st.fromStock + fromKept
                 st.fromKept = (st.fromKept or 0) + fromKept
-                st.spent = st.spent + c
                 noteAcq(W, item, "buy", fromKept)
             end
             d = d - fromKept
@@ -1017,7 +1019,6 @@ take = function(W, item, d, s, path, q)
             W.charge = W.charge + c
             if st then
                 st.bought = st.bought + d
-                st.spent = st.spent + c
                 st.lastUnit = unit
                 addMargin(W, item, q)
                 noteAcq(W, item, "buy", d)
@@ -1031,24 +1032,15 @@ take = function(W, item, d, s, path, q)
         return true
     end
     local n = d / maker.output.qty
-    useRecipe(W, maker, s)
+    useRecipe(W, maker)
     W.sideCrafts = W.sideCrafts + n
     -- Only a cooldown cast's own side casts are counted here; a point's are solved for.
     if W.cd and maker.grey > s then W.sidePoints = W.sidePoints + n * chanceAt(maker, s, W.P.boost) end
     W.effort = W.effort + n * maker.effort
     if st then
         W.curEffort = W.curEffort + n * maker.effort
-        st.made = st.made + d
         st.lastUnit = money
         noteAcq(W, item, "make", d, maker.id)
-        local key = maker.index .. ":" .. item
-        local mk = W.makes[key]
-        if not mk then
-            mk = { recipe = maker, item = item, crafts = 0, atSkill = s }
-            W.makes[key] = mk
-            W.makeOrder[#W.makeOrder + 1] = mk
-        end
-        mk.crafts = mk.crafts + n
     end
     path[#path + 1] = maker
     local ok = true
@@ -1123,10 +1115,6 @@ sideProbe = function(W, item, d, dd, s, path)
     return got
 end
 
--- The expected crafts of a point's recipe at s for `t` of its point: n with
--- p * n + side(n) = t, by Newton's steps down from t / p on the slope below each step; and
--- whether that is not the plain t / p. With no stock drawn on the way the side points are
--- linear in n and one step lands.
 -- The side points n crafts of a point's recipe at s would give, from the walk's stock.
 local function sidePoints(W, rec, s, n)
     W.usedM, W.usedH, W.absorbed, W.slope, W.kinked = nil, nil, nil, 0, false
@@ -1139,6 +1127,10 @@ local function sidePoints(W, rec, s, n)
     return side
 end
 
+-- The expected crafts of a point's recipe at s for `t` of its point: n with
+-- p * n + side(n) = t, by Newton's steps down from t / p on the slope below each step; and
+-- whether that is not the plain t / p. With no stock drawn on the way the side points are
+-- linear in n and one step lands.
 local function solveCrafts(W, rec, s, inv, t)
     if t == 1 and not rec.pointy then return inv, false end
     local p = chanceAt(rec, s, W.P.boost)
@@ -1178,8 +1170,7 @@ local function stockProduct(P, W, rec, k, units, crafts, cost)
     local over = rec.vend * crafts - cost
     if over > 0 then W.surplus[item] = (W.surplus[item] or 0) + over end
     if W.detail then
-        local st = W.stats[item] or statOf(W, item)
-        st.made = st.made + units
+        statOf(W, item)
         local queue = W.queue[item]
         if not queue then
             queue = { head = 1, last = 0 }
@@ -1204,7 +1195,7 @@ local function walk(P, assign, detail, cd)
     pace(P)
     local W = {
         P = P, spend = 0, fees = 0, effort = 0, charge = 0, carried = 0, pointCrafts = 0, sideCrafts = 0, points = 0,
-        sidePoints = 0, curEffort = 0, cur = 0, detail = detail, decide = ruleOf(P, assign, cd).decide, cd = cd,
+        sidePoints = 0, curEffort = 0, cur = 0, at = P.skill, detail = detail, decide = ruleOf(P, assign, cd).decide, cd = cd,
         made = {}, held = {}, kept = {}, firstUse = {}, oneOffUse = {}, cost = {}, surplus = {},
     }
     for i = 1, #P.heldItems do
@@ -1216,7 +1207,7 @@ local function walk(P, assign, detail, cd)
         W.kept[id] = P.items[id].kept
     end
     if detail then
-        W.useOrder, W.oneOffOrder, W.stats, W.makes, W.makeOrder = {}, {}, {}, {}, {}
+        W.useOrder, W.oneOffOrder, W.stats = {}, {}, {}
         W.pointCharge, W.pointRecoup, W.pointMakes, W.queue, W.pointAcq = {}, {}, {}, {}, {}
         W.coef, W.coefItems, W.pointEffort, W.pointX, W.pointT = {}, {}, {}, {}, {}
     end
@@ -1227,7 +1218,7 @@ local function walk(P, assign, detail, cd)
     -- The cooldown recipe's one cast, before the first point: its chance and its side casts'
     -- go towards that point, and its product into the made stock as a point's does.
     if cd then
-        useRecipe(W, cd, skill)
+        useRecipe(W, cd)
         pointCrafts = 1
         W.effort = W.effort + cd.effort
         W.curEffort = cd.effort
@@ -1283,7 +1274,9 @@ local function walk(P, assign, detail, cd)
                 p = scaled and chanceAt(rec, s, P.boost) or nil
             end
             walked, points = walked + 1, points + 1
-            if not firstUse[rec] then useRecipe(W, rec, s) end
+            -- What is left of a cast's point is crafted by the next step, which starts a point on.
+            W.at = cd and k == 1 and s + 1 or s
+            if not firstUse[rec] then useRecipe(W, rec) end
             pointCrafts = pointCrafts + inv
             local reagents, effort, charge = rec.reagents, inv * rec.effort, 0
             W.effort = W.effort + effort
@@ -1297,10 +1290,10 @@ local function walk(P, assign, detail, cd)
                     local g = reagents[j]
                     local item, d = g.item, g.qty * inv
                     local unit, st = plain[item], stats[item] or statOf(W, item)
-                    local c, v = d * unit, g.qty * g.qty * spread
+                    local c = d * unit
                     spend, charge = spend + c, charge + c
-                    st.consumed, st.bought, st.spent, st.lastUnit = st.consumed + d, st.bought + d, st.spent + c, unit
-                    st.variance, st.boughtVar = st.variance + v, st.boughtVar + v
+                    st.consumed, st.bought, st.lastUnit = st.consumed + d, st.bought + d, unit
+                    st.boughtVar = st.boughtVar + g.qty * g.qty * spread
                     acq[item] = { stock = 0, buy = d, make = 0 }
                 end
                 W.spend, pointAcq[k] = spend, acq
@@ -1319,10 +1312,6 @@ local function walk(P, assign, detail, cd)
                         P.lost = P.lost + walked
                         pace(P)
                         return nil, "infeasible", { recipe = rec.id, skill = s, item = W.failItem, why = "no_source" }
-                    end
-                    if detail then
-                        local st = stats[g.item]
-                        st.variance = st.variance + g.qty * g.qty * spread
                     end
                 end
                 charge, effort = W.charge, W.curEffort
@@ -3171,31 +3160,21 @@ end
 
 -- ── Answer ─────────────────────────────────────────────────────────────────
 
-local function copyOpaque(dst, raw)
-    if type(raw) ~= "table" then return dst end
-    for key, value in pairs(raw) do
-        if not KNOWN_FIELDS[key] and dst[key] == nil then dst[key] = value end
-    end
-    return dst
-end
-
 local function emptyTotals()
     return {
         spend = 0, fees = 0, recoup = 0, net = 0, effort = 0, surplus = 0, objective = 0, crafts = 0, points = 0,
-        variance = 0, p90 = 0, mean = 0, shortfall = 0,
+        p90 = 0, mean = 0, shortfall = 0,
     }
 end
 
-local function emptyRoute(instance, P, why)
+local function emptyRoute(instance, P)
     local skill = type(instance) == "table" and instance.skill or nil
     local target = type(instance) == "table" and instance.target or nil
-    local route = {
+    return {
         skill = skill, target = target, reached = P and P.target or skill, steps = {}, learn = {},
-        oneOffs = {}, items = {}, makes = {}, totals = emptyTotals(), dropped = P and P.dropped or {},
+        oneOffs = {}, items = {}, totals = emptyTotals(), dropped = P and P.dropped or {},
         work = P and P.work or 0,
     }
-    if why then route.invalid = why end
-    return route
 end
 
 -- A recipe's crafts for a point at s as its sourcing alone would give them, the side casts
@@ -3225,7 +3204,7 @@ local function finish(P, assign, W, quick)
     local skill, N = P.skill, P.N
     local route = {
         skill = skill, target = P.target, reached = P.target, steps = {}, learn = {}, oneOffs = {},
-        items = {}, makes = {}, dropped = P.dropped,
+        items = {}, dropped = P.dropped,
     }
     -- Spread: each point's craft cost at the margin, geometric craft counts.
     local variance, k3 = 0, 0
@@ -3270,13 +3249,13 @@ local function finish(P, assign, W, quick)
             makes[e] = { recipe = entry[1].id, item = entry[2], crafts = entry[3] }
         end
         local step = {
-            recipe = cd.id, from = skill, to = skill + 1, points = 1, crafts = 1, effort = W.pointEffort[0] or 0,
-            marginal = 0, makes = makes, chanceFrom = cd.p0, chanceTo = cd.p0, cooldown = true,
-            craftVar = 0, sided = true, byPoint = { { skill = skill, crafts = 1, acq = W.pointAcq[0] } },
+            recipe = cd.id, from = skill, to = skill + 1, crafts = 1, effort = W.pointEffort[0] or 0,
+            marginal = 0, makes = makes, cooldown = true, craftVar = 0, sided = true,
+            byPoint = { { skill = skill, crafts = 1, acq = W.pointAcq[0] } },
         }
         raw[#raw + 1] = { step, (W.pointCharge[0] or 0) - (W.pointRecoup[0] or 0) }
-        route.steps[1] = copyOpaque(step, cd.raw)
-        route.cooldown = { recipe = cd.id, chance = cd.p0, rest = assign[1] and true or false }
+        route.steps[1] = step
+        route.cooldown = { recipe = cd.id }
         if not assign[1] then k = 2 end
     end
     while k <= N do
@@ -3285,8 +3264,7 @@ local function finish(P, assign, W, quick)
         local j = k
         while j + 1 <= N and assign[j + 1] == rec do j = j + 1 end
         local from, to = skill + k - 1, skill + j
-        local points = j - k + 1
-        if cd and k == 1 then from, points = skill + 1, points - 1 end
+        if cd and k == 1 then from = skill + 1 end
         if rec then
             local crafts, own, marginal, effort = 0, 0, 0, 0
             local craftVar, sided = 0, false
@@ -3326,11 +3304,9 @@ local function finish(P, assign, W, quick)
                 end
             end
             local step = {
-                recipe = rec.id, from = from, to = to, points = points, crafts = crafts, effort = effort,
+                recipe = rec.id, from = from, to = to, crafts = crafts, effort = effort,
                 craftVar = craftVar, sided = sided or nil, byPoint = byPoint,
                 marginal = roundCopper(marginal), makes = makes,
-                chanceFrom = chanceAt(rec, from, P.boost),
-                chanceTo = chanceAt(rec, to - 1, P.boost),
             }
             raw[#raw + 1] = { step, own }
             -- 2.9: the other recipe already paid for that serves the whole span at the lowest
@@ -3363,7 +3339,7 @@ local function finish(P, assign, W, quick)
             if bestAlt then
                 step.runnerUp = { recipe = bestAlt.id, cost = roundCopper(bestCost), crafts = bestCrafts }
             end
-            route.steps[#route.steps + 1] = copyOpaque(step, rec.raw)
+            route.steps[#route.steps + 1] = step
         else
             route.steps[#route.steps + 1] = { gap = true, from = from, to = to }
             if route.reached == P.target then route.reached = from end
@@ -3373,26 +3349,20 @@ local function finish(P, assign, W, quick)
     for i = 1, #W.useOrder do
         local rec = W.useOrder[i]
         if rec.fee > 0 then
-            route.learn[#route.learn + 1] = copyOpaque({ recipe = rec.id, fee = rec.fee, atSkill = W.firstUse[rec] }, rec.raw)
+            route.learn[#route.learn + 1] = { recipe = rec.id, fee = rec.fee, atSkill = W.firstUse[rec] }
         end
     end
     for i = 1, #W.oneOffOrder do
         local key = W.oneOffOrder[i]
         route.oneOffs[#route.oneOffs + 1] = { key = key, fee = P.oneOffs[key].fee, atSkill = W.oneOffUse[key] }
     end
-    for i = 1, #W.makeOrder do
-        local mk = W.makeOrder[i]
-        route.makes[i] = { recipe = mk.recipe.id, item = mk.item, crafts = mk.crafts, atSkill = mk.atSkill }
-    end
     for item, st in pairs(W.stats) do
         local left = W.made[item] or 0
         if left < 0 then left = 0 end
         local it = P.items[item]
         route.items[item] = {
-            consumed = st.consumed, made = st.made, fromStock = st.fromStock, bought = st.bought,
-            spent = roundCopper(st.spent), leftover = left,
-            recoup = roundCopper(left * (it and it.sell or 0)), variance = st.variance, boughtVar = st.boughtVar,
-            fromKept = st.fromKept,
+            consumed = st.consumed, fromStock = st.fromStock, fromKept = st.fromKept, bought = st.bought,
+            boughtVar = st.boughtVar, recoup = roundCopper(left * (it and it.sell or 0)),
         }
     end
     local spend, fees = roundCopper(W.spend), roundCopper(W.fees)
@@ -3409,7 +3379,7 @@ local function finish(P, assign, W, quick)
     route.totals = {
         spend = spend, fees = fees, recoup = spend + fees - netC, net = netC,
         effort = roundCopper(W.effort), surplus = roundCopper(W.left), objective = roundCopper(W.obj),
-        crafts = W.pointCrafts + W.sideCrafts, points = W.points, variance = variance,
+        crafts = W.pointCrafts + W.sideCrafts, points = W.points,
         p90 = p90 and roundCopper(p90), mean = roundCopper(mean), shortfall = shortfall,
     }
     route.work = P.work
@@ -3521,8 +3491,7 @@ local function screenItemCost(sc, item, n)
     return own * have + acq * (n - have)
 end
 
--- The change of the estimate if each { k, old, new } in `changes` were made. The scratch
--- tables are the screen's own and are emptied before it returns.
+-- Notes what a recipe's items, uses and one-offs stood at before the change, each once.
 local function screenNote(sc, rec)
     local before, items = sc.before, sc.items
     local net = sc.net
@@ -3553,6 +3522,8 @@ local function screenNote(sc, rec)
     end
 end
 
+-- The change of the estimate if each { k, old, new } in `changes` were made. The scratch
+-- tables are the screen's own and are emptied before it returns.
 local function screenDelta(sc, changes)
     local P = sc.P
     for i = 1, #changes do
@@ -4261,11 +4232,39 @@ local function polish(P, pool)
     end
 end
 
+-- The points that nothing but held units supply, whatever recipe serves them: `slack`. In a run of them with
+-- the same recipes a later one never comes cheaper, so once one is left out so is the rest of the run:
+-- `tied`, the points of a run after its first. And the assignments there are with such points left out.
+local function slackOf(P, options)
+    local slack, tied, count, decide = {}, {}, 1, ruleOf(P, {}).decide
+    -- Of the run so far: the assignments that serve it whole, and those that leave out its end.
+    local whole, cut = 1, 0
+    for k = 1, P.N do
+        local opts, before, s = options[k], slack[k - 1] and options[k - 1], P.skill + k - 1
+        local same = before and #before == #opts
+        slack[k] = #opts > 0
+        for i = 1, #opts do
+            local rec, supplied = opts[i], true
+            same = same and before[i] == rec
+            for j = 1, #rec.reagents do supplied = supplied and decide(rec.reagents[j].item, s, { rec }) end
+            if supplied then slack[k] = false end
+        end
+        tied[k] = slack[k] and same
+        if tied[k] then
+            whole, cut = whole * #opts, whole + cut
+        else
+            count = count * (whole + cut)
+            whole, cut = #opts > 0 and #opts or 1, slack[k] and 1 or 0
+        end
+    end
+    return slack, tied, count * (whole + cut)
+end
+
 -- Every assignment judged by the walk, when they are few enough: held stock makes choosing
--- where to spend it a knapsack, which no local search settles exactly. The feasible one of
--- the lowest objective, ties to the least recipe ids from the first point; where none is,
--- the same over the longest first run of points some assignment serves, the rest a gap,
--- inside the same work again; nil when there are too many or none is feasible.
+-- where to spend it a knapsack, which no local search settles exactly. The feasible one that
+-- serves the most points at the lowest objective, ties to the least recipe ids from the first
+-- point: of those that serve every point or, where none can, in a second round, of those that leave
+-- out points only held units supply. Nil when there are too many.
 local function exhaustive(P)
     local N, options = P.N, P.options
     if P.barred then
@@ -4287,19 +4286,25 @@ local function exhaustive(P)
         if count * N > EXACT_WORK then return nil end
     end
     -- An assignment differs from the one before it from some point on: each rule's walk starts there.
-    local work, tick = 0, P.tick
+    local tick, slack, tied = P.tick, NONE, NONE
     local single = #askedOpen(P) == 0
     local rule, rules, walkers = single and ruleOf(P, {}), P.rules, {}
-    for upto = N, 1, -1 do
-        local idx, assign = {}, {}
-        for k = 1, N do
-            idx[k] = 1
-            assign[k] = k <= upto and options[k][1] or false
+    for round = 1, 2 do
+        if round == 2 then
+            slack, tied, count = slackOf(P, options)
+            if count * N > EXACT_WORK then return nil end
         end
+        local idx, assign = {}, {}
+        local function restart(from)
+            for k = from, N do
+                idx[k] = 1
+                assign[k] = not (tied[k] and not assign[k - 1]) and options[k][1] or false
+            end
+        end
+        restart(1)
         for i = 1, #walkers do walkers[i].from = 1 end
-        local best, bestObj
+        local best, bestObj, bestPoints
         while true do
-            work = work + N
             if tick then pace(P) end
             if not single then rule = ruleOf(P, assign) end
             if not rule.next then
@@ -4307,11 +4312,11 @@ local function exhaustive(P)
                 newPass(P, rule).from = 1
                 walkers[#walkers + 1] = rule
             end
-            local obj = rule.next(assign, rule.from)
+            local obj, points = rule.next(assign, rule.from)
             rule.from = N + 1
             if isNum(obj) then
-                local keep = not best or lessThan(obj, bestObj)
-                if not keep and not lessThan(bestObj, obj) then
+                local keep = not best or points > bestPoints or points == bestPoints and lessThan(obj, bestObj)
+                if not keep and points == bestPoints and not lessThan(bestObj, obj) then
                     for k = 1, N do
                         local a, b = assign[k], best[k]
                         if a ~= b then
@@ -4321,30 +4326,22 @@ local function exhaustive(P)
                     end
                 end
                 if keep then
-                    best, bestObj = {}, obj
+                    best, bestObj, bestPoints = {}, obj, points
                     for k = 1, N do best[k] = assign[k] end
                 end
             end
-            local k = upto
-            while k >= 1 do
-                local opts = options[k]
-                if #opts > 1 then
-                    if idx[k] < #opts then
-                        idx[k] = idx[k] + 1
-                        assign[k] = opts[idx[k]]
-                        break
-                    end
-                    idx[k] = 1
-                    assign[k] = opts[1]
-                end
-                k = k - 1
-            end
+            -- The last point with a choice left takes its next: a gap comes after its recipes.
+            local k = N
+            while k >= 1 and not (assign[k] and (idx[k] < #options[k] or slack[k])) do k = k - 1 end
             if k < 1 then break end
+            idx[k] = idx[k] + 1
+            assign[k] = options[k][idx[k]] or false
+            restart(k + 1)
             for i = 1, #walkers do
                 if k < walkers[i].from then walkers[i].from = k end
             end
         end
-        if best or work > EXACT_WORK then return best end
+        if best then return best end
     end
     return nil
 end
@@ -4877,7 +4874,6 @@ local function laid(base, N, segs)
     return cand
 end
 
--- Returns the tidied assignment, the steps it removed, and the untidied walked objective.
 -- Steps are tried shortest first, then lowest skill, and the cheapest change the budget
 -- allows for the first step that has one is kept; then the order is drawn again. Only
 -- when no step has a single change allowed is each tried with one more change: another
@@ -4888,7 +4884,7 @@ local function tidy(P, assign, spec)
     local N = P.N
     local cur = laid(assign, N, {})
     local obj0, points = measure(P, cur)
-    if not obj0 then return cur, 0, 0 end
+    if not obj0 then return cur end
     local scale = abs(obj0)
     local allowed = spec.total * scale
     local curObj, walks = obj0, 1
@@ -4953,7 +4949,6 @@ local function tidy(P, assign, spec)
         return bestCand, bestObj
     end
     local runs = runsOf(cur, N)
-    local before = #runs
     local progressed = true
     while progressed and walks < TIDY_WALKS do
         progressed = false
@@ -4980,10 +4975,9 @@ local function tidy(P, assign, spec)
             if progressed then break end
         end
     end
-    return cur, before - #runs, obj0
+    return cur
 end
 
--- The route for the chosen assignment, tidied when the instance asks.
 -- Whether a recipe may serve the first point.
 local function servesFirst(rec)
     return rec and rec.klo == 1 and not (rec.barred and rec.barred[1]) or false
@@ -4992,8 +4986,8 @@ end
 -- The cooldown recipe the route casts once before its first point, or nil: of the castable
 -- ones (by id), the one whose walk's objective is the least below the route's own, ties to
 -- the lower id. With it the first point's rest goes to the second point's recipe where that
--- serves the first, else to none, which only a cast sure of its point allows. Answers it, the
--- assignment it is walked with, and the route's own objective.
+-- serves the first, else to none, which only a cast sure of its point allows. Answers it and the
+-- assignment it is walked with.
 local function cooldownOf(P, assign)
     local list = P.castable
     if not list or P.N == 0 then return nil end
@@ -5011,23 +5005,16 @@ local function cooldownOf(P, assign)
             best, bestAssign, bestObj, bestPoints = list[i], cand, W.obj, W.points
         end
     end
-    return best, bestAssign, own
+    return best, bestAssign
 end
 
+-- The route for the chosen assignment, tidied when the instance asks.
 local function answer(P, assign, spec)
-    local removed, obj0
-    if spec then assign, removed, obj0 = tidy(P, assign, spec) end
-    local cd, withCd, ownObj = cooldownOf(P, assign)
+    if spec then assign = tidy(P, assign, spec) end
+    local cd, withCd = cooldownOf(P, assign)
     if cd then assign = withCd end
     local W = walk(P, assign, true, cd)
-    if not W then return nil end
-    local route = finish(P, assign, W)
-    if spec then
-        -- What the tidy pass gave up is measured on its own route, before any cast.
-        local tidiedObj = cd and roundCopper(ownObj) or route.totals.objective
-        route.tidied = { steps = removed, cost = tidiedObj - roundCopper(obj0) }
-    end
-    return route
+    return W and finish(P, assign, W) or nil
 end
 
 -- ── solve ──────────────────────────────────────────────────────────────────
@@ -5081,13 +5068,13 @@ local function search(P, pool, coupled)
 end
 
 local function solve(instance)
-    local P, why = prepare(instance)
-    if not P then return emptyRoute(instance, nil, why) end
+    local P = prepare(instance)
+    if not P then return emptyRoute(instance) end
     local spec = tidySpec(instance.tidy)
     if P.N == 0 then return answer(P, {}, spec) end
     optionsOf(P)
     local exact = exhaustive(P)
-    if exact then return answer(P, exact, spec) or emptyRoute(instance, P, "infeasible") end
+    if exact then return answer(P, exact, spec) or emptyRoute(instance, P) end
     P.price, P.credit, P.charged, P.madeHere, P.openSet, P.paidSet = {}, {}, {}, {}, {}, {}
     P.noSide = true
     refreshSourcing(P)
@@ -5113,13 +5100,9 @@ local function solve(instance)
     end
     local pool = newPool(P)
     search(P, pool, coupled)
-    local best = pool.best
-    if not best then
-        best = safeAssign(P)
-        offer(pool, best)
-        best = pool.best or best
-    end
-    return answer(P, best, spec) or emptyRoute(instance, P, "infeasible")
+    -- The first route offered can always be walked, so none is kept only where its objective is past what a
+    -- number holds.
+    return pool.best and answer(P, pool.best, spec) or emptyRoute(instance, P)
 end
 
 -- ── evaluate ───────────────────────────────────────────────────────────────

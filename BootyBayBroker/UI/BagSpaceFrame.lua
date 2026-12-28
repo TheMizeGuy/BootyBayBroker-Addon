@@ -19,7 +19,7 @@ local F = { WIDTH = 380, HEIGHT = 470, HEADER = 28, PAD = 12, FOOT = 28 }
 F.LOOT_HEIGHT = 290
 F.ROWS_MIN, F.LOOT_ROWS_MIN = 120, 56
 -- `TAKE_SECONDS`: how long the drop may take to leave the loot window before the line says a slot
--- is free. `EMPTY_CHARS`: how many characters of reasons an empty list holds.
+-- is free. `EMPTY_CHARS`: how many letters of reasons an empty list holds.
 F.TAKE_SECONDS = 1.5
 F.EMPTY_CHARS = 78
 -- How long the game may take over a press before the bar says it is waiting, which folds the list.
@@ -291,19 +291,13 @@ function F.leftOutText(leftOut)
     return BBB.FormatLabel("BAG_SPACE_LEFT_OUT", "%d left out", total)
 end
 
--- Characters as drawn: no texture or colour codes, and a letter of any alphabet counts as one.
-function F.chars(text)
-    text = text:gsub("|A.-|a", ""):gsub("|T.-|t", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-    return #(text:gsub("[\128-\191]", ""))
-end
-
 -- As many counts as fit, largest first; the second value says whether that is all of them.
 function F.leftOutCounts(leftOut)
     local text = nil
     for _, reason in ipairs(F.leftOutReasons(leftOut) or {}) do
         local words = F.OUT_WORDS[reason](leftOut[reason])
         local joined = text ~= nil and (text .. BBB.JoinSeparator() .. words) or words
-        if text ~= nil and F.chars(joined) > F.EMPTY_CHARS then return text, false end
+        if text ~= nil and BBB.LettersWide(joined) > F.EMPTY_CHARS then return text, false end
         text = joined
     end
     return text, true
@@ -439,13 +433,14 @@ end
 
 -- ── The list's providers ────────────────────────────────────────────────────
 
+-- The list has one order.
 F.COLUMNS = {
-    { key = "item", titleId = "ITEM", cell = "item", flex = true, minWidth = 120 },
-    { key = "qty", titleId = "QTY", cell = "num", width = 36, sample = "1000" },
+    { key = "item", titleId = "ITEM", cell = "item", flex = true, minWidth = 120, sortable = false },
+    { key = "qty", titleId = "QTY", cell = "num", width = 36, sample = "1000", sortable = false },
     { key = "loss", titleKey = "BAG_SPACE_COL_LOSS", titleFallback = "You give up",
-        cell = "money" },
+        cell = "money", sortable = false },
 }
-F.KEPT_COLUMNS = { { key = "item", titleId = "ITEM", cell = "item", flex = true } }
+F.KEPT_COLUMNS = { { key = "item", titleId = "ITEM", cell = "item", flex = true, sortable = false } }
 
 function F.BLANK() return "" end
 
@@ -466,8 +461,6 @@ function F.makeProvider(columns)
         local row = self.rows[i]
         return row and row.id or nil
     end
-    function provider:idIsStable() return true end
-    function provider:sort() return false end
     function provider:setFilter() return true end
     function provider:Fill(rows)
         self.rows = rows or {}
@@ -588,7 +581,7 @@ function F.arm(frozen)
 end
 
 function F.clearSelection(why)
-    F.selected, F.selectedRow, F.selectedId, F.own, F.takes = nil, nil, nil, nil, nil
+    F.selected, F.selectedRow, F.selectedId, F.own, F.purpose = nil, nil, nil, nil, nil
     F.why = why
     if F.press ~= nil and not F.pending() then
         F.call(F.press, "Disarm")
@@ -611,11 +604,19 @@ function F.dropDrawn(r)
         tostring(drop.basis), tostring(drop.atLeast)) or ""
 end
 
--- Whether the press would also take the drop the header names. Noted as `F.takes` at each pick and
--- repaint: a stack given up for a drop is not given up once that drop would not be taken.
-function F.takesDrop(r)
+-- What the press gives its stack up for: "drop", the one the header names, which it then takes; "room"
+-- for a drop it would leave lying; nil where none waits, or where it fits as it is. Noted as `F.purpose`
+-- at each pick and repaint.
+function F.purposeOf(r)
     local frozen = F.selected
-    return frozen ~= nil and frozen.kind == "delete" and shared.takeFor(frozen, r) ~= nil
+    if frozen == nil or frozen.kind ~= "delete" or r.drop == nil or r.room then return nil end
+    return shared.takeFor(frozen, r) ~= nil and "drop" or "room"
+end
+
+-- Whether the stack is still given up for what it was picked for.
+function F.serves(r)
+    local was, now = F.purpose, F.purposeOf(r)
+    return was == nil or now == was or now == "drop"
 end
 
 -- By itself the list picks only the combine, which loses nothing, or the grey item the reading
@@ -641,7 +642,7 @@ function F.pickOwn()
     if frozen == nil then return end
     F.pickedFor, F.ownAt = F.dropShown, F.now()
     F.selected, F.selectedRow, F.selectedId, F.own = frozen, row, id, true
-    F.takes = F.takesDrop(r)
+    F.purpose = F.purposeOf(r)
     F.arm(frozen)
 end
 
@@ -681,7 +682,7 @@ function F.onSelection(list)
         return
     end
     F.selected, F.selectedRow, F.selectedId, F.own = frozen, entry.row, id, nil
-    F.takes = F.takesDrop(F.reading)
+    F.purpose = F.purposeOf(F.reading)
     -- The row the player clicked stays under the pointer, so the list does not scroll to it.
     F.revealed = id
     F.arm(frozen)
@@ -698,7 +699,7 @@ function F.revalidate(ctx)
     local frozen = type(ctx) == "table" and ctx.frozen or nil
     local r = shared.reading()
     if F.dropDrawn(r) ~= F.drawn or (F.own and not shared.stands(frozen, r))
-        or (F.takes and not F.takesDrop(r)) then
+        or not F.serves(r) then
         F.standDown = F.MOVED_ON
         return false, { reason = "revalidation_raised", fields = {}, context = ctx }
     end
@@ -731,7 +732,8 @@ function F.perform(ctx)
     F.answer = nil
     local ok, handler = F.call(F.seam, "GetScript", "OnClick")
     if not ok or not F.callable(handler) then return false, "no_perform" end
-    local ran = pcall(handler, F.seam, "LeftButton")
+    local ran, fault = pcall(handler, F.seam, "LeftButton")
+    if not ran and F.callable(BBB.NoteFault) then BBB.NoteFault("event", fault, "press") end
     local answer = F.answer
     if not ran or type(answer) ~= "table" then return false, "commit_failed" end
     if answer.ok ~= true then
@@ -1051,8 +1053,8 @@ function F.paint()
     F.dropShown, F.drawn = drop, drawn
     if F.selected ~= nil and not F.pending() and F.flight == nil then
         -- The list's own pick follows the list. The player's is dropped where its stack changed,
-        -- where it was locked since (said before any other reason), or where the drop it was picked
-        -- for would no longer be taken.
+        -- where it was locked since (said before any other reason), or where what it was picked for is
+        -- gone.
         local ok, diff
         if F.own then
             ok = shared.stands(F.selected, r)
@@ -1061,7 +1063,7 @@ function F.paint()
             ok, diff = false, { reason = "player_locked" }
         else
             ok, diff = shared.revalidate(F.selected)
-            if ok and F.takes and not F.takesDrop(r) then ok = false end
+            if ok and not F.serves(r) then ok = false end
         end
         if not ok then
             F.clearSelection(diff and F.clearedText(diff) or nil)
@@ -1071,7 +1073,7 @@ function F.paint()
             -- so its settle time starts again.
             F.arm(F.selected)
         end
-        F.takes = F.takesDrop(r)
+        F.purpose = F.purposeOf(r)
     end
     F.ageSaid(r)
     F.pickOwn()
@@ -1344,12 +1346,7 @@ function F.buildHeader(frame)
     if header == nil then return nil end
     F.call(header, "EnableMouse", true)
     if F.call(frame, "SetMovable", true) and F.callable(header.RegisterForDrag) then
-        pcall(header.RegisterForDrag, header, "LeftButton")
-        F.call(header, "SetScript", "OnDragStart", function()
-            F.call(frame, "StartMoving")
-        end)
-        F.call(header, "SetScript", "OnDragStop", function()
-            F.call(frame, "StopMovingOrSizing")
+        UI.DragBy(header, frame, function()
             F.call(frame, "SetUserPlaced", false)
             local okLeft, left = F.call(frame, "GetLeft")
             local okTop, top = F.call(frame, "GetTop")
@@ -1487,10 +1484,10 @@ function F.build()
     stack:Add(F.list, F.listRoom)
     -- Room for a refusal's sentence above the picked row's line.
     F.line = UI.TextBlock(host, { maxLines = 5, font = "body", color = "text.hi" })
-    stack:Add(F.line, { measure = true, pin = "bottom" })
+    stack:Add(F.line, { measure = true })
     local bar = F.buildBar(host)
     if bar == nil then return false end
-    stack:Add(bar, { measure = true, pin = "bottom" })
+    stack:Add(bar, { measure = true })
     F.call(bar, "OnHeight", function()
         if F.flowing then return end
         F.flowing = true
@@ -1506,7 +1503,7 @@ function F.build()
         frame.footRow.text, frame.footRow.kept, frame.footRow.tip = F.foot, F.keptButton,
             F.footTip
     end
-    if frame.footRow ~= nil then stack:Add(frame.footRow, { height = F.FOOT, pin = "bottom" }) end
+    if frame.footRow ~= nil then stack:Add(frame.footRow, { height = F.FOOT }) end
     local okFrame, events = pcall(_G.CreateFrame, "Frame")
     F.events = okFrame and events or nil
     F.call(F.events, "SetScript", "OnEvent", function() F.requestPaint() end)

@@ -6,9 +6,6 @@
 
 local _, BBB = ...
 
-local Locations = {}
-BBB.Locations = Locations
-
 -- The desktop app's `LOCATION_KINDS` and the website's `PLAN_LOCATION_KINDS` hold the same names in
 -- the same order: completeness counts all nine, and the settings hash walks the first eight.
 local LOCATION_KINDS = {
@@ -43,13 +40,9 @@ end
 local EQUIPPED_SLOTS = 19
 local MAX_EQUIPPED_SLOTS = 40
 
--- Retail's reagent bank container id, the lowest one accepted.
-local REAGENT_BANK_FALLBACK = -3
-
 -- ── Bounds ──────────────────────────────────────────────────────────────────
 --
--- `BBB.StoredBound` keeps NaN out of a `for` bound, and reading at call time keeps the bounds equal
--- to what Collectors.lua budgets for.
+-- `BBB.StoredBound` keeps NaN out of a `for` bound.
 
 -- Bounds all nine blocks of a record together, not one sweep; see `fitToKeyCap`.
 local function keyCap()
@@ -126,17 +119,17 @@ local MAX_CONTAINER_SLOTS = 500
 
 -- ── Module state ────────────────────────────────────────────────────────────
 --
--- All per-character memory lives in this one table, so a character switch resets all of it.
--- `inboxVouched`: a `MAIL_INBOX_UPDATE` has come since the mailbox opened. `blocks` starts from the
--- stored record, so an unchanged block keeps its verdict and clock. `batch`: mail is being
--- collected, and one capture runs at its end.
+-- All per-character memory lives in this one table, so a character switch resets all of it. `blocks`
+-- starts from the stored record, so an unchanged block keeps its verdict and clock. `batch`: a mail
+-- to send is being filled, and one capture runs at its end. `signIn`: the generation of the website
+-- sign-in whose `blocks` and `settings` these are.
 local state
 local function freshState(owner)
     return {
         owner = owner,
+        signIn = nil,
         bankOpen = false,
         mailOpen = false,
-        inboxVouched = false,
         blocks = nil,
         sweep = nil,
         batch = false,
@@ -150,11 +143,14 @@ local function freshState(owner)
         -- the bags worn at the carried block's (followWornBags).
         widest = {},
         wornBags = nil,
-        -- Reset per bank visit: when the first bank read came, which blocks have been installed,
-        -- and the one planned re-read (`armBankRecheck`).
+        -- Reset per bank visit: when the first bank read came, how many slots each block was last
+        -- installed from, the one planned re-read (`armBankRecheck`), and for `stoppedAnswering` a
+        -- slot of either bank that held something at the last change, and whether the frame shuts.
         bankFirstReadAt = nil,
         bankInstalled = {},
         bankRecheck = nil,
+        bankHeld = nil,
+        bankShutting = false,
     }
 end
 state = freshState(nil)
@@ -167,6 +163,13 @@ local function claimStateFor(key)
         return
     end
     state = freshState(key)
+end
+
+-- The desktop app can bring another sign-in into a running game: nothing read under one goes into
+-- another's record, and each account counts its own versions of the place map.
+local function claimStateForSignIn(generation)
+    if state.signIn ~= generation then state.blocks, state.settings = nil, nil end
+    state.signIn = generation
 end
 
 -- ── The consent gate ────────────────────────────────────────────────────────
@@ -223,8 +226,6 @@ local function appliedSettings(self)
     state.settings = { version = DEFAULT_SETTINGS_VERSION, map = defaultSettingsMap() }
     return state.settings
 end
-
-Locations.appliedSettings = function(self) return appliedSettings(self or BBB) end
 
 -- ── Block scaffolding ───────────────────────────────────────────────────────
 
@@ -379,7 +380,7 @@ end
 -- nothing is installed until its last container is read.
 
 -- The blocks only an open bank frame can read.
-local BANK_GROUP = { bank = true, reagent_bank = true, warband_bank = true }
+local BANK_GROUP = { bank = true, warband_bank = true }
 
 local capture
 
@@ -399,8 +400,8 @@ local function walkContainers(self, block, containers, at, scope, budget, livene
     local progress = resume and resume.progress
     if progress and progress.loc ~= block.loc then progress = nil end
     local accumulator, slotsSeen, first
-    -- False when an occupied slot could not be named: `observed` over a missing row is worse than
-    -- `partial`, because a reader acts on it.
+    -- False when a slot could not be read, or the item in it not named: `observed` over a missing
+    -- row is worse than `partial`, because a reader acts on it.
     local named
     if progress then
         containers, accumulator = progress.containers, progress.accumulator
@@ -417,8 +418,10 @@ local function walkContainers(self, block, containers, at, scope, budget, livene
         local slots = api and BBB.Containers.slotCountOf(api, bag, MAX_CONTAINER_SLOTS) or 0
         slotsSeen = slotsSeen + slots
         for slot = 1, slots do
-            local held = BBB.Containers.readSlot(api, bag, slot, scratch)
-            if held and (held.itemId or held.link) then
+            local held, unreadable = BBB.Containers.readSlot(api, bag, slot, scratch)
+            if unreadable then
+                named = false
+            elseif held and (held.itemId or held.link) then
                 -- A slot answers only its id while the client still fetches the item's data.
                 if not accumulator:add(held.link, held.count, budget.ambiguousCap,
                     held.itemId) then
@@ -465,7 +468,7 @@ local function walkContainers(self, block, containers, at, scope, budget, livene
     else
         state.widest[block.loc] = slotsSeen
     end
-    if bankGroup then state.bankInstalled[block.loc] = true end
+    if bankGroup then state.bankInstalled[block.loc] = slotsSeen end
     accumulator:install(block, complete, at, scope)
     return true
 end
@@ -517,12 +520,30 @@ local function walkEquipped(self, block, at, budget)
                 -- Occupied but unnameable: a partial read, not an empty slot.
                 complete = false
             end
+        else
+            -- As a bag slot, a worn one answers only its id while the client still fetches the item's data.
+            local id = BBB.ClientCall(_G.GetInventoryItemID, "player", slot)
+            if type(id) ~= "nil" and not accumulator:add(nil, 1, budget.ambiguousCap, BBB.PlainValue(id)) then
+                complete = false
+            end
         end
         budget.rows = budget.rows + 1
     end
     budget.remaining = accumulator.remaining
     accumulator:install(block, complete, at)
     return true
+end
+
+-- Whether a bank has stopped answering while its frame shuts, so that its last reading stands. It
+-- may then answer for fewer slots than this visit read, or for every slot with nothing in it though
+-- it held something at its last change. Inventory.lua's `scanBankIntoCache` has the same rule.
+local function stoppedAnswering(location, containers)
+    if not state.bankShutting then return false end
+    local slots = 0
+    for _, bag in ipairs(containers) do slots = slots + BBB.Containers.numSlots(bag) end
+    if slots == 0 or slots < (state.bankInstalled[location] or 0) then return true end
+    return state.bankHeld ~= nil
+        and BBB.Containers.occupiedSlot(containers, state.bankHeld) == nil
 end
 
 -- Never `unsupported`: a missing `BANK_CONTAINER` means the client uses bank tabs, not that it has
@@ -535,26 +556,12 @@ local function walkBank(self, block, at, budget, liveness, resume)
         return true
     end
     local containers = BBB.Containers.bankContainersToScan()
+    if stoppedAnswering(block.loc, containers) then return false end
     if #containers == 0 then
         markUnobserved(block, "not_observed")
         return true
     end
     return walkContainers(self, block, containers, at, nil, budget, liveness, resume)
-end
-
-local function walkReagentBank(self, block, at, budget, liveness)
-    -- Not `Containers.containerIndex`, which refuses this container for every other walk.
-    local published = safeInteger(_G.REAGENTBANK_CONTAINER,
-        REAGENT_BANK_FALLBACK, BBB.Containers.MAX_CONTAINER_INDEX)
-    if not published then
-        markUnobserved(block, "unsupported")
-        return true
-    end
-    if not state.bankOpen then
-        markUnobserved(block, "not_observed")
-        return true
-    end
-    return walkContainers(self, block, { published }, at, nil, budget, liveness)
 end
 
 -- The Warband bank's tabs, or nil where this client has no such bank.
@@ -588,6 +595,9 @@ end
 
 local function walkWarbandBank(self, block, at, budget, liveness, resume)
     local containers = warbandTabs()
+    if stoppedAnswering(block.loc, containers or {}) then return false end
+    -- A banker may show the character's bank alone: that says nothing of what this one holds.
+    if OBSERVING[block.cov] and #(containers or {}) == 0 then return false end
     if not containers then
         markUnobserved(block, "unsupported")
         return true
@@ -711,8 +721,8 @@ end
 
 -- ── The sweep ───────────────────────────────────────────────────────────────
 --
--- Limited in rows and milliseconds per turn, and continued by timer. It waits while an auction scan
--- runs, because both share the frame.
+-- Limited in rows and milliseconds per turn, and continued by timer. It waits while the old auction
+-- house's scan (Scanner.lua) runs, because both share the frame.
 local function crawlInFlight(self)
     if type(self.GetScanProgress) ~= "function" then return false end
     local ok, progress = pcall(self.GetScanProgress, self)
@@ -731,9 +741,10 @@ local WALKS = {
         return walkBank(self, block, ctx.at, ctx.budget, function() return state.bankOpen end,
             ctx)
     end,
+    -- No client has a reagent bank, but the block must be there: a record needs all nine.
     reagent_bank = function(self, ctx, block)
-        return walkReagentBank(self, block, ctx.at, ctx.budget,
-            function() return state.bankOpen end)
+        markUnobserved(block, "unsupported")
+        return true
     end,
     warband_bank = function(self, ctx, block)
         return walkWarbandBank(self, block, ctx.at, ctx.budget,
@@ -745,7 +756,7 @@ local WALKS = {
     mail = function(self, ctx, block)
         return walkMail(self, block, ctx.key, ctx.generation, ctx.budget)
     end,
-    -- The guild bank is never read, but the block must be there: a record needs all nine.
+    -- The guild bank is never read, but the block must be there.
     guild_bank = function(self, ctx, block)
         markUnobserved(block, "not_observed")
         return true
@@ -802,9 +813,11 @@ local function publish(self, key, region, generation, blocks, settings)
     for _, field in ipairs({ "region", "realm", "normalizedRealm", "name", "gameVersion" }) do
         if type(identity[field]) ~= "string" or identity[field] == "" then return false end
     end
+    identity.regionCertain = self:RegionCertain()
 
     -- The desktop app sends records past the last ordinal it saw, so this must rise within a
-    -- generation and across reloads. That is why it comes from the stored table.
+    -- generation and across reloads. That is why it comes from the stored table, and never lies
+    -- below the server's clock: the app keeps its mark when the saved file is lost.
     local highest = 0
     local existing = stored[key]
     for _, record in pairs(stored) do
@@ -836,7 +849,7 @@ local function publish(self, key, region, generation, blocks, settings)
 
     stored[key] = {
         at = at,
-        ordinal = highest + 1,
+        ordinal = math.max(highest + 1, at),
         collectionGeneration = generation,
         identity = identity,
         settings = { version = settings.version, map = settings.map },
@@ -917,11 +930,9 @@ local function runSweepJob(self, sweep, location)
     end
     local ok, published = pcall(walk, self, sweep, block)
     if ok and published == "yield" then return "yield" end
-    if not ok or not published then
-        -- The previous block stands with its clock; `fitToKeyCap` cuts its rows first.
-        sweep.abandoned = true
-        return
-    end
+    -- Where the walk gave up, the previous block stands with its clock; `fitToKeyCap` cuts its rows
+    -- first.
+    if not ok or not published then return end
     -- Never cleared: when the bank closes, a nested sweep can finish this block inside a walk that
     -- then gives up, and the block still holds this sweep's reading.
     sweep.fresh[location] = true
@@ -983,8 +994,7 @@ capture = function(self, trigger)
     local region = grant(self)
     if not region then return false end
     if state.batch then
-        -- Every take from the inbox fires `MAIL_INBOX_UPDATE`, so a batch gets one capture at its
-        -- end.
+        -- A capture now would show a mail half filled.
         state.pendingAfterBatch = true
         return false
     end
@@ -993,6 +1003,7 @@ capture = function(self, trigger)
     claimStateFor(key)
     local generation = self:CollectionGeneration()
     if not generation then return false end
+    claimStateForSignIn(generation)
     -- Asked on every capture, because the dead character's record keeps its level until a collector
     -- replaces it.
     local characters = self:GlobalTable("characters")
@@ -1058,7 +1069,6 @@ capture = function(self, trigger)
         at = at,
         jobs = jobs,
         next = 1,
-        abandoned = false,
         reserved = reserved,
         fresh = {},
         budget = { rows = 0, remaining = math.max(0, keyCap() - held),
@@ -1094,9 +1104,16 @@ local function runDeferred(self)
     capture(self, triggers)
 end
 
+-- What `stoppedAnswering` goes by, noted as the bank opens and at each change of it.
+local function noteBankHeld()
+    state.bankHeld = BBB.Containers.occupiedSlot(BBB.Containers.bankContainersToScan(),
+        state.bankHeld) or BBB.Containers.occupiedSlot(warbandTabs() or {})
+end
+
 local function throttledCapture(self, triggers)
     -- No timer without consent: `capture` would refuse the later read anyway.
     if not grant(self) then return end
+    if state.bankOpen then noteBankHeld() end
     local throttle = math.max(0, BBB.StoredBound(BBB.LOCATIONS_RESCAN_THROTTLE, 0.5))
     local now = frameSeconds()
     if not state.rescanAt or now - state.rescanAt >= throttle then
@@ -1143,7 +1160,6 @@ function BBB:OnLocationsEnteringWorld(event)
     if event ~= "BBB_REALM_SETTLED" then
         state.bankOpen = false
         state.mailOpen = false
-        state.inboxVouched = false
     end
     capture(self, "all")
 end
@@ -1174,6 +1190,9 @@ function BBB:OnLocationsBankOpened()
     state.bankFirstReadAt = nil
     state.bankInstalled = {}
     state.bankRecheck = nil
+    state.bankHeld = nil
+    state.bankShutting = false
+    noteBankHeld()
     if not state.widest.bank then state.widest.bank = storedBankWidth(self, key) end
     capture(self, "bank")
 end
@@ -1185,33 +1204,22 @@ end
 function BBB:OnLocationsBankClosed()
     if not grant(self) then return end
     claimStateFor(self:GetCharacterKey())
-    -- Finish the bank's reads while it still counts as open: they cannot be retried. If the
-    -- containers no longer answer, `walkContainers` refuses the 0-slot read.
+    -- Finish the bank's reads while it still counts as open: they cannot be retried.
     if state.bankOpen then
+        state.bankShutting = true
         if state.rescanArmed then runDeferred(self) end
         finishSweepNow(self)
     end
-    state.bankOpen = false
+    state.bankOpen, state.bankShutting = false, false
 end
 
 function BBB:OnLocationsMailShow()
     if not grant(self) then return end
     claimStateFor(self:GetCharacterKey())
     state.mailOpen = true
-    -- Until the first `MAIL_INBOX_UPDATE` the client answers zero mails for a mailbox that is not
-    -- empty.
-    state.inboxVouched = false
 end
 
-function BBB:OnLocationsMailInboxUpdate()
-    if not grant(self) then return end
-    claimStateFor(self:GetCharacterKey())
-    if not state.mailOpen then return end
-    -- Only the belief changes here: this event comes before Mail.lua's sweep, so the block is
-    -- re-read in `OnLocationsMailbox`.
-    state.inboxVouched = true
-end
-
+-- Called by Mail.lua once it has stored what the mailbox holds.
 function BBB:OnLocationsMailbox()
     if not grant(self) then return end
     claimStateFor(self:GetCharacterKey())
@@ -1222,7 +1230,6 @@ function BBB:OnLocationsMailClosed()
     if not grant(self) then return end
     claimStateFor(self:GetCharacterKey())
     state.mailOpen = false
-    state.inboxVouched = false
 end
 
 -- Throttled, because an equipment-set swap fires one event per slot.
@@ -1255,7 +1262,6 @@ local ADOPTED = {
     { event = "PLAYERBANKSLOTS_CHANGED", shipped = "OnBankSlotsChanged",
       mine = "OnLocationsBankSlots" },
     { event = "MAIL_SHOW", shipped = nil, mine = "OnLocationsMailShow" },
-    { event = "MAIL_INBOX_UPDATE", shipped = nil, mine = "OnLocationsMailInboxUpdate" },
     { event = "MAIL_CLOSED", shipped = nil, mine = "OnLocationsMailClosed" },
     { event = "PLAYER_EQUIPMENT_CHANGED", shipped = nil,
       mine = "OnLocationsEquipmentChanged" },
@@ -1286,11 +1292,8 @@ end
 function BBB:LocationsState()
     local settings = state.settings
     return {
-        owner = state.owner,
         bankOpen = state.bankOpen,
         mailOpen = state.mailOpen,
-        inboxVouched = state.inboxVouched,
-        sweeping = state.sweep ~= nil,
         settingsVersion = settings and settings.version or nil,
     }
 end

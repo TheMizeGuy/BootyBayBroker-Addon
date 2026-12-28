@@ -100,8 +100,8 @@ local scanGeneration = 0
 -- stored. It outlives the scan, because some endings report afterwards.
 local scanIsManual = false
 -- The running scan. `endSweep` replaces the whole table, so no field reaches the next scan.
--- `startedAt` (server time) is when the first page kept was read; `shownStartedAt` only feeds the
--- display. `bidBatch` and `bidTotal` are the list's counts when the download was asked for.
+-- `startedAt` (server time) is when the first page kept was read. `bidBatch` and `bidTotal` are the
+-- list's counts when the download was asked for.
 -- `crawl.packer` is false for a crawl resumed without one. Any of `crawl.frameTaken`, `forced`,
 -- `stitched` and `totalMoved` stops the scan from counting as complete.
 local function idleSweep()
@@ -129,7 +129,8 @@ local visitState = {
 }
 -- Whether the player was already told that the query gate is shut; reset once it opens.
 local throttleNoticeGiven = false
--- Counts up only; `listingContended` compares two readings.
+-- Counts up only. A query notes the count it went out at (`queryListUpdates`): still the same when its
+-- answer is overdue, no list event has reached us since.
 local listUpdatesSeen = 0
 -- Unnamed, because `CreateFrame` would make a named frame a global.
 local listUpdateFrame = nil
@@ -193,15 +194,8 @@ local function beginVisitRecord()
         getAllBatch = nil,
         getAllTotal = nil,
         getAllOutcome = nil,
-        -- A whole-market answer that came after the wait had ended; compare with `getAllIssuedAt`
-        -- to judge `SCAN_GETALL_WAIT`.
-        getAllLateAt = nil,
-        getAllLateBatch = nil,
         pagesSeen = 0,
         rowsBanked = 0,
-        -- What a resumed crawl already held, to subtract from the counters above.
-        resumedPagesSeen = 0,
-        resumedRows = 0,
         stopReason = nil,
         parkedAtRetirement = nil,
         retirementStored = nil,
@@ -211,14 +205,7 @@ local function beginVisitRecord()
     -- The realm and region calls can raise.
     local ok, key = pcall(function()
         local region = BBB:GetUploadRegionKey()
-        if not region then return nil end
-        -- `GetRealmKey` answers a placeholder for an unknown realm, and that must never become a
-        -- key.
-        if type(BBB.KnownRealmKey) == "function" then
-            local known = BBB:KnownRealmKey()
-            return known and (region .. "/" .. known) or nil
-        end
-        return region .. "/" .. BBB:GetRealmKey()
+        return region and (region .. "/" .. BBB:GetRealmKey()) or nil
     end)
     record.key = ok and key or nil
     scanner.lastVisit = record
@@ -228,47 +215,6 @@ end
 local function noteVisit(field, value)
     local record = visitLog()
     if record then record[field] = value end
-end
-
--- ── The last twenty visits ──────────────────────────────────────────────────
---
--- Oldest first, for what one record cannot show, such as how long visits last. The desktop app does
--- not read them.
-local recordVisitSample
-do
-    local SCAN_VISIT_SAMPLES = 20
-
-    recordVisitSample = function()
-        local record = visitLog()
-        if not record then return end
-        local scanner = BBB.GlobalTable and BBB:GlobalTable("scanner")
-        if type(scanner) ~= "table" then return end
-        local startedAt = tonumber(record.visitStartedAt)
-        local closedAt = tonumber(record.ahClosedAt)
-        if not startedAt or not closedAt then return end
-        local seconds = closedAt - startedAt
-        if seconds ~= seconds or seconds < 0 or seconds == math.huge then return end
-        local ring = scanner.visits
-        if type(ring) ~= "table" then
-            ring = {}
-            scanner.visits = ring
-        end
-        ring[#ring + 1] = {
-            seconds = seconds,
-            pages = math.max(0, (tonumber(record.pagesSeen) or 0)
-                - (tonumber(record.resumedPagesSeen) or 0)),
-            rows = math.max(0, (tonumber(record.rowsBanked) or 0)
-                - (tonumber(record.resumedRows) or 0)),
-        }
-        -- All at once, because an edited file can hold a list of any length.
-        if #ring > SCAN_VISIT_SAMPLES then
-            local trimmed = {}
-            for i = #ring - SCAN_VISIT_SAMPLES + 1, #ring do
-                trimmed[#trimmed + 1] = ring[i]
-            end
-            scanner.visits = trimmed
-        end
-    end
 end
 
 -- The verdict of a scan that ended with nothing, so that the panel does not look as if none had
@@ -286,19 +232,6 @@ end
 local salvageFailedSweep
 
 local floor = math.floor
-
--- Counted as rows are stored, so that no report has to walk them all.
-local function noteUniqueItem(holder, itemId)
-    local seen = holder.uniqueIds
-    if not seen then
-        seen = {}
-        holder.uniqueIds = seen
-    end
-    if not seen[itemId] then
-        seen[itemId] = true
-        holder.uniqueCount = (holder.uniqueCount or 0) + 1
-    end
-end
 
 -- ── Contained client reads ──────────────────────────────────────────────────
 --
@@ -329,14 +262,14 @@ local function nowSeconds()
 end
 
 -- Nil means that the client gave no count, which is not zero.
-local function auctionItemCounts(which)
-    local ok, batch, total = BBB.ClientCallAll(_G.GetNumAuctionItems, which or "list")
+local function auctionItemCounts()
+    local ok, batch, total = BBB.ClientCallAll(_G.GetNumAuctionItems, "list")
     if not ok then return nil, nil end
     return batch, total
 end
 
 -- Whether a query and a whole-market query may be sent now. Nil when the call raised: a shut gate
--- opens again by itself, a raising one needs a `/reload`.
+-- opens again by itself, a raising one needs a `/reload`. A running scan waits at both.
 local function auctionQueryGate()
     local ok, canQuery, canGetAll = BBB.ClientCallAll(_G.CanSendAuctionQuery)
     if not ok then return nil end
@@ -803,8 +736,6 @@ local function saveResumePoint(crawl, startedAt)
         -- rows.
         rows = rows,
         packer = crawl.packer,
-        uniqueIds = crawl.uniqueIds,
-        uniqueCount = crawl.uniqueCount or 0,
         priceMap = crawl.priceMap,
         pagesSeen = pagesSeen,
         listingsTotal = crawl.listingsTotal,
@@ -866,8 +797,6 @@ local function restoreResumePoint(crawl)
     crawl.seen = tonumber(point.seen) or 0
     crawl.rows = rows
     crawl.packer = point.packer
-    crawl.uniqueIds = point.uniqueIds
-    crawl.uniqueCount = tonumber(point.uniqueCount) or 0
     crawl.priceMap = point.priceMap
     crawl.pagesSeen = pagesSeen
     crawl.listingsTotal = point.listingsTotal
@@ -954,7 +883,7 @@ do
     -- Counts plus the first and last row, or nil when the list is empty. Two pages of identical
     -- listings look the same.
     frameFingerprint = function()
-        local batch, total = auctionItemCounts("list")
+        local batch, total = auctionItemCounts()
         batch = tonumber(batch) or 0
         if batch <= 0 then return nil end
         return table.concat({ tostring(batch), tostring(total),
@@ -1032,15 +961,6 @@ local function frameIsWiderThanAPage(crawl, batch)
     return (tonumber(batch) or 0) > math.max(crawl.pageBatchSeen or 0, pageRowLimit())
 end
 
--- Only if this visit asked for a download, so that another addon's is not recorded as ours.
-local function noteLateWholeMarketFrame(batch)
-    local record = visitLog()
-    if visitState.downloadSpent and record and record.getAllIssuedAt then
-        noteVisit("getAllLateAt", BBB:ServerNow())
-        noteVisit("getAllLateBatch", tonumber(batch) or 0)
-    end
-end
-
 -- Judges the list in hand, for the client's event and for our timer alike; both read the same list
 -- and must judge it the same way. "refuse-wide": a late whole-market answer. "wait": still the list
 -- from before our query. "take": our page. "retracted": the page already stored, to be read and
@@ -1049,7 +969,6 @@ local function admitPageFrame(crawl, numBatch, door)
     local timer = door == "timer"
     local pageBudget = timer and BBB.StoredBound(BBB.SCAN_MAX_PAGE_RECHECKS, 40)
     if not sweep.work and frameIsWiderThanAPage(crawl, numBatch) then
-        noteLateWholeMarketFrame(numBatch)
         -- A client event is refused without using up a try, and it sets no recheck: the next event
         -- or the response timeout decides. The timer is the recheck chain itself, so it counts its
         -- tries and looks again until they run out.
@@ -1136,17 +1055,10 @@ local readAuctionHouseKind
 do
     local FACTION_HOUSE_DEPOSIT_RATE = 5
     local NEUTRAL_HOUSE_DEPOSIT_RATE = 25
-    local function frozen(set)
-        return setmetatable({}, {
-            __index = set,
-            __newindex = function() error("a frozen goblin-house set", 2) end,
-            __metatable = false,
-        })
-    end
-    local GOBLIN_AUCTIONEER_NPC_IDS = frozen({
+    local GOBLIN_AUCTIONEER_NPC_IDS = {
         [9858] = true, [15677] = true, [15681] = true, [8661] = true, [9857] = true,
-    })
-    local GOBLIN_HOUSE_MAP_IDS = frozen({ [1434] = true, [1446] = true, [1452] = true })
+    }
+    local GOBLIN_HOUSE_MAP_IDS = { [1434] = true, [1446] = true, [1452] = true }
     local function sideOf(faction)
         if faction == "Alliance" or faction == "Horde" then return faction end
         return nil
@@ -1207,10 +1119,6 @@ do
         local ok, _, build = BBB.ClientCallAll(rawget(_G, "GetBuildInfo"))
         if not ok then return nil end
         build = BBB.PlainValue(build)
-        if type(build) == "number" and build >= 0 and build < 2 ^ 31
-            and build == math.floor(build) then
-            build = tostring(build)
-        end
         if type(build) == "string" and #build <= 16 and build:find("^%d[%d%.]*$") then
             return build
         end
@@ -1393,11 +1301,11 @@ local settleOnRetiredCrawl
 
 -- Stops waiting for a download whose list another query has replaced. The caller sets the next
 -- timer and reports.
-local function abandonDownloadWait(crawl, outcome)
-    if not crawl or not crawl.awaitingDownload then return false end
+local function abandonDownloadWait(crawl)
+    if not crawl.awaitingDownload then return end
     crawl.awaitingDownload = nil
     visitState.sprintDone = true
-    noteVisit("getAllOutcome", outcome)
+    noteVisit("getAllOutcome", "invalidated")
     noteVisit("getAllEndedAt", BBB:ServerNow())
     sweep.bidBatch, sweep.bidTotal = nil, nil
     sweep.readinessEvents = 0
@@ -1407,14 +1315,12 @@ local function abandonDownloadWait(crawl, outcome)
     sweep.readinessRecheckScheduled = false
     -- It is a crawl again, and its export must say so.
     sweep.scanType = "partial"
-    return true
 end
 
 -- The download did not come, so the crawl goes on where it stood. Do not raise `scanGeneration`
 -- here: that would cancel the timer set below.
 local function unparkCrawlAfterDownload(outcome)
     local crawl = sweep.crawl
-    if not crawl or not crawl.awaitingDownload then return false end
     crawl.awaitingDownload = nil
     visitState.sprintDone = true
     noteVisit("getAllOutcome", outcome)
@@ -1438,7 +1344,6 @@ local function unparkCrawlAfterDownload(outcome)
             "The full download read nothing; reading the auction house page by page instead."))
     end
     notifyScanState()
-    return true
 end
 
 --- For a login where no scan may run and `InitScanner` is not called.
@@ -1465,6 +1370,9 @@ function BBB:InitScanner()
         scannerHookInstalled = true
     end
     self:PruneExports()
+    -- A list that older versions saved here and nothing reads.
+    local scanner = self.db and self.db.global and self.db.global.scanner
+    if type(scanner) == "table" then scanner.visits = nil end
     -- After the prune, so that prices come only from scans that were kept.
     shared.rebuildScanPricesAtEnable()
     self:AddEventListener("AUCTION_HOUSE_SHOW", "OnAuctionHouseShow")
@@ -1489,7 +1397,7 @@ function BBB:InitScanner()
             end
         end
     end
-    -- Only where `CreateFrame` fails; never both.
+    -- Where the frame could not be had, or the client does not know the event; never both.
     if not listUpdateFrame then
         pcall(self.RegisterEvent, self,
             "AUCTION_ITEM_LIST_UPDATE", "OnAuctionListUpdate")
@@ -1525,10 +1433,7 @@ local function waitingReason()
     if crawl.awaitingDownload then return "download" end
     if crawl.responsePending then return "response" end
     if (now - (crawl.lastQueryAt or 0)) < crawlPageInterval(crawl) then return "interval" end
-    -- Called from `/bbb status`, where nothing catches an error.
-    if _G.CanSendAuctionQuery then
-        if not auctionQueryGate() then return "gate" end
-    end
+    if not auctionQueryGate() then return "gate" end
     return "interval"
 end
 
@@ -1542,7 +1447,7 @@ end
 -- The running scan for display, as a new table at each call.
 function BBB:GetScanProgress()
     if not sweep.running then
-        return { running = false, manual = false, kind = nil, pages = 0, rows = 0,
+        return { running = false, kind = nil, pages = 0, rows = 0,
             seen = 0, visitSeen = 0, sprinting = false, resumed = false,
             yielded = false, waiting = waitingReason() }
     end
@@ -1562,7 +1467,6 @@ function BBB:GetScanProgress()
     end
     return {
         running = true,
-        manual = scanIsManual and true or false,
         -- The word the export carries.
         kind = crawl and "partial" or sweep.scanType,
         pages = crawl and (crawl.pagesSeen or 0) or 0,
@@ -1581,10 +1485,6 @@ function BBB:GetScanProgress()
         gateRefusedFor = (crawl and crawl.gateRefusedSince)
             and math.max(0, nowSeconds() - crawl.gateRefusedSince) or nil,
         phase = scanPhase(),
-        -- No time left is given, because pace, frame drops and steps aside all change the rate.
-        startedAt = sweep.shownStartedAt,
-        elapsed = sweep.shownStartedFrame and (nowSeconds() - sweep.shownStartedFrame)
-            or nil,
         -- A new start sets `seen`, `pages` and `total` back to zero together.
         restarts = crawl and (crawl.restarts or 0) or 0,
         -- Whether `PauseScanForVisit` would work now, and whether a pause waits for the page in
@@ -1762,7 +1662,6 @@ function BBB:OnAuctionHouseClosed()
     visitState.sprintParkedAt = nil
     -- After the settle, which writes to the same record.
     noteVisit("ahClosedAt", BBB:ServerNow())
-    recordVisitSample()
     -- A late timer must not write to a finished visit.
     visitRecord = nil
 end
@@ -1865,7 +1764,7 @@ function BBB:OnForeignAuctionQuery(queryName, minLevel, maxLevel, isUsable,
     sweep.readinessRecheckScheduled = false
     if getAll and sweep.crawl then
         -- Stored now, before a query of ours could replace the download.
-        abandonDownloadWait(sweep.crawl, "invalidated")
+        abandonDownloadWait(sweep.crawl)
         finishPagedSweep("listing-contended")
         return
     end
@@ -1884,7 +1783,7 @@ function BBB:OnForeignAuctionQuery(queryName, minLevel, maxLevel, isUsable,
         visitState.yieldEpisodeStart = now
     end
     if sweep.crawl then
-        abandonDownloadWait(sweep.crawl, "invalidated")
+        abandonDownloadWait(sweep.crawl)
         if visitState.yields > maxUserYields() then
             -- From here the rest of the visit is the player's. What was read is stored and can be
             -- resumed.
@@ -2058,7 +1957,6 @@ function BBB:StartScan(manual, shown)
     -- The desktop app compares this with the player's consent. A resumed crawl gets its original
     -- start back.
     local startedAt = BBB:ServerNow()
-    local startedFrame = nowSeconds()
     -- A second scan in one visit keeps the first one's clock.
     if not visitState.sprintStartedAt then visitState.sprintStartedAt = nowSeconds() end
     -- Every scan here starts as a crawl; a download is asked for from inside it.
@@ -2067,8 +1965,6 @@ function BBB:StartScan(manual, shown)
         region = region,
         scanType = "partial",
         startedAt = startedAt,
-        shownStartedAt = startedAt,
-        shownStartedFrame = startedFrame,
         readinessEvents = 0,
         refusedFrames = 0,
         readinessRecheckScheduled = false,
@@ -2166,7 +2062,7 @@ settleOnRetiredCrawl = function(stopReason, cause)
         manual = scanIsManual and true or false,
     })
     if not commit.stored then return true, false end
-    reportStoreOutcome(false, true, nil, commit.rows, commit.uniqueCount, scanIsManual)
+    reportStoreOutcome(false, true, nil, commit.rows, scanIsManual)
     return true, true
 end
 
@@ -2206,15 +2102,13 @@ finishGetAllScan = function(work)
             listingsTotal = work.listingsTotal,
             complete = complete,
             stopReason = stopReason,
-            resumable = false,
             seen = seen,
             priceSummary = priceMap,
             packer = work.packer,
         })
         -- Prices change only if the scan was stored.
         adoptScanPrices({ priceMap = priceMap }, stored)
-        reportStoreOutcome(complete, stored, reason, #rows, work.uniqueCount, scanIsManual,
-            seen, work.listingsTotal)
+        reportStoreOutcome(complete, stored, reason, #rows, scanIsManual, seen, work.listingsTotal)
         if stored and complete then clearResumeForCompletedKey() end
     else
         -- Never replace an export with nothing.
@@ -2268,20 +2162,11 @@ local function bidWholeMarketDownload(crawl)
         noteVisit("getAllOutcome", "manual-only")
         return false
     end
-    local sc = BBB:ProfileTable("scanner")
-    if sc and sc.getAll == false then
-        noteVisit("getAllOutcome", "pref-off")
-        return false
-    end
     -- Past the row cap a download would be cut, and part of it prices nothing. The crawl goes on
     -- instead, and the client's allowance is kept.
     local total = crawl.listingsTotal
     if type(total) == "number" and total > scanMaxRows() then
         noteVisit("getAllOutcome", "over-cap")
-        return false
-    end
-    if not _G.CanSendAuctionQuery then
-        noteVisit("getAllOutcome", "not-sanctioned")
         return false
     end
     local canQuery, canGetAll = auctionQueryGate()
@@ -2291,7 +2176,7 @@ local function bidWholeMarketDownload(crawl)
     end
     -- Remember the list as it is now, so that the answer can be told from it. Both counts are
     -- needed.
-    local preBatch, preTotal = auctionItemCounts("list")
+    local preBatch, preTotal = auctionItemCounts()
     preBatch = tonumber(preBatch) or 0
     if preBatch > 0 then
         sweep.bidBatch, sweep.bidTotal = preBatch, tonumber(preTotal) or preBatch
@@ -2352,7 +2237,7 @@ local function finishScan(work)
         if not crawl then return end
         -- If the list changed while the page was read, its rows belong to another query. A changed
         -- total alone does not count: new listings move it too.
-        local frameBatch, freshTotal = auctionItemCounts("list")
+        local frameBatch, freshTotal = auctionItemCounts()
         frameBatch = tonumber(frameBatch)
         if work.frameMoved or (frameBatch and frameBatch ~= work.numBatch) then
             framePage = nil
@@ -2383,7 +2268,6 @@ local function finishScan(work)
                 banked = banked + 1
                 crawl.rows[banked] = row
                 if packer then packer:add(row[1], row[2], row[3], row[4], row[5]) end
-                noteUniqueItem(crawl, row[1])
                 noteScanPrice(crawl, row[1], row[3])
             end
         end
@@ -2438,7 +2322,7 @@ local function finishScan(work)
     end
     -- The list was replaced while it was read. The rows are kept, but they are not the whole
     -- market. Asked here, because after the house closes there is no list to ask.
-    local frameBatch, frameTotal = auctionItemCounts("list")
+    local frameBatch, frameTotal = auctionItemCounts()
     frameBatch, frameTotal = tonumber(frameBatch), tonumber(frameTotal)
     if (frameBatch and frameBatch ~= work.numBatch)
         or (frameTotal and work.listingsTotal and frameTotal ~= work.listingsTotal)
@@ -2487,10 +2371,6 @@ finishPagedSweep = function(stopReason)
     -- `endSweep` also clears the burst's stopped clock, or the next crawl would get a new burst.
     local ended = endSweep(stopReason)
     local crawl = ended.crawl
-    if not crawl then
-        notifyScanState()
-        return
-    end
     local reachedEnd = stopReason == "listing-end"
     local complete = reachedEnd and sweptWholeListing(crawl)
     local walked = reachedEnd and walkedWholeListing(crawl)
@@ -2510,14 +2390,13 @@ finishPagedSweep = function(stopReason)
             walked = walked and true or false,
             takenFrameOnly = takenFrameOnly and true or false,
             stopReason = stopReason,
-            resumable = resumable,
             seen = crawl.seen or 0,
             priceSummary = crawl.priceMap,
             packer = crawl.packer or nil,
         })
         adoptScanPrices(crawl, stored)
-        reportStoreOutcome(complete, stored, reason, #crawl.rows, crawl.uniqueCount,
-            scanIsManual, crawl.seen, crawl.listingsTotal)
+        reportStoreOutcome(complete, stored, reason, #crawl.rows, scanIsManual, crawl.seen,
+            crawl.listingsTotal)
     elseif #crawl.rows == 0 and scanIsManual and stopReason ~= "sweep-failed" then
         -- An empty house and one that never answered need different advice. `runGuarded` reports a
         -- scan that failed.
@@ -2534,8 +2413,6 @@ finishPagedSweep = function(stopReason)
     -- player a resume; `resumable` is just the wish.
     noteVisit("pagesSeen", crawl.pagesSeen or 0)
     noteVisit("rowsBanked", #crawl.rows)
-    noteVisit("resumedPagesSeen", crawl.resumedPagesSeen or 0)
-    noteVisit("resumedRows", crawl.resumedRows or 0)
     local parked = resumable and saveResumePoint(crawl, ended.startedAt) or false
     local worstTurnMs, packMs = sweepWorkFigures(ended, packStartedAt)
     setLastOutcome({
@@ -2576,8 +2453,8 @@ scheduleResponseTimeout = function(generation, page, attempt, since)
             if page ~= nil or sweep.work then return end
         elseif crawl then
             if page == nil or crawl.page ~= page or not crawl.responsePending then return end
-        elseif page ~= nil or sweep.work or sweep.readinessRecheckScheduled then
-            -- A download already has work in hand or a recheck that will end it.
+        else
+            -- A landed download has work in hand or a recheck that will end it.
             return
         end
         local waited = nowSeconds() - armedAt
@@ -2588,8 +2465,7 @@ scheduleResponseTimeout = function(generation, page, attempt, since)
             end
             return
         end
-        -- A crawl keeps its earlier pages; a download that never answered has nothing.
-        if crawl and not awaiting then
+        if not awaiting then
             -- If no list event came at all and our frame is no longer registered, another addon
             -- unregistered it. That ending can be resumed. We do not register again, or the two
             -- addons would undo each other for ever.
@@ -2611,17 +2487,7 @@ scheduleResponseTimeout = function(generation, page, attempt, since)
             return
         end
         -- "unchanged-frame": events came, but the list never changed.
-        if unparkCrawlAfterDownload(
-            (awaiting and awaiting.sawFrame) and "unchanged-frame" or "no-answer")
-        then
-            return
-        end
-        endSweep("response-timeout")
-        recordEmptyOutcome("response-timeout")
-        if scanIsManual then
-            BBB:Print(BBB.LocaleLabel("SCANMSG_NO_ANSWER", "The auction house never answered."))
-        end
-        notifyScanState()
+        unparkCrawlAfterDownload(awaiting.sawFrame and "unchanged-frame" or "no-answer")
     end)
 end
 
@@ -2662,17 +2528,13 @@ local function waitForAnotherListUpdate()
         return
     end
     -- Rows that loaded stay loaded while the list is unchanged, so the recheck can go on from here.
-    if work and work.phase == "probe" then
-        sweep.readinessResume = {
-            generation = scanGeneration,
-            numBatch = work.numBatch,
-            numTotal = work.numTotal,
-            -- The index has already moved past the row that was not loaded.
-            resumeAt = work.index - 1,
-        }
-    else
-        sweep.readinessResume = nil
-    end
+    sweep.readinessResume = {
+        generation = scanGeneration,
+        numBatch = work.numBatch,
+        numTotal = work.numTotal,
+        -- The index has already moved past the row that was not loaded.
+        resumeAt = work.index - 1,
+    }
     scheduleGetAllReadinessRecheck(scanGeneration)
 end
 
@@ -2860,11 +2722,8 @@ processScanWork = function(generation)
                     -- Below one copper a unit would round to a free listing.
                     if unit > 0 then
                         -- `[itemId, quantity, unitBuyout, minBid, timeLeft]`, copper for one unit.
-                        -- A page is counted and priced in `finishScan`.
-                        if not work.paged then
-                            noteUniqueItem(work, itemId)
-                            noteScanPrice(work, itemId, unit)
-                        end
+                        -- A page is priced in `finishScan`.
+                        if not work.paged then noteScanPrice(work, itemId, unit) end
                         local k = emitted + 1
                         emitted = k
                         local recycled = pooledRow(work, k)
@@ -2937,12 +2796,7 @@ local function armSprintReadyEdge(crawl, generation, token)
             disarmSprintReadyEdge()
             return
         end
-        -- A gate that raised counts as shut.
-        local canQuery = true
-        if _G.CanSendAuctionQuery then
-            canQuery = auctionQueryGate() or false
-        end
-        if not canQuery then return end
+        if not auctionQueryGate() then return end
         -- Take the token first, then stop watching: the tick below can set both again.
         crawl.readyEdgeToken = (crawl.readyEdgeToken or 0) + 1
         disarmSprintReadyEdge()
@@ -2998,8 +2852,6 @@ pagedTick = function(generation, edgeToken)
         crawl.seen = 0
         crawl.rows = {}
         crawl.packer = nil
-        crawl.uniqueIds = nil
-        crawl.uniqueCount = 0
         crawl.priceMap = nil
         crawl.pageDigests = nil
         crawl.pagesSeen = 0
@@ -3050,12 +2902,7 @@ pagedTick = function(generation, edgeToken)
         schedulePagedTick(generation, pageInterval - sinceQuery)
         return
     end
-    -- A client without the function has no gate. One that raised counts as shut.
-    local canQuery = true
-    if _G.CanSendAuctionQuery then
-        canQuery = auctionQueryGate() or false
-    end
-    if not canQuery then
+    if not auctionQueryGate() then
         -- Somebody else holds the only query slot, so wait. During the opening burst the wait does
         -- not count.
         local stillSprinting = sprintTick(crawl)
@@ -3080,7 +2927,7 @@ pagedTick = function(generation, edgeToken)
     -- replace it. If this visit asked for one itself, it may be our own late answer, which nobody
     -- is reading.
     if not visitState.downloadIssued
-        and frameIsWiderThanAPage(crawl, (auctionItemCounts("list")))
+        and frameIsWiderThanAPage(crawl, (auctionItemCounts()))
     then
         visitState.foreignDownload = true
         finishPagedSweep("listing-contended")
@@ -3172,7 +3019,7 @@ pagedPageRecheck = function(generation, seq)
     end
     if sweep.work then return end -- a populated update already began this page
     local pageBudget = BBB.StoredBound(BBB.SCAN_MAX_PAGE_RECHECKS, 40)
-    local numBatch, numTotal = auctionItemCounts("list")
+    local numBatch, numTotal = auctionItemCounts()
     -- Before the default below: a made-up total would look like a market that changed.
     recordListingTotal(crawl, numTotal)
     numBatch = numBatch or 0
@@ -3293,7 +3140,7 @@ function BBB:OnAuctionListUpdate()
         sweep.readinessRecheckScheduled = false
     end
 
-    local numBatch, numTotal = auctionItemCounts("list")
+    local numBatch, numTotal = auctionItemCounts()
     -- The total as the client gave it, before the default below.
     local readableTotal = tonumber(numTotal)
     numBatch = numBatch or 0
@@ -3367,7 +3214,6 @@ function BBB:OnAuctionListUpdate()
                 complete = false,
                 walked = false,
                 stopReason = "superseded-by-download",
-                resumable = true,
                 seen = sweep.crawl.seen or 0,
                 priceSummary = sweep.crawl.priceMap,
                 packer = sweep.crawl.packer or nil,
@@ -3390,7 +3236,6 @@ function BBB:OnAuctionListUpdate()
             seen = math.max(0, (sweep.crawl.seen or 0) - (sweep.crawl.resumedSeen or 0)),
             pages = sweep.crawl.pagesSeen or 0,
             parked = parked,
-            uniqueCount = sweep.crawl.uniqueCount,
             priceMap = sweep.crawl.priceMap,
         }
         sweep.crawl = nil
@@ -3458,7 +3303,7 @@ function BBB:OnPagedListUpdate()
     end
     -- Nil while a page is being read, when the width is not judged.
     local verdict = admitPageFrame(crawl,
-        not sweep.work and auctionItemCounts("list") or nil, "event")
+        not sweep.work and auctionItemCounts() or nil, "event")
     if verdict == "refuse-wide" then return end
     if verdict == "give-up" then
         finishPagedSweep("page-unanswered")
@@ -3479,7 +3324,7 @@ function BBB:OnPagedListUpdate()
     crawl.pageEvents = (crawl.pageEvents or 0) + 1
     local force = crawl.pageEvents >= scanMaxEvents()
 
-    local numBatch, numTotal = auctionItemCounts("list")
+    local numBatch, numTotal = auctionItemCounts()
     -- Before the default below, as in `pagedPageRecheck`.
     recordListingTotal(crawl, numTotal)
     numBatch = numBatch or 0
@@ -3502,4 +3347,11 @@ function BBB:OnPagedListUpdate()
     if not repeatFrame then framePage = crawl.page end
     crawl.preFrame = nil
     beginPageWork(numBatch, force, repeatFrame)
+end
+
+-- Retail and WoW Forever hear the house on every login, not only where `InitScanner` runs: the
+-- prices, the cut and the player's own auctions go by the open house where no scan may run too.
+if BBB.FIRST_OPEN == true then
+    pcall(BBB.AddEventListener, BBB, "AUCTION_HOUSE_SHOW", "OnAuctionHouseShow")
+    pcall(BBB.AddEventListener, BBB, "AUCTION_HOUSE_CLOSED", "OnAuctionHouseClosed", -10)
 end

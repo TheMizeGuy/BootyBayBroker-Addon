@@ -174,13 +174,14 @@ local function frameNow()
 end
 
 -- Whether the key is held for a moment rather than kept: WoW Forever, on a market that only the
--- player's own scan prices.
+-- player's own scan prices or in a region only supposed.
 local function keyHeldHere()
     if type(BBB.OwnScanRealm) ~= "function" then return false end
     local okVersion, version = pcall(BBB.GetGameVersion, BBB)
     if not okVersion or version ~= "forever" then return false end
     local okLocal, only = pcall(BBB.LocalSweepOnlyMarket, BBB)
-    return okLocal and only == true
+    if okLocal and only == true then return true end
+    return BBB.ClientCall(BBB.RegionUnsettled, BBB) == true
 end
 
 local function scanExportKey()
@@ -341,8 +342,7 @@ local function rebuildScanPrices(armRetry)
     -- The newer of the uploaded and the local scan. A corrupt time sorts oldest.
     local envelope = currentEnvelope(key)
     local held = currentEnvelope(key, LOCAL_SCAN_STORE)
-    if held and (not envelope or BBB.NormalizeStamp(held, "scannedAt")
-        > BBB.NormalizeStamp(envelope, "scannedAt")) then
+    if held and (not envelope or shared.madeAt(held) > shared.madeAt(envelope)) then
         envelope = held
     end
     if not envelope then return end
@@ -592,12 +592,23 @@ function BBB:ScanSnapshotForPeers(stampOnly)
 end
 
 local FACTION_HOUSES = { "Alliance", "Horde" }
+-- Where a scan may have been filed under its id while the region was shut or only supposed.
+local ID_REGIONS = { KR = { "KR", "TW" }, TW = { "TW", "KR" } }
+
+-- WoW Forever's Korea or Taiwan, once the website has opened it.
+local function switchedRegion()
+    local region = BBB:GetUploadRegionKey()
+    return ID_REGIONS[region or ""] ~= nil and BBB:GetGameVersion() == "forever"
+        and BBB:ForeverRegionOpen(region)
+end
 
 --- Moves this computer's scans from an id-based realm key to the realm's own key, once the session
 --- knows it, and rebuilds the prices. WoW Forever only, on a market that only the player's own scan
---- prices. Without `ctx` it only forgets the held key. Answers how many moved.
+--- prices and in Korea and Taiwan. Without `ctx` it only forgets the held key. Answers how many
+--- moved.
 function BBB:ScanStoreRepairRealmKey(ctx)
-    if not keyHeldHere() then return 0 end
+    if type(BBB.OwnScanRealm) ~= "function" then return 0 end
+    if not keyHeldHere() and not switchedRegion() then return 0 end
     local okScan, realm, kind, moveKey = pcall(BBB.OwnScanRealm, BBB)
     -- The key may have changed, so the next read asks for the identity again.
     heldKey.key, heldKey.at = nil, nil
@@ -607,9 +618,11 @@ function BBB:ScanStoreRepairRealmKey(ctx)
     if type(ctx) == "table" and ctx.legacy == true and kind == "upload" and realm == ctx.realm
         and type(moveKey) == "string" and type(region) == "string"
         and type(shared.rekeyLocal) == "function" then
-        for _, faction in ipairs(FACTION_HOUSES) do
-            count = count + shared.rekeyLocal(region .. "/" .. moveKey .. "-" .. faction,
-                region .. "/" .. realm .. "-" .. faction, realm)
+        for _, from in ipairs(switchedRegion() and ID_REGIONS[region] or { region }) do
+            for _, faction in ipairs(FACTION_HOUSES) do
+                count = count + shared.rekeyLocal(from .. "/" .. moveKey .. "-" .. faction,
+                    region .. "/" .. realm .. "-" .. faction, realm, region)
+            end
         end
     end
     if count > 0 then

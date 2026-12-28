@@ -371,6 +371,97 @@ local function repairRoster(self, ctx)
     return count
 end
 
+-- ── What was filed under the other of Korea and Taiwan ──────────────────────
+
+-- Deep enough for a record's own fields, whose deepest is whom a shopping list is for
+-- (`shopping.lists.byId[id].who`). Item names are many and hold no key.
+local REKEY_DEPTH, REKEY_SKIP = 5, { itemNames = true }
+
+-- Respells the keys and words of `t` that `to` answers a new one for. A key already taken keeps what
+-- it holds, and the old one stays. Answers how many changed.
+local function rekey(t, to, depth)
+    local keys, count = {}, 0
+    for key, value in pairs(t) do
+        if type(key) == "string" and to(key) then keys[#keys + 1] = key end
+        if type(value) == "table" then
+            if depth < REKEY_DEPTH and not REKEY_SKIP[key] then
+                count = count + rekey(value, to, depth + 1)
+            end
+        elseif type(value) == "string" and to(value) then
+            t[key], count = to(value), count + 1
+        end
+    end
+    for _, key in ipairs(keys) do
+        local new = to(key)
+        if t[new] == nil then
+            t[new], t[key], count = t[key], nil, count + 1
+            local record = t[new]
+            if type(record) == "table" and record.region == key:match("^%u%u") then
+                record.region = new:match("^%u%u")
+            end
+        end
+    end
+    return count
+end
+
+-- In everything this account and this character saved.
+local function rekeySaved(self, to)
+    local db, count = self.db, 0
+    for _, root in ipairs({ function() return db.global end, function() return db.profile end,
+        function() return _G.BootyBayBrokerCharDB end }) do
+        local ok, held = pcall(root)
+        if ok and type(held) == "table" then count = count + rekey(held, to, 1) end
+    end
+    return count
+end
+
+local function switchedRegion(self)
+    if self:GetGameVersion() ~= "forever"
+        or not (self:ForeverRegionOpen("KR") or self:ForeverRegionOpen("TW")) then
+        return nil
+    end
+    local region = baseRegion(self:GetUploadRegionKey())
+    return (region == "KR" or region == "TW") and region or nil
+end
+
+-- A Taiwanese client calls itself Korean, so before the website opened the two regions Taiwan's
+-- realms were filed under `KR`. The name says whose a realm is, whoever wrote the row. The auction
+-- house's tabs put a word before a character's key ("bought KR/...", UI/HouseFeeds.lua). The scans
+-- filed under a realm id are `ScanStoreRepairRealmKey`'s.
+local function taiwanKey(value)
+    local word, rest = value:match("^(%l* ?)KR(/CAMWOWTW%d.*)$")
+    return rest and word .. "TW" .. rest or nil
+end
+
+--- Files what was saved of Taiwan's realms under `KR` as Taiwan's. Once one of the two regions is
+--- open, and before a capture writes under the right key.
+function BBB:MoveTaiwanKeys()
+    if switchedRegion(self) == nil then return end
+    rekeySaved(self, taiwanKey)
+    local home = type(_G.BootyBayBrokerCharDB) == "table" and _G.BootyBayBrokerCharDB.home or nil
+    if type(home) == "table" and home.region == "KR" and type(home.normalizedRealm) == "string"
+        and taiwanKey("KR/" .. home.normalizedRealm) then
+        home.region = "TW"
+    end
+end
+
+local TWIN = { KR = { "KR1", "TW", "TW4" }, TW = { "TW4", "KR", "KR1" } }
+
+-- What this character saved for itself while it was taken for the other region's, once its own is
+-- certain. A character recorded there is another one of the same name.
+local function repairSupposed(self, ctx)
+    local twin = ctx.legacy == true and self:RegionCertain() == true and TWIN[ctx.region] or nil
+    if twin == nil or not ctx.character then return 0 end
+    local realm, named = ctx.realm:gsub("^CAMWOW" .. twin[1], "CAMWOW" .. twin[3])
+    if named == 0 or not ctx.name then return 0 end
+    local supposed = twin[2] .. "/" .. realm .. "/" .. ctx.name
+    if (globalTable(self, "characters") or {})[supposed] ~= nil then return 0 end
+    return rekeySaved(self, function(value)
+        local word, key = value:match("^(%l* ?)(%u.*)$")
+        return key == supposed and word .. ctx.character or nil
+    end)
+end
+
 -- ── The pass ────────────────────────────────────────────────────────────────
 
 -- Each is `fn(self, ctx)` and answers how many entries it changed. It must be safe to run again and
@@ -389,6 +480,7 @@ local OWN_REPAIRS = {
     { name = "lastVisit", fn = repairLastVisit },
     { name = "auctioningTerms", fn = repairTerms },
     { name = "roster", fn = repairRoster },
+    { name = "supposed", fn = repairSupposed },
 }
 
 -- `settling`: the hooks behind `OnRealmSettled` are running, and the pass has just run.

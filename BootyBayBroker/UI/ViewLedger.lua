@@ -27,7 +27,7 @@ local DAY = 24 * 60 * 60
 local TEXT = {}
 
 -- Bytes of a stored item name shown in a chip or a meta line. The store admits longer ones.
-local NAME_BYTES = 96
+local NAME_BYTES = 160
 
 -- ── The texts ────────────────────────────────────────────────────────────────
 --
@@ -428,11 +428,11 @@ end
 function TEXT.localHistoryText(rows)
     if rows == 1 then
         return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_HISTORY_ONE",
-            "%d row recorded before the desktop app was connected stays on this computer.",
+            "%d row is from before the desktop app was connected.",
             rows)
     end
     return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_HISTORY_MANY",
-        "%d rows recorded before the desktop app was connected stay on this computer.",
+        "%d rows are from before the desktop app was connected.",
         rows)
 end
 
@@ -498,6 +498,9 @@ function TEXT.clearTipText()
         "Clears the rows older than the range chosen above and keeps the ones listed."
         .. " With All chosen, it clears them all.")
 end
+function TEXT.clearDatedTipText()
+    return label("UI_LEDGER_LOCAL_CLEAR_TIP_DATED", "Keeps the rows from that day on.")
+end
 
 local FAULT_TEXT = {
     ledger_unkeyable_no_server_clock = function(count)
@@ -509,6 +512,14 @@ local FAULT_TEXT = {
         return BBB.FormatLabel("UI_LEDGER_FAULT_NO_CLOCK_MANY",
             "%d invoices could not be recorded: the game's server clock did not answer.",
             count)
+    end,
+    ledger_invoice_held = function(count)
+        if count == 1 then
+            return BBB.FormatLabel("UI_LEDGER_FAULT_HELD_ONE",
+                "%d invoice waits to be recorded until your realm is confirmed.", count)
+        end
+        return BBB.FormatLabel("UI_LEDGER_FAULT_HELD_MANY",
+            "%d invoices wait to be recorded until your realm is confirmed.", count)
     end,
     ledger_invoice_arity = function(count)
         if count == 1 then
@@ -541,6 +552,7 @@ local FAULT_TEXT = {
 
 local FAULT_ORDER = {
     "ledger_unkeyable_no_server_clock",
+    "ledger_invoice_held",
     "ledger_invoice_arity",
     "ledger_temp_invoices_seen",
     "ledger_invoice_refused",
@@ -625,9 +637,9 @@ end
 
 local function faceSize(token)
     local t = UI.Theme
-    if type(t) == "table" and type(t.font) == "function" then
-        local ok, d = pcall(t.font, token)
-        if ok and type(d) == "table" and type(d.size) == "number" then return d.size end
+    if type(t) == "table" and type(t.fontSize) == "function" then
+        local ok, size = pcall(t.fontSize, token)
+        if ok and type(size) == "number" then return size end
     end
     return nil
 end
@@ -715,6 +727,11 @@ local function faultCount(word, state)
         if n == nil or n < 0 then return nil end
         return math.floor(n)
     end
+    -- Kept in the character's file, so they count before a mailbox is opened.
+    if word == "ledger_invoice_held" then
+        local ok, waiting, _, forRealm = pcall(BBB.HeldInvoiceCount, BBB)
+        return ok and forRealm and waiting or nil
+    end
     local field = MAIL_FAULT_FIELD[word]
     if field == nil then return nil end
     local mail = mailInvoiceState()
@@ -787,6 +804,8 @@ local function displayRow(record)
     if row == nil then
         row = {}
         for key, value in pairs(record) do row[key] = value end
+        -- A craft is drawn as what it made, so it counts the pieces; the store's `qty` is its casts.
+        if (row.outputQty or 0) > 0 then row.qty = row.outputQty end
         local qty = row.qty
         if qty and qty > 0 and row.gross > 0 then
             row.unit = math.floor(row.gross / qty)
@@ -830,18 +849,10 @@ end
 function view.readQuality(id)
     local ns = _G.C_Item
     local read = type(ns) == "table" and ns.GetItemQualityByID or nil
-    local quality
     if type(read) == "function" then
-        local ok, value = pcall(read, id)
-        if ok then quality = value end
-    else
-        local info = (type(ns) == "table" and ns.GetItemInfo) or _G.GetItemInfo
-        if type(info) == "function" then
-            local ok, _, _, value = pcall(info, id)
-            if ok then quality = value end
-        end
+        local ok, quality = pcall(read, id)
+        if ok and type(quality) == "number" then return quality end
     end
-    if type(quality) == "number" then return quality end
     if type(UI.ItemName) == "function" then
         view.itemArrived = view.itemArrived or function() BBB:NotifyLedgerView() end
         pcall(UI.ItemName, id, view.itemArrived)
@@ -1091,7 +1102,6 @@ local function makeProvider()
 
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
 
     function provider:bind(row, i)
         local id = self.index[i]
@@ -1310,8 +1320,6 @@ local function makeProvider()
         elseif record.kind == "cancel_observed" then
             said = money(TEXT.hoverDepositBackText, record.net)
             said = money(TEXT.colFeeText, fee) or said
-        elseif dropped("fee") and fee > 0 then
-            money(TEXT.colFeeText, fee)
         end
         -- Alone, the Net would only repeat its own column.
         if said then money(TEXT.colNetText, record.signedNet, true) end
@@ -1754,8 +1762,8 @@ local function paintItemPanel()
             elseif key == "average" and type(figures.average) ~= "number" then
                 -- Words belong in the prose face, so they have their own region.
                 clear(row.value)
-                put(panel.noSales, "SetResolver",
-                    figures.vendorSold and TEXT.vendorOnlyText or TEXT.noSalesText)
+                put(panel.noSales, "SetResolver", figures.unpricedSale and TEXT.priceNotRecordedText
+                    or figures.vendorSold and TEXT.vendorOnlyText or TEXT.noSalesText)
             else
                 local copper = figures[key]
                 if type(copper) == "number" then
@@ -1953,15 +1961,15 @@ local function dayStart(at)
     local fn = _G.date
     if type(at) ~= "number" or type(fn) ~= "function" then return at end
     local start, day = at, nil
-    -- On the day the clocks fall back the first pass misses midnight by an hour; the second lands
-    -- on it.
+    -- On the day the clocks change the first pass misses midnight by an hour. The second goes back to it,
+    -- or, from the evening before, on to it.
     for _ = 1, 2 do
         local ok, wall = pcall(fn, "*t", start)
         if not ok or type(wall) ~= "table" then return start end
-        if day ~= nil and wall.day ~= day then return start end
-        day = wall.day
         local into = (tonumber(wall.hour) or 0) * 3600 + (tonumber(wall.min) or 0) * 60
             + (tonumber(wall.sec) or 0)
+        if day ~= nil and wall.day ~= day then return start + DAY - into end
+        day = wall.day
         if into <= 0 then return start end
         start = start - into
     end
@@ -1986,6 +1994,12 @@ local function countedCaption(button, words)
         math.ceil(need + 2 * CLEAR_PAD)))
     call(button, "SetWidth", width)
     if region ~= nil then call(region, "SetWidth", width - 4) end
+end
+
+-- After "Show them" the range reads All, while the press keeps the day in its caption.
+function view.clearTip()
+    if view.showBefore ~= nil then return TEXT.clearDatedTipText() end
+    return TEXT.clearTipText()
 end
 
 -- Only once the store has refused a row or is nearly full, and holds a row to clear.
@@ -2085,7 +2099,12 @@ local function pressClear()
         -- The first press, one long after the arming, or a changed count: arm again with the new
         -- count.
         view.clearArmed, view.clearArmedAt, view.clearArmedCount = true, now, count
-        UI.ExpireConfirmation(view, CLEAR_CONFIRM_MAX_SECONDS, disarmClear)
+        UI.ExpireConfirmation(view, CLEAR_CONFIRM_MAX_SECONDS, function()
+            if not view.clearArmed then return end
+            disarmClear()
+            -- "Show them" is back beside the press, which the arming laid out alone.
+            layoutSection()
+        end)
         local row = view.clearRow
         local date = scope.before ~= nil and (scope.date or "?") or nil
         countedCaption(row.confirm, function() return TEXT.clearAgainText(count, date) end)
@@ -2280,7 +2299,7 @@ end
 
 -- Below this content width the search box shrinks and the breakdown's two panels stack.
 local COMPACT_BELOW = 600
-local SEARCH_WIDTH, SEARCH_WIDTH_COMPACT, SEARCH_WIDTH_MIN = 160, 120, 90
+local SEARCH_WIDTH, SEARCH_WIDTH_COMPACT = 160, 120
 local CHARACTER_PANEL_MIN = 220
 -- The narrowest the filter chip is drawn before it gives way: a few letters of the name and
 -- the close mark.
@@ -2470,7 +2489,6 @@ local function layoutHeader(width)
     if search ~= nil then
         local wanted = (width ~= nil and width < COMPACT_BELOW) and SEARCH_WIDTH_COMPACT
             or SEARCH_WIDTH
-        if wanted < SEARCH_WIDTH_MIN then wanted = SEARCH_WIDTH_MIN end
         -- The box is the trade list's: Holdings and Bought leave its room to the meta, and Profit's
         -- Share stands there.
         local widget = search
@@ -3527,14 +3545,6 @@ function view.showChoice()
     return true
 end
 
---- Show the Profit view where it is offered, or with false the trades. A PLAYER press (its chip's), and
---- the view the Ledger opens on from then on.
-function BBB:SetLedgerProfit(on)
-    if on == true and not view.profitOn() then return false end
-    view.choose(on == true and "profit" or "trades")
-    return view.showChoice()
-end
-
 --- The Profit view over the shortest range that reaches `span` seconds back (nil: everything kept), for the
 --- Dashboard's Net tile: its press is the player's choice of the view, and the range is this visit's. The
 --- caller selects the section. Answers whether the view is offered.
@@ -3661,7 +3671,11 @@ function BBB:NotifyLedgerView()
     notifyPending = true
     local ok = pcall(timer.After, NOTIFY_DEBOUNCE, function()
         notifyPending = false
-        if view.container ~= nil and shownNow() then BBB:RefreshLedgerView() end
+        if view.container == nil or not shownNow() then
+            view.dirty = true
+            return
+        end
+        BBB:RefreshLedgerView()
     end)
     if not ok then
         notifyPending = false
@@ -3811,7 +3825,6 @@ local function buildBanner(host)
     if row ~= nil then
         row.clear = UI.Button(row, {
             kind = "secondary", width = CLEAR_MIN_WIDTH, height = rowHeight,
-            tooltipKey = "UI_LEDGER_LOCAL_CLEAR_TIP", tooltipFallback = TEXT.clearTipText(),
             point = { "TOPRIGHT", row, "TOPRIGHT", 0, 0 },
             onClick = function() pressClear() end,
         })
@@ -3819,10 +3832,10 @@ local function buildBanner(host)
         -- history.
         row.confirm = UI.Button(row, {
             kind = "danger", width = CLEAR_MIN_WIDTH, height = rowHeight,
-            tooltipKey = "UI_LEDGER_LOCAL_CLEAR_TIP", tooltipFallback = TEXT.clearTipText(),
             point = { "TOPRIGHT", row, "TOPRIGHT", 0, 0 },
             onClick = function() pressClear() end,
         })
+        for _, press in pairs({ row.clear, row.confirm }) do press._hintFn = view.clearTip end
         call(row.confirm, "Hide")
         row.show = UI.Button(row, {
             kind = "ghost", width = 80, height = rowHeight, fit = true, minWidth = 60,
@@ -3885,7 +3898,7 @@ local function buildItemPanel(parent)
         panel["fieldName" .. i] = row.name
         panel["fieldValue" .. i] = row.value
     end
-    -- Shown where the average would stand when nothing sold.
+    -- Shown where the average would stand, when there is none.
     panel.noSales = UI.Label(panel, {
         font = "small", color = "text.low", justify = "RIGHT", width = 120,
         point = { "TOPRIGHT", panel, "TOPRIGHT", -pad, -pad },
@@ -4245,6 +4258,14 @@ local function buildSection(container, win)
     call(container, "SetScript", "OnSizeChanged", function()
         if view.container ~= container then return end
         scheduleLayout()
+    end)
+    -- Hiding the interface (Alt+Z, a cinematic) hides the section without leaving it, so the shell does not
+    -- activate it on the return. By the next frame an ordinary showing has painted already.
+    call(container, "HookScript", "OnShow", function()
+        if not view.dirty then return end
+        BBB.ClientAfter(0, function()
+            if view.dirty and view.container == container and shownNow() then BBB:RefreshLedgerView() end
+        end)
     end)
     if type(UI.OnThemeChange) == "function" then
         pcall(UI.OnThemeChange, themeListener)

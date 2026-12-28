@@ -1,5 +1,7 @@
 -- Run from the repository root with Lua 5.1 or later.
 Enum = { AuctionHouseNotification = { AuctionSold = 1 } }
+local constants = {}
+assert(loadfile("BootyBayBroker/Constants.lua"))("BBB", constants)
 
 local function check(game, qty, unit, amount, net, listFirst, split, anonymous, remaining)
     local event, line
@@ -10,6 +12,8 @@ local function check(game, qty, unit, amount, net, listFirst, split, anonymous, 
     end
     local b = {
         _seams = {},
+        LettersWide = constants.LettersWide,
+        ClipLetters = constants.ClipLetters,
         GetGameVersion = function() return game end,
         PlainValue = function(v) return v end,
         StoredBound = function(v) return v end,
@@ -56,7 +60,7 @@ local function check(game, qty, unit, amount, net, listFirst, split, anonymous, 
     end
 end
 
-check("forever", 29, 1159, 33611, 31930)
+check("forever", 29, 1159, 33611, 31931)
 check("forever", 20, 965, 19300, 18335, true)
 check("forever", 20, 965, 19300, 18335, false, 7)
 check("forever", 20, 965, 19300, 18335, false, nil, true)

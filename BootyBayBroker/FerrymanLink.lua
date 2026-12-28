@@ -435,13 +435,6 @@ function BBB:TravelTo(place, title)
     return hand(go, call)
 end
 
-local function grouped(n)
-    local text = ("%.0f"):format(n)
-    if callable(BBB.GroupDigits) then return BBB.GroupDigits(text) end
-    return text
-end
-
-
 --- Apart from `Trainer`: a Ferryman may name a place and still take no trip.
 function BBB:TravelOffered()
     return ferryman("Go") ~= nil
@@ -462,7 +455,7 @@ function BBB:PlaceWhereText(place, form)
     local yards = yardsOf(place.yards)
     if yards ~= nil and form <= (name ~= nil and 2 or 1) then
         text = text .. BBB.JoinSeparator() .. BBB.FormatLabel("TRAVEL_YARDS", "%s yd",
-            grouped(math.floor(yards + 0.5)))
+            BBB.GroupDigits(("%.0f"):format(math.floor(yards + 0.5))))
     end
     if place.teaches == true then
         text = BBB.FormatLabel("TRAVEL_TEACHES", "Teaches it: %s", text)

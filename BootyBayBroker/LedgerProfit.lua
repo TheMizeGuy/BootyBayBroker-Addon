@@ -16,7 +16,10 @@ local MAX_LEDGER_COST_GOODS = 600
 local MAX_LEDGER_COST_LOOT = 1200
 local MAX_LEDGER_COST_CRAFTS = 200
 local MAX_LEDGER_COST_HELD = 300
+local MAX_LEDGER_COST_ROWS = 2000
 local MAX_LEDGER_COST_MATERIALS = 8
+-- Of its four strings together, which the other three may fill: the rows have the room those leave.
+local MAX_LEDGER_COST_BYTES = 120000
 
 local DAY_SECONDS = 24 * 60 * 60
 local MAX_ID = 2147483647
@@ -39,6 +42,20 @@ local P = {
     -- Beside the made units of a good into which something looted went, and, with the moment it was sent,
     -- beside those of a letter that may still come back.
     LOOSE_MARK = "l", AWAY_MARK = "P",
+    -- What a row that left is, saved as its place here, so never move one; and the figure kept beside its units.
+    ROWS = {
+        { kind = "purchase_observed", copper = "purchase" },
+        { kind = "vendor_purchase_observed", copper = "purchase" },
+        { kind = "sale_invoice_observed", copper = "purchase", buyer = true },
+        { kind = "sale_invoice_recovered", copper = "purchase", buyer = true },
+        { kind = "sale_invoice_observed", copper = "sale", buyer = false },
+        { kind = "sale_invoice_recovered", copper = "sale", buyer = false },
+        { kind = "vendor_sale_observed", copper = "sale" },
+        { kind = "post_observed", copper = "fee" },
+        { kind = "cancel_observed", copper = "returned" },
+        { kind = "mail_sent_observed" },
+        { kind = "craft_observed" },
+    },
     -- The origins that are the auction house, which the Bought view lists by, and the one that is not.
     AUCTION = { "shopping", "watch", "watch_deals", "market_deals", "house", "frame" },
     MERCHANT = { "vendor" },
@@ -271,10 +288,15 @@ function P.fits(id, name)
         or (not P.versioned(id) and name:sub(1, #own + 1) == own .. " ")
 end
 
+-- Whether a row says whose its name is: a craft's is its recipe's.
+function P.tells(row)
+    return row.itemId ~= nil and row.itemName ~= nil and row.kind ~= "craft_observed"
+end
+
 -- The ids the names on record stand for. On WoW Forever any row, looted good or letter that has both
--- says one; on Retail the rows alone do, since quality tiers share a name, and the others can only
--- take one away. A name two ids share stands for neither. With `sure`, for what is written down, a letter
--- taken at its word says none.
+-- says one; on Retail the rows alone do, those that left among them (`learnt`), since quality tiers share a
+-- name, and the others can only take one away. A name two ids share stands for neither. With `sure`, for what is
+-- written down, a letter taken at its word says none.
 function P.names(book, rows, letters, sure)
     local ctx = { idOf = {}, bases = {}, asked = {}, byName = ask("GetGameVersion") == "forever" }
     local function learn(id, name)
@@ -292,11 +314,10 @@ function P.names(book, rows, letters, sure)
         if ctx.byName then return learn(id, name) end
         if ctx.idOf[name] ~= nil and ctx.idOf[name] ~= id then ctx.idOf[name] = false end
     end
+    for _, good in ipairs(book.learnt) do learn(good.id, good.name) end
     for _, list in ipairs({ book.leaving, rows }) do
         for _, row in ipairs(list) do
-            if row.itemId ~= nil and row.itemName ~= nil and row.kind ~= "craft_observed" then
-                learn(row.itemId, row.itemName)
-            end
+            if P.tells(row) then learn(row.itemId, row.itemName) end
         end
     end
     for _, good in pairs(book.goods) do
@@ -345,7 +366,8 @@ end
 -- item's id and the words its link carries, by index; `loot`, one entry a good and day; `made`, one
 -- entry a run of a recipe; `held`, what the goods cost and where they came from as of `through`, those the
 -- player made in an entry of their own, and those in a letter then on its way (`away`, when it was sent). Up
--- to that moment every record has been counted into `held`, and none is counted again.
+-- to that moment every record has been counted into `held`, and none is counted again; `rows` are those that
+-- have left the Ledger and are still to be; `learnt`, the goods whose name a row gave, by their places.
 
 -- One good for each item and the words its link carries.
 function P.good(book, id, name)
@@ -365,7 +387,7 @@ function P.addLoot(book, at, good, qty)
 end
 
 function P.load(stored)
-    local book = { goods = {}, loot = {}, latest = {}, made = {}, held = {}, leaving = {}, through = 0 }
+    local book = { goods = {}, loot = {}, latest = {}, made = {}, held = {}, leaving = {}, learnt = {}, through = 0 }
     if stored == nil then return book end
     local list = {}
     local function text(value) return type(value) == "string" and value or "" end
@@ -406,6 +428,20 @@ function P.load(stored)
         -- One whose parts do not add up to its units is dropped, never repaired.
         if held.good ~= nil and sum == held.units then book.held[#book.held + 1] = held end
     end
+    for what, at, ordinal, g, qty, copper in text(stored.rows):gmatch("(%d+):(%d+):(%d+):(%d+):(%d+):(%d+)") do
+        local form, good = P.ROWS[tonumber(what)], list[tonumber(g)]
+        at, qty, copper = whole(at, 1, 2 ^ 40), whole(qty, 1, MAX_UNITS), whole(copper, 0, MAX_COPPER)
+        if form ~= nil and good ~= nil and at ~= nil and qty ~= nil and copper ~= nil then
+            local row = { at = at, ordinal = tonumber(ordinal), kind = form.kind, buyer = form.buyer, itemId = good.id,
+                itemName = good.name, qty = qty, outputQty = qty, purchase = 0, sale = 0, fee = 0, returned = 0 }
+            if form.copper ~= nil then row[form.copper] = copper end
+            book.leaving[#book.leaving + 1] = row
+        end
+    end
+    for g in text(stored.learnt):gmatch("%d+") do
+        local good = list[tonumber(g)]
+        if good ~= nil and good.id ~= nil and good.name ~= nil then table.insert(book.learnt, good) end
+    end
     book.through = whole(stored.through, 1, 2 ^ 40) or 0
     return book
 end
@@ -434,6 +470,23 @@ function P.touch(book)
     P.serial = P.serial + 1
 end
 
+-- A row that left as the record writes it, `g` placing its good: nil where that finds no room, and empty for a row
+-- that says nothing of what goods cost.
+function P.packRow(book, row, g)
+    local crafted = row.kind == "craft_observed"
+    local qty = tonumber(crafted and row.outputQty or not crafted and row.qty) or 0
+    if qty <= 0 or row.depositUnread or (row.itemId == nil and row.itemName == nil) then return "" end
+    for what, form in ipairs(P.ROWS) do
+        if form.kind == row.kind and (form.buyer == nil or form.buyer == row.buyer) then
+            local at = g(P.good(book, row.itemId, not crafted and row.itemName or nil))
+            return at and ("%d:%.0f:%.0f:%d:%.0f:%.0f"):format(what, row.at, row.ordinal or 0, at,
+                math.min(qty, MAX_UNITS), math.min(form.copper and row[form.copper] or 0, MAX_COPPER))
+        end
+    end
+    return ""
+end
+
+-- The record as it is saved; then, where not all the rows that left find room, when the last one without is from.
 function P.pack(book, owner)
     local goods, index = {}, {}
     local function g(good)
@@ -444,7 +497,7 @@ function P.pack(book, owner)
         end
         return index[good]
     end
-    local held, loot, made = {}, {}, {}
+    local held, loot, made, learnt = {}, {}, {}, {}
     local function keep(lot)
         local at = #held < MAX_LEDGER_COST_HELD and g(lot.good) or nil
         if at == nil then return end
@@ -479,11 +532,32 @@ function P.pack(book, owner)
         local at = g(entry.good)
         if at ~= nil then table.insert(loot, 1, ("%.0f:%d:%.0f"):format(entry.at, at, entry.qty)) end
     end
-    for _, good in ipairs(book.learnt or {}) do g(good) end
+    for _, good in ipairs(book.learnt) do learnt[#learnt + 1] = g(good) end
+    local left, rows, over = {}, {}, nil
+    for i, row in ipairs(book.leaving) do
+        local text = P.packRow(book, row, g)
+        if text ~= "" then left[#left + 1] = { at = row.at, i = i, text = text } end
+    end
     -- What letters hold comes last, in the room that is left: few of them ever come back.
     for _, lot in ipairs(book.held) do if lot.away ~= nil then keep(lot) end end
-    return { v = P.SHAPE, owner = owner, goods = goods, loot = table.concat(loot, ";"),
-        made = table.concat(made, ";"), held = table.concat(held, ";"), through = book.through }
+    local record = { v = P.SHAPE, owner = owner, goods = goods, loot = table.concat(loot, ";"),
+        made = table.concat(made, ";"), held = table.concat(held, ";"), learnt = table.concat(learnt, ","),
+        through = book.through }
+    table.sort(left, function(a, b)
+        if a.at ~= b.at then return a.at > b.at end
+        return a.i > b.i
+    end)
+    local room = MAX_LEDGER_COST_BYTES - #record.loot - #record.made - #record.held
+    for _, row in ipairs(left) do
+        room = room - #(row.text or "") - 1
+        if row.text == nil or room < 0 or #rows >= MAX_LEDGER_COST_ROWS then
+            over = row.at
+            break
+        end
+        table.insert(rows, 1, row.text)
+    end
+    record.rows = table.concat(rows, ";")
+    return record, over
 end
 
 -- ── What came in: loot and crafts ───────────────────────────────────────────
@@ -781,6 +855,14 @@ function P.readLetter(out, letter, parts, sent)
         if letter.counted then out.list[#out.list + 1] = { at = letter.at, items = items, sent = true } end
         return
     end
+    if letter.letterKind ~= "player" and letter.subject == BBB.PlainValue(rawget(_G, "RETRIEVING_DATA")) then
+        -- The client had not loaded the item an auction letter names, and one with goods and no invoice brings an
+        -- auction back; whether it ran out or was cancelled is not said.
+        if #items > 0 and (letter.letterKind == "system" or letter.letterKind == "returned") then
+            out.list[#out.list + 1] = { at = letter.at, ended = "unknown", items = items }
+        end
+        return
+    end
     if letter.letterKind == "player" or letter.letterKind == "system" then
         if #items > 0 then out.list[#out.list + 1] = { at = letter.at, items = items } end
         return
@@ -892,6 +974,8 @@ function P.lot(state, id, key, name)
             table.insert(state.family[id], lot)
         end
     end
+    -- What came by mail first names nothing.
+    lot.name = lot.name or name
     return lot
 end
 
@@ -1033,8 +1117,8 @@ end
 function P.item(state, id, name)
     local item = state.items[id]
     if item == nil then
-        item = { itemId = id, units = 0, cost = 0, made = 0, madeCost = 0, looted = 0, bought = 0, boughtSince = 0,
-            left = 0, realised = 0, resold = 0, sales = 0, unmatched = 0 }
+        item = { itemId = id, units = 0, cost = 0, made = 0, madeCost = 0, looted = 0, boughtSince = 0, left = 0,
+            realised = 0, resold = 0, unmatched = 0 }
         state.items[id] = item
     end
     item.itemName = item.itemName or name
@@ -1100,7 +1184,7 @@ function P.used(state, id, key, qty, at, quiet, way)
     local item = state.items[id]
     if item ~= nil then item.left = item.left + took.costed - took.made end
     if state.trail ~= nil and not quiet and at > state.from then
-        table.insert(state.trail.leaves, { at = at, itemId = id, qty = qty })
+        table.insert(state.trail.leaves, { at = at, qty = qty })
     end
     if way == "mail" and id ~= nil then P.put(P.parcel(state, id, at), took) end
 end
@@ -1149,7 +1233,7 @@ function STEP.returned(state, letter, at, quiet)
             P.put(lot, took)
             if sums ~= nil then sums.left = sums.left - took.costed + took.made end
             if state.trail ~= nil and not quiet and at > state.from then
-                table.insert(state.trail.leaves, { at = at, itemId = id, qty = -item.count })
+                table.insert(state.trail.leaves, { at = at, qty = -item.count })
             end
         end
     end
@@ -1176,7 +1260,7 @@ function P.boughtVia(state, row)
     return "frame"
 end
 
-function P.buy(state, row, id, key, name, qty, quiet)
+function P.buy(state, row, id, key, name, qty)
     if key == nil then return end
     local lot = P.lot(state, id, key, name)
     lot.at = row.at
@@ -1190,10 +1274,7 @@ function P.buy(state, row, id, key, name, qty, quiet)
     if id == nil then return end
     local item = P.item(state, id, row.itemName)
     if row.kind ~= "vendor_purchase_observed" then item.auction = true end
-    if row.purchase > 0 then
-        if not quiet then item.bought = item.bought + qty end
-        table.insert(state.buys, { id = id, at = row.at, qty = qty })
-    end
+    if row.purchase > 0 then table.insert(state.buys, { id = id, at = row.at, qty = qty }) end
 end
 
 function P.sell(state, row, id, key, name, qty, quiet)
@@ -1216,13 +1297,11 @@ function P.sell(state, row, id, key, name, qty, quiet)
     end
     state.realised, state.resold = state.realised + brought - took.cost, state.resold + resold
     if key ~= nil then state.unmatched = state.unmatched + qty - known end
-    if known > 0 then state.sales = state.sales + 1 end
     if auctioned then state.resales = state.resales + 1 end
     if id ~= nil then
         local item = P.item(state, id, row.itemName)
         item.realised, item.resold = item.realised + brought - took.cost, item.resold + resold
         item.unmatched = item.unmatched + qty - known
-        if known > 0 then item.sales = item.sales + 1 end
     end
     if row.kind == "sale_invoice_observed" and key ~= nil then
         state.last[key] = { id = id, version = name, at = row.at, unit = math.floor(row.sale / qty) }
@@ -1233,8 +1312,8 @@ function P.sell(state, row, id, key, name, qty, quiet)
         version = name, itemName = name or row.itemName, rowKey = row.itemKey, qty = qty,
         matched = took.costed, cost = took.cost, known = known, brought = brought, gain = costed - took.cost,
         free = known - paid, paid = took.cost - took.looseCost, earned = earned - took.cost + took.looseCost,
-        proceeds = proceeds, fee = row.kind == "sale_invoice_observed" and row.fee or 0, vendor = vendor,
-        by = took.by, from = took.from, gains = gains })
+        proceeds = proceeds, fee = row.kind == "sale_invoice_observed" and row.fee or 0, from = took.from,
+        gains = gains })
 end
 
 function STEP.row(state, row, at, quiet)
@@ -1263,7 +1342,7 @@ function STEP.row(state, row, at, quiet)
     elseif kind == "mail_sent_observed" then
         P.used(state, id, key, qty, at, quiet, "mail")
     elseif row.purchase > 0 or row.buyer then
-        P.buy(state, row, id, key, version or row.itemName, qty, quiet)
+        P.buy(state, row, id, key, version or row.itemName, qty)
     elseif row.sale > 0 then
         P.sell(state, row, id, key, version, qty, quiet)
     end
@@ -1285,18 +1364,22 @@ function P.rows(self, live)
     return rows
 end
 
+-- The last cast of the run whose row our own press booked at `at`; nil where no cast was heard.
+function P.lastCast(book, at)
+    local last = nil
+    for _, entry in ipairs(book.made) do
+        if entry.at <= at + 1 and at - entry.at <= P.CRAFT_SLACK then last = math.max(last or 0, entry.at) end
+    end
+    return last
+end
+
 -- What every record up to the book's last count left, with `trail` to follow each sale, each lost
 -- auction and each unit that left after `from`, where a period's sums are wanted.
 function P.newState(ctx, book, trail, from)
     local state = { ctx = ctx, lots = {}, order = {}, family = {}, away = {}, items = {}, deposits = {}, buys = {},
-        last = {}, realised = 0, resold = 0, sales = 0, resales = 0, unmatched = 0, trail = trail, from = from or 0,
+        last = {}, realised = 0, resold = 0, resales = 0, unmatched = 0, trail = trail, from = from or 0,
         presses = shared.presses() }
-    function state.heardCraft(at)
-        for _, entry in ipairs(book.made) do
-            if entry.at <= at + 1 and at - entry.at <= P.CRAFT_SLACK then return true end
-        end
-        return false
-    end
+    function state.heardCraft(at) return P.lastCast(book, at) ~= nil end
     for _, held in ipairs(book.held) do
         local id, key, version = P.place(ctx, held.good.id, held.good.name)
         if key ~= nil then
@@ -1321,12 +1404,12 @@ function P.newState(ctx, book, trail, from)
 end
 
 -- Every record after what the book has counted (`book.through`), in time order; at one second what came
--- in stands before what went out. `rows` are the Ledger's. With `upTo`, those up to that moment alone and
--- of the rows only the ones that left.
+-- in stands before what went out. `rows` are the Ledger's: each counts whatever its time, since it may have been
+-- booked or have left late. With `upTo`, those up to that moment alone and of the rows only the ones that left.
 function P.events(book, rows, letters, live, upTo)
     local events = {}
     local function add(at, rank, step, record, quiet)
-        if rank ~= 3 and (at <= book.through or (upTo ~= nil and at > upTo)) then return end
+        if (step ~= STEP.row and at <= book.through) or (upTo ~= nil and at > upTo) then return end
         events[#events + 1] = { at = at, rank = rank, seq = #events, step = step, record = record, quiet = quiet }
     end
     -- Up to three records tell of one mail the player sent: the Ledger's own row, which counts it whole, the
@@ -1341,7 +1424,8 @@ function P.events(book, rows, letters, live, upTo)
         return false
     end
     local function row(each, quiet)
-        if quiet or upTo == nil then add(each.at, 3, STEP.row, each, quiet) end
+        local came = each.purchase > 0 or each.buyer or each.kind == "craft_observed"
+        if quiet or upTo == nil then add(each.at, came and 3 or 4, STEP.row, each, quiet) end
         if each.kind == "mail_sent_observed" and each.itemId ~= nil then note(mails, each.itemId, each.at) end
     end
     for _, entry in ipairs(book.loot) do add(entry.at, 1, STEP.loot, entry) end
@@ -1356,7 +1440,7 @@ function P.events(book, rows, letters, live, upTo)
             posted[#posted + 1] = { at = removal.at, items = { { itemId = removal.itemId, count = removal.qty } },
                 sent = via == "letter", returned = via == "back", before = removal.at }
         elseif not (via == "mail" and told(mails, removal.itemId, removal.at)) then
-            add(removal.at, 4, STEP.left, removal)
+            add(removal.at, 5, STEP.left, removal)
             if via == "mail" then note(stacks, removal.itemId, removal.at) end
         end
     end
@@ -1369,12 +1453,12 @@ function P.events(book, rows, letters, live, upTo)
                     items[#items + 1] = item
                 end
             end
-            add(letter.at, 4, STEP.sent, { items = items })
+            add(letter.at, 5, STEP.sent, { items = items })
         elseif letter.returned then
             add(letter.at, 1, STEP.returned, { items = letter.items, sentAt = letter.sentAt,
                 before = letter.before or letters.from })
         elseif letter.ended ~= nil then
-            add(letter.at, 5, STEP.back, letter)
+            add(letter.at, 6, STEP.back, letter)
         else
             add(letter.at, 1, STEP.mailed, letter)
         end
@@ -1411,10 +1495,9 @@ function P.walk(self, deep)
     for _, row in ipairs(rows) do
         if oldest == nil or row.at < oldest then oldest = row.at end
     end
-    return { items = state.items, realised = state.realised, resold = state.resold, sales = state.sales,
-        resales = state.resales, unmatched = state.unmatched,
-        buys = state.buys, last = state.last, trail = state.trail, ctx = ctx, oldest = oldest, leftAt = left,
-        lettersFrom = letters.from }
+    return { items = state.items, realised = state.realised, resold = state.resold, resales = state.resales,
+        unmatched = state.unmatched, buys = state.buys, last = state.last, trail = state.trail, ctx = ctx,
+        oldest = oldest, leftAt = left, lettersFrom = letters.from }
 end
 
 -- What any answer below may read differently by.
@@ -1445,8 +1528,8 @@ end
 function BBB:LedgerCostBasis(since)
     local walked = P.read(self, false)
     if walked == nil then return nil end
-    local out = { items = {}, realised = walked.realised, resold = walked.resold, sales = walked.sales,
-        resales = walked.resales, unmatched = walked.unmatched }
+    local out = { items = {}, realised = walked.realised, resold = walked.resold, resales = walked.resales,
+        unmatched = walked.unmatched }
     for id, item in pairs(walked.items) do
         local copy = {}
         for key, value in pairs(item) do copy[key] = value end
@@ -1525,8 +1608,7 @@ function P.sum(walked, since, till)
         if item == nil then
             item = { key = record.key, itemId = record.itemId, itemName = record.itemName,
                 version = record.version, units = 0, known = 0, cost = 0, brought = 0, proceeds = 0,
-                realised = 0, earned = 0, paid = 0, lost = 0, cameBack = 0, cancelled = 0, cancelledCopper = 0, sales = 0,
-                from = {} }
+                realised = 0, earned = 0, paid = 0, lost = 0, cameBack = 0, cancelled = 0, sales = 0, from = {} }
             byKey[record.key] = item
             out.items[#out.items + 1] = item
         end
@@ -1534,10 +1616,9 @@ function P.sum(walked, since, till)
         item.rowKey = item.rowKey or record.rowKey
         return item
     end
-    local function earn(origin, units, copper)
-        local held = out.byOrigin[origin] or { units = 0, realised = 0 }
-        out.byOrigin[origin] = held
-        held.units, held.realised = held.units + units, held.realised + copper
+    local function earn(origin, copper)
+        out.byOrigin[origin] = out.byOrigin[origin] or { realised = 0 }
+        out.byOrigin[origin].realised = out.byOrigin[origin].realised + copper
     end
     for _, sale in ipairs(walked.trail.sales) do
         if inside(sale.at) then
@@ -1553,10 +1634,8 @@ function P.sum(walked, since, till)
             out.free = out.free + sale.free
             item.cost, item.brought = item.cost + sale.cost, item.brought + sale.brought
             into(item.from, sale.from)
-            for origin, copper in pairs(sale.gains) do
-                earn(origin, sale.by[origin], copper)
-            end
-            if sale.known > sale.matched then earn("looted", sale.known - sale.matched, booked - sale.gain) end
+            for origin, copper in pairs(sale.gains) do earn(origin, copper) end
+            if sale.known > sale.matched then earn("looted", booked - sale.gain) end
         end
     end
     for _, back in ipairs(walked.trail.lost) do
@@ -1565,11 +1644,11 @@ function P.sum(walked, since, till)
                 sum.lost = sum.lost + back.copper
                 if back.ended == "expired" then
                     sum.cameBack = sum.cameBack + back.units
-                else
+                elseif back.ended == "cancelled" then
                     sum.cancelled = sum.cancelled + back.units
-                    sum.cancelledCopper = sum.cancelledCopper + back.copper
                 end
             end
+            if back.ended == "cancelled" then out.cancelledCopper = out.cancelledCopper + back.copper end
         end
     end
     for _, leave in ipairs(walked.trail.leaves) do
@@ -1604,7 +1683,7 @@ function BBB:LedgerProfit(seconds)
     local since = span ~= nil and now - span or nil
     local out = P.sum(walked, since, nil)
     local first = P.day(since or walked.oldest or now)
-    out.recorded, out.mark = walked.oldest ~= nil, walked.mark
+    out.mark = walked.mark
     -- When the first of what it counts falls out of its time.
     out.standsTill = since ~= nil and out.oldest ~= nil and out.oldest + span or nil
     out.period = { first = P.civil(first), last = P.civil(P.day(now)),
@@ -1686,40 +1765,40 @@ function BBB:LedgerLetterLeft(letter)
     shared.keepLeft(gone)
 end
 
--- Count into `held` every record up to the last row that left, or up to the days the Ledger keeps where
--- no older row stands: from then on none of them is read again.
-function P.carry(self, book, now)
+-- Up to when everything can be counted: the last row that left, or `aged`, where the days the Ledger keeps begin.
+-- Never past an older row that stands, or what was made, sent or sold of its goods would be counted without them;
+-- but one the count has passed holds back no row that left, nor does one rebuilt from a letter, which may never leave.
+-- A craft's row stands since the last cast of its run: with that run counted, it would count as a craft of its own.
+function P.countTo(book, rows, aged)
+    local left, stands = 0, math.huge
+    for _, row in ipairs(rows) do
+        local at = row.at
+        if row.kind == "craft_observed" then at = math.min(at, P.lastCast(book, at) or at) end
+        aged = math.min(aged, at - 1)
+        if at > book.through and row.kind ~= "sale_invoice_recovered" then stands = math.min(stands, at) end
+    end
+    for _, row in ipairs(book.leaving) do left = math.max(left, row.at) end
+    return math.max(book.through, aged, math.min(left, stands - 1))
+end
+
+-- Count into `held` every record up to then, or up to `over` where that is later: from now on none is read again.
+function P.carry(self, book, now, over)
     local live, letters = BBB.KeptOwner(), P.letters()
     -- Both reads can let rows go, so what left is counted after them.
     local state, rows = ask("LedgerState"), P.rows(self, live) or {}
-    local through = book.through
-    for _, row in ipairs(book.leaving) do through = math.max(through, row.at) end
     local days = type(state) == "table" and tonumber(state.retainDays) or nil
-    if days ~= nil and now ~= nil then
-        local aged = math.floor(now - days * DAY_SECONDS)
-        for _, row in ipairs(rows) do aged = math.min(aged, row.at - 1) end
-        through = math.max(through, aged)
-    end
-    local ctx = P.names(book, rows, letters, true)
-    -- A row with a name alone keeps the id a letter or another row gave it once that one is gone.
-    local said = {}
-    for _, row in ipairs(rows) do
-        if row.itemId ~= nil and row.itemName ~= nil then said[row.itemName] = true end
-    end
-    book.learnt = {}
-    for _, row in ipairs(rows) do
-        local name = row.itemId == nil and row.itemName or nil
-        local id = name ~= nil and not said[name] and P.idFor(ctx, name) or nil
-        if id then
-            said[name] = true
-            table.insert(book.learnt, P.good(book, id, name))
-        end
-    end
-    if through <= book.through then return end
-    local after = P.newState(ctx, book)
-    for _, event in ipairs(P.events(book, rows, letters, live, through)) do
-        event.step(after, event.record, event.at, true)
-    end
+    local aged = days ~= nil and now ~= nil and math.floor(now - days * DAY_SECONDS) or 0
+    local through = math.max(P.countTo(book, rows, aged), over or 0)
+    local ctx, due = P.names(book, rows, letters, true), through > book.through
+    -- A row may leave after later ones were counted, or beside one of its own second that was.
+    for _, row in ipairs(book.leaving) do due = due or row.at <= through end
+    if due then P.fold(book, P.newState(ctx, book), P.events(book, rows, letters, live, through), through) end
+    P.learn(book, rows, ctx)
+end
+
+-- `events`, all there are up to `through`, on top of what `after` begins with, into `held`.
+function P.fold(book, after, events, through)
+    for _, event in ipairs(events) do event.step(after, event.record, event.at, true) end
     book.held = {}
     local function keep(lot, pool, away)
         if lot.units > 0 or lot.freeUnits > 0 or (pool ~= nil and pool.units > 0) then
@@ -1741,7 +1820,7 @@ function P.carry(self, book, now)
     end
     for _, parcels in pairs(after.away) do
         for _, parcel in ipairs(parcels) do
-            if (now or through) - parcel.at <= P.AWAY_SECONDS then keep(parcel, nil, parcel.at) end
+            if through - parcel.at <= P.AWAY_SECONDS then keep(parcel, nil, parcel.at) end
         end
     end
     for id, pool in pairs(after.deposits) do
@@ -1762,9 +1841,36 @@ function P.carry(self, book, now)
         for _, entry in ipairs(list) do if entry.at > through then kept[#kept + 1] = entry end end
         return kept
     end
-    book.loot, book.made, book.leaving, book.through = later(book.loot), later(book.made), {}, through
+    book.loot, book.made, book.leaving, book.through = later(book.loot), later(book.made), later(book.leaving), through
     book.latest = {}
     for _, entry in ipairs(book.loot) do book.latest[entry.good] = entry end
+end
+
+-- The names that keep their id once the row or the letter that gave it is gone: those of rows with a name alone, and
+-- on Retail those of goods on record, by which they may still be sold; on WoW Forever such a good says its own. What
+-- a row that stands says needs no keeping.
+function P.learn(book, rows, ctx)
+    local held, need = {}, {}
+    for _, list in ipairs(ctx.byName and {} or { book.held, book.loot, book.made }) do
+        for _, entry in ipairs(list) do
+            if entry.good ~= nil and entry.good.id ~= nil then held[entry.good.id] = true end
+        end
+    end
+    for name, id in pairs(ctx.idOf) do need[name] = id and held[id] and id or nil end
+    for _, list in ipairs({ book.leaving, rows }) do
+        for _, row in ipairs(list) do
+            if row.itemId == nil and row.itemName ~= nil then need[row.itemName] = P.idFor(ctx, row.itemName) end
+        end
+    end
+    for _, row in ipairs(rows) do
+        if P.tells(row) then need[row.itemName] = nil end
+    end
+    book.learnt = {}
+    for name, id in pairs(need) do
+        local good = id and P.good(book, id, name)
+        if good and good.name ~= nil then table.insert(book.learnt, good) end
+    end
+    table.sort(book.learnt, function(a, b) return a.text < b.text end)
 end
 
 -- The record written, as the client shuts down (a /reload too).
@@ -1772,14 +1878,22 @@ function P.save(self)
     P.land()
     local book = P.kept ~= nil and P.book() or nil
     if book == nil or not book.changed or book.foreign then return false end
+    local db, live, record = BBB.CharacterDb(true), BBB.KeptOwner(), nil
+    if type(db) ~= "table" or live == nil then return false end
     P.saving = true
-    local ok = pcall(P.carry, self, book, shared.clock())
+    local ok = pcall(function()
+        local over = nil
+        -- A row that finds no room is counted ahead of its time, and what that adds may take room of another.
+        for _ = 1, 3 do
+            P.carry(self, book, shared.clock(), over)
+            record, over = P.pack(book, live)
+            if over == nil then break end
+        end
+    end)
     P.saving = false
     if not ok then return false end
-    local db, live = BBB.CharacterDb(true), BBB.KeptOwner()
-    if type(db) ~= "table" or live == nil then return false end
-    db[P.KEY] = P.pack(book, live)
-    P.kept.stored = db[P.KEY]
+    db[P.KEY] = record
+    P.kept.stored = record
     book.changed = false
     P.serial = P.serial + 1
     return true

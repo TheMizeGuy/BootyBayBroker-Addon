@@ -204,9 +204,9 @@ local function canonicalInto(parts, value, depth, legacy)
     end
 end
 
--- Returns the identity and the bytes it hashed. The answer for a given payload and rule must never
--- change: every login compares it with the saved one, and a difference drops the plan. Both hashes
--- stay below 2^31, so a double holds every step exactly.
+-- The answer for a given payload and rule must never change: every login compares it with the saved
+-- one, and a difference drops the plan. Both hashes stay below 2^31, so a double holds every step
+-- exactly.
 local function workflowPlanIdentity(payload, legacy)
     local parts = {}
     canonicalInto(parts, payload, 0, legacy)
@@ -233,7 +233,7 @@ local function workflowPlanIdentity(payload, legacy)
         h2 = (h2 * 131 + value) % 2147483629
         i = i + 1
     end
-    return ("%s:%d:%d:%d"):format(WORKFLOW_IDENTITY_RULE, length, h1, h2), length
+    return ("%s:%d:%d:%d"):format(WORKFLOW_IDENTITY_RULE, length, h1, h2)
 end
 
 -- Past depth 16 the answer is "different", which only costs a full acceptance.
@@ -366,14 +366,12 @@ end
 -- ── Admitting an `action` block ─────────────────────────────────────────────
 --
 -- Only the envelope is checked here, because the whole plan is decoded at login; the fields are
--- checked when a task is first used. `cost` counts the work: tables entered (`nodes`), checks
--- (`fields`) and array elements (`entries`). `overflow` refuses the whole plan.
+-- checked when a task is first used. `cost` counts the array elements of all blocks (`entries`);
+-- `overflow` refuses the whole plan.
 
 -- `{ copper, source }`, or `{ reason }` where there is no amount. An amount without a source has no
 -- age, so it blocks the task.
-local function admitWorkflowMoney(leaf, legendCount, cost)
-    cost.nodes = cost.nodes + 1
-    cost.fields = cost.fields + 1
+local function admitWorkflowMoney(leaf, legendCount)
     local keys = 0
     for _ in pairs(leaf) do keys = keys + 1 end
     local copper = leaf.copper
@@ -399,8 +397,6 @@ end
 local admitWorkflowActionTable
 
 local function admitWorkflowActionArray(node, cap, mirrors, legendCount, cost, depth)
-    cost.nodes = cost.nodes + 1
-    cost.fields = cost.fields + 1
     local declared = 0
     for key in pairs(node) do
         if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then return false end
@@ -418,7 +414,7 @@ local function admitWorkflowActionArray(node, cap, mirrors, legendCount, cost, d
         end
         if type(value) == "table" then
             if looksLikeWorkflowMoney(value) then
-                if not admitWorkflowMoney(value, legendCount, cost) then return false end
+                if not admitWorkflowMoney(value, legendCount) then return false end
             elseif not admitWorkflowActionTable(value, mirrors, legendCount, cost, depth + 1) then
                 return false
             end
@@ -429,7 +425,6 @@ end
 
 function admitWorkflowActionTable(node, mirrors, legendCount, cost, depth)
     if depth > MAX_WORKFLOW_ACTION_DEPTH then return false end
-    cost.nodes = cost.nodes + 1
     for key, value in pairs(node) do
         -- A numeric key is an array where the wire has an object.
         if not workflowIdentOk(key) then return false end
@@ -440,7 +435,7 @@ function admitWorkflowActionTable(node, mirrors, legendCount, cost, depth)
                     return false
                 end
             elseif looksLikeWorkflowMoney(value) then
-                if not admitWorkflowMoney(value, legendCount, cost) then return false end
+                if not admitWorkflowMoney(value, legendCount) then return false end
             elseif not admitWorkflowActionTable(value, mirrors, legendCount, cost, depth + 1) then
                 return false
             end
@@ -454,7 +449,6 @@ end
 local function workflowLegendCount(srcs, cost)
     if srcs == nil then return 0 end
     if type(srcs) ~= "table" then return nil end
-    cost.nodes = cost.nodes + 1
     local declared = 0
     for key in pairs(srcs) do
         if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then return nil end
@@ -464,8 +458,6 @@ local function workflowLegendCount(srcs, cost)
     for index = 1, declared do
         local entry = srcs[index]
         if type(entry) ~= "table" then return nil end
-        cost.nodes = cost.nodes + 1
-        cost.fields = cost.fields + 1
         cost.entries = cost.entries + 1
         if cost.entries > MAX_WORKFLOW_ACTION_ENTRIES then
             cost.overflow = true
@@ -483,8 +475,6 @@ local function admitWorkflowAction(kind, raw, cost)
     if type(raw) ~= "table" then return nil end
     local mirrors = WORKFLOW_ACTION_ARRAYS[kind]
     if not mirrors then return nil end
-    cost.nodes = cost.nodes + 1
-    cost.fields = cost.fields + 1
     if raw.kind ~= kind then return nil end
     local legendCount = workflowLegendCount(raw.srcs, cost)
     if legendCount == nil then return nil end
@@ -498,7 +488,7 @@ local function admitWorkflowAction(kind, raw, cost)
                         return nil
                     end
                 elseif looksLikeWorkflowMoney(value) then
-                    if not admitWorkflowMoney(value, legendCount, cost) then return nil end
+                    if not admitWorkflowMoney(value, legendCount) then return nil end
                 elseif not admitWorkflowActionTable(value, mirrors, legendCount, cost, 1) then
                     return nil
                 end
@@ -508,13 +498,24 @@ local function admitWorkflowAction(kind, raw, cost)
     return raw
 end
 
+-- The other character a task is planned for, by name; nil for this one. The scope of a task that works
+-- one character's goods or auctions stays the market's, which every character of the player's there has,
+-- and the wire lets no other scope than a character's own carry `assignedCharacter`: the action is all
+-- that names him, a move's by the bare name and the others' by his key.
+local function workflowPlannedElsewhere(self, kind, block)
+    local who = block.character
+    if type(who) ~= "string" then return nil end
+    local name = kind == "move" and who or who:match("^%u%u:([^%-]+)%-")
+    if not workflowUtf16TextOk(name, MAX_WORKFLOW_CHARACTER_UNITS) then return nil end
+    local ok, own = pcall(self.GetPlayerName, self)
+    return not (ok and name == own) and name or nil
+end
+
 -- ── The `logistics` block ───────────────────────────────────────────────────
 --
 -- Only the envelope is checked here too; `Logistics.lua` validates the entries.
-local function admitWorkflowLogisticsArray(node, cap, cost)
+local function admitWorkflowLogisticsArray(node, cap)
     if type(node) ~= "table" then return nil end
-    cost.nodes = cost.nodes + 1
-    cost.fields = cost.fields + 1
     local declared = 0
     for key in pairs(node) do
         if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then return nil end
@@ -527,15 +528,13 @@ local function admitWorkflowLogisticsArray(node, cap, cost)
     return declared
 end
 
-local function admitWorkflowLogistics(raw, moveCap, cost)
+local function admitWorkflowLogistics(raw, moveCap)
     if type(raw) ~= "table" then return false end
-    cost.nodes = cost.nodes + 1
     for key in pairs(raw) do
         if key ~= "sections" then return false end
     end
     local sections = raw.sections
     if type(sections) ~= "table" then return false end
-    cost.nodes = cost.nodes + 1
     local declared = 0
     for key in pairs(sections) do
         if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then return false end
@@ -546,21 +545,19 @@ local function admitWorkflowLogistics(raw, moveCap, cost)
     for index = 1, declared do
         local section = sections[index]
         if type(section) ~= "table" then return false end
-        cost.nodes = cost.nodes + 1
-        cost.fields = cost.fields + 1
-        local coverage = admitWorkflowLogisticsArray(section.coverage, MAX_WORKFLOW_COVERAGE_ENTRIES, cost)
+        local coverage = admitWorkflowLogisticsArray(section.coverage, MAX_WORKFLOW_COVERAGE_ENTRIES)
         if coverage == nil then return false end
-        local sectionMoves = admitWorkflowLogisticsArray(section.moves, moveCap, cost)
+        local sectionMoves = admitWorkflowLogisticsArray(section.moves, moveCap)
         if sectionMoves == nil then return false end
         moves = moves + sectionMoves
         if section.blocked ~= nil then
-            local sectionBlocked = admitWorkflowLogisticsArray(section.blocked, moveCap, cost)
+            local sectionBlocked = admitWorkflowLogisticsArray(section.blocked, moveCap)
             if sectionBlocked == nil then return false end
             blocked = blocked + sectionBlocked
         end
         if moves > moveCap or blocked > moveCap then return false end
     end
-    return true, declared, moves, blocked
+    return true
 end
 
 -- Returns a copy, or nil for a malformed row. The v3 keys are allowed at schema 3 only, as in the
@@ -632,7 +629,6 @@ local function workflowTaskRecord(raw, schemaVersion)
     return {
         taskUid = uid,
         revision = raw.revision,
-        listId = raw.listId,
         kind = raw.kind,
         title = raw.title,
         body = raw.body,
@@ -640,7 +636,6 @@ local function workflowTaskRecord(raw, schemaVersion)
         scopeValue = raw.scopeValue,
         scopeGameVersion = scopeGameVersion,
         requestedQty = raw.requestedQty,
-        priority = raw.priority,
         displayOrder = raw.displayOrder,
         assignedCharacter = assignedCharacter,
         validUntil = validUntil,
@@ -757,7 +752,7 @@ local function applyWorkflowPlan(self, payload)
     -- An equal sequence needs the same identity. A plan without a sequence passes only if no floor
     -- was ever saved; that reads the raw value, so a new generation does not reopen it. A floor
     -- saved in the old `%d` spelling is accepted once and rewritten.
-    local identity, identityBytes, rekeyIdentity = nil, 0, false
+    local identity, rekeyIdentity = nil, false
     if sequence == nil then
         if g.workflowPlanSequenceFloor ~= nil then
             return recordWorkflowPlanFault("sequence_regression", nil, payload.deviceRef)
@@ -767,7 +762,7 @@ local function applyWorkflowPlan(self, payload)
             return recordWorkflowPlanFault("sequence_regression", sequence, payload.deviceRef)
         end
         if sequence == floor then
-            identity, identityBytes = workflowPlanIdentity(payload)
+            identity = workflowPlanIdentity(payload)
             if g.workflowPlanSemanticTuple ~= identity then
                 if g.workflowPlanSemanticTuple ~= workflowPlanIdentity(payload, true) then
                     return recordWorkflowPlanFault("sequence_regression", sequence,
@@ -831,15 +826,12 @@ local function applyWorkflowPlan(self, payload)
     -- build does not know, `blocked` an action that was not admitted.
     local tasks, malformed, unsupported, blocked = {}, 0, 0, 0
     local actionBlocks, actionTasks = {}, 0
-    local cost = { nodes = 0, fields = 0, entries = 0, overflow = false }
+    local cost = { entries = 0, overflow = false }
     local actionTaskCap = MAX_WORKFLOW_ACTION_TASKS
     if isV3 then
         actionTaskCap = math.min(limits.maxActionTasks, MAX_WORKFLOW_ACTION_TASKS)
     end
     for _, raw in ipairs(rawTasks) do
-        cost.nodes = cost.nodes + 1
-        -- The number of checks in `workflowTaskRecord`.
-        cost.fields = cost.fields + (isV3 and 15 or 12)
         local record = workflowTaskRecord(raw, payload.schemaVersion)
         if not record then
             malformed = malformed + 1
@@ -857,6 +849,8 @@ local function applyWorkflowPlan(self, payload)
                 if actionTasks > actionTaskCap then
                     return recordWorkflowPlanFault("validation_failed", sequence, payload.deviceRef)
                 end
+                record.assignedCharacter = record.assignedCharacter
+                    or workflowPlannedElsewhere(self, record.kind, block)
                 actionBlocks[record.taskUid] = block
                 tasks[#tasks + 1] = record
             end
@@ -868,15 +862,9 @@ local function applyWorkflowPlan(self, payload)
         end
     end
 
-    local logistics, sectionCount, moveCount, blockedMoveCount = nil, 0, 0, 0
-    if isV3 then
-        local ok, sections, moves, blockedMoves = admitWorkflowLogistics(
-            payload.logistics, math.min(limits.maxMoves, MAX_WORKFLOW_MOVES), cost)
-        if not ok then
-            return recordWorkflowPlanFault("validation_failed", sequence, payload.deviceRef)
-        end
-        logistics = payload.logistics
-        sectionCount, moveCount, blockedMoveCount = sections, moves, blockedMoves
+    if isV3 and not admitWorkflowLogistics(
+        payload.logistics, math.min(limits.maxMoves, MAX_WORKFLOW_MOVES)) then
+        return recordWorkflowPlanFault("validation_failed", sequence, payload.deviceRef)
     end
 
     -- `table.sort` is not stable, so ties keep the wire's order through `position`.
@@ -893,7 +881,7 @@ local function applyWorkflowPlan(self, payload)
     -- floor.
     local raisesFloor = sequence ~= nil and (not hasFloor or refChanged or sequence > floor)
     if raisesFloor and identity == nil then
-        identity, identityBytes = workflowPlanIdentity(payload)
+        identity = workflowPlanIdentity(payload)
     end
 
     -- The dates are checked at every read, not here: an expired plan is accepted, moves the floor
@@ -913,17 +901,8 @@ local function applyWorkflowPlan(self, payload)
         malformedTasks = malformed,
         unsupportedTasks = unsupported,
         blockedTasks = blocked,
-        actionTasks = actionTasks,
         -- Raw; `WorkflowLogistics` hands out copies.
-        logistics = logistics,
-        logisticsSections = sectionCount,
-        logisticsMoves = moveCount,
-        logisticsBlockedMoves = blockedMoveCount,
-        -- What accepting the plan cost, for diagnostics only.
-        acceptNodesVisited = cost.nodes,
-        acceptFieldsValidated = cost.fields,
-        acceptActionEntries = cost.entries,
-        acceptIdentityBytes = identityBytes,
+        logistics = payload.logistics,
         limits = {
             maxTasksPerPlan = limits.maxTasksPerPlan,
             receiptQueueMax = limits.receiptQueueMax,
@@ -931,7 +910,6 @@ local function applyWorkflowPlan(self, payload)
             maxTaskMoneyCopper = isV3 and limits.maxTaskMoneyCopper or nil,
             maxTargetedSearchesPerVisit =
                 isV3 and limits.maxTargetedSearchesPerVisit or nil,
-            maxCancelScanItems = isV3 and limits.maxCancelScanItems or nil,
         },
     }, actionBlocks, payload)
     workflowPlanFault = nil
@@ -1019,7 +997,7 @@ function workflowPlanStatus(self)
 end
 
 -- The tasks in display order and the number of rows that cannot be shown, or nil without a readable
--- plan. The records hold no `action` block.
+-- plan. The records are the plan's own, for reading only, and hold no `action` block.
 function BBB:WorkflowTasks()
     local plan = currentWorkflowPlan(self)
     if not plan then return nil end
@@ -1044,15 +1022,7 @@ function BBB:WorkflowPlanState()
         state.undisplayableTasks = plan.malformedTasks + plan.unsupportedTasks
             + plan.blockedTasks
         state.blockedTasks = plan.blockedTasks
-        state.actionTasks = plan.actionTasks
         state.receiptQueueMax = plan.limits.receiptQueueMax
-        state.logisticsSections = plan.logisticsSections
-        state.logisticsMoves = plan.logisticsMoves
-        state.logisticsBlockedMoves = plan.logisticsBlockedMoves
-        state.acceptNodesVisited = plan.acceptNodesVisited
-        state.acceptFieldsValidated = plan.acceptFieldsValidated
-        state.acceptActionEntries = plan.acceptActionEntries
-        state.acceptIdentityBytes = plan.acceptIdentityBytes
     end
     local fault = workflowPlanFault
     if type(fault) == "table" then
@@ -1071,6 +1041,34 @@ local WORKFLOW_BODY_REFUSED_SHAPES = {
     "[Gg][Aa][Mm][Ee]%s+[Dd][Aa][Tt][Aa]%s+[Aa][Pp][Ii]%f[%W]",
 }
 
+local WORKFLOW_BODY_CODES = { vendor = "vendor_reason", destroy = "destroy_method" }
+local WORKFLOW_BODY_PLACES = {
+    bags = function() return BBB.LocaleLabel("LOGISTICS_PLACE_BAGS", "bags") end,
+    bank = function() return BBB.LocaleLabel("LOGISTICS_PLACE_BANK", "bank") end,
+    reagent_bank = function() return BBB.LocaleLabel("LOGISTICS_PLACE_REAGENT_BANK", "reagent bank") end,
+    warband_bank = function() return BBB.LocaleLabel("LOGISTICS_PLACE_WARBAND_BANK", "warband bank") end,
+    guild_bank = function() return BBB.LocaleLabel("LOGISTICS_PLACE_GUILD_BANK", "guild bank") end,
+}
+
+-- The website writes these texts in its own codes, with whose task it is behind them: a merchant task's
+-- reason ("restock_excess · Averys"), a destroy task's method, a move's two places ("guild_bank → bags"),
+-- and in a note about a bank rule the bank. Any other text is somebody's own and stays.
+local function workflowBodyWords(kind, body)
+    local codes, whose = body:match("^(.-)( · .*)$")
+    codes, whose = codes or body, whose or ""
+    local said = nil
+    if WORKFLOW_BODY_CODES[kind] ~= nil then
+        said = BBB.WorkflowEnumLabel(WORKFLOW_BODY_CODES[kind], codes)
+    elseif kind == "move" then
+        local from, to = codes:match("^([%l_]+) → ([%l_]+)$")
+        from, to = WORKFLOW_BODY_PLACES[from or ""], WORKFLOW_BODY_PLACES[to or ""]
+        said = from and to and from() .. " → " .. to() or nil
+    elseif kind == "manual_note" and codes:find("_", 1, true) and WORKFLOW_BODY_PLACES[codes] then
+        said = WORKFLOW_BODY_PLACES[codes]()
+    end
+    return said ~= nil and said .. whose or body
+end
+
 -- The body as one line, or nil. Control characters become spaces, so the text cannot start a second
 -- chat line.
 function BBB:WorkflowTaskBodyText(task)
@@ -1082,7 +1080,7 @@ function BBB:WorkflowTaskBodyText(task)
     for i = 1, #WORKFLOW_BODY_REFUSED_SHAPES do
         if body:find(WORKFLOW_BODY_REFUSED_SHAPES[i]) then return nil end
     end
-    return body
+    return workflowBodyWords(task.kind, body)
 end
 
 -- Plain Classic Era gets no task lists, and a standalone install waits for no delivery, so each has
@@ -1203,7 +1201,7 @@ local WORKFLOW_AH_FAMILIES = { buy = true, post = true, cancel = true }
 local WORKFLOW_ACTION_EXECUTION_MODELS = {
     buy         = "ordinary_click",
     post        = "ordinary_click",
-    cancel      = "secure_forward",
+    cancel      = "ordinary_click",
     craft       = "ordinary_click",
     mail        = "ordinary_click",
     vendor_buy  = "ordinary_click",
@@ -1374,6 +1372,8 @@ local WORKFLOW_VARIANT_SPEC = {
 }
 
 local WORKFLOW_QTY = { t = "int", req = true, min = 1, max = WORKFLOW_MAX_INT4 }
+-- Set when the task was planned for one character (`workflowPlannedElsewhere`).
+local WORKFLOW_PLANNED_FOR = { t = "utf16Text", units = MAX_WORKFLOW_REGION_CHARACTER_KEY_UNITS }
 
 local WORKFLOW_ACTION_FIELDS = {
     buy = {
@@ -1410,9 +1410,8 @@ local WORKFLOW_ACTION_FIELDS = {
         excludeOwnListings = { t = "bool", req = true },
         postCapObservedCharacters = { t = "int", req = true, min = 0, max = WORKFLOW_MAX_INT4 },
         postCapTotalCharacters = { t = "int", req = true, min = 0, max = WORKFLOW_MAX_INT4 },
-        -- Set when the post was planned for one character. The task's scope is still the realm and
-        -- faction, so the post adapter checks this at the press.
-        character = { t = "utf16Text", units = MAX_WORKFLOW_REGION_CHARACTER_KEY_UNITS },
+        -- The press compares the whole key.
+        character = WORKFLOW_PLANNED_FOR,
     },
     cancel_scan = {
         operationName = { t = "text", req = true, bytes = 256 },
@@ -1427,7 +1426,7 @@ local WORKFLOW_ACTION_FIELDS = {
             min = { t = "money" },
             u = { t = "money" },
         } } },
-        character = { t = "utf16Text", units = MAX_WORKFLOW_REGION_CHARACTER_KEY_UNITS },
+        character = WORKFLOW_PLANNED_FOR,
     },
     craft = {
         recipe = { t = "object", req = true, fields = {
@@ -1484,6 +1483,7 @@ local WORKFLOW_ACTION_FIELDS = {
         recipientGameVersion = { t = "vocab", req = true },
         recipientAssumed = { t = "bool", req = true },
         bindUnverified = { t = "bool", req = true },
+        character = WORKFLOW_PLANNED_FOR,
     },
     vendor = {
         itemKey = { t = "itemKey", req = true },
@@ -1495,6 +1495,7 @@ local WORKFLOW_ACTION_FIELDS = {
         reason = { t = "enum", req = true, set = WORKFLOW_VENDOR_REASONS },
         variantStrict = { t = "bool", req = true },
         thresholdCopper = { t = "money" },
+        character = WORKFLOW_PLANNED_FOR,
     },
     move = {
         itemKey = { t = "itemKey", req = true },
@@ -1525,6 +1526,7 @@ local WORKFLOW_ACTION_FIELDS = {
         spellId = { t = "int", min = 1, max = WORKFLOW_MAX_INT4 },
         spellName = { t = "text", req = true, bytes = 192 },
         minStack = { t = "int", req = true, min = 1, max = 1000 },
+        character = WORKFLOW_PLANNED_FOR,
     },
 }
 
@@ -1915,9 +1917,6 @@ function BBB:WorkflowActionTask(taskUid)
         local reason = describe.reason
         if reason == "generation_mismatch" then return refuseAction("wrong_generation") end
         if reason == "frame_closed" then return refuseAction("house_closed") end
-        if reason == "plan_absent" or reason == "plan_stale" then
-            return refuseAction("plan_stale")
-        end
         if reason == "kill_switch_off" then return refuseAction("adapter_disabled") end
         return nil, "adapter_unsupported", nil, type(reason) == "string" and reason or nil
     end
@@ -2157,8 +2156,8 @@ function BBB:WorkflowSearchBudget()
     return spent, ceiling, remaining
 end
 
--- A running scan goes first on every client. No timer retries a refused search: reopening the
--- auction house restores the budget.
+-- A running market scan goes first, which only the legacy house has. No timer retries a refused
+-- search: reopening the auction house restores the budget.
 function BBB:WorkflowSearchAllowed()
     if workflowScanInFlight(self) then return false, "throttled" end
     local spent, ceiling, remaining = self:WorkflowSearchBudget()
@@ -2207,12 +2206,11 @@ local function workflowOwnAddon(name)
 end
 
 -- The client does not document whether it names the function with its namespace, so only the last
--- part counts.
+-- part counts. It writes `CancelAuction()`, and `UNKNOWN()` for a call it cannot name.
 local function workflowCallName(value)
     if type(value) ~= "string" then return nil end
-    local trimmed = value:match("^%s*(.-)%s*$")
-    if trimmed == "" then return nil end
-    return trimmed:match("([%w_]+)$")
+    local named = value:gsub("%(.*$", ""):match("([%w_]+)%s*$")
+    return named ~= "UNKNOWN" and named or nil
 end
 
 local function workflowFrameClock()
@@ -2350,13 +2348,10 @@ end
 
 -- ── Where a cancel scan goes on ─────────────────────────────────────────────
 --
--- A scan can end before its last item, so its place is saved in `db.global.workflowScanCursor`: `{
--- generation, sequences = { [planSequence] = { [taskUid] = { nextIndex, lastVisitAt } } } }`. Only
+-- A scan can end before its last auction, so its place is saved in `db.global.workflowScanCursor`: `{
+-- generation, sequences = { [planSequence] = { ["<taskUid>|<character>"] = { nextIndex } } } }`. Only
 -- one sequence is kept.
 local MAX_WORKFLOW_SCAN_CURSOR_TASKS = MAX_WORKFLOW_ACTION_TASKS
-
--- The wire's `ECONOMY_CANCEL_SCAN_MAX_ITEMS`. The plan's `maxCancelScanItems` may lower it.
-local MAX_WORKFLOW_CANCEL_SCAN_ITEMS = 200
 
 -- Stands for an unknown account generation; real ones are positive.
 local WORKFLOW_CURSOR_UNSCOPED = 0
@@ -2393,35 +2388,38 @@ local function workflowCursorRows(self, sequence)
     return rows
 end
 
--- The index to go on at (1 for a new list, nil without a plan), and the server time of the last
--- advance.
+-- Every character of the task's market runs it over a list of auctions of his own.
+local function workflowCursorKey(self, taskUid)
+    local ok, who = pcall(self.KnownCharacterKey or self.GetCharacterKey, self)
+    return taskUid .. "|" .. (ok and type(who) == "string" and who or "")
+end
+
+-- The index to go on at: 1 for a new list, nil without a plan.
 function BBB:WorkflowScanCursor(taskUid)
     local plan, sequence = workflowCursorScope(self, taskUid)
     if not plan then return nil end
     local rows = workflowCursorRows(self, sequence)
-    local row = rows and rows[taskUid]
-    if type(row) ~= "table" or not validSafeInteger(row.nextIndex) then return 1, nil end
-    local lastVisitAt = row.lastVisitAt
-    return row.nextIndex, type(lastVisitAt) == "number" and lastVisitAt or nil
+    local row = rows and rows[workflowCursorKey(self, taskUid)]
+    if type(row) ~= "table" or not validSafeInteger(row.nextIndex) then return 1 end
+    return row.nextIndex
 end
 
--- The index only moves forward, or a scan would repeat the first items and never reach the later
--- ones; `restart` begins a new pass after a complete one. One past the last item means done.
+-- The index only moves forward, or a scan would repeat the first auctions and never reach the later
+-- ones; `restart` sets it anywhere: to the top after a complete pass, or back by those that have left.
 -- Returns the index, or nil and `plan_stale`, `out_of_range`, `regression`, `cursor_full` or
 -- `unwritable`.
 function BBB:AdvanceWorkflowScanCursor(taskUid, nextIndex, restart)
     local plan, sequence = workflowCursorScope(self, taskUid)
     if not plan then return nil, "plan_stale" end
-    if not validSafeInteger(nextIndex) or nextIndex < 1 then
+    -- The lane counts auctions, not the task's items: one item can be in any number of them.
+    if not validSafeInteger(nextIndex)
+        or nextIndex > BBB.StoredBound(BBB.AH_OWNED_MAX_ROWS, 2000) + 1 then
         return nil, "out_of_range"
     end
-    local ceiling = MAX_WORKFLOW_CANCEL_SCAN_ITEMS
-    local echoed = plan.limits and plan.limits.maxCancelScanItems
-    if type(echoed) == "number" and echoed < ceiling then ceiling = echoed end
-    if nextIndex > ceiling + 1 then return nil, "out_of_range" end
     local rows = workflowCursorRows(self, sequence)
     if not rows then return nil, "unwritable" end
-    local row = rows[taskUid]
+    local key = workflowCursorKey(self, taskUid)
+    local row = rows[key]
     if restart ~= true and type(row) == "table" and validSafeInteger(row.nextIndex)
         and nextIndex < row.nextIndex then
         return nil, "regression"
@@ -2431,9 +2429,8 @@ function BBB:AdvanceWorkflowScanCursor(taskUid, nextIndex, restart)
         for _ in pairs(rows) do held = held + 1 end
         if held >= MAX_WORKFLOW_SCAN_CURSOR_TASKS then return nil, "cursor_full" end
         row = {}
-        rows[taskUid] = row
+        rows[key] = row
     end
     row.nextIndex = nextIndex
-    row.lastVisitAt = self:ServerNow()
     return nextIndex, nil
 end

@@ -22,31 +22,12 @@ local WRITE_CALL = {
     craft = "DoCraft",
 }
 
--- ── The stop conditions ───────────────────────────────────────────────────────
+-- ── The stops, and the local lane ───────────────────────────────────────────
 --
--- All run inside the click, because a hardware event does not survive a yield. A stop shows what
--- changed and never aims at another recipe.
-BBB.CRAFT_STOP_CONDITIONS = {
-    { n = 1, name = "plan_readable", reason = "plan_stale" },
-    { n = 2, name = "revision_matches", reason = "revalidation_diff" },
-    { n = 3, name = "assigned_character", reason = "wrong_character" },
-    { n = 4, name = "market_matches", reason = "wrong_realm" },
-    { n = 5, name = "profession_open", reason = "house_closed" },
-    { n = 6, name = "recipe_known", reason = "recipe_unavailable" },
-    { n = 7, name = "write_addressable", reason = "index_mismatch" },
-    { n = 8, name = "slots_pinned", reason = "revalidation_diff" },
-    { n = 9, name = "reagents_carried", reason = "insufficient_materials" },
-    { n = 10, name = "off_cooldown", reason = "on_cooldown" },
-    { n = 11, name = "bag_space", reason = "insufficient_bag_space" },
-    { n = 12, name = "out_of_combat", reason = "in_combat" },
-    { n = 13, name = "latch_clear", reason = "adapter_unsupported" },
-    { n = 14, name = "casts_resolvable", reason = "revalidation_diff" },
-}
-
--- ── The local lane ────────────────────────────────────────────────────────────
---
--- Crafts from the crafting menu without a plan: conditions 1 to 4 give way to condition 0, that the
--- selected row still names this recipe in the client's list.
+-- Every check runs inside the click, because a hardware event does not survive a yield. A stop shows
+-- what changed and never aims at another recipe. Its diff names the condition that failed: 1 to 4 ask
+-- about the plan, the others about the craft. A craft from the crafting menu has no plan and asks
+-- condition 0 instead: that the selected row still names this recipe in the client's list.
 
 local MAX_LOCAL_REAGENTS = 12
 
@@ -289,8 +270,6 @@ end
 local function perCastSeconds()
     return positiveInt(BBB.CRAFT_OBSERVE_PER_CAST) or 5
 end
-
-local batchAllowance
 
 -- ── The carried snapshot ────────────────────────────────────────────────────
 
@@ -665,12 +644,6 @@ local function castSeconds(spellId)
     millis = tonumber(millis)
     if millis == nil or millis ~= millis or millis <= 0 or millis >= 600000 then return nil end
     return math.ceil(millis / 1000)
-end
-
-batchAllowance = function(spellId, casts)
-    local n = positiveInt(casts) or 1
-    if n <= 1 then return 0 end
-    return (n - 1) * (castSeconds(spellId) or perCastSeconds())
 end
 
 -- Seconds left, 0 for none, nil for no answer. Read through Professions.lua, which corrects
@@ -1098,9 +1071,6 @@ local function batchOf(self, inputs)
     local casts = math.min(castCeiling(), remaining)
     local limit = positiveInt(inputs.castLimit)
     if limit ~= nil and limit < casts then casts = limit end
-    if casts < 1 then
-        return nil, "revalidation_diff", { condition = 14, field = "casts", now = casts }
-    end
     return casts, remaining
 end
 
@@ -1237,15 +1207,8 @@ local function revalidate(self, request)
     end
 
     local info = modernRecipeInfo(spellId)
-    if info ~= nil then
-        if info.learned == false then
-            return stop("recipe_unavailable", { condition = 6, field = "recipe" })
-        end
-        local rank, maxRank = tonumber(info.learnedRank), tonumber(info.maxRank)
-        if rank ~= nil and maxRank ~= nil and rank < 1 then
-            return stop("recipe_unavailable",
-                { condition = 6, field = "rank", was = maxRank, now = rank })
-        end
+    if info ~= nil and info.learned == false then
+        return stop("recipe_unavailable", { condition = 6, field = "recipe" })
     end
 
     local index = nil
@@ -1395,13 +1358,11 @@ end
 
 -- ── The observation window ──────────────────────────────────────────────────
 --
--- The player's spellcast events say how the batch went; the list events only say that something
--- happened.
+-- The player's spellcast events say how the batch went.
 local OBSERVE_EVENTS = {
     "UNIT_SPELLCAST_START",
     "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_FAILED",
-    "UPDATE_TRADESKILL_CAST_STOPPED", "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_UPDATE",
-    "UPDATE_TRADESKILL_RECAST", "BAG_UPDATE", "BAG_UPDATE_DELAYED",
+    "UPDATE_TRADESKILL_CAST_STOPPED", "BAG_UPDATE", "BAG_UPDATE_DELAYED",
 }
 
 -- Events that can be registered for one unit alone.
@@ -1434,20 +1395,16 @@ function BBB:CraftBatchOutcome(serial)
     return kept.result, kept.reasonCode, kept.crafts
 end
 
--- What the bags gained, at most what the casts could yield; where they show no gain, the declared
--- yield.
+-- What the bags gained: at least what the crafts yield, since the last lot can trail another bag change,
+-- and at most what the casts could.
 local function observedOutput(row, after, crafts)
-    local ceiling = row.casts * row.outputQtyPerCraft
+    local least, ceiling = crafts * row.outputQtyPerCraft, row.casts * row.outputQtyPerCraft
     if row.outputItemId ~= nil then
         local before = row.snapshot.byId[row.outputItemId] or 0
         local now = after.byId[row.outputItemId] or 0
-        local gained = now - before
-        if gained > 0 then
-            if gained > ceiling then return ceiling end
-            return gained
-        end
+        return math.max(least, math.min(now - before, ceiling))
     end
-    return crafts * row.outputQtyPerCraft
+    return least
 end
 
 -- Safe to call twice: the deadline and the completion event may both reach it.
@@ -1593,9 +1550,10 @@ local function materialCasts(row)
     return casts
 end
 
--- Whether a batch the client stopped may settle. Where materials and product both show more crafts
--- than were reported, another report is still to come.
+-- Whether a batch the client stopped may settle. Where a cast has begun and not ended, or materials and
+-- product both show more crafts than were reported, another report is still to come.
 local function stoppedLanded(row)
+    if row.castGUID ~= nil then return false end
     local made = materialCasts(row)
     local gained = made ~= nil and productGained(row) or nil
     if gained ~= nil then
@@ -1641,6 +1599,15 @@ local function windowLapsed()
     return now ~= nil and pending.deadline ~= nil and now >= pending.deadline
 end
 
+local followStopped
+
+-- A cast the game stopped moves nothing in the bags, which is what a surface repaints on, and the
+-- game can stop it inside the call, before the press waits for it. So the press hears a frame on.
+local function settleStopped()
+    BBB:CraftSettle()
+    BBB.ClientAfter(0, followStopped)
+end
+
 -- Records and settles, and never starts a craft.
 local function onObserveEvent(_, event, a1, a2, a3)
     if event == "BAG_UPDATE" or event == "BAG_UPDATE_DELAYED" then
@@ -1678,7 +1645,6 @@ local function onObserveEvent(_, event, a1, a2, a3)
     end
     if event == "UNIT_SPELLCAST_SUCCEEDED" then
         if not castIsOurs(a1, a3) then return end
-        pending.sawSignal = true
         pending.completed = pending.completed + 1
         -- A stop before the next START means the next cast failed to begin.
         pending.castGUID = nil
@@ -1694,33 +1660,27 @@ local function onObserveEvent(_, event, a1, a2, a3)
     end
     if event == "UNIT_SPELLCAST_FAILED" then
         if not stopIsOurs(a1, a2, a3) then return end
-        pending.sawSignal = true
         pending.failed = true
-        BBB:CraftSettle()
+        settleStopped()
         return
     end
     if event == "UNIT_SPELLCAST_INTERRUPTED" then
         if not stopIsOurs(a1, a2, a3) then return end
-        pending.sawSignal = true
         pending.interrupted = true
-        BBB:CraftSettle()
+        settleStopped()
         return
     end
     if event == "UPDATE_TRADESKILL_CAST_STOPPED" then
-        pending.sawSignal = true
         -- The client fires this at the end of every modern batch, before the last product reaches
-        -- the bags. After a reported cast it only marks the batch as ending; before any cast it
-        -- means a cancelled batch.
-        if pending.completed > 0 then
+        -- the bags. After a reported cast, or while one that began has not ended, it only marks the
+        -- batch as ending; before any cast it means a cancelled batch.
+        if pending.completed > 0 or pending.castGUID ~= nil then
             pending.stopped = true
             return
         end
         pending.interrupted = true
-        BBB:CraftSettle()
-        return
+        settleStopped()
     end
-    -- The list events say that something happened, never how much.
-    pending.sawSignal = true
 end
 
 -- Built on first use, so a player who never crafts pays for no frame.
@@ -1784,33 +1744,6 @@ function BBB:CraftDescribe()
     return { available = true, reason = "ok", generation = "n/a" }
 end
 
--- ── dryRun: the idle verdict, as a closed code ──────────────────────────────
-
---- Answers one of `BBB.ACTION_DRY_RUN_CODES`, never a number, so an idle panel shows no price.
-function BBB:CraftDryRun(task)
-    local uid = type(task) == "table" and task.taskUid or task
-    if type(uid) ~= "string" then return "no_task" end
-    local row = self:CraftDescribe()
-    if not row.available then
-        if row.reason == "frame_closed" then return "panel_not_opened" end
-        if latched then return "blocked_protection" end
-        return "unknown"
-    end
-    local resolved, reason = revalidate(self, { taskUid = uid })
-    if resolved ~= nil then return "ready" end
-    if reason == "house_closed" then return "panel_not_opened" end
-    if reason == "adapter_unsupported" then return "blocked_protection" end
-    if reason == "plan_stale" then return "revalidation_diff" end
-    if reason == "insufficient_materials" or reason == "insufficient_bag_space"
-        or reason == "player_locked"
-        or reason == "revalidation_diff" or reason == "wrong_character"
-        or reason == "wrong_realm" or reason == "recipe_unavailable"
-        or reason == "index_mismatch" or reason == "on_cooldown" then
-        return "revalidation_diff"
-    end
-    return "unknown"
-end
-
 -- ── The plan lane's entry ───────────────────────────────────────────────────
 
 -- Only reads. Answers whether the task could run, the refusal word, the resolved batch and the
@@ -1828,13 +1761,6 @@ function BBB:CraftTaskCanRun(task)
         castLimit = limit })
     if resolved == nil then return false, reason, nil, diff end
     return true, nil, resolved
-end
-
--- ── prepare ─────────────────────────────────────────────────────────────────
-
-function BBB:CraftPrepare(request)
-    if type(request) ~= "table" then return nil, "validation_failed" end
-    return revalidate(self, request)
 end
 
 -- ── The local lane's named entry ────────────────────────────────────────────
@@ -1860,10 +1786,10 @@ end
 -- Only a refusal of our own call may set the latch.
 local refusalVerdict = ActionKit.refusalVerdict
 
--- The only function here that makes a craft call.
+-- The only function here that makes a craft call. Answers whether the call raised or is missing.
 local function performCraft(family, resolved)
     -- The item lock is checked once more right beside the call, so no change above can craft with a
-    -- locked item. The third answer says it stopped here.
+    -- locked item. The second answer says it stopped here.
     local ids = {}
     for _, entry in ipairs(type(resolved.reagents) == "table" and resolved.reagents or {}) do
         local id = type(entry) == "table" and entry.o ~= true and type(entry.k) == "string"
@@ -1880,20 +1806,18 @@ local function performCraft(family, resolved)
     for _, id in ipairs(ids) do
         if BBB.Containers.playerHeldKey("i:" .. id)
             or (craftsFromBanks(family) and awayLocked(id, true)) then
-            return false, false, true
+            return false, true
         end
     end
     if family == "modern" then
         local ns = rawget(_G, "C_TradeSkillUI")
-        if type(ns) ~= "table" or not callable(ns.CraftRecipe) then return false, true end
+        if type(ns) ~= "table" or not callable(ns.CraftRecipe) then return true end
         -- `craftingReagents` is left out, which is safe only because condition 8 refused every
         -- recipe with a choice of material.
-        local ok = pcall(ns.CraftRecipe, resolved.spellId, resolved.casts)
-        return true, not ok
+        return not pcall(ns.CraftRecipe, resolved.spellId, resolved.casts)
     end
-    if not callable(_G.DoTradeSkill) then return false, true end
-    local ok = pcall(_G.DoTradeSkill, resolved.index, resolved.casts)
-    return true, not ok
+    return not (callable(_G.DoTradeSkill)
+        and pcall(_G.DoTradeSkill, resolved.index, resolved.casts))
 end
 
 local function commit(self, prepared)
@@ -1910,8 +1834,9 @@ local function commit(self, prepared)
         return commitRefusal(self, prepared, reason)
     end
 
-    -- With a full receipt queue the craft could not be recorded, so it does not start.
-    if callable(self.WorkflowReceiptCapacity) then
+    -- With a full receipt queue the task's craft could not be reported, so it does not start. A local
+    -- craft writes no receipt.
+    if prepared.lane ~= "local" and callable(self.WorkflowReceiptCapacity) then
         local ok, capacity = pcall(self.WorkflowReceiptCapacity, self)
         if ok and type(capacity) == "table" and capacity.full == true then
             return commitRefusal(self, prepared, "throttled")
@@ -1927,22 +1852,13 @@ local function commit(self, prepared)
 
     -- Everything is checked again inside the click. The limit is passed on, because `revalidate`
     -- works out the casts anew.
-    local limit = positiveInt(prepared.castLimit)
     local resolved, reason, diff
     if prepared.lane == "local" then
-        local request = prepared.request
-        if limit ~= nil and type(request) == "table" and request.castLimit ~= limit then
-            -- A copy, because the table belongs to the surface.
-            local carried = {}
-            for key, value in pairs(request) do carried[key] = value end
-            carried.castLimit = limit
-            request = carried
-        end
-        resolved, reason, diff = revalidate(self, request)
+        resolved, reason, diff = revalidate(self, prepared.request)
     else
         resolved, reason, diff = revalidate(self, {
             taskUid = prepared.taskUid, taskRevision = prepared.taskRevision,
-            castLimit = limit,
+            castLimit = prepared.castLimit,
         })
     end
     if resolved == nil then return commitRefusal(self, prepared, reason, diff) end
@@ -1959,6 +1875,9 @@ local function commit(self, prepared)
     -- Before the call, because the client reports a refusal after it.
     armRefusalChannel(self)
     ensureObserver()
+    if callable(self.AddEventListener) then
+        pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnCraftLogout")
+    end
 
     local token = nil
     if callable(self.ArmWorkflowAction) then
@@ -1969,12 +1888,15 @@ local function commit(self, prepared)
 
     -- Opened before the call, because the client may report completion inside it.
     batchSerial = batchSerial + 1
-    local perCast = castSeconds(resolved.spellId) or perCastSeconds()
+    -- Where the client names no cast time, the wait for the result stands for the first cast too.
+    local castTime = castSeconds(resolved.spellId)
+    local casting = castTime ~= nil and resolved.casts * castTime
+        or (resolved.casts - 1) * perCastSeconds()
     pending = {
         serial = batchSerial,
         -- Read by `CraftCastIsPlanLane`.
         lane = resolved.lane,
-        perCast = perCast,
+        perCast = castTime or perCastSeconds(),
         bagRounds = 0,
         taskUid = resolved.taskUid,
         taskRevision = resolved.taskRevision,
@@ -1992,13 +1914,11 @@ local function commit(self, prepared)
         completed = 0,
         failed = false,
         interrupted = false,
-        sawSignal = false,
         startedAt = frameClock(),
-        deadline = (frameClock() or 0) + observeTimeout()
-            + batchAllowance(resolved.spellId, resolved.casts),
+        deadline = (frameClock() or 0) + casting + observeTimeout(),
     }
 
-    local made, raised, locked = performCraft(resolved.writeFamily, resolved)
+    local raised, locked = performCraft(resolved.writeFamily, resolved)
 
     local refused = refusalVerdict(self, token)
     if callable(self.DisarmWorkflowAction) then
@@ -2016,19 +1936,11 @@ local function commit(self, prepared)
         self:CraftSettle()
         return commitRefusal(self, resolved, refused or "client_refused")
     end
-    if not made then
-        pending = nil
-        return commitRefusal(self, resolved, "adapter_unsupported")
-    end
-
-    -- On some clients the batch has already settled inside the call.
     return {
         ok = true,
         taskUid = resolved.taskUid,
         casts = resolved.casts,
         call = resolved.call,
-        settled = pending == nil,
-        refusal = nil,
     }
 end
 
@@ -2062,6 +1974,22 @@ function BBB:CraftObserve()
     return "pending"
 end
 
+--- A /reload fires PLAYER_LOGOUT too. The crafts reported so far were made, and so was one whose goods came
+--- before its report: unbooked, the next session would ask for them again. Must run before the saved data is
+--- trimmed.
+function BBB:OnCraftLogout()
+    if pending == nil then return end
+    -- Only a cast that began can be the unreported one: other goods may be an earlier batch's, still coming.
+    if pending.castGUID ~= nil then
+        local made, gained = materialCasts(pending), productGained(pending)
+        if made ~= nil and gained ~= nil and made > pending.completed
+            and gained >= made * (pending.outputQtyPerCraft or 1) then
+            pending.completed = pending.completed + 1
+        end
+    end
+    if pending.completed > 0 then self:CraftSettle() end
+end
+
 --- Whether a cast belongs to a batch of the plan lane, so CraftQueue.lua does not also count it
 --- against the player's own row for the same recipe.
 function BBB:CraftCastIsPlanLane(spellId, castGUID)
@@ -2092,13 +2020,10 @@ function BBB:CraftEnsureAdapter()
             -- Turning the crafting surface off must also turn off its craft call.
             enabled = function() return BBB.CRAFTING_ENABLED ~= false end,
             describe = function() return BBB:CraftDescribe() end,
-            dryRun = function(task) return BBB:CraftDryRun(task) end,
-            prepare = function(request) return BBB:CraftPrepare(request) end,
             -- The craft is an ordinary call from our own OnClick, so there is no secure button to
             -- configure.
             arm = function() return true end,
             commit = function(prepared) return BBB:CraftCommit(prepared) end,
-            observe = function() return BBB:CraftObserve() end,
         }
     end, registered)
 end
@@ -2211,16 +2136,18 @@ local function pressSeam(record)
     return answer
 end
 
+local function pressWaits(record)
+    local press = record.button
+    if press == nil or not callable(press.Phase) then return false end
+    local ok, phase = pcall(press.Phase, press)
+    return ok and (phase == "pending" or phase == "blizzard_confirm")
+end
+
 -- Settles the press on the result of the batch its own click opened, so a long batch does not end
 -- as "unknown". Answers whether it settled.
 local function settleFollowed(record)
     local press, serial = record.button, record.serial
-    if press == nil or serial == nil or not callable(press.Settle)
-        or not callable(press.Phase) then
-        return false
-    end
-    local okPhase, phase = pcall(press.Phase, press)
-    if not okPhase or (phase ~= "pending" and phase ~= "blizzard_confirm") then return false end
+    if serial == nil or not pressWaits(record) or not callable(press.Settle) then return false end
     if pending ~= nil and pending.serial == serial then BBB:CraftObserve() end
     if pending ~= nil and pending.serial == serial then return false end
     record.serial = nil
@@ -2232,6 +2159,21 @@ local function settleFollowed(record)
     local hooks = record.hooks
     if hooks ~= nil and callable(hooks.settled) then pcall(hooks.settled, result, code) end
     return true
+end
+
+-- The Crafting section settles its own presses in a repaint, which also says why the craft ended.
+followStopped = function()
+    local section, placed = pressWaits(confirm), {}
+    for _, record in pairs(localConfirms) do
+        if pressWaits(record) then
+            if record.hooks == nil then section = true else placed[#placed + 1] = record end
+        end
+    end
+    for _, record in ipairs(placed) do
+        local changed = record.hooks.changed
+        if settleFollowed(record) and callable(changed) then pcall(changed) end
+    end
+    if section and callable(BBB.RefreshCraftingSection) then pcall(BBB.RefreshCraftingSection, BBB) end
 end
 
 -- Whether the press has only just taken the place of the one that opens the window. A swap that
@@ -2328,6 +2270,8 @@ local function buildPress(record, panel, spec)
         -- Required: where the player must craft in the game's own window, the widget refuses to
         -- build without a guided fallback.
         guided = { instructionId = "GENERIC" },
+        -- The click reads everything again, and the section has no refresh to send an old press to.
+        freshnessFromRevalidate = true,
         -- Only reads what the client already holds. Opening a window or walking a list must happen
         -- before the click.
         revalidate = function(ctx)
@@ -2476,14 +2420,13 @@ function BBB:CraftArmConfirm(row)
     local limit = positiveInt(row.casts)
     local ok, reason, resolved, diff = self:CraftTaskCanRun({ taskUid = row.taskUid,
         taskRevision = row.revision, castLimit = limit })
-    setReasonText(confirm, ok and nil or self:CraftStopText(reason, diff))
+    setReasonText(confirm, not ok and self:CraftStopText(reason, diff) or nil)
     setBatchText(confirm, ok and resolved and batchLine(resolved.casts) or nil)
     if not callable(confirm.button.SetContext) then return false end
     local armed = pcall(confirm.button.SetContext, confirm.button, {
         taskUid = row.taskUid,
         request = { taskUid = row.taskUid, taskRevision = row.revision,
             castLimit = limit },
-        asOf = frameClock(),
     })
     return armed and true or false
 end
@@ -2496,7 +2439,7 @@ function BBB:CraftArmLocalConfirm(request, lane)
     if type(request) ~= "table" then return self:CraftDisarmLocalConfirm(lane) end
     record.prepared = nil
     local ok, reason, resolved, diff = self:CraftLocalCanRun(request)
-    setReasonText(record, ok and nil or self:CraftStopText(reason, diff))
+    setReasonText(record, not ok and self:CraftStopText(reason, diff) or nil)
     setBatchText(record, ok and resolved and batchLine(resolved.casts) or nil)
     -- A check that already fails is said on the reason line and the press stays unarmed. The guided
     -- row is armed anyway: it has no click and follows the player's own craft.
@@ -2516,13 +2459,9 @@ function BBB:CraftArmLocalConfirm(request, lane)
         and not (type(diff) == "table" and diff.field == "foreign")
     if not waits then withdrawOpen(record) end
     if not callable(record.button.SetContext) then return false end
-    -- A press with hooks reads everything again inside the click, so the age of its arming does not
-    -- matter.
     local armed = pcall(record.button.SetContext, record.button, {
         request = asLocal(request),
-        asOf = frameClock(),
         shownAt = swapSettling(record) and record.swapAt or nil,
-        freshnessFromRevalidate = record.hooks ~= nil,
     })
     return armed and true or false, reason, diff
 end
@@ -2554,7 +2493,8 @@ end
 
 --- All optional: `check()` may stop the click; `before()` runs ahead of the craft; `after(serial,
 --- prepared)` once the batch opened; `settled(result, code)` once it ended; `place(press)`
---- positions the press; `changed()` repaints when the button that opens the window changed.
+--- positions the press; `changed()` repaints when the button that opens the window changed or the
+--- game stopped the craft.
 function BBB:CraftLocalPressHooks(lane, hooks)
     localRecord(lane).hooks = type(hooks) == "table" and hooks or nil
     return true
@@ -2670,9 +2610,6 @@ local function stopCall()
     local ns = rawget(_G, "C_TradeSkillUI")
     if type(ns) == "table" and callable(ns.StopRecipeRepeat) then
         return ns.StopRecipeRepeat, "C_TradeSkillUI.StopRecipeRepeat"
-    end
-    if callable(_G.StopTradeSkillRepeat) then
-        return _G.StopTradeSkillRepeat, "StopTradeSkillRepeat"
     end
     return nil, nil
 end

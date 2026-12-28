@@ -71,7 +71,7 @@ function D.recipes(itemId)
         local side = ask("GetUploadFaction")
         for _, made in ipairs(makers or {}) do
             local r = made.recipe
-            if not r.orphan and (r.side == nil or r.side == side) then
+            if (r.side == nil or r.side == side) and (not r.orphan or ask("LevelingBookStillMade", r.spell) == true) then
                 local reagents = {}
                 for i, need in ipairs(r.reagents) do reagents[i] = { itemId = need.item, qty = need.qty } end
                 -- The key finds what the player chose to make or buy on the Recipes page.

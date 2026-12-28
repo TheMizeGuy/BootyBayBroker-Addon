@@ -6,10 +6,11 @@
 ## Notes-esMX: Tu ayuda en la casa de subastas: precios en las descripciones de objetos, listas de compras, subastas y correo. Escribe /bbb.
 ## Notes-frFR: Votre aide à l'hôtel des ventes : prix dans les bulles d'aide d'objets, listes d'achats, mise en vente et courrier. Tapez /bbb.
 ## Notes-itIT: Il tuo aiuto alla casa d'aste: prezzi nelle descrizioni degli oggetti, liste della spesa, vendita e posta. Digita /bbb.
+## Notes-koKR: 경매장 도우미: 툴팁에 아이템 가격 표시, 구매 목록, 경매 등록, 우편. /bbb를 입력하세요.
 ## Notes-ptBR: Sua ajuda na Casa de Leilões: preços nas dicas de itens, listas de compras, leilões e correio. Digite /bbb.
 ## Notes-ruRU: Помощник на аукционе: цены в подсказках предметов, списки покупок, выставление лотов и почта. Введите /bbb.
 ## Author: Meipath LLC
-## Version: 0.101.1
+## Version: 0.102.2
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen
@@ -38,7 +39,6 @@
 # A file that reads another while it loads has to stand after it. addon/tests/test_toc.lua checks the known pairs.
 # Never list Bindings.xml: the client finds it by itself, and an entry here would declare every binding twice.
 
-#@no-lib-strip@
 Libs\LibStub\LibStub.lua
 Libs\CallbackHandler-1.0\CallbackHandler-1.0.xml
 Libs\AceAddon-3.0\AceAddon-3.0.xml
@@ -46,10 +46,12 @@ Libs\AceConsole-3.0\AceConsole-3.0.xml
 Libs\AceEvent-3.0\AceEvent-3.0.xml
 Libs\AceDB-3.0\AceDB-3.0.xml
 Libs\LibAHTab\LibAHTab.xml
-#@end-no-lib-strip@
 
 Constants.lua
 Pack.lua
+# WoW Forever only: tells Korea from Taiwan for Constants.lua's region accessors. Before Identity.lua,
+# which takes the table the three share off the addon.
+ForeverRegion.lua [AllowLoadGameType camelot]
 # Retail and WoW Forever only: the realm ladder Constants.lua's realm accessors answer through.
 Identity.lua
 Core.lua
@@ -216,6 +218,7 @@ Locales\esES.lua [AllowLoadTextLocale esES]
 Locales\esMX.lua [AllowLoadTextLocale esMX]
 Locales\frFR.lua [AllowLoadTextLocale frFR]
 Locales\itIT.lua [AllowLoadTextLocale itIT]
+Locales\koKR.lua [AllowLoadTextLocale koKR]
 Locales\ptBR.lua [AllowLoadTextLocale ptBR]
 Locales\ruRU.lua [AllowLoadTextLocale ruRU]
 # Retail and WoW Forever only, after every locale file, whose words it rewords.
@@ -276,7 +279,6 @@ Logistics.lua
 Crafting.lua
 CraftQueue.lua
 CraftOverlay.lua
-CraftOverlayClassic.lua
 CraftOverlayModern.lua
 # Retail and WoW Forever only: what the profession window leads on to (the next craft, the
 # recipes left to learn, the shopping list), for the overlay above.

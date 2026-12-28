@@ -26,8 +26,9 @@ BBB.AH_OWNED_DEBOUNCE = BBB.AH_OWNED_DEBOUNCE or 2
 BBB.AH_OWNED_PENDING_SKIP_MAX = BBB.AH_OWNED_PENDING_SKIP_MAX or 3
 
 -- Bounds the walk as well as the stored rows, because the client's count can be bogus and the event
--- fires on every post, cancel, sale and expiry.
-BBB.AH_OWNED_MAX_ROWS = BBB.AH_OWNED_MAX_ROWS or 500
+-- fires on every post, cancel, sale and expiry. An auction past it is never checked or cancelled
+-- here, so it stands far over what one character has been seen to list (900).
+BBB.AH_OWNED_MAX_ROWS = BBB.AH_OWNED_MAX_ROWS or 2000
 
 -- A run's own search ceiling, within what is left of the visit's budget. Where no visit budget
 -- binds (Retail and WoW Forever) the worklist is the bound.
@@ -52,27 +53,6 @@ BBB.AH_CANCEL_CHECK_FREE_SHARE = BBB.AH_CANCEL_CHECK_FREE_SHARE or 3
 -- How many queue rows may carry a live market figure: the row in flight and the next to confirm. On
 -- Retail and WoW Forever every proposal carries one besides (`applyLicence`).
 BBB.AH_LOWEST_VISIBLE_ROWS = BBB.AH_LOWEST_VISIBLE_ROWS or 2
-
-BBB.AH_CANCEL_RULE_KINDS = { "undercut", "below_min", "expiring", "all" }
-
--- Only `propose` reaches a confirmation. `left_alone` is the player's own check's: the only cheaper
--- listings bring less than a vendor pays (`pastVendor`).
-BBB.AH_CANCEL_VERDICTS = {
-    "propose", "top_listed", "within_threshold", "above_min", "not_expiring",
-    "unavailable", "left_alone",
-}
-
--- `complete` and `stopped` are ends of a run, not refusals; they share the one `reason` field.
-BBB.AH_CANCEL_REFUSALS = {
-    "adapter_disabled", "owned_unreadable", "owned_stale", "no_items",
-    "visit_query", "coalesced", "in_flight", "budget_spent",
-    "complete", "stopped",
-    -- From reading one listing's market again (AHCancelRecheck): the item's page allowance for this
-    -- visit is spent, or the search ended with no reading.
-    "item_pages_spent", "price_unread",
-    -- Never emitted, but the surfaces map it.
-    "rescan_required",
-}
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
@@ -174,19 +154,20 @@ local ownedSnapshot = nil
 local ownedInFlight = false
 local ownedSkips = 0
 local ownedRefusals = 0
--- By auction id: the bid before an event whose new bid is not read yet, and whether a query sent
--- before that event may still answer with the old one.
+-- By auction id, for an event whose new bid is not read yet: the bid before it, whether a query sent
+-- before it may still answer with the old one, and how many queries had gone out by then.
 local unreadBids = {}
 
 -- One table, because Lua allows a chunk 200 locals. `visit` and `serial` stamp each stored read;
 -- `pendingStart` is a scan press waiting for this visit's list, `pendingAnew` whether it was a
 -- Rescan; `readings` are this lane's and the post lane's, by house, item and variant, and outlive
 -- the visit; `swept` holds the tasks already swept, so that another press starts at the top;
+-- `passed` is what a pass cut short has checked, by task, for the next visit (`leavePass`);
 -- `focus` and `focusNext` are the `index` of a queue row; `leaving` holds this visit's cancelled
 -- auctions by id; `bids` are those of the last read of the client's list, taken at `bidsEpoch`.
 local lane = { visit = 0, pendingStart = nil, startRefusal = nil, queryAt = nil,
     readings = {}, cancelled = 0, serial = 0, queueBuilds = 0,
-    focus = nil, focusNext = nil, ranked = {}, swept = {}, bids = {}, bidsEpoch = 0,
+    focus = nil, focusNext = nil, ranked = {}, swept = {}, passed = {}, bids = {}, bidsEpoch = 0,
     leaving = {} }
 local startScan, reconcileQueue
 
@@ -217,8 +198,8 @@ local function frameVisible()
     return nil
 end
 
--- True, false, or nil for "cannot tell". The scanner answers first, then this lane's own view of
--- the visit, then the game's frame.
+-- True, false, or nil for "cannot tell". The scanner answers first, or this lane's own view of the
+-- visit on a client that loads no scanner; then the game's frame.
 function BBB:AHVisitOpen()
     if callable(self.IsAuctionHouseOpen) then
         local ok, state = pcall(self.IsAuctionHouseOpen, self)
@@ -270,10 +251,12 @@ local function ownedEntry(o)
         endsAt = o.endsAt,
         saleStatus = (tonumber(o.saleStatus) == 1) and 1 or 0,
         link = o.link,
-        -- The modern item key's suffix (0 or nil for none) and item level: the version a gear
-        -- listing is searched by.
+        -- The modern item key's suffix (0 or nil for none), item level and crafted stats (Retail
+        -- 12.2.0): the version a gear listing is searched by.
         itemSuffix = o.itemSuffix,
         itemLevel = o.itemLevel,
+        craftedSecondaryStat1 = o.craftedSecondaryStat1,
+        craftedSecondaryStat2 = o.craftedSecondaryStat2,
         -- A listing with a bid only: its modern buyout is nil, its legacy one 0.
         noBuyout = buyout <= 0 or nil,
         -- Carried from the read, because an id read again from a list that moved could name another
@@ -291,7 +274,7 @@ local function readLegacyOwned()
     if not ok then return nil, "owned_unreadable" end
     local num = countOf(rawNum)
     if num == nil then return nil, "owned_unreadable" end
-    local cap = BBB.StoredBound(BBB.AH_OWNED_MAX_ROWS, 500)
+    local cap = BBB.StoredBound(BBB.AH_OWNED_MAX_ROWS, 2000)
     -- `#rows` does not grow while rows are dropped, so a bogus count needs a bound of its own.
     local walk = math.min(num, cap * 4)
     local rows, incomplete = {}, false
@@ -330,21 +313,9 @@ end
 
 -- Buyouts are stack totals here, while the modern client's `buyoutAmount` is the price of one.
 local function readModernOwned()
-    local cap = BBB.StoredBound(BBB.AH_OWNED_MAX_ROWS, 500)
-    local list, complete
-    if callable(BBB.ReadModernOwnedList) then
-        local ok, read, _, whole = pcall(BBB.ReadModernOwnedList, cap)
-        if not ok or type(read) ~= "table" then return nil, "owned_unreadable" end
-        list, complete = read, whole == true
-    else
-        local ns = _G.C_AuctionHouse
-        if type(ns) ~= "table" or not callable(ns.GetOwnedAuctions) then
-            return nil, "owned_unreadable"
-        end
-        local ok, read = pcall(ns.GetOwnedAuctions)
-        if not ok or type(read) ~= "table" then return nil, "owned_unreadable" end
-        list, complete = read, true
-    end
+    local cap = BBB.StoredBound(BBB.AH_OWNED_MAX_ROWS, 2000)
+    local ok, list, _, complete = pcall(BBB.ReadModernOwnedList, cap)
+    if not ok or type(list) ~= "table" then return nil, "owned_unreadable" end
     local rows, dropped = {}, 0
     local now = serverSecond(BBB)
     for index, row in ipairs(list) do
@@ -359,18 +330,18 @@ local function readModernOwned()
                 link = type(row.itemLink) == "string" and row.itemLink or nil,
                 itemSuffix = tonumber(row.itemKey.itemSuffix),
                 itemLevel = tonumber(row.itemKey.itemLevel),
+                craftedSecondaryStat1 = tonumber(row.itemKey.craftedSecondaryStat1),
+                craftedSecondaryStat2 = tonumber(row.itemKey.craftedSecondaryStat2),
                 -- The same derivation as the collector's, so that both use the 1 to 4 scale.
-                band = callable(BBB.OwnedAuctionTimeLeftBand)
-                    and BBB.OwnedAuctionTimeLeftBand(row) or nil,
-                endsAt = callable(BBB.OwnedAuctionEndsAt)
-                    and BBB.OwnedAuctionEndsAt(row, now) or nil,
+                band = BBB.OwnedAuctionTimeLeftBand(row),
+                endsAt = BBB.OwnedAuctionEndsAt(row, now),
                 saleStatus = row.status,
                 auctionId = row.auctionID })
         elseif not (itemId and itemId > 0) or tonumber(row.status) ~= 1 then
             dropped = dropped + 1
         end
     end
-    return rows, nil, not complete or (#rows == 0 and dropped > 0)
+    return rows, nil, complete ~= true or (#rows == 0 and dropped > 0)
 end
 
 -- Whether the lane's own owned query may still be answered; past the grace the client dropped it.
@@ -556,7 +527,7 @@ end
 
 local function storeOwned(generation, rows, incomplete)
     local truncated = (generation == "modern" and not modernOwnedReady())
-        or #rows >= BBB.StoredBound(BBB.AH_OWNED_MAX_ROWS, 500)
+        or #rows >= BBB.StoredBound(BBB.AH_OWNED_MAX_ROWS, 2000)
     lane.serial = lane.serial + 1
     -- A sold row stays on the owner list until its mail arrives.
     local listed = 0
@@ -667,13 +638,16 @@ function BBB:OnAHCancelOwnedUpdate(_event)
     local complete = not incomplete and (generation ~= "modern" or modernOwnedReady())
     if complete then ownedSkips = 0 end
     storeOwned(generation, rows, incomplete)
-    -- The row cap can truncate a complete answer, but a visible bid that rose still counts.
+    -- The row cap can truncate a complete answer, but a visible bid that rose still counts. One that
+    -- did not rise was on the list before its event, once the asker has asked again since.
     if generation == "modern" and complete then
+        local asker = modernAsker(self)
+        local sends = asker and asker.sends or 0
         for id, mark in pairs(unreadBids) do
             local bid = lane.bids[id]
             if bid ~= nil then
                 if mark.early then mark.early = nil
-                elseif bid > mark.before then unreadBids[id] = nil end
+                elseif bid > mark.before or sends > mark.sends then unreadBids[id] = nil end
             end
         end
     end
@@ -718,7 +692,7 @@ function BBB:OnAHCancelBidReceived(_event, auctionId)
     -- between two unread bids, so that first answer does not count.
     local early = prior ~= nil or waitStanding(frameClock())
         or (asker ~= nil and asker.outstanding == true)
-    unreadBids[id] = { before = before, early = early }
+    unreadBids[id] = { before = before, early = early, sends = asker and asker.sends or 0 }
 end
 
 -- ── The rule arms ───────────────────────────────────────────────────────────
@@ -835,15 +809,20 @@ local function houseVersion(row)
         return suffix, nil, "s" .. suffix
     elseif ok and version == "retail" and callable(BBB.AHSearchHouseKey) then
         local key = BBB:AHSearchHouseKey({ itemID = row.itemId, itemLevel = row.itemLevel,
-            itemSuffix = row.itemSuffix }, row.itemId)
-        if key == nil or (key.itemLevel == 0 and key.itemSuffix == 0) then return nil end
-        return nil, key, "k" .. key.itemLevel .. ":" .. key.itemSuffix
+            itemSuffix = row.itemSuffix, craftedSecondaryStat1 = row.craftedSecondaryStat1,
+            craftedSecondaryStat2 = row.craftedSecondaryStat2 }, row.itemId)
+        if key == nil then return nil end
+        local first, second = key.craftedSecondaryStat1, key.craftedSecondaryStat2
+        local crafted = (first or second) and ":" .. (first or 0) .. ":" .. (second or 0) or ""
+        if key.itemLevel == 0 and key.itemSuffix == 0 and crafted == "" then return nil end
+        return nil, key, "k" .. key.itemLevel .. ":" .. key.itemSuffix .. crafted
     end
     return nil
 end
 
-local function buildWorklist(action, rows)
-    local wanted = {}
+-- `every`: the player's own check takes each auction up, however few items `action` can name.
+local function buildWorklist(action, rows, every)
+    local wanted, anything = {}, every and { { entry = {} } } or nil
     for _, entry in ipairs(action.items or {}) do
         local id, suffix = parseItemKey(entry.k)
         if id then
@@ -854,7 +833,7 @@ local function buildWorklist(action, rows)
     local parser = BBB.Containers and BBB.Containers.ParseItemLink
     local work = {}
     for _, row in ipairs(rows) do
-        local candidates = (row.saleStatus ~= 1) and wanted[row.itemId] or nil
+        local candidates = (row.saleStatus ~= 1) and (anything or wanted[row.itemId]) or nil
         local variant, readable = nil, false
         if candidates ~= nil and type(row.link) == "string" and callable(parser) then
             local id
@@ -1439,13 +1418,14 @@ local function answerOf(result)
     return { lowest = lowest, known = known, passed = passed, steps = stepsOf(result) }
 end
 
--- Every row belonged to another version or was unread. The house did answer with listings, so this
--- is not "nobody else is selling".
-local function setAsideOnly(result)
-    if type(result) ~= "table" then return false end
+-- Whether an answer says nothing of what others ask. With no row to go by, only the search's own word
+-- that nobody sells the item counts (`soldOut`): the rows may all have been of another version or
+-- unread, or the house may not have called its answer whole.
+local function saysNothing(result)
+    if type(result) ~= "table" then return true end
     -- A lowest that the bait rule dropped is still an answer.
     if type(result.rows) == "table" and unitOf(result.rows[1]) ~= nil then return false end
-    return (tonumber(result.versionDropped) or 0) + (tonumber(result.versionUnread) or 0) > 0
+    return result.soldOut ~= true
 end
 
 local function gateRecheckSeconds()
@@ -1610,8 +1590,9 @@ local function sweepStep(self, chained)
         settleBatch(self, work ~= nil)
     end
     if work == nil then
-        -- A cursor past the end makes the next visit start at the head.
-        pcall(self.AdvanceWorkflowScanCursor, self, scan.taskUid, #scan.work + 1)
+        -- The pass is over: the next visit starts at the head, however many auctions came in.
+        lane.passed[scan.taskUid] = nil
+        pcall(self.AdvanceWorkflowScanCursor, self, scan.taskUid, 1, true)
         return stopScan(self, "complete")
     end
     if run.yields then
@@ -1696,10 +1677,11 @@ local function sweepStep(self, chained)
                 run.searched = math.max(0, run.searched - 1)
                 return holdCheck(self, run, "search", 0.5)
             end
-            -- A search that lost its slot read nothing. The sweep stops with the cursor on this
-            -- listing; searching on from here would take the slot straight back.
-            if not ok and callable(self.AHSearchPreempted)
-                and self:AHSearchPreempted(reason) then
+            -- A search that lost its slot, or that a fight ended, read nothing. The sweep stops with
+            -- the cursor on this listing; searching on from here would take the slot straight back,
+            -- or be refused for each listing left.
+            if not ok and (reason == "combat" or (callable(self.AHSearchPreempted)
+                and self:AHSearchPreempted(reason))) then
                 return stopScan(self, reason)
             end
             -- The visit ended. The coordinator's word counts too, because the game's frame can
@@ -1722,7 +1704,7 @@ local function sweepStep(self, chained)
                 again = BBB.FIRST_OPEN == true and judgeAgain(self, readingKey(work), reading)
                 resolveItem(self, work, reading)
             end
-            if ok and work.version ~= nil and setAsideOnly(result) then
+            if ok and saysNothing(result) then
                 resolveItem(self, work, nil)
             elseif ok then
                 resolve(takeReading(self, readingKey(work), answerOf(result)))
@@ -1805,8 +1787,9 @@ local function localThreshold(self)
     return countOf(copper) or 0
 end
 
--- At most 200 items, the wire's limit. Without a clock there is no block, because `LocalActionTask`
--- cannot catch an invented time.
+-- A block for the checks of `LocalActionTask`, which takes 200 items at most, as the wire does. The
+-- worklist takes every auction up. Without a clock there is no block, because an invented time would
+-- pass those checks.
 local function localCancelBlock(self)
     if ownedSnapshot == nil then return nil, "owned_stale" end
     local items, seen = {}, {}
@@ -1837,6 +1820,48 @@ local function actionFor(self, taskUid)
         return self:LocalActionTask("cancel", block)
     end
     return self:WorkflowActionTask(taskUid)
+end
+
+-- ── Where a website task's pass goes on ─────────────────────────────────────
+--
+-- A pass cut short goes on at the next visit, over another list: auctions sell, end, are cancelled
+-- and come in at any place. So what it checked is kept by auction for the session, and the saved
+-- place, all that the next session has, counts only what of it is still up.
+
+-- By what the listing is on the legacy house, where alike ones stand for each other.
+local function passKey(row)
+    return row.auctionId or identityOf(row)
+end
+
+local function leavePass(self)
+    local run = scan
+    if run == nil or run.reason == "complete" or isLocalCancel(run.taskUid) then return end
+    local seen, count = {}, 0
+    local function add(row)
+        local key = passKey(row)
+        seen[key], count = (seen[key] or 0) + 1, count + 1
+    end
+    for position = 1, run.start - 1 do add(run.work[position].row) end
+    for _, entry in ipairs(run.resolved) do add(entry.fingerprint) end
+    -- A Rescan that checked fewer leaves the pass where it stands. One that goes on after `start` holds what the
+    -- pass had checked, less what is no longer up.
+    local before = lane.passed[run.taskUid]
+    if run.start == 1 and before ~= nil and before.count > count then return end
+    lane.passed[run.taskUid] = { seen = seen, count = count }
+    pcall(self.AdvanceWorkflowScanCursor, self, run.taskUid, count + 1, true)
+end
+
+-- Puts the listings the pass has checked first and answers the place after them.
+local function goOnAfter(work, seen)
+    local checked, rest, met = {}, {}, {}
+    for _, item in ipairs(work) do
+        local key = passKey(item.row)
+        met[key] = (met[key] or 0) + 1
+        local part = met[key] <= (seen[key] or 0) and checked or rest
+        part[#part + 1] = item
+    end
+    for position = 1, #work do work[position] = checked[position] or rest[position - #checked] end
+    return #checked + 1
 end
 
 -- Starts a sweep for one `cancel_scan` task, or answers why not. With no list of this visit the
@@ -1881,7 +1906,7 @@ startScan = function(self, taskUid, chained, anew)
         return awaitOwnedList(self, taskUid, anew)
     end
 
-    local work = buildWorklist(action, snapshot.rows)
+    local work = buildWorklist(action, snapshot.rows, isLocalCancel(taskUid))
     if #work == 0 then
         refuseStart("no_items")
         -- The player's own check with nothing listed was not refused.
@@ -1889,13 +1914,16 @@ startScan = function(self, taskUid, chained, anew)
         return false, "no_items"
     end
 
-    -- A visit's first sweep resumes at the stored cursor, or items past the search budget would
-    -- never be reached. A later press is a Rescan and starts at the top, because each read rebuilds
-    -- the worklist the cursor counts in.
+    -- A visit's first sweep goes on where the pass was cut short, or items past the search budget
+    -- would never be reached. A later press is a Rescan and starts at the top.
     local cursorOk, cursor = guarded(self.WorkflowScanCursor, self, taskUid)
-    local start = (cursorOk and countOf(cursor)) or 1
+    cursor = cursorOk and countOf(cursor) or 1
+    local start, first = cursor, lane.swept[taskUid] == nil
+    if first and start > 1 and lane.passed[taskUid] ~= nil then
+        start = goOnAfter(work, lane.passed[taskUid].seen)
+    end
     local restart = start > #work
-    if start < 1 or start > #work or lane.swept[taskUid] ~= nil then start = 1 end
+    if start < 1 or restart or not first then start = 1 end
 
     -- A Rescan rests on nothing read before it, on Retail and WoW Forever (AH_CANCEL_READING_REUSE).
     anew = anew == true and BBB.FIRST_OPEN == true
@@ -1919,14 +1947,18 @@ startScan = function(self, taskUid, chained, anew)
 
     lane.swept[taskUid] = true
     if anew then dropReadings(self) end
-    if restart then pcall(self.AdvanceWorkflowScanCursor, self, taskUid, 1, true) end
+    leavePass(self)
+    if first and start == 1 then lane.passed[taskUid] = nil end
+    if restart or (first and start ~= cursor) then
+        pcall(self.AdvanceWorkflowScanCursor, self, taskUid, start, true)
+    end
     scan = {
         taskUid = taskUid,
         -- Its verdicts are about this visit's market and nothing later.
         visit = lane.visit,
         rule = action.rule,
-        operationName = action.operationName,
         work = work,
+        start = start,
         index = start,
         total = #work,
         searched = 0,
@@ -2015,7 +2047,7 @@ function BBB:AHCancelScanTakeNew()
     -- to one read only. The number goes on the work: the stored read owns the row.
     local before, last = #run.work, 0
     for _, work in ipairs(run.work) do last = math.max(last, work.number or work.row.index) end
-    for _, work in ipairs(buildWorklist(action, snapshot.rows)) do
+    for _, work in ipairs(buildWorklist(action, snapshot.rows, isLocalCancel(run.taskUid))) do
         local id = work.row.auctionId
         if id ~= nil and not known[id] and not self:AHCancelLeaving(id) then
             last = last + 1
@@ -2071,13 +2103,11 @@ function BBB:AHCancelScanState()
         known = scan ~= nil and scan.known ~= nil and math.max(0, scan.known - scan.index + 1) or 0,
         holding = scan ~= nil and scan.running == true and scan.held or nil,
         taskUid = scan and scan.taskUid or nil,
-        operationName = scan and scan.operationName or nil,
         total = scan and scan.total or 0,
         scanned = scan and #scan.resolved or 0,
         searched = scan and scan.searched or 0,
         proposed = scan and scan.proposed or 0,
         unavailable = scan and scan.unavailable or 0,
-        ceiling = scan and scan.ceiling or 0,
         -- A waiting press comes first, then a refused one where no row is checked, then the last
         -- sweep's ending. A Rescan refused over finished rows is not the section's state;
         -- `startRefusal` still tells it.
@@ -2092,7 +2122,6 @@ function BBB:AHCancelScanState()
         queueBuilds = lane.queueBuilds,
         searchWait = waited,
         searchSerial = scan and scan.searchSerial or nil,
-        ownedAt = ownedSnapshot and ownedSnapshot.at or nil,
         ownedRows = ownedSnapshot and #ownedSnapshot.rows or 0,
         -- Without the sold rows still waiting for their mail.
         ownedListed = ownedSnapshot and ownedSnapshot.listed or 0,
@@ -2105,7 +2134,7 @@ end
 
 --- What the current check says of each auction, by auction id, including those the queue holds back
 --- until its end. `checkedAt` is in `ServerNow` seconds. `waits`: the client has yet to load the
---- item, and the listing is judged again when it has.
+--- item, and the listing is judged again when it has. `passed`: what the bait rule skipped.
 function BBB:AHCancelVerdicts()
     local out = {}
     for _, entry in ipairs(scan and scan.resolved or {}) do
@@ -2113,6 +2142,7 @@ function BBB:AHCancelVerdicts()
             out[entry.auctionId] = { auctionId = entry.auctionId, verdict = entry.verdict,
                 rule = entry.ruleKind, bid = carriesBid(entry), checkedAt = entry.checkedAt,
                 bait = entry.bait, waits = entry.vendorUnread,
+                passed = entry.verdict ~= "unavailable" and entry.passed or nil,
                 lowestCopper = entry.verdict == "propose" and entry.lowestCopper or nil }
         end
     end
@@ -2173,13 +2203,6 @@ function BBB:AHCancelRefusalText(reason)
     elseif reason == "budget_spent" then
         return BBB.LocaleLabel("AHCANCEL_BUDGET_SPENT",
             "no searches left this visit; close and reopen the auction house to scan the rest")
-    elseif reason == "visit_query" then
-        return BBB.LocaleLabel("AHCANCEL_VISIT_QUERY",
-            "still waiting for the auction house to send your listings")
-    elseif reason == "rescan_required" then
-        return BBB.LocaleLabel("AHCANCEL_RESCAN_REQUIRED",
-            "your listings moved when that auction was"
-            .. " cancelled; scan again for the rest")
     end
     return nil
 end
@@ -2260,6 +2283,7 @@ function BBB:AHCancelVisitEnded()
     lane.pendingStart = nil
     if scan == nil then return false end
     if scan.running then stopScan(self, "house_closed") end
+    leavePass(self)
     scan = nil
     queue = {}
     lane.ranked, lane.focus, lane.focusNext = {}, nil, nil
@@ -2272,9 +2296,10 @@ function BBB:OnAHCancelShow()
     lane.visit = lane.visit + 1
     lane.pendingStart, lane.startRefusal = nil, nil
     if scan ~= nil and scan.visit ~= lane.visit then self:AHCancelVisitEnded() end
-    -- The cancels the head counts are this visit's, and so is a Rescan.
+    -- The cancels the head counts are this visit's, and so is a Rescan. Every read of it is newer
+    -- than a bid of the last one.
     dropOldReadings()
-    lane.cancelled, lane.swept = 0, {}
+    lane.cancelled, lane.swept, unreadBids = 0, {}, {}
     lane.cancelAt, lane.leaving, lane.searching = nil, {}, false
     -- Where the scanner answers for the visit, this lane never hears the close, so a read cut short
     -- by it would block every later visit.
@@ -2353,9 +2378,6 @@ for _, reason in ipairs(BBB.AH_CANCEL_BLOCK_REASONS) do BLOCK_SET[reason] = true
 
 BBB.AH_CANCEL_UNRECORDED_REASON = "receipt_queue_full"
 
--- `unknown` is the usual outcome on legacy, which has no event for a cancel.
-BBB.AH_CANCEL_OUTCOMES = { "confirmed", "failed", "unknown" }
-
 -- Functions, because the locale files load after this one.
 local BLOCK_TEXT = {
     adapter_disabled = function()
@@ -2429,12 +2451,9 @@ function BBB:AHCancelBlockText(reason)
 end
 
 local function refuse(reason, extra)
-    local record = { reason = BLOCK_SET[reason] and reason or "validation_failed" }
-    record.sentence = BBB:AHCancelBlockText(record.reason)
-    -- A caller may give a more precise sentence, but never a reason the server cannot store.
-    for key, value in pairs(extra or {}) do
-        if key ~= "reason" then record[key] = value end
-    end
+    local record = {}
+    for key, value in pairs(extra or {}) do record[key] = value end
+    record.reason = BLOCK_SET[reason] and reason or "validation_failed"
     return nil, record
 end
 
@@ -2466,6 +2485,13 @@ local function latch(reason)
     latched = reason or "adapter_unsupported"
     latchFollowsRegistry = ActionKit.degrade(BBB, "cancel", latched)
     return latched
+end
+
+-- A refusal of the modern call. On Retail and WoW Forever the family moves to its guided row through
+-- the registry and nothing is latched off, as buying and posting fall back.
+local function refused(verdict)
+    if BBB.FIRST_OPEN == true then return ActionKit.degrade(BBB, "cancel", verdict) end
+    return latch(verdict)
 end
 
 -- ── The client surface, feature-detected per generation ─────────────────────
@@ -2516,20 +2542,12 @@ local function legacyCancelFee(bid)
     return math.floor((copperOf(bid) * rate) / 100)
 end
 
--- A row of the queue names its listing by index only: the sweep's record of it comes first, then
--- the owned read.
+-- A row of the queue has its listing's index and no bid, which the sweep's record of it holds.
 local function legacyBidOf(row)
     if type(row) ~= "table" then return 0 end
     if row.bidCopper ~= nil then return copperOf(row.bidCopper) end
-    local index = countOf(row.index)
-    if index == nil then return 0 end
     for _, entry in ipairs(scan and scan.resolved or {}) do
-        if entry.index == index and type(entry.fingerprint) == "table" then
-            return copperOf(entry.fingerprint.bidCopper)
-        end
-    end
-    for _, owned in ipairs(type(ownedSnapshot) == "table" and ownedSnapshot.rows or {}) do
-        if owned.index == index then return copperOf(owned.bidCopper) end
+        if entry.index == row.index then return copperOf(entry.fingerprint.bidCopper) end
     end
     return 0
 end
@@ -2537,19 +2555,13 @@ end
 -- The client could not be asked for the cost. It charges only where there is a bid, so a listing
 -- with none costs nothing; anything else is `unread`, which the confirmation refuses.
 local function unreadCost(row, id)
-    local bid = nil
-    if type(row) == "table" and row.bidCopper ~= nil then bid = copperOf(row.bidCopper) end
-    if bid == nil and type(row) == "table" and type(ownedSnapshot) == "table" then
-        local index = countOf(row.index)
-        for _, owned in ipairs(ownedSnapshot.rows or {}) do
-            if (id ~= nil and owned.auctionId == id)
-                or (id == nil and index ~= nil and owned.index == index) then
-                bid = copperOf(owned.bidCopper)
-                break
-            end
+    local bid = type(row) == "table" and row.bidCopper or nil
+    if bid == nil and id ~= nil then
+        for _, owned in ipairs(type(ownedSnapshot) == "table" and ownedSnapshot.rows or {}) do
+            if owned.auctionId == id then bid = owned.bidCopper break end
         end
     end
-    if bid == 0 then return { kind = "none" } end
+    if bid ~= nil and copperOf(bid) == 0 then return { kind = "none" } end
     return { kind = "unread" }
 end
 
@@ -2561,46 +2573,11 @@ function BBB:AHCancelCostNotice(row)
     local generation = generationOf(self)
     if generation == "legacy" then
         local fee = legacyCancelFee(legacyBidOf(row))
-        if fee > 0 then
-            local money = callable(BBB.FormatMoneyIcons) and BBB:FormatMoneyIcons(fee)
-                or tostring(fee)
-            return {
-                kind = "cost",
-                copper = fee,
-                forfeit = true,
-                sentence = BBB.FormatLabel("AH_CANCEL_COST_WITH_BID_FORFEIT",
-                    "cancelling costs %s and forfeits the deposit: this auction has a bid",
-                    money),
-            }
-        end
-        return {
-            kind = "forfeit",
-            sentence = BBB.LocaleLabel("AH_CANCEL_COST_FORFEIT",
-                "cancelling forfeits the deposit"),
-        }
+        if fee > 0 then return { kind = "cost", copper = fee, forfeit = true } end
+        return { kind = "forfeit" }
     end
     local ns = modernHouse()
     local id = type(row) == "table" and row.auctionId or nil
-    -- A queue row's index is the sweep's, so it resolves on the sweep's record first: the cost
-    -- shown must be that of the auction the press will cancel.
-    if id == nil and type(row) == "table" then
-        local index = countOf(row.index)
-        for _, entry in ipairs(scan and scan.resolved or {}) do
-            if index ~= nil and entry.index == index then
-                id = entry.auctionId
-                break
-            end
-        end
-    end
-    if id == nil and type(row) == "table" and type(ownedSnapshot) == "table" then
-        local index = countOf(row.index)
-        for _, owned in ipairs(ownedSnapshot.rows or {}) do
-            if index ~= nil and owned.index == index then
-                id = owned.auctionId
-                break
-            end
-        end
-    end
     -- Only while the read is out: a lost query must allow another press.
     if unreadBids[id] and waitStanding(frameClock()) then return { kind = "pending" } end
     if not ns or not callable(ns.GetCancelCost) or id == nil then return unreadCost(row, id) end
@@ -2620,16 +2597,7 @@ function BBB:AHCancelCostNotice(row)
         if lost then return { kind = "deposit", deposit = deposit } end
         return { kind = "none" }
     end
-    local money = callable(BBB.FormatMoneyIcons) and BBB:FormatMoneyIcons(copper)
-        or tostring(copper)
-    return {
-        kind = "cost",
-        copper = copper,
-        loses = lost or nil,
-        deposit = deposit,
-        sentence = BBB.FormatLabel("AH_CANCEL_COST_WITH_BID",
-            "cancelling costs %s: this auction has a bid", money),
-    }
+    return { kind = "cost", copper = copper, loses = lost or nil, deposit = deposit }
 end
 
 -- ── The revalidation ────────────────────────────────────────────────────────
@@ -2647,18 +2615,28 @@ local function resolvedRow(taskUid, index, auctionId)
     return nil
 end
 
+-- The owned rows by auction id, built once a snapshot: every checked row asks at each change of the
+-- list, and a seller can have thousands up.
+local function ownedById()
+    local byId = ownedSnapshot.byId
+    if byId == nil then
+        byId = {}
+        for _, row in ipairs(ownedSnapshot.rows or {}) do
+            if row.auctionId ~= nil and byId[row.auctionId] == nil then byId[row.auctionId] = row end
+        end
+        ownedSnapshot.byId = byId
+    end
+    return byId
+end
+
 -- The listing's current row. Legacy has only a position to go by, so the caller must still compare
 -- the fingerprint.
 local function liveOwned(built)
     if type(ownedSnapshot) ~= "table" or type(built) ~= "table" then return nil end
-    local id = built.auctionId
+    if built.auctionId ~= nil then return ownedById()[built.auctionId] end
     local at = built.ownerIndex or built.index
     for _, row in ipairs(ownedSnapshot.rows or {}) do
-        if id ~= nil then
-            if row.auctionId == id then return row end
-        elseif row.index == at then
-            return row
-        end
+        if row.index == at then return row end
     end
     return nil
 end
@@ -2905,7 +2883,9 @@ local function sharedKey(request, result)
     if type(result) == "table" and result.commodity == true then return readingKeyOf(itemId) end
     local cells = request.houseKey or {}
     local version = select(3, houseVersion({ auctionId = 0, itemId = itemId,
-        itemLevel = cells.itemLevel, itemSuffix = cells.itemSuffix }))
+        itemLevel = cells.itemLevel, itemSuffix = cells.itemSuffix,
+        craftedSecondaryStat1 = cells.craftedSecondaryStat1,
+        craftedSecondaryStat2 = cells.craftedSecondaryStat2 }))
     -- The bare id of an item with versions asked for none of them.
     if version ~= nil and request.houseKey == nil then return nil end
     if version == nil and ((cells.itemLevel or 0) ~= 0 or (cells.itemSuffix or 0) ~= 0)
@@ -3017,8 +2997,7 @@ function BBB:AHCancelRecheck(taskUid, index, settled, auctionId)
             if visitOver(self, visit) then ok, result, why2 = false, nil, "ah_closed" end
             shareAnswer(self, { itemId = built.itemId, suffixId = built.variant,
                 houseSuffix = built.houseSuffix, houseKey = built.houseKey }, ok, result, why2)
-            if ok and (tonumber(type(result) == "table" and result.pagesRead) or 0) > 0
-                and not (built.version ~= nil and setAsideOnly(result)) then
+            if ok and not saysNothing(result) and (tonumber(result.pagesRead) or 0) > 0 then
                 read = true
                 return settleRecheck(self, sweep, key, takeReading(self, key, answerOf(result)),
                     settled)
@@ -3128,7 +3107,7 @@ local function receiptRoom(self)
 end
 
 -- Everything the cancel call needs, checked against the client now, or nil and the refusal.
--- `request` is `{ taskUid, taskRevision, index, auctionId, action, itemName }`.
+-- `request` is `{ taskUid, taskRevision, index, auctionId, action }`.
 function BBB:AHCancelPrepare(request)
     if type(request) ~= "table" then return refuse("validation_failed") end
     local index = countOf(request.index)
@@ -3160,11 +3139,7 @@ function BBB:AHCancelPrepare(request)
     if character ~= nil then
         if not (callable(BBB.MatchesPlayerRegionCharacterKey)
             and BBB:MatchesPlayerRegionCharacterKey(character)) then
-            return refuse("wrong_character", {
-                sentence = BBB.FormatLabel("AH_CANCEL_BLOCK_WRONG_CHARACTER_NAMED",
-                    "this cancel was selected for %s", tostring(character)),
-                character = character,
-            })
+            return refuse("wrong_character", { character = character })
         end
     end
 
@@ -3205,10 +3180,10 @@ function BBB:AHCancelPrepare(request)
         local ns = modernHouse()
         if live.auctionId == nil then return refuse("item_absent") end
         -- The row is still on the list, so a no is the game refusing, for example a sold auction
-        -- waiting for its mail.
+        -- waiting for its mail. No answer is no yes.
         if callable(ns.CanCancelAuction) then
             local ok, allowed = pcall(ns.CanCancelAuction, live.auctionId)
-            if not ok or allowed == false then
+            if not ok or BBB.PlainValue(allowed) ~= true then
                 return refuse("client_refused", { gate = "C_AuctionHouse.CanCancelAuction" })
             end
         end
@@ -3224,8 +3199,10 @@ function BBB:AHCancelPrepare(request)
         index = generation == "legacy" and live.index or index,
         auctionId = live.auctionId,
         itemId = live.itemId,
-        itemName = request.itemName,
-        variant = built.variant,
+        -- As a post reads it (AHPost.lua), because the Ledger keeps an item's rows together by name.
+        itemName = select(2, guarded(self.AHSearchItemName, self, live.itemId)),
+        -- The version as the post lane files it, 0 for plain gear and nil where it cannot be told.
+        suffix = built.houseSuffix or built.houseKey and built.houseKey.itemSuffix or built.variant,
         count = live.count,
         unitCopper = live.unitCopper,
         totalCopper = live.buyoutCopper,
@@ -3242,6 +3219,10 @@ end
 
 -- The client's verdict is read through the pending-action token, so another addon's refusal at the
 -- same moment does not switch this one off.
+
+-- Every way the game may name the modern call in a refusal. UI/CancelScan.lua's press hears a late one by it.
+BBB.AH_CANCEL_CALLS = { "C_AuctionHouse.CancelAuction", "CancelAuction",
+    "C_AuctionHouse.CancelAuction()", "CancelAuction()" }
 
 local attempt = nil
 
@@ -3290,6 +3271,8 @@ local function commit(prepared)
             attempt.cancelCostCopper = cost
         end
         local token = ActionKit.armCall(BBB, prepared.taskUid, "CancelAuction")
+        -- From here on an error of ours loses only the game's answer (BBB:AHCancelConfirm).
+        prepared.sent = true
         -- The legacy call is undocumented, so one argument is an assumption and a raise is caught.
         local called, answered = pcall(fn, prepared.index)
         local verdict = ActionKit.refusalVerdict(BBB, token)
@@ -3327,7 +3310,9 @@ local function commit(prepared)
         local ok, quoted = pcall(ns.GetCancelCost, prepared.auctionId)
         if ok then cost = countOf(quoted) end
     end
-    if cost ~= nil and shown ~= nil and cost > shown then
+    -- A cost the client stopped telling since that check is not zero.
+    local untold = cost == nil and unreadCost(prepared.fingerprint, prepared.auctionId).kind == "unread"
+    if untold or (cost ~= nil and shown ~= nil and cost > shown) then
         return commitRefusal(prepared, "revalidation_diff", {
             diff = { field = "cancelCost", was = shown, now = cost } })
     end
@@ -3337,10 +3322,11 @@ local function commit(prepared)
     end
     local call = "C_AuctionHouse.CancelAuction"
     local token = ActionKit.armCall(BBB, prepared.taskUid, call)
+    prepared.sent = true
     local called = pcall(ns.CancelAuction, prepared.auctionId)
     local verdict = ActionKit.refusalVerdict(BBB, token)
     if verdict then
-        latch(verdict)
+        refused(verdict)
         return commitRefusal(prepared, verdict, { call = call })
     end
     if not called then
@@ -3369,22 +3355,6 @@ local function describe()
     }
 end
 
-local function dryRun(task)
-    if task == nil then return "no_task" end
-    local capability = BBB:AHCancelCapability()
-    if not capability.available then return "blocked_protection" end
-    if ActionKit.inCombat("open") then return "blocked_protection" end
-    if BBB:ActionMechanism("cancel") == "player-executes" then
-        return "blocked_protection"
-    end
-    if type(ownedSnapshot) ~= "table" then return "listing_unknown" end
-    return "ready"
-end
-
-local function prepare(task)
-    return BBB:AHCancelPrepare(task)
-end
-
 -- Records the generation the arm was made under, which the commit checks. No secure frame is
 -- involved.
 local function arm(prepared)
@@ -3395,24 +3365,14 @@ local function arm(prepared)
     return true
 end
 
-local function observe()
-    if not callable(BBB.AHCancelOutcome) then return nil end
-    local ok, outcome = pcall(BBB.AHCancelOutcome, BBB)
-    if not ok then return nil end
-    return outcome
-end
-
 -- Registered even where the client cannot cancel, so that `describe` gives the reason instead of
 -- `not_loaded`.
 BBB:RegisterActionAdapter({
     family = "cancel",
     enabled = adapterEnabled,
     describe = describe,
-    dryRun = dryRun,
-    prepare = prepare,
     arm = arm,
     commit = commit,
-    observe = observe,
 })
 
 -- The local task writes none.
@@ -3421,6 +3381,10 @@ local receipt = ActionKit.taskReceipt
 -- ── The observation window ──────────────────────────────────────────────────
 
 local lastOutcome = nil
+-- By auction, the cancels an error closed, and how many seconds the game may still answer one
+-- (`bookRefusedLate`).
+local refusedLate = {}
+local REFUSED_LATE_SECONDS = 60
 local settleAttempt
 
 -- Nil where it cannot be read, never 0: the refund is a subtraction and would book the player's
@@ -3444,14 +3408,14 @@ local function fingerprintMatches(fingerprint)
 end
 
 -- Legacy: gone means fewer alike than at the click, not none, because a player can post identical
--- stacks. Modern: the auction id is off the list. A sold auction stays on it until its mail
--- arrives, so that is marked `sold`.
+-- stacks. Modern: the auction id is off a list that describes every row, as in `reconcileQueue`. A
+-- sold auction stays on it until its mail arrives, so that is marked `sold`.
 local function listingGone(row)
     if row.auctionId ~= nil then
         if type(ownedSnapshot) ~= "table" then return false end
         local live = liveOwned({ auctionId = row.auctionId })
         if live ~= nil and live.saleStatus == 1 then row.sold = true end
-        return live == nil
+        return live == nil and not (ownedSnapshot.truncated or ownedSnapshot.incomplete)
     end
     local now = fingerprintMatches(row.fingerprint)
     if now == nil then return false end
@@ -3618,7 +3582,7 @@ settleAttempt = function(self)
         lane.cancelled = lane.cancelled + 1
         -- A price read before this may still count the listing just taken down.
         if callable(self.AHPostNoteCancelled) then
-            pcall(self.AHPostNoteCancelled, self, row.itemId, row.variant)
+            pcall(self.AHPostNoteCancelled, self, row.itemId, row.suffix)
         end
     end
 
@@ -3634,11 +3598,17 @@ settleAttempt = function(self)
         basis = basis,
         taskUid = row.taskUid,
         itemId = row.itemId,
+        suffix = row.suffix,
         count = row.count,
         totalCopper = row.totalCopper,
         cancelCostCopper = row.cancelCostCopper,
         refundedDepositCopper = refunded,
     }
+    if row.auctionId ~= nil then
+        row.endedAt = frameClock()
+        refusedLate[row.auctionId] = row.clientError ~= nil and row or nil
+        row.closedOn = lastOutcome
+    end
     attempt = nil
     disarmListWatch()
     watchMoney(self, false)
@@ -3671,6 +3641,40 @@ function BBB:AHCancelOutcome()
     return out
 end
 
+--- The game named our call as refused a moment after it had returned (modern house): nothing was cancelled, so
+--- the open attempt closes as refused by `word` and its listing is back on the list. Answers whether one was open.
+function BBB:AHCancelRefused(word)
+    local row = attempt
+    if row == nil or row.done or row.auctionId == nil or not refuseOnList(self, row) then return false end
+    row.blockReason = word
+    settleAttempt(self)
+    return true
+end
+
+-- An error that names no auction may have closed a cancel that was still on its way. The event names
+-- it, so it is booked now; what else moved the purse meanwhile is not known.
+local function bookRefusedLate(self, auctionId)
+    if auctionId == nil then return end
+    local row, open = refusedLate[auctionId], attempt
+    refusedLate[auctionId] = nil
+    -- A press since on the same auction is the one the event answers.
+    if row == nil or (open ~= nil and open.auctionId == auctionId) then return end
+    local now = frameClock()
+    if now == nil or row.endedAt == nil or now - row.endedAt > REFUSED_LATE_SECONDS then return end
+    row.refusal, row.heldError, row.blockReason, row.clientError = nil, nil, nil, nil
+    row.done, row.cancelled, row.moneyBefore = false, true, nil
+    local own, latest = row.closedOn, lastOutcome
+    attempt = row
+    settleAttempt(self)
+    local waits = open ~= nil and not open.done
+    -- The page takes a new outcome for the answer to the latest press.
+    if waits or latest ~= own then lastOutcome = latest end
+    if not waits then return end
+    attempt = open
+    armListWatch(self)
+    watchMoney(self, true)
+end
+
 function BBB:OnAHCancelAuctionCanceled(_event, auctionId)
     -- The event comes before the list is read again, so the row leaves the queue now.
     if auctionId ~= nil then lane.leaving[auctionId] = true end
@@ -3680,6 +3684,7 @@ function BBB:OnAHCancelAuctionCanceled(_event, auctionId)
         end
         pcall(reconcileQueue, self)
     end
+    bookRefusedLate(self, auctionId)
     if not attempt or attempt.done then return end
     -- The player may have cancelled another auction in the game's own window meanwhile.
     if attempt.auctionId ~= nil and auctionId ~= nil and auctionId ~= attempt.auctionId then
@@ -3769,8 +3774,8 @@ end
 
 -- Call this only from the OnClick handler of a button the player pressed. It reads the client's own
 -- list again with no query; where that fails it asks for the list and stops, and the next press
--- goes on. `opts` is `{ index, auctionId, itemName, shownCostCopper }`. Answers whether the call
--- was made, the result or the refusal word, and the difference behind a refusal.
+-- goes on. `opts` is `{ index, auctionId, shownCostCopper }`. Answers whether the call was made, the
+-- result or the refusal word, and the difference behind a refusal.
 function BBB:AHCancelConfirm(taskUid, opts)
     opts = opts or {}
     local index = countOf(opts.index)
@@ -3815,7 +3820,6 @@ function BBB:AHCancelConfirm(taskUid, opts)
         index = index,
         auctionId = opts.auctionId,
         action = action,
-        itemName = opts.itemName,
     })
     if not prepared then
         local reason = refusal and refusal.reason or "validation_failed"
@@ -3841,8 +3845,7 @@ function BBB:AHCancelConfirm(taskUid, opts)
         -- A cost the client would not tell is not zero.
         if type(notice) == "table" and notice.kind == "unread" then
             receipt(self, "task_blocked", taskUid, { reasonCode = "adapter_unsupported" })
-            return false, "adapter_unsupported", { reason = "adapter_unsupported",
-                sentence = self:AHCancelBlockText("adapter_unsupported") }
+            return false, "adapter_unsupported", { reason = "adapter_unsupported" }
         end
         prepared.shownCostCopper = shown
         local charged = (type(notice) == "table" and notice.kind == "cost"
@@ -3869,7 +3872,7 @@ function BBB:AHCancelConfirm(taskUid, opts)
         stamps = frozen,
         itemId = prepared.itemId,
         itemName = prepared.itemName,
-        variant = prepared.variant,
+        suffix = prepared.suffix,
         count = prepared.count,
         unitCopper = prepared.unitCopper,
         totalCopper = prepared.totalCopper,
@@ -3892,6 +3895,8 @@ function BBB:AHCancelConfirm(taskUid, opts)
 
     lane.cancelAt = frameClock()
     local ok, outcome = self:CommitAction("cancel", token)
+    -- An error of ours once the game had the call: the auction may be gone, so it is watched as any other.
+    if not ok and outcome == "commit_failed" and prepared.sent then ok, outcome = true, nil end
     if not ok then
         local reason = type(outcome) == "string" and outcome or "client_refused"
         if stillOpen() then

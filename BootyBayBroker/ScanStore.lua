@@ -152,7 +152,7 @@ local function readExports(store)
     return BBB.db.global[store or "exports"]
 end
 
--- ── The export's row formats, which `savedvars.rs` in the desktop app reads too ──
+-- ── The export's row formats, read in the desktop app by `savedvars/account/scans.rs` ──
 -- - packed (`svSchema` 3): `auctionsPacked`, strings of `packRows` rows, cells joined by `,` and
 --   rows by `;`; in `svSchema` 4 a row may have a sixth cell, the variant id (1 to 99999)
 -- - flat (`svSchema` 2): `auctionsFlat`, five numbers a listing in one array
@@ -464,9 +464,9 @@ end
 -- ── The readers ─────────────────────────────────────────────────────────────
 --
 -- They must not raise on any saved data, because drawing, pruning and login code calls them.
-local exportRowCount, exportRowTuple, exportRows
+local exportRowCount, exportRows
 do
-    local ceil, find, byte = math.ceil, string.find, string.byte
+    local find, byte = string.find, string.byte
     local SEMICOLON, COMMA = byte(";"), byte(",")
     -- Limits how far a hand-edited `packRows` can make one read walk.
     local PACK_ROWS_READ_MAX = 100000
@@ -531,31 +531,12 @@ do
         return nil
     end
 
-    -- On a packed envelope this walks the chunk from its start, so use `exportRows` to read them
-    -- all.
-    exportRowTuple = function(envelope, i)
-        if type(envelope) ~= "table" then return nil end
-        if type(envelope.auctionsPacked) == "table" then
-            local chunks, count, per = packedGeometry(envelope)
-            if not chunks or type(i) ~= "number" or i < 1 or i > count or i ~= floor(i) then
-                return nil
-            end
-            local chunkIndex = ceil(i / per)
-            local chunk = chunks[chunkIndex]
-            if type(chunk) ~= "string" then return nil end
-            local pos = 1
-            for _ = 2, i - (chunkIndex - 1) * per do
-                if pos > #chunk then return nil end
-                pos = packedRowAt(chunk, pos)
-            end
-            if pos > #chunk then return nil end
-            local _, a, b, c, d, e, f = packedRowAt(chunk, pos)
-            return a, b, c, d, e, f
-        end
+    -- One row of a flat or nested envelope.
+    local function exportRowTuple(envelope, i)
         local flat = envelope.auctionsFlat
         if type(flat) == "table" then
             local base = (i - 1) * EXPORT_ROW_STRIDE
-            if i < 1 or base + EXPORT_ROW_STRIDE > #flat then return nil end
+            if base + EXPORT_ROW_STRIDE > #flat then return nil end
             return flat[base + 1], flat[base + 2], flat[base + 3], flat[base + 4], flat[base + 5]
         end
         local nested = envelope.auctions
@@ -621,6 +602,13 @@ local function currentEnvelope(key, store)
     return envelope
 end
 
+-- When a stored scan was made, to weigh it against another: 0, the oldest, where nothing says or the
+-- time is ahead of the clock. Such a scan prices nothing, so it may keep none out that does.
+function shared.madeAt(envelope)
+    local at = BBB.NormalizeStamp(envelope, "scannedAt")
+    return BBB:HasPassed(at) and at or 0
+end
+
 -- In a pcall, because an error in a listener must never end a scan.
 local function notifyScanState()
     if BBB.OnScanStateChanged then pcall(BBB.OnScanStateChanged, BBB) end
@@ -682,8 +670,8 @@ end
 -- Tells the player how the scan ended. An automatic scan speaks only when it stored rows and the
 -- player's switch allows it; refusals are said only after a manual one. The formatters are checked
 -- first, because an error here would cost the scan and not just the sentence.
-local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, manual,
-                                  seen, listingsTotal, house, origin, facts)
+local function reportStoreOutcome(complete, stored, reason, count, manual, seen, listingsTotal,
+                                  origin, facts)
     if stored then
         if not (manual or (count and count > 0)) then return end
         if not manual and scanChatSwitchedOff() then return end
@@ -729,8 +717,8 @@ end
 local function adoptScanPrices(holder, stored, key, envelope)
     return shared.adoptScanPrices(holder, stored, key, envelope)
 end
-local function notifyScanSnapshotChanged(key, envelope)
-    return shared.notifyScanSnapshotChanged(key, envelope)
+local function notifyScanSnapshotChanged(key)
+    return shared.notifyScanSnapshotChanged(key)
 end
 local function closeScanPricesFor(key)
     return shared.closeScanPricesFor(key)
@@ -795,7 +783,7 @@ end
 
 -- Move a scan filed under a realm id to the realm's own key once its name is known. Two readings
 -- are never merged: the later one stays, and on a tie the one already at `to`.
-function shared.rekeyLocal(from, to, realm)
+function shared.rekeyLocal(from, to, realm, region)
     local g = BBB.db and BBB.db.global
     if type(g) ~= "table" or type(from) ~= "string" or type(to) ~= "string" or from == to then
         return 0
@@ -807,8 +795,8 @@ function shared.rekeyLocal(from, to, realm)
     if moving ~= nil then
         local held = store[to]
         if type(moving) == "table" and (type(held) ~= "table"
-            or BBB.NormalizeStamp(moving, "scannedAt") > BBB.NormalizeStamp(held, "scannedAt")) then
-            moving.realm = realm
+            or shared.madeAt(moving) > shared.madeAt(held)) then
+            moving.realm, moving.region = realm, region
             store[to] = moving
             writes[to] = rawequal(writes[from], moving) and moving or nil
             movedTo[moving] = to
@@ -816,6 +804,9 @@ function shared.rekeyLocal(from, to, realm)
         store[from], writes[from] = nil, nil
         count = count + 1
     end
+    -- What its goods stood at (ScanPrices.lua) is read under the scan's own key.
+    local levels = g.scanLevels
+    if type(levels) == "table" and levels.key == from then levels.key = to end
     local scanner = g.scanner
     local visit = type(scanner) == "table" and scanner.lastVisit or nil
     if type(visit) == "table" and visit.key == from then
@@ -984,7 +975,7 @@ local function lastScanEnvelope(self, key)
     local e = type(exports) == "table" and exports[key] or nil
     local h = type(held) == "table" and held[key] or nil
     if type(h) == "table" and (type(e) ~= "table"
-        or BBB.NormalizeStamp(h, "scannedAt") > BBB.NormalizeStamp(e, "scannedAt")) then
+        or shared.madeAt(h) > shared.madeAt(e)) then
         return h, true
     end
     if e ~= nil then return e, false end
@@ -1025,9 +1016,9 @@ local function visitStoredWhole(visit)
         and visit.stopReason == "replicate-complete" and banked ~= nil and banked > 0
 end
 
--- When the last scan was saved, for display. Once the desktop app has taken the stored scan away,
--- the last visit's start stands in and the second answer is true. Never use it for how long prices
--- count as fresh: that is `GetLastScanAt` alone.
+-- When the last saved scan was read, for display. Once the desktop app has taken the stored scan
+-- away, the last visit's start stands in and the second answer is true. Never use it for how long
+-- prices count as fresh: that is `GetLastScanAt` alone.
 function BBB:LastScanSavedAt()
     local at = self:GetLastScanAt()
     if at ~= nil then return at, false end
@@ -1083,6 +1074,18 @@ function BBB:GetLastScanListings()
     return self:GetLastScanRows()
 end
 
+-- What the game says of the realm that a WoW Forever scan is from: the realm id in the player's GUID
+-- and the ruleset, each nil where it did not say. The website refuses a Korean scan by the id of a
+-- Taiwanese realm. Its column takes no larger id, and it can have the addon read none.
+local function realmFacts()
+    local id = BBB.ClientCall(BBB.RegionRealmId, BBB)
+    if type(id) ~= "number" or id > 2147483647
+        or BBB.ClientCall(BBB.HelperRealmRowsOff, BBB) == true then
+        id = nil
+    end
+    return id, BBB.ClientCall(BBB.ForeverRuleset, BBB)
+end
+
 -- Whether a scan ending now could be filed under this character. `ReplicateScan.lua` asks before a
 -- whole-market request, because the server answers the account only once every 15 minutes and an
 -- answer that cannot be stored wastes it.
@@ -1103,7 +1106,7 @@ end
 -- to an unfinished one. Returns false and the refusal, or true, nil, the key, the envelope and, for
 -- a local write, the reading it replaced. `stats.walked` means that every listing was looked at; it
 -- is not stored. `stats.localOnly` keeps the write on this computer: another addon's answer must
--- set it, because nothing here can recognise one.
+-- set it, because nothing here can recognise one. `stats.readAt` is when the house answered.
 local function StoreExport(rows, region, stats)
     local self = BBB
     region = region or BBB:GetUploadRegionKey()
@@ -1148,6 +1151,9 @@ local function StoreExport(rows, region, stats)
     -- The desktop app refuses an envelope without `scannedAt`, and the write would still replace a
     -- good export.
     if not now then return false, "no-clock" end
+    -- A whole-market read can take minutes, and what the player did or looked up meanwhile is newer.
+    local scannedAt = stats and stats.readAt
+    if not scannedAt or scannedAt > now then scannedAt = now end
     local rowTotal = #rows
     local stated = stats and stats.rowCount
     if localOnly and type(stated) == "number" and stated >= 0 and stated < 2 ^ 53
@@ -1199,11 +1205,11 @@ local function StoreExport(rows, region, stats)
             if window > ceiling then window = ceiling end
             local margin = math.max(0,
                 BBB.StoredBound(BBB.SCAN_WINDOW_RENEWAL_MARGIN_SECONDS, 60 * 60))
-            earnsWindow = BBB.NormalizeStamp(prior, "scannedAt") <= now - (window - margin)
+            earnsWindow = shared.madeAt(prior) <= now - (window - margin)
         end
     end
     if not walked and not earnsWindow and priorRows > rowTotal and now
-        and BBB.NormalizeStamp(prior, "scannedAt") > now - keepBetter
+        and shared.madeAt(prior) > now - keepBetter
     then
         return false, "kept-better"
     end
@@ -1215,7 +1221,7 @@ local function StoreExport(rows, region, stats)
             faction = faction,
             gameVersion = BBB:GetGameVersion(),
             addonVersion = BBB.version,
-            scannedAt = now,
+            scannedAt = scannedAt,
             complete = complete,
             rowCount = rowTotal,
             origin = stats and stats.origin or nil,
@@ -1254,15 +1260,13 @@ local function StoreExport(rows, region, stats)
         -- `packExportEnvelope` sets it again for packed rows.
         svSchema = BBB.SV_SCHEMA,
         scanType = stats and stats.scanType or "getAll",
-        scannedAt = now,
+        scannedAt = scannedAt,
         -- The desktop app compares this with the time the player agreed to share.
         scanStartedAt = stats and stats.startedAt or nil,
         pagesSeen = stats and stats.pagesSeen or nil,
         listingsTotal = stats and stats.listingsTotal or nil,
         complete = complete,
-        -- Diagnostics. `resumable` says a resume was asked for, not that a checkpoint exists.
         stopReason = stats and stats.stopReason or nil,
-        resumable = stats and stats.resumable or false,
         seen = stats and stats.seen or nil,
         auctionsFlat = not packed and flattenExportRows(rows) or nil,
         priceSummary = not packed and buildPriceSummary(rows, stats and stats.priceSummary)
@@ -1292,7 +1296,14 @@ local function StoreExport(rows, region, stats)
     envelope.clientVersion = clientVersion
     envelope.clientBuild = clientBuild
     envelope.clientInterface = clientInterface
-    if packed then packExportEnvelope(envelope, rows, stats) end
+    if packed then
+        -- No desktop app that still reads the flat rows knows these three.
+        if envelope.gameVersion == "forever" then
+            envelope.guidRealmId, envelope.ruleset = realmFacts()
+            envelope.regionCertain = BBB:RegionCertain()
+        end
+        packExportEnvelope(envelope, rows, stats)
+    end
     -- A desktop app that cannot read this many rows then skips the scan whole. Without the stamp it
     -- would upload the first 200,000 rows, which breaks an item's listings apart.
     if (envelope.rowCount or #rows) > BBB.SCAN_WHOLE_READ_ROWS then
@@ -1644,8 +1655,6 @@ records.timeLeftBand = clampTimeLeft
 
 records.maxRows = scanMaxRows
 
-records.packing = exportPackingOpen
-
 records.variantsOpen = variantsOpen
 
 -- Only WoW Forever's scans become published prices, item by item. An unreadable version counts as
@@ -1709,6 +1718,7 @@ function records.store(rows, opts)
     local stats = opts.stats or {}
     stats.scanType = opts.scanType == "partial" and "partial" or "getAll"
     stats.startedAt = tonumber(opts.startedAt) or nil
+    stats.readAt = opts.readAt
     stats.house = opts.house
     if stats.priceSummary == nil then stats.priceSummary = opts.priceMap end
     if stats.packer == nil then stats.packer = opts.packer end
@@ -1752,12 +1762,12 @@ function records.store(rows, opts)
     if origin == "foreign" and not manual then
         if not stored then return stored, reason end
     else
-        reportStoreOutcome(stats.complete and true or false, stored, reason, count,
-            opts.uniqueCount, manual, nil, nil, opts.house, origin, facts)
+        reportStoreOutcome(stats.complete and true or false, stored, reason, count, manual, nil, nil,
+            origin, facts)
     end
     lastOutcome = {
         complete = stats.complete and true or false,
-        resumable = stats.resumable and true or false,
+        resumable = false,
         parked = false,
         stored = stored and true or false,
         reason = reason,

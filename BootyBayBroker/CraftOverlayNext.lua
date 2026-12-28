@@ -44,6 +44,11 @@ function N.moved()
     N.changed()
 end
 
+function N.repriced()
+    N.bags = N.bags + 1
+    N.changed(true)
+end
+
 function N.rerouted(rows)
     N.route = N.route + 1
     N.changed(rows)
@@ -65,6 +70,9 @@ function N.listen()
     if type(BBB.Containers) == "table" then ask(BBB.Containers.onLockChange, N.moved) end
     -- Goods bought and waiting in the mail count as held, but fire no bag event.
     ask(BBB.BoughtWatch, BBB, N.moved)
+    -- New prices move the rows too, and which parts are cheaper made.
+    ask(BBB.RegisterPriceSourcesListener, BBB, N.repriced)
+    ask(BBB.RegisterScanSnapshotListener, BBB, N.repriced)
     ask(BBB.LevelingWatch, BBB, function(reason)
         -- The events above cover the bags, and bags move no step.
         if reason == "bags" or reason == "solving" then return end
@@ -207,10 +215,16 @@ local function queueMark()
     return table.concat(out, ",")
 end
 
+-- What turns a part from made to bought with nothing in the bags or the queue's rows moved: the price
+-- switch and the player's own choice.
+local function waysMark()
+    return tostring((ask(BBB.CraftOverlayBasis, BBB))) .. "|" .. tostring((ask(BBB.CraftQueueSerial, BBB)))
+end
+
 -- The player's own queued crafts of the open profession, none on cooldown: the first the bags cover
 -- a craft of, and the first whatever it lacks.
 local function queued(line)
-    local mark = line.name .. "|" .. N.bags .. "|" .. queueMark()
+    local mark = line.name .. "|" .. N.bags .. "|" .. waysMark() .. "|" .. queueMark()
     if N.next.mark ~= mark then
         local ready, first = nil, nil
         local rows = mark:sub(-1) ~= "|" and ask(BBB.CraftQueueViewRows, BBB, nil, nil, {}) or nil
@@ -397,7 +411,7 @@ end
 
 -- How many different items, not units, the queue lacks for this recipe; nil where the count failed.
 local function toBuy(record)
-    local mark = record.key .. "|" .. N.bags .. "|" .. queueMark()
+    local mark = record.key .. "|" .. N.bags .. "|" .. waysMark() .. "|" .. queueMark()
     if N.buy.mark ~= mark then
         local short, queue, carried, unread = shortfall()
         local mine, count = short ~= nil and drawsOn(record, queue, carried) or {}, 0

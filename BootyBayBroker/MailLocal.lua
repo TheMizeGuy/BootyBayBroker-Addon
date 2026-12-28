@@ -86,9 +86,10 @@ local function number(raw)
     return value
 end
 
-local function fn(namespace, member, global)
-    local ns = rawget(_G, namespace)
-    local found = type(ns) == "table" and rawget(ns, member) or rawget(_G, global or member)
+-- A call of the client's `C_Item`, or nil.
+local function itemCall(name)
+    local ns = rawget(_G, "C_Item")
+    local found = type(ns) == "table" and rawget(ns, name)
     return callable(found) and found or nil
 end
 
@@ -242,7 +243,7 @@ function L.kindOf(itemId, memo)
     local held = memo.kinds[itemId]
     if held ~= nil then return held or nil end
     local kind = false
-    local instant = fn("C_Item", "GetItemInfoInstant")
+    local instant = itemCall("GetItemInfoInstant")
     local ok, _, _, _, _, _, classId, subclassId = pcall(instant or error, itemId)
     classId, subclassId = ok and number(classId) or nil, ok and number(subclassId) or nil
     if classId == L.GEM then subclassId = nil end
@@ -250,11 +251,10 @@ function L.kindOf(itemId, memo)
         local id = subclassId and (classId .. ":" .. subclassId) or tostring(classId)
         kind = memo.byKind[id]
         if kind == nil then
-            local read = subclassId and fn("C_Item", "GetItemSubClassInfo") or fn("C_Item", "GetItemClassInfo")
+            local read = itemCall(subclassId and "GetItemSubClassInfo" or "GetItemClassInfo")
             local named, name = pcall(read or error, classId, subclassId)
             name = named and plain(name) or nil
-            kind = type(name) == "string" and name ~= ""
-                and { id = id, name = name, classId = classId, subclassId = subclassId } or false
+            kind = type(name) == "string" and name ~= "" and { id = id, name = name } or false
             memo.byKind[id] = kind
         end
     end
@@ -482,7 +482,7 @@ end
 
 -- An item's name, quality and bind type, nothing before the client has loaded it.
 local function infoOf(itemId)
-    local read = { pcall(fn("C_Item", "GetItemInfo") or error, itemId) }
+    local read = { pcall(itemCall("GetItemInfo") or error, itemId) }
     local name = read[1] and plain(read[2]) or nil
     if type(name) ~= "string" then return nil end
     return name, number(read[4]), number(read[15])
@@ -499,7 +499,7 @@ local function spareInBank(itemId, of, memo)
         or ask("LogisticsIgnored", "i:" .. itemId) == true then
         return 0
     end
-    local read = fn("C_Item", "GetItemCount") or error
+    local read = itemCall("GetItemCount") or error
     local okAll, all = pcall(read, itemId, true, false, true)
     local okBags, bags = pcall(read, itemId)
     all, bags = okAll and number(all) or 0, okBags and number(bags) or 0
@@ -510,7 +510,7 @@ end
 
 -- How many units fill a stack of an item; no number does where the client does not say.
 local function fullStack(itemId)
-    local ok, full = pcall(fn("C_Item", "GetItemMaxStackSizeByID") or error, itemId)
+    local ok, full = pcall(itemCall("GetItemMaxStackSizeByID") or error, itemId)
     return ok and number(full) or math.huge
 end
 
@@ -818,7 +818,7 @@ end
 local function nextOf(order, cap)
     local first = order[1]
     if first == nil then return nil end
-    local mail = { recipient = first.to.name, class = first.to.class, own = first.to.own, stacks = {}, lit = {} }
+    local mail = { recipient = first.to.name, stacks = {}, lit = {} }
     for i = 1, math.min(cap, #first.stacks) do
         local entry = first.stacks[i]
         mail.stacks[i] = entry.stack
@@ -927,7 +927,7 @@ function L.walk()
     out.next = nextOf(mails.order, cap)
     for itemId in pairs(memo.loading) do
         out.loading = true
-        local request = fn("C_Item", "RequestLoadItemDataByID")
+        local request = itemCall("RequestLoadItemDataByID")
         if request ~= nil then pcall(request, itemId) end
     end
     return out
@@ -1145,6 +1145,7 @@ do
         if L.reading ~= nil and L.reading.priced then changed() end
     end
     ask("RegisterPriceSourcesListener", repriced)
+    ask("RegisterScanSnapshotListener", repriced)
     ask("OnPreferenceChanged", repriced)
     local handlers = {
         BAG_UPDATE_DELAYED = changed, ITEM_LOCK_CHANGED = changed,
@@ -1169,8 +1170,9 @@ do
             L.line, L.lineAt = words, now()
             explain()
         end,
-        GET_ITEM_INFO_RECEIVED = function()
-            if L.reading ~= nil and L.reading.loading then changed() end
+        -- A refused one is no news, and reading the bags again would only ask for it again.
+        GET_ITEM_INFO_RECEIVED = function(_, _, loaded)
+            if loaded ~= false and L.reading ~= nil and L.reading.loading then changed() end
         end,
     }
     local create = rawget(_G, "CreateFrame")

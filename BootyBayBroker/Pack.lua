@@ -1,14 +1,14 @@
 -- Pack v1, the byte codec for prices and scan snapshots: "BBP1", a kind byte, the kind's fields,
 -- itemId-ascending delta-coded rows and a Fletcher-32 trailer. The desktop app's pack.rs must write
--- and read the same bytes; test_pack.lua pins them. A failure returns nil and a reason, never a
--- partial record.
+-- and read the same bytes; test_pack.lua pins them. The addon writes scans alone, so the writer of
+-- prices is the tests' (support/pack_writer.lua). A failure returns nil and a reason, never a partial
+-- record.
 local _, BBB = ...
 
 local Pack = {}
 BBB.Pack = Pack
 
 local MAGIC = "BBP1"
-Pack.MAGIC = MAGIC
 Pack.KIND_PRICES = 1
 Pack.KIND_SCAN = 2
 Pack.TEXT_PREFIX = "BBB1!"
@@ -95,7 +95,7 @@ local function seal(out)
     return body .. trailerBytes(s2, s1)
 end
 
--- ── encoders ──────────────────────────────────────────────────────────────────
+-- ── the encoder ───────────────────────────────────────────────────────────────
 
 -- Sorts `ids` in place; nil when one is not a positive safe integer or appears twice.
 local function sortedIds(ids)
@@ -107,69 +107,6 @@ local function sortedIds(ids)
         prev = id
     end
     return ids
-end
-
--- `fields[1]` must be "itemId", and every row's first cell is that item's id. A missing cell is
--- written as 0.
-function Pack.encodePrices(chunk)
-    if type(chunk) ~= "table" then return nil, "shape" end
-    local fields = chunk.fields
-    if type(fields) ~= "table" or #fields < 1 or #fields > Pack.MAX_FIELDS
-        or fields[1] ~= "itemId" then
-        return nil, "fields"
-    end
-    local data = chunk.data
-    if type(data) ~= "table" or #data > Pack.MAX_ROWS then return nil, "rows" end
-    local downloadTime = chunk.downloadTime
-    if not isCount(downloadTime) then return nil, "downloadTime" end
-    local expiresAt = chunk.expiresAt or 0
-    if not isCount(expiresAt) then return nil, "expiresAt" end
-    local observedAt = chunk.observedAt or 0
-    if not isCount(observedAt) then return nil, "observedAt" end
-    local observed = chunk.itemObservedAt
-    if observed ~= nil and type(observed) ~= "table" then return nil, "itemObservedAt" end
-
-    local byId, ids = {}, {}
-    for i = 1, #data do
-        local row = data[i]
-        if type(row) ~= "table" then return nil, "row" end
-        local id = row[1]
-        if byId[id] ~= nil then return nil, "duplicate" end
-        byId[id] = row
-        ids[#ids + 1] = id
-    end
-    if not sortedIds(ids) then return nil, "itemId" end
-
-    local out = { MAGIC, char(Pack.KIND_PRICES) }
-    if not (putString(out, chunk.key) and putString(out, chunk.gameVersion or "")
-        and putString(out, chunk.deliveryMode or "")
-        and putVarint(out, downloadTime) and putVarint(out, expiresAt)
-        and putVarint(out, observedAt) and putString(out, chunk.token or "")
-        and putVarint(out, #fields)) then
-        return nil, "header"
-    end
-    for i = 1, #fields do
-        if not putString(out, fields[i]) then return nil, "fields" end
-    end
-    if not putVarint(out, #ids) then return nil, "rows" end
-    local prev = 0
-    for i = 1, #ids do
-        local id = ids[i]
-        local row = byId[id]
-        if not putVarint(out, id - prev) then return nil, "itemId" end
-        prev = id
-        for f = 2, #fields do
-            local cell = row[f]
-            if cell == nil then cell = 0 end
-            if not isCount(cell) then return nil, "cell" end
-            if not putVarint(out, cell) then return nil, "cell" end
-        end
-        local ago = 0
-        local at = observed and observed[id]
-        if isCount(at) and at > 0 and at <= downloadTime then ago = downloadTime - at + 1 end
-        if not putVarint(out, ago) then return nil, "observed" end
-    end
-    return seal(out)
 end
 
 -- `{ key=, gameVersion=, scannedAt=, prices={[itemId]=unitBuyout} }`
@@ -354,25 +291,6 @@ local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 local B64_VALUE = {}
 for i = 1, 64 do B64_VALUE[byte(B64, i)] = i - 1 end
 
-local function base64Encode(s)
-    local out = {}
-    local len = #s
-    local i = 1
-    while i <= len do
-        local a, b, c = byte(s, i, i + 2)
-        local n = a * 65536 + (b or 0) * 256 + (c or 0)
-        local c1 = floor(n / 262144)
-        local c2 = floor(n / 4096) % 64
-        local c3 = floor(n / 64) % 64
-        local c4 = n % 64
-        out[#out + 1] = B64:sub(c1 + 1, c1 + 1) .. B64:sub(c2 + 1, c2 + 1)
-        if b then out[#out + 1] = B64:sub(c3 + 1, c3 + 1) end
-        if c then out[#out + 1] = B64:sub(c4 + 1, c4 + 1) end
-        i = i + 3
-    end
-    return table.concat(out)
-end
-
 local function base64Decode(s)
     local out, acc, bits = {}, 0, 0
     for i = 1, #s do
@@ -393,11 +311,6 @@ local function base64Decode(s)
         end
     end
     return table.concat(out)
-end
-
-function Pack.encodeText(bytes)
-    if type(bytes) ~= "string" then return nil, "type" end
-    return Pack.TEXT_PREFIX .. base64Encode(bytes)
 end
 
 -- The six whitespace bytes are spelled out because `%s` follows the C locale, and pack.rs
@@ -476,7 +389,3 @@ function Pack.unescapeComm(text)
     end
     return table.concat(out)
 end
-
-Pack.fletcher32 = function(s) return fletcher32(s, #s) end
-Pack.putVarint = putVarint
-Pack.getVarint = function(s, pos) return getVarint(s, pos or 1, #s) end

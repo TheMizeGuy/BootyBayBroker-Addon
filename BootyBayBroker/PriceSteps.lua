@@ -26,16 +26,16 @@ local function heldRow(row)
 end
 
 --- The steps of a modern search answer, cheapest first, at most `most` of them: `{ unit, units,
---- own, listings, held, bait, unread }`. `units` includes the player's own (`own`); `listings`
---- counts other sellers' only; `held` marks a price the buy lane never buys at. Rows over the
---- line's max price are steps too. The second answer is the bait verdict behind the `bait` marks.
+--- own, held, bait, unread }`. `units` includes the player's own (`own`); `held` marks a price the
+--- buy lane never buys at. Rows over the line's max price are steps too. The second answer is the
+--- bait verdict behind the `bait` marks.
 function BBB:PriceStepsOf(result, most)
     if type(result) ~= "table" or type(result.rows) ~= "table" then return nil end
     local byUnit, prices, heldFrom = {}, {}, nil
     local function stepAt(unit)
         local step = byUnit[unit]
         if step == nil then
-            step = { unit = unit, units = 0, own = 0, listings = 0, others = 0 }
+            step = { unit = unit, units = 0, own = 0, others = 0 }
             byUnit[unit] = step
             prices[#prices + 1] = unit
         end
@@ -50,8 +50,6 @@ function BBB:PriceStepsOf(result, most)
                 if unit >= 1 then
                     local step = stepAt(unit)
                     step.others = step.others + count
-                    step.listings = step.listings
-                        + (tonumber(row.perAuctionCopper) ~= nil and count or 1)
                     if row.hasAllInfo == false or row.ownerUnread == true then step.unread = true end
                     if heldRow(row) and (heldFrom == nil or unit < heldFrom) then heldFrom = unit end
                 end
@@ -151,7 +149,7 @@ function BBB.PriceStepsOfLevels(levels, verdict, most)
     local function stepAt(unit)
         local step = byUnit[unit]
         if step == nil then
-            step = { unit = unit, units = 0, own = 0, listings = 0, others = 0 }
+            step = { unit = unit, units = 0, own = 0, others = 0 }
             byUnit[unit] = step
             prices[#prices + 1] = unit
         end

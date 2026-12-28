@@ -102,9 +102,6 @@ local TEXT = {
         return label("UI_DASH_VALUE_NOT_HERE", "Not priced at this auction house")
     end,
     unreadable = function() return label("UI_DASH_BLOCK_UNREADABLE", "Could not be read") end,
-    ledgerUnrecorded = function()
-        return label("UI_DASH_LEDGER_UNRECORDED", "Recorded once the desktop app is connected")
-    end,
     ledgerOff = function() return label("UI_DASH_LEDGER_OFF", "Transaction recording is off") end,
     -- A clause beside the trades, or nil until the ledger passes its warning share.
     ledgerNearlyFull = function(percent)
@@ -514,10 +511,6 @@ local function appText(version)
     return BBB.FormatLabel("UI_DASH_STATUS_APP_VERSION", "v%s", version)
 end
 
-local function dayUtcText(day)
-    return BBB.FormatLabel("UI_DASH_DAY_UTC", "%s UTC", day)
-end
-
 -- The Ledger's own keys, so one kind reads the same on both pages.
 local KIND_TEXT = {
     sale_invoice_observed = function() return label("UI_LEDGER_KIND_SALE", "Sold") end,
@@ -690,17 +683,17 @@ end
 
 -- ── Money ───────────────────────────────────────────────────────────────────
 
--- A type role's size, asked of the theme once a paint (`lay.sizes`): each answer is a table of its own,
--- and a paint with its layouts asks for one with nearly every figure.
+-- A type role's size, asked of the theme once a paint (`lay.sizes`): it reads the client's scale each
+-- time, and a paint with its layouts asks for one with nearly every figure.
 lay.sizes = {}
 
 local function numberSize(token)
     token = token or "num"
     if lay.sizes[token] ~= nil then return lay.sizes[token] end
     local t, size = UI.Theme, 12
-    if type(t) == "table" and type(t.font) == "function" then
-        local ok, d = pcall(t.font, token)
-        if ok and type(d) == "table" and type(d.size) == "number" then size = d.size end
+    if type(t) == "table" and type(t.fontSize) == "function" then
+        local ok, answer = pcall(t.fontSize, token)
+        if ok and type(answer) == "number" then size = answer end
     end
     lay.sizes[token] = size
     return size
@@ -738,6 +731,7 @@ end
 -- A Top items row's money: a trade's net with its sign, a holding's worth with none.
 function lay.topMoney(item, tight)
     if item.held then return moneyString(item.worth or 0, numberSize("num"), tight) end
+    if item.unpriced then return TEXT.dash() end
     return signedString(item.net or 0, numberSize("num"), tight)
 end
 
@@ -860,9 +854,7 @@ local function bucketLabel(series, index, span)
         if (span or 0) <= 24 then return clock(epoch) end
         return shortDate(epoch, false)
     end
-    local day = shortDate(epoch, true)
-    if day and not series.labelUtc then return dayUtcText(day) end
-    return day
+    return shortDate(epoch, true)
 end
 
 local function bucketStamp(series, index)
@@ -1066,12 +1058,11 @@ local function listedName(c, onePlace)
     return name
 end
 
-local function selectWindowSection(id)
-    local win = view.window
-    if type(win) ~= "table" or type(win.Select) ~= "function" then return false end
-    -- A section the player hid is neither opened nor acted on.
+-- Wherever it is: an auction house list stands on the house's own tab while that is open. A section
+-- the player hid is neither opened nor acted on.
+local function openSection(id)
     if type(UI.SectionReachable) == "function" and not UI.SectionReachable(id) then return false end
-    return (pcall(win.Select, win, id, true))
+    return type(UI.ShowSection) == "function" and UI.ShowSection(id) == true
 end
 
 -- The charts' measures and helpers, in one table because this file is near Lua 5.1's limit of 200
@@ -1285,8 +1276,8 @@ function chart.hairline(texture, pixels, axis)
     return pixels
 end
 
--- The area under the gold line, fading out at the bottom. Tries the two gradient calls clients have
--- had, then a flat fill.
+-- The area under the gold line, fading out at the bottom, or flat where the client draws no
+-- gradient.
 function chart.fill(column, r, g, b)
     if r == nil or type(column) ~= "table" then return false end
     -- Without the client's own snapping, a column keeps its whole number of pixels wherever the
@@ -1301,10 +1292,6 @@ function chart.fill(column, r, g, b)
             and call(column, "SetGradient", "VERTICAL", foot, top) then
             return true
         end
-    end
-    if type(column.SetGradientAlpha) == "function" and paint(column, 1, 1, 1, 1)
-        and call(column, "SetGradientAlpha", "VERTICAL", r, g, b, 0, r, g, b, chart.FILL_TOP) then
-        return true
     end
     return paint(column, r, g, b, chart.FILL_FLAT)
 end
@@ -1684,7 +1671,7 @@ end
 -- the name, else "i:<id>". The Ledger holds only the playing character's rows, so callers check
 -- that first.
 local function openLedgerOn(itemName, itemId)
-    if not selectWindowSection("ledger") then return false end
+    if not openSection("ledger") then return false end
     local key = itemName
     if (type(key) ~= "string" or key == "") and itemId ~= nil then key = "i:" .. tostring(itemId) end
     if key ~= nil and type(BBB.DrillLedgerItem) == "function" then
@@ -1773,7 +1760,10 @@ local function buildTopCard(surface)
                 if top.played then openLedgerOn(top.itemName, top.itemId) end
             end })
         if row.item ~= nil then
-            call(row.item, "HookScript", "OnEnter", function() topRowTooltip(row) end)
+            call(row.item, "HookScript", "OnEnter", function(self)
+                topRowTooltip(row)
+                if row.top ~= nil and not row.top.played then otherCharacterLine(self, row.top.character) end
+            end)
         end
         row.stripe = newTexture(body, "BACKGROUND")
         chart.ink(row.stripe, i % 2 == 0 and "bg.rowAlt" or "bg.row")
@@ -1795,7 +1785,7 @@ local function buildRecentCard(surface)
     local card = newCard(surface, TEXT.recentTitle)
     if card == nil then return nil end
     card.open = UI.Button(card, { kind = "ghost", size = "lg", width = 96,
-        onClick = function() selectWindowSection("ledger") end })
+        onClick = function() openSection("ledger") end })
     if card.open ~= nil then
         -- In a live press's ink, where a caption a step down reads as a greyed one.
         card.open.text = newLabel(card.open, "small", BBB.FIRST_OPEN and "text.hi" or "text.mid",
@@ -1868,7 +1858,7 @@ local function buildTodoCard(surface)
         local row = UI.Button(card, { kind = "ghost", border = false, width = 180,
             height = ROW_H,
             onClick = function(self)
-                if self.section then selectWindowSection(self.section) end
+                if self.section then openSection(self.section) end
             end })
         if row ~= nil then
             row.glyph = newLabel(row, "small", "text.hi", "LEFT", { width = 14 })
@@ -1907,7 +1897,7 @@ local function buildStartCard(surface)
         -- they line up.
         step.press = UI.Button(card, { kind = "secondary", size = "lg",
             onClick = function(self)
-                if self.section and selectWindowSection(self.section) and self.section == "warehouse"
+                if self.section and openSection(self.section) and self.section == "warehouse"
                     and type(BBB.SelectWarehouseTab) == "function" then
                     BBB:SelectWarehouseTab("rules")
                 end
@@ -1946,7 +1936,7 @@ local function buildCharsCard(surface)
     for i = 1, CHAR_ROWS + 1 do
         local row = {}
         local total = i > CHAR_ROWS
-        local on = total and card.foot or body
+        local on = card.foot
         if not total then
             row.button = UI.Button(body, { kind = "ghost", border = false, width = 200,
                 height = ROW_H,
@@ -1954,10 +1944,13 @@ local function buildCharsCard(surface)
                     if self.scopeKey then BBB:SetDashboardScope(self.scopeKey) end
                 end })
             local index = i
-            hookTooltip(row.button, function(tip) return charTooltip(tip, index) end)
+            hookTooltip(row.button, function(tip) return charTooltip(tip, index) end, true)
             row.stripe = newTexture(body, "BACKGROUND")
             chart.ink(row.stripe, i % 2 == 0 and "bg.rowAlt" or "bg.row")
+            -- On the press, whose light would hide words that stand beneath it.
+            on = row.button
         end
+        on = on or body
         row.name = newLabel(on, "body", "text.hi", "LEFT")
         row.gold = newLabel(on, "num", "text.hi", "RIGHT")
         row.mail = newLabel(on, "num", "text.mid", "RIGHT")
@@ -2149,21 +2142,21 @@ local function quoteAge(quote)
 end
 lay.quoteAge = quoteAge
 
--- A sum shows its oldest price's age, and says so where the prices differ in time or source.
+-- A sum shows its oldest price's age, and says so where the prices differ in time or source, or where
+-- an age has no "updated" and would read as that of the bags or the bank named above it.
 local function valueAgeText(block)
     if type(block) ~= "table" then return nil end
     local age = quoteAge(block.quote)
     if age == nil then return nil end
     if block.mixed then return mixedText(age) end
-    if block.spread then return oldestText(age) end
+    if block.spread or BBB.FIRST_OPEN == true then return oldestText(age) end
     return age
 end
 
 -- What a ledger that records nothing says instead of its figures: a zero would read as "nothing
 -- traded".
 local LEDGER_REASON = {
-    unrecorded = TEXT.ledgerUnrecorded, off = TEXT.ledgerOff,
-    unplayed = TEXT.ledgerUnplayed, unreadable = TEXT.ledgerUnreadable,
+    off = TEXT.ledgerOff, unplayed = TEXT.ledgerUnplayed, unreadable = TEXT.ledgerUnreadable,
 }
 
 -- "full" is no reason to hide the figures; the profit tile adds a warning instead.
@@ -2440,6 +2433,8 @@ end
 local function paintGold(model)
     local card = view.gold
     if card == nil or card.plot == nil then return end
+    -- A pointer that rests on the chart reads what is drawn there now.
+    view.hover = nil
     local plot = card.plot
     local record = view.plots.gold
     record.redraws = record.redraws + 1
@@ -2680,6 +2675,7 @@ end
 local function paintFlow(model)
     local card = view.flow
     if card == nil then return end
+    view.hover = nil
     local plot = card.plot
     if plot ~= nil then chart.tintFlow(plot) end
     local ledger = type(model.ledger) == "table" and model.ledger or {}
@@ -2827,7 +2823,7 @@ local function paintFlow(model)
     -- Day bars over a range of hours: each date stands under the middle of its bar. The newest is
     -- always named, an oldest part-day under twelve hours is not, and `chart.evenTicks` thins the
     -- rest. Every other range uses the round times.
-    local axis = { seconds = flow.seconds, firstBucket = first, labelUtc = flow.labelUtc }
+    local axis = { seconds = flow.seconds, firstBucket = first }
     local seconds = tonumber(flow.seconds) or 0
     local ticks = nil
     if per * seconds >= 86400 and seconds < 86400 then
@@ -2878,15 +2874,20 @@ function lay.topHeld(model)
     return out
 end
 
+-- With the stored name, because a sale read from its letter has no id. On Retail the quality tiers of a
+-- reagent share one name, so there the words stand alone: looked up, they would find any tier.
+function lay.setItem(cell, id, name)
+    pcall(cell.SetItem, cell, id, nil, name, id == nil and BBB.IS_RETAIL == true)
+end
+
 local function paintTop(model)
     local card = view.top
     if card == nil then return end
     local ledger = type(model.ledger) == "table" and model.ledger or {}
-    -- Another character's rows beside "Recorded once the desktop app is connected" would contradict
-    -- it.
+    -- Another character's rows beside "Transaction recording is off" would contradict it.
     local reason = ledgerReason(ledger)
     local held = lay.topHeld(model)
-    local top = held or (reason == nil and ledger.top) or {}
+    local top = held or reason == nil and ledger.top or {}
     local shown = 0
     -- Where any row was both sold and bought, every row shows both counts ("3 / 0").
     local both = false
@@ -2900,8 +2901,7 @@ local function paintTop(model)
         if item ~= nil then
             shown = shown + 1
             if row.item then
-                -- With the stored name, because a sale read from its mailbox invoice has no id.
-                pcall(row.item.SetItem, row.item, item.itemId, nil, item.itemName)
+                lay.setItem(row.item, item.itemId, item.itemName)
                 show(row.item, true)
             end
             -- Both counts: one alone, beside a net that came from the other, would misread the row.
@@ -2966,7 +2966,7 @@ local function paintRecent(model)
             shown = shown + 1
             setValue(row.when, whenText(entry.at, model.now))
             if row.item then
-                pcall(row.item.SetItem, row.item, entry.itemId, nil, entry.itemName)
+                lay.setItem(row.item, entry.itemId, entry.itemName)
                 show(row.item, true)
             end
             setValue(row.kind, kindText(entry))
@@ -3552,7 +3552,6 @@ local function layoutTop(card, width, height)
         show(row.qty, visible)
         show(row.value, visible)
     end
-    view.topFit = fit
     place(card.note, card, PAD, wellFoot + 4, inner)
     local bare = chart.sentence(card, width)
     return shownRows > 0 and PAIR_H or bare
@@ -3582,7 +3581,6 @@ layoutFlow = function(card, width)
         if word > widest then widest = word end
     end
     local lines = widest > third - 4
-    card._footLines = lines
     local wellTop = PAD + TITLE_H + 6
     local footH = (lines and 3 or 2) * LINE_H
     local footY
@@ -3990,7 +3988,6 @@ function lay.header(width)
             header._scopeW = scopeW
             header:Mount("actions", scope, scopeW)
         end
-        header._scopeRight = width
     end
     local ok, h = pcall(header.Layout, header)
     view.headerHeight = (ok and tonumber(h)) or 0
@@ -4364,7 +4361,6 @@ function lay.page()
         place(tile, surface, col * (tileW + GAP), y + rowIndex * (kpiH + GAP),
             col == perRow - 1 and lastW or tileW, kpiH)
     end
-    view.kpiHeight = kpiH
     view.kpiAcross = perRow
     local tileRows = math.ceil(#order / perRow)
     y = y + tileRows * kpiH + (tileRows - 1) * GAP + rowGap
@@ -4986,10 +4982,17 @@ function lay.metaTooltip(tip)
 end
 
 -- Whether a click on the Item value opens the list it sums (UI/ViewHoldings.lua), in a Ledger the
--- player has not hidden.
+-- player has not hidden. That list is of the characters these prices are for, so one picked from
+-- elsewhere has none.
 function lay.holdingsOffered()
-    local held = UI.Holdings
-    return type(held) == "table" and held.offered("holdings") and UI.SectionReachable("ledger")
+    local held, model = UI.Holdings, view.model
+    if type(held) ~= "table" or not held.offered("holdings") or not UI.SectionReachable("ledger") then
+        return false
+    end
+    if type(model) ~= "table" or lay.playing(model) then return true end
+    local items = type(model.items) == "table" and model.items.perCharacter or nil
+    local detail = type(items) == "table" and items[model.scope] or nil
+    return type(detail) == "table" and detail.market == "here"
 end
 
 -- That list, on the characters the page shows.
@@ -4997,7 +5000,7 @@ function lay.openHoldings()
     if not lay.holdingsOffered() or not BBB:OpenHoldings(view.scope ~= "all" and view.scope or nil) then
         return false
     end
-    return selectWindowSection("ledger")
+    return openSection("ledger")
 end
 
 -- Whether a click on Net opens what it leaves after costs, the Ledger's Profit view (UI/ViewProfit.lua), in
@@ -5252,7 +5255,7 @@ local function buildSection(container, win)
         local range = type(view.model) == "table" and view.model.range or nil
         local span = type(range) == "table" and tonumber(range.buckets) and tonumber(range.seconds)
             and range.buckets * range.seconds or nil
-        if BBB:OpenLedgerProfit(span) then selectWindowSection("ledger") end
+        if BBB:OpenLedgerProfit(span) then openSection("ledger") end
     end)
     view.gold = buildGoldCard(surface)
     view.flow = buildFlowCard(surface)
@@ -5360,12 +5363,13 @@ end
 lay.PAGE_MODEL = { prices = true }
 lay.VALUE_MODEL = { value = true, prices = true }
 
--- Whether every price source left is open-ended, like WoW Forever's scans and deliveries, so no
--- price on the page has an end to wait for.
-function lay.openEndedOnly()
-    if type(BBB.PriceSurfaceExpiresAt) ~= "function" then return false end
+-- The next end of a price source, or "none" where every one left is open-ended, like WoW Forever's scans
+-- and deliveries. While that answer stands, only the ages on the page move.
+function lay.agesUntil()
+    if type(BBB.PriceSurfaceExpiresAt) ~= "function" then return nil end
     local ok, deadline, openEnded = pcall(BBB.PriceSurfaceExpiresAt, BBB)
-    return ok and deadline == nil and openEnded == true
+    if not ok then return nil end
+    return deadline or openEnded == true and "none" or nil
 end
 
 -- Whether the page on screen draws a figure a price stands behind: the item value, or a line of the
@@ -5384,9 +5388,8 @@ local function armRetraction(model)
     if container == nil then return end
     if lay.priced(model) and type(UI.ArmPriceRetraction) == "function" then
         -- Remembered from when the repaint was armed: at a deadline the expired prices are still on
-        -- screen, even if only open-ended sources are left by then. Open-ended sources arm a slow
-        -- tick that keeps the ages current.
-        view.drawnOpenEnded = lay.openEndedOnly()
+        -- screen, even if only open-ended sources are left by then.
+        view.drawnUntil = lay.agesUntil()
         local ok, armed = pcall(UI.ArmPriceRetraction, container, lay.retract)
         view.retractionArmed = ok and armed == true
     else
@@ -5394,7 +5397,7 @@ local function armRetraction(model)
             pcall(UI.StandDownPriceRetraction, container)
         end
         view.retractionArmed = false
-        view.drawnOpenEnded = false
+        view.drawnUntil = nil
     end
 end
 
@@ -5466,14 +5469,12 @@ function lay.rangeMoved(model)
     return last ~= range.last
 end
 
--- The repaint `armRetraction` armed. It rebuilds from the stores, unless the page was drawn from
--- open-ended sources only and nothing else moved: then only the ages need repainting.
--- `view.drawnOpenEnded` decides, because after a guildmate's scan expires the sources alone look
--- open-ended too.
+-- The repaint `armRetraction` armed. It rebuilds from the stores, unless the next end of a price is the
+-- one the page was drawn with and nothing else moved: then only the ages need repainting.
 function lay.retract()
     local model = view.model
     if view.container == nil then return end
-    if model == nil or view.dirty or not view.drawnOpenEnded or not lay.openEndedOnly()
+    if model == nil or view.dirty or view.drawnUntil == nil or lay.agesUntil() ~= view.drawnUntil
         or lay.rangeMoved(model) then
         BBB:RefreshDashboardView()
         return
@@ -5501,8 +5502,8 @@ end
 -- and compared when the page is shown, to decide whether the old model still holds. A model input
 -- that sends no notice must be listed here; test_dashboard_view.lua checks it.
 lay.MARKED = { "ledger", "gold", "deadline", "openEnded", "scanAt", "autoscan", "sweeps",
-    "unwritten", "standalone", "delivered", "generation", "app", "planStatus",
-    "planSequence", "planExpires", "planTasks", "taskSync", "pricesOn", "ledgerOn", "clock",
+    "unwritten", "standalone", "delivered", "app", "planStatus", "planSequence",
+    "planExpires", "planTasks", "pricesOn", "ledgerOn", "clock",
     "day", "ended", "posted", "roster", "row", "rowGold", "rowGoldAt", "mailGold",
     "mailGoldAt", "mailCut", "mail", "ownSummary", "ownItems", "identity", "coming",
     "disenchant" }
@@ -5539,14 +5540,12 @@ function lay.reading(model, out)
     out.unwritten = ask("CollectionPolicyUnwritten")
     out.standalone = ask("IsStandalone")
     out.delivered = ask("PricesDeliveredWithoutScan")
-    out.generation = ask("CollectionGeneration")
     local info = BBB.appInfo
     out.app = type(info) == "table" and info.appVersion or nil
     local plan = ask("WorkflowPlanState")
     if type(plan) ~= "table" then plan = {} end
     out.planStatus, out.planSequence = plan.status, plan.planSequence
     out.planExpires, out.planTasks = plan.expiresAt, plan.taskCount
-    out.taskSync = ask("TaskSyncAllowed")
     -- The clock format, and the player's local day, which need not turn with the server's hour.
     out.clock = nil
     if type(UI.ClockMilitary) == "function" then
@@ -6197,7 +6196,7 @@ entry.deactivate = function()
         pcall(UI.StandDownPriceRetraction, view.container)
     end
     view.retractionArmed = false
-    view.drawnOpenEnded = false
+    view.drawnUntil = nil
     return true
 end
 

@@ -22,8 +22,10 @@ if type(UI) ~= "table" or type(shopping) ~= "table" then return end
 local own, call, ask, themeSpace = shopping.own, shopping.call, shopping.ask, shopping.themeSpace
 local setShown, shownFlag, clearLabel = shopping.setShown, shopping.shownFlag, shopping.clearLabel
 
--- The marks one line of `global.houseMarks` holds, and how many lines there are.
-local HOUSE_MARKS_MAX = 100
+-- The marks one line of `global.houseMarks` holds, more than a player makes while the listings put away can stand; how
+-- many all its lines hold together; and how many lines there are.
+local HOUSE_MARKS_MAX = 500
+local HOUSE_MARKS_TOTAL = 4000
 local HOUSE_MARK_LINES_MAX = 40
 -- The most rows a tab holds at once: of more, the best by the column it is sorted by.
 local HOUSE_ROWS_MAX = 240
@@ -43,6 +45,9 @@ TEXT.minimum = function() return label("SHOP_DEALS_PROFIT", "Minimum profit") en
 TEXT.neutralTitle = function() return label("UI_DOCK_SCAN_STATE_NEUTRAL", "Neutral auction house") end
 TEXT.dealsNeutral = function()
     return label("HOUSE_DEALS_NEUTRAL", "Deals are only listed at your faction's auction house.")
+end
+TEXT.unnamed = function()
+    return label("SCANMSG_UNIDENTIFIED_HOUSE", "Can't tell which auction house this is. Use your faction's.")
 end
 TEXT.staleTitle = function() return label("MARKET_DEALS_STALE_TITLE", "No fresh deals") end
 TEXT.stale = function() return label("MARKET_DEALS_STALE", "Deals need listings from the last hour.") end
@@ -81,14 +86,27 @@ end
 
 local function serverNow() return whole((ask("ServerNow"))) or 0 end
 
+-- Whether the prices held, which are the player's own house's, are not known to be this one's: at a goblin house,
+-- and at one the addon cannot name until an auction of theirs shows that it is theirs (AHPost.lua).
+function H.away()
+    return ask("IsNeutralAuctionHouse") == true or ask("AHPostAwayHouse") == true
+end
+
+-- Runs `fn` at each of the client's `events`, those it does not know left out.
+function H.ear(events, fn)
+    local ear = _G.CreateFrame("Frame")
+    for _, event in ipairs(events) do pcall(ear.RegisterEvent, ear, event) end
+    ear:SetScript("OnEvent", fn)
+end
+
 -- ── A feed ──────────────────────────────────────────────────────────────────
 --
--- What a tab offers, as UI/Shopping.lua asks it (`own.feeds`). `offers` are its rows in the order
--- drawn (`held` the same by `id`), each `{ id, key, itemId, suffix, qty, row, live, total, gone }`: `id` the
--- item and version, `key` its held line, `row` what it was listed at, `live` the same as the house last answered
--- and `total` what the press would pay then, `gone` why that answer left nothing of it. A tab says how
--- its rows are found (`find`), what a row's line asks for (`terms`), what an answer leaves of it
--- (`judge`) and which line its marks stand on (`scope`); `remembers` that it marks what was bought.
+-- What a tab offers, as UI/Shopping.lua asks it (`own.feeds`). `offers` are its rows as drawn (`held` the same by `id`),
+-- each `{ id, key, itemId, suffix, qty, row, live, total, gone }`: `id` the item and version, `key` its held line, `row`
+-- what it was listed at, `live` that as the house last answered, `total` what the press would pay then, `gone` why
+-- nothing of it is left. A tab says how its rows are found (`find`), what a line asks for (`terms`), what an answer leaves
+-- of it (`judge`), the line of its marks (`scope`), which offers stay (`keeps`) or come up by themselves (`leads`), and
+-- what follows its showing (`shown`), a bid (`paying`) and a purchase (`onBought`), marked where it `remembers`.
 
 local FEED = {}
 FEED.__index = FEED
@@ -141,7 +159,7 @@ function FEED:hold(offer, row)
     end
     -- An answer of the house stands over what was held before it. A price held since takes it back, and where it is
     -- another price the row is read again before a press stands over it.
-    if offer.readAt ~= nil and self:readAt(row) > offer.readAt then
+    if offer.readAt ~= nil and (self:readAt(row) > offer.readAt or not BBB:HasPassed(offer.readAt)) then
         local same = offer.live ~= nil and offer.live.buyout == row.buyout
         offer.live, offer.total, offer.gone, offer.readAt = nil, nil, nil, nil
         if not same then own.readAnew(offer.key) end
@@ -156,14 +174,16 @@ function FEED:away(id, row)
     local offer, left, mark, at = self.held[id], self.readGone[id], self.marked[id], self:readAt(row)
     local paid = self.paid[id]
     local passed = offer ~= nil and offer.passed == true
-        or mark ~= nil and (row.buyout >= mark.value or at <= mark.at)
+        or mark ~= nil and (row.buyout >= mark.value or at <= mark.at and BBB:HasPassed(mark.at))
     self.hides = self.hides or passed
-    return passed or left ~= nil and at <= left or paid ~= nil and at <= paid.value
+    return passed or left ~= nil and at <= left and BBB:HasPassed(left)
+        or paid ~= nil and at <= paid.value and BBB:HasPassed(paid.value)
 end
 
 -- The rows as they are found now. A row listed already keeps its line. What was bought here, and the row
 -- picked, stand until the house closes or the player moves on.
 function FEED:refill()
+    self.elsewhere = H.away()
     -- A purchase under way was armed over the lines as they stand.
     if own.purchaseAfoot() then
         self.late = true
@@ -233,9 +253,6 @@ end
 
 function FEED:newOffer(id, row) return { id = id, itemId = row.itemId } end
 
--- Whether an offer held is still of what the tab lists.
-function FEED:keeps() return true end
-
 function FEED:order()
     table.sort(self.offers, function(a, b) return self:before(a.row, b.row) end)
 end
@@ -252,8 +269,6 @@ function FEED:stands(task)
     local purse = own.purse()
     return purse == nil or self:cost(offer) <= purse
 end
-
-function FEED:leads() return true end
 
 -- The row the tab opens on: the first the player's gold covers, else the first there is.
 function FEED:first()
@@ -329,11 +344,6 @@ function FEED:closed()
     own.forgetRows()
 end
 
--- The tab came on screen or went off it.
-function FEED:shown(on)
-    if on then self:refill() end
-end
-
 -- What it lists or says moved: drawn on the next frame, or by the showing under way.
 function FEED:moved()
     if not self.sighted then return end
@@ -347,28 +357,41 @@ function FEED:provide(tasks)
     local open = 0
     for _, offer in ipairs(self.offers) do open = open + (own.pendingUids[offer.key] and 1 or 0) end
     if open ~= (self.open or 0) then self.open, self.late = open, true end
+    -- So does whose house it is, which can show while the tab is open.
+    if self.sighted and H.away() ~= self.elsewhere then
+        self:shown(true)
+        self.late = true
+    end
     if self.late and not own.purchaseAfoot() then
         self:refill()
         tasks = own.rowsBeside({ feed = self })
         if self.owed then own.scheduleRefresh() end
     end
+    self:countAges()
     local provider = self.provider
     if provider == nil then return end
     provider.rows, provider.indexOf = tasks, {}
     for index, task in ipairs(tasks) do provider.indexOf[task.taskUid] = index end
 end
 
+-- The rows' ages count in minutes, and no event says that one passed, so in sight they are drawn anew each minute: half
+-- a second late, since the server's clock counts whole ones, and never by a timer that runs before its time.
+function FEED:countAges()
+    if self.counts or not self.sighted or self.offers[1] == nil then return end
+    local due = serverNow() + 60
+    self.counts = BBB.ClientAfter(60.5, function()
+        self.counts = nil
+        if self.sighted and serverNow() >= due then own.scheduleRefresh() end
+    end)
+end
+
 -- The walk goes on from a row bought.
 function FEED:took() self:refill() end
-
--- A row's bid goes out.
-function FEED:paying() end
 
 -- Inside the click, before the row is judged: what is typed over the list and not entered yet is taken; the reason
 -- where it cannot be, which stops the press.
 function FEED:typed() end
 
-function FEED:onBought() end
 function FEED:onHeld() end
 
 -- ── The list's rows ─────────────────────────────────────────────────────────
@@ -407,7 +430,6 @@ function FEED.newProvider(feed, columns, sort)
     function p:count() return #self.rows end
     function p:idFor(index) return self.rows[index] and self.rows[index].taskUid or nil end
     function p:indexOfId(id) return self.indexOf[id] end
-    function p:idIsStable() return true end
     -- Asked again at every repaint for the order that already stands.
     function p:sort(key, dir)
         dir = dir == "asc" and "asc" or "desc"
@@ -506,7 +528,7 @@ function FEED:laidOut(view)
         for _, column in ipairs(self.base) do
             if column.key ~= self.gives then kept[#kept + 1] = column end
         end
-        local most = width - (tonumber(UI.ListDeclaredWidth(kept, nil, true)) or width) + self.base[1].minWidth
+        local most = width - (tonumber(UI.ListDeclaredWidth(kept, list, true)) or width) + self.base[1].minWidth
         provider.columns = self:columnsFor(longest.whole, most)
         local _, wide = UI.ListShownFor(list, provider.columns)
         self.fold = longest.head.wide < longest.whole.wide and wide ~= nil
@@ -636,11 +658,11 @@ end
 
 -- ── What is kept for the next visit ─────────────────────────────────────────
 --
--- `global.houseMarks`: a line of text for each market (Deals) and character (Upgrades), its newest mark
--- last, each `<item and version>=<figure>@<when>`. "deals" and "upgrades" hold what the player said Not
+-- `global.houseMarks`: a line of text for each auction house (Deals) and character (Upgrades), its newest
+-- mark last, each `<item and version>=<figure>@<when>`. "deals" and "upgrades" hold what the player said Not
 -- this one to, at its min buyout then: it stays away until a price read later is lower. "bought" holds
 -- what was bought for a character, by its slot and a hundred for each copy it wore already, or of a
--- market's deals, by when the money went out (`paid`); "sent" the same, the key of its line before the
+-- house's deals, by when the money went out (`paid`); "sent" the same, the key of its line before the
 -- item, until the purchase is booked: that can be after the house closed or in a later session.
 
 H.lines = {}
@@ -669,25 +691,37 @@ function H.marks(scope)
     return held
 end
 
--- Puts the mark of `id` last on its line, or takes it off where `value` is nil. Past the cap the oldest
--- mark goes, and the line whose newest is the oldest.
-function H.mark(scope, id, value)
+-- Puts the mark of `id`, made `at` (now), last on its line, or takes it off where `value` is nil. Past a cap the
+-- oldest mark of the line goes, or the line whose newest is the oldest.
+function H.mark(scope, id, value, at)
     local out = {}
     for _, mark in ipairs(H.marks(scope).list) do
         if mark.id ~= id then out[#out + 1] = ("%s=%.0f@%d"):format(mark.id, mark.value, mark.at) end
     end
-    if value ~= nil then out[#out + 1] = ("%s=%.0f@%d"):format(id, value, serverNow()) end
+    if value ~= nil then out[#out + 1] = ("%s=%.0f@%d"):format(id, value, at or serverNow()) end
     while #out > HOUSE_MARKS_MAX do table.remove(out, 1) end
     local map = ask("GlobalTable", "houseMarks")
     if map == nil then return end
     map[scope] = #out > 0 and table.concat(out, ",") or nil
-    local count, oldest, oldestAt = 0, nil, nil
+    local lines, marks, oldest, oldestAt = 0, 0, nil, nil
     for line, text in pairs(map) do
-        count = count + 1
-        local at = type(text) == "string" and tonumber(text:match("@(%d+)$")) or 0
-        if line ~= scope and (oldestAt == nil or at < oldestAt) then oldest, oldestAt = line, at end
+        lines, marks = lines + 1, marks + #H.marks(line).list
+        local newest = type(text) == "string" and tonumber(text:match("@(%d+)$")) or 0
+        if line ~= scope and (oldestAt == nil or newest < oldestAt) then oldest, oldestAt = line, newest end
     end
-    if count > HOUSE_MARK_LINES_MAX and oldest ~= nil then map[oldest] = nil end
+    if oldest ~= nil and (lines > HOUSE_MARK_LINES_MAX or marks > HOUSE_MARKS_TOTAL) then map[oldest] = nil end
+end
+
+-- What line `other` keeps joins line `scope`, and of two marks for one item the newer stands.
+function H.merge(scope, other)
+    if H.marks(other).list[1] == nil then return end
+    local all = {}
+    for _, line in ipairs({ scope, other }) do
+        for _, mark in ipairs(H.marks(line).list) do all[#all + 1] = mark end
+    end
+    table.sort(all, function(a, b) return a.at < b.at end)
+    for _, mark in ipairs(all) do H.mark(scope, mark.id, mark.value, mark.at) end
+    BBB.db.global.houseMarks[other] = nil
 end
 
 --- Forget what is kept for the character stored under `key` (OwnCharacters.lua's `ForgetCharacter`).
@@ -698,7 +732,7 @@ function BBB:ForgetHouseMarks(key)
     end
 end
 
--- Whom the purchase made over line `key` was for, or the market's deals it was one of, the item and version, and its
+-- Whom the purchase made over line `key` was for, or the house's deals it was one of, the item and version, and its
 -- mark's figure; nil where none is noted.
 function H.sentFor(key)
     local ok, map = pcall(function() return BBB.db.global.houseMarks end)
@@ -755,7 +789,17 @@ function H.rule()
     return type(rule) == "table" and rule or nil
 end
 
-function deals:scope() return "deals " .. (ask("KnownMarketKey") or "") end
+-- An auction house is all its characters': on WoW Forever one side's share it under several realm names, on Retail both
+-- factions share their realm's. What was kept under the character's own realm and faction joins the house's.
+function deals:scope()
+    local mine = ask("KnownMarketKey")
+    local _, side = ask("CharacterSide", (ask("KnownCharacterKey")), (ask("GetUploadFaction")))
+    local name = side or ask("GetGameVersion") == "retail" and ask("KnownRealmKey") or mine or ""
+    if mine ~= nil and name ~= mine then
+        for _, kept in ipairs({ "deals ", "bought deals ", "sent deals " }) do H.merge(kept .. name, kept .. mine) end
+    end
+    return "deals " .. name
+end
 
 function deals:offered()
     return BBB.HOUSE_DEALS_TAB_ENABLED == true and market ~= nil and H.rule() ~= nil and market.dealsOffered() == true
@@ -780,7 +824,7 @@ function deals:find()
     local held = market.state()
     self.shut = held == "closed" or held == "off" or held == "error"
     local out = {}
-    if ask("IsNeutralAuctionHouse") == true then return out end
+    if H.away() then return out end
     for _, row in ipairs(rows or {}) do
         if row.profit * row.stack >= (tonumber(minimum) or 1) then out[#out + 1] = row end
     end
@@ -842,7 +886,7 @@ function deals:shown(on)
     if on and not self.heard then
         self.heard = true
         market.dealsOnChange(function() self:moved() end)
-        H.hearScan()
+        H.hear()
     end
     market.dealsAtHouse(on)
     if on then self:refill() end
@@ -908,7 +952,9 @@ function deals:build(view, root)
         onEnter = function(copper, valid) self:profitEntered(copper, valid) end,
         onMode = function() own.scheduleRefresh() end })
     call(header.profit and header.profit.placeholder, "SetResolver", function() return "" end)
+    -- Out of sight under the caret it gives up what was half typed, as Settings' boxes do (`grid.typedUnseen`).
     call(header.profit, "HookScript", "OnEditFocusLost", function(edit)
+        if call(edit, "IsVisible") == false then edit:SetCopper((H.rule().minProfit(BBB))) end
         self:profitEntered(edit:GetCopper(), edit:IsValid())
     end)
     header.said = UI.TextBlock(header, { maxLines = 2, font = "small", color = "text.mid" })
@@ -995,6 +1041,7 @@ function deals:emptyModel()
     self.working = { titleResolver = draw.working }
     self.none = { titleResolver = draw.noneTitle, becauseResolver = draw.none }
     self.neutral = { titleResolver = TEXT.neutralTitle, becauseResolver = TEXT.dealsNeutral }
+    self.unnamed = { titleResolver = draw.noneTitle, becauseResolver = TEXT.unnamed }
     self.staleState = { titleResolver = TEXT.staleTitle }
     return self.none
 end
@@ -1006,6 +1053,11 @@ H.scanAction = { captionResolver = TEXT.scanNow, onClick = function()
     own.scheduleRefresh()
 end }
 
+-- What an empty tab says at a house whose prices are not held (H.away).
+function FEED:awayModel()
+    return ask("IsNeutralAuctionHouse") == true and self.neutral or self.unnamed
+end
+
 -- `model`, an empty tab's, with what a scan does for it: the press, or the words where none here would help.
 function FEED:scanState(model, because)
     self.again = self.again or function() if self.sighted then own.scheduleRefresh() end end
@@ -1013,11 +1065,17 @@ function FEED:scanState(model, because)
     return "empty", model
 end
 
--- An empty tab says at once that a scan began or ended. The word comes as often as once a frame while it reads, and is
--- handed on, since the dock and the Market hear it too.
-function H.hearScan()
-    if H.scanHeard then return end
-    H.scanHeard, H.scanComes = true, draw.scanComes()
+-- An empty tab says at once that a scan began or ended, and lists once an auction of the player's own shows that a
+-- house the addon cannot name is theirs. The scan's word comes as often as once a frame while it reads, and is handed
+-- on, since the dock and the Market hear it too.
+function H.hear()
+    if H.heard then return end
+    H.heard, H.scanComes = true, draw.scanComes()
+    H.ear({ "OWNED_AUCTIONS_UPDATED" }, function()
+        for _, feed in ipairs(own.feeds) do
+            if feed.sighted and feed.elsewhere then own.scheduleRefresh() end
+        end
+    end)
     local before = BBB.OnScanStateChanged
     BBB.OnScanStateChanged = function(...)
         if type(before) == "function" then pcall(before, ...) end
@@ -1047,7 +1105,7 @@ function deals:stateOf()
     local state = market.state()
     local waited = self.waits
     self.waits = false
-    if ask("IsNeutralAuctionHouse") == true then return "empty", self.neutral end
+    if H.away() then return "empty", self:awayModel() end
     if state == "closed" and H.unpriced() then return "unsupported", H.noPool end
     if state == "off" then return "empty", draw.off end
     if state == "error" then
@@ -1077,7 +1135,7 @@ end
 -- back for their rest goes out at once (ScanRest.lua).
 function deals:wantsScan()
     return self.sighted and #self.offers == 0 and (self.old == true or market.state() == "closed")
-        and ask("IsNeutralAuctionHouse") ~= true
+        and not H.away()
 end
 
 -- ── The Upgrades tab (WoW Forever) ──────────────────────────────────────────
@@ -1316,7 +1374,7 @@ end
 function ups:find()
     local list = self.list
     self.have, self.bought = {}, {}
-    if list == nil or ask("IsNeutralAuctionHouse") == true then return {} end
+    if list == nil or H.away() then return {} end
     self.have, self.bought = self:owned()
     local rows = BBB:UpgradeRows(list, { role = self.role, who = self.who, ahead = self.AHEAD, bought = self.bought,
         out = function(row)
@@ -1491,7 +1549,7 @@ end
 function ups:hear()
     if self.heard then return end
     self.heard = true
-    H.hearScan()
+    H.hear()
     local function moved()
         self.stale = true
         if self.sighted then
@@ -1501,13 +1559,11 @@ function ups:hear()
     end
     ask("RegisterPriceSourcesListener", moved)
     ask("RegisterScanSnapshotListener", moved)
-    -- The one playing put a piece on or learned something: the rule has let go of what it knew by then.
+    -- The one playing put a piece on, spent a point or went over to its other spec: the rule has let go of what it
+    -- knew by then.
     local waits = false
-    local ear = _G.CreateFrame("Frame")
-    for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_CHANGED", "TRAIT_CONFIG_UPDATED" }) do
-        pcall(ear.RegisterEvent, ear, event)
-    end
-    ear:SetScript("OnEvent", function()
+    H.ear({ "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_CHANGED", "TRAIT_CONFIG_UPDATED",
+        "ACTIVE_COMBAT_CONFIG_CHANGED", "ACTIVE_TALENT_GROUP_CHANGED", "PLAYER_TALENT_UPDATE" }, function()
         if waits or self.who ~= nil then return end
         waits = BBB.ClientAfter(0.5, function()
             waits = false
@@ -1796,12 +1852,13 @@ function ups:emptyModel()
     self.working = { titleResolver = TEXT.reading }
     self.none = { titleResolver = TEXT.noneTitle }
     self.neutral = { titleResolver = TEXT.neutralTitle, becauseResolver = TEXT.upgradesNeutral }
+    self.unnamed = { titleResolver = TEXT.noneTitle, becauseResolver = TEXT.unnamed }
     self.noPrices = { titleResolver = TEXT.noPricesTitle }
     return self.none
 end
 
 function ups:stateOf()
-    if ask("IsNeutralAuctionHouse") == true then return "empty", self.neutral end
+    if H.away() then return "empty", self:awayModel() end
     if #self.offers > 0 then return nil end
     if H.unpriced() then return "unsupported", H.noPool end
     local list = self.list

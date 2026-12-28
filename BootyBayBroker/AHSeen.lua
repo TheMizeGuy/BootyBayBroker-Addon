@@ -117,8 +117,9 @@ end
 
 -- ── What is held ────────────────────────────────────────────────────────────
 
--- `items[id]` and `variants[id][bonus]` are `{ unit, at, cheapest }`: copper for one unit, the
--- server time of the answer, and the bait's own price where one was passed. One market at a time.
+-- `items[id]` and `variants[id][bonus]` are `{ unit, at, cheapest, single }`: copper for one unit, the
+-- server time of the answer, the bait's own price where one was passed, and whether one listing was all
+-- there was. One market at a time.
 local held = { market = nil, count = 0, items = {}, variants = {} }
 
 local function forget()
@@ -176,7 +177,7 @@ local function variantOf(version, itemId, suffix)
     return ok and whole(bonus) or nil
 end
 
-local function keep(itemId, variant, unit, at, cheapest)
+local function keep(itemId, variant, unit, at, cheapest, single)
     local entry
     if variant == 0 then
         entry = held.items[itemId]
@@ -196,7 +197,7 @@ local function keep(itemId, variant, unit, at, cheapest)
             set[variant] = entry
         end
     end
-    entry[1], entry[2], entry[3] = unit, at, cheapest
+    entry[1], entry[2], entry[3], entry[4] = unit, at, cheapest, single
     return true
 end
 
@@ -216,6 +217,15 @@ local function figureOf(result)
     return cheapest
 end
 
+-- Whether other sellers have one listing in all. A row counts as the listings it stands for.
+local function isSingle(rows)
+    local listings = 0
+    for _, row in ipairs(rows) do
+        listings = listings + (whole(field(field(row, "sellers"), "count")) or 1)
+    end
+    return listings < 2
+end
+
 local keptListeners = {}
 
 local function told(itemId, variant)
@@ -232,7 +242,7 @@ local function note(version, itemId, suffix, result)
     local unit, cheapest = figureOf(result)
     local at = serverNow()
     if not unit or not at then return false end
-    local kept = keep(id, variant, unit, at, cheapest)
+    local kept = keep(id, variant, unit, at, cheapest, isSingle(result.rows))
     if kept then told(id, variant) end
     return kept
 end
@@ -393,6 +403,16 @@ local function addLevel(levels, byUnit, unit, units)
     end
 end
 
+-- How many listings of other sellers a row stands for: an item's `competing` auctions, and of a stackable, whose
+-- row pools all that stands at one price, its other owners.
+local function listingsOf(info, commodity, competing)
+    if not commodity then return competing end
+    local owners = count(info.totalNumberOfOwners) or 1
+    if BBB.PlainValue(info.containsOwnerItem) == true then owners = owners - 1 end
+    if BBB.PlainValue(info.containsAccountItem) == true then owners = owners - 1 end
+    return math.max(1, owners)
+end
+
 -- All listings of an item as a search answer. nil when the client has not loaded them all, there
 -- are too many, the time runs out or a row cannot be read: a part of the list could hide a bait.
 local function listingOf(kind, id, key)
@@ -435,7 +455,9 @@ local function listingOf(kind, id, key)
             if competing > 0 then
                 if unit * competing >= 2 ^ 53 then return nil end
                 addLevel(others, othersAt, unit, competing)
-                if unread == true then othersAt[unit].unread = true end
+                local level = othersAt[unit]
+                level.listings = (level.listings or 0) + listingsOf(info, commodity, competing)
+                if unread == true then level.unread = true end
             end
             if quantity > competing then addLevel(own, ownAt, unit, quantity - competing) end
         elseif commodity or (whole(info.minBid) == nil and whole(info.bidAmount) == nil) then
@@ -452,7 +474,7 @@ local function listingOf(kind, id, key)
     local rows = {}
     for i, level in ipairs(others) do
         rows[i] = { count = level.units, buyoutCopper = level.unit * level.units,
-            hasAllInfo = not level.unread }
+            hasAllInfo = not level.unread, sellers = { count = level.listings } }
     end
     return { rows = rows, ownLevels = #own > 0 and own or nil, whole = true,
         sortPinned = false, sortConfirmed = false }
@@ -472,8 +494,6 @@ local function onResults(kind, payload)
         spent = next(calls)
     elseif calls[suffix] then
         spent = suffix
-    elseif calls.id then
-        spent = "id"
     end
     if spent == nil then return end
     calls[spent] = nil
@@ -521,9 +541,10 @@ end
 
 -- ── The reader ──────────────────────────────────────────────────────────────
 
---- unit, at, cheapest = BBB:AHSeenPrice(itemId, variant). For the item tooltip and a price alert's
+--- unit, at, cheapest, single = BBB:AHSeenPrice(itemId, variant). For the item tooltip and a price alert's
 --- message only, never for a total or a decision. `cheapest` is a passed bait's price: something to
---- buy, not what the item is worth. A variant is never answered with its item's price.
+--- buy, not what the item is worth. `single`: one listing was all there was. A variant is never
+--- answered with its item's price.
 function BBB:AHSeenPrice(itemId, variant)
     if BBB.AH_SEEN_ENABLED ~= true or not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
     if held.count == 0 or not edition() then return nil end
@@ -543,6 +564,6 @@ function BBB:AHSeenPrice(itemId, variant)
         local set = bonus and held.variants[id]
         entry = set and set[bonus]
     end
-    if entry == nil then return nil end
-    return entry[1], entry[2], entry[3]
+    if entry == nil or not BBB:HasPassed(entry[2]) then return nil end
+    return entry[1], entry[2], entry[3], entry[4]
 end

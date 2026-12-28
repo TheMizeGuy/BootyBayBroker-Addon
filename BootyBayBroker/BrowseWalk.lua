@@ -56,6 +56,8 @@ local PACK_BUCKET = 1024
 local READ_CHUNKS = 4
 
 local STORE = "pageScan"
+-- Before SavedVarsBudget.lua measures the file (90).
+local LOGOUT_PRIORITY = 50
 -- A battle pet sold as an item: its price depends on the species, not on this id.
 local PET_CAGE = 82800
 local INT_MAX = 2147483647
@@ -116,12 +118,12 @@ local function callable(value)
     return type(value) == "function"
 end
 
-local function ask(self, name, a, b, c)
+local function ask(self, name, a, b)
     local fn = self[name]
     if not callable(fn) then return nil end
-    local ok, value, second, third = pcall(fn, self, a, b, c)
+    local ok, value = pcall(fn, self, a, b)
     if not ok then return nil end
-    return value, second, third
+    return value
 end
 
 local function number(value, fallback)
@@ -206,14 +208,8 @@ local function marketKey(self)
     if type(region) ~= "string" or region == "" then return nil end
     local faction = ask(self, "GetUploadFaction")
     if faction ~= "Alliance" and faction ~= "Horde" then return nil end
-    -- `GetRealmKey` answers a placeholder while the realm is unknown, so ask `KnownRealmKey` where
-    -- it exists.
-    local realm
-    if callable(self.KnownRealmKey) then
-        realm = ask(self, "KnownRealmKey")
-    else
-        realm = ask(self, "GetRealmKey")
-    end
+    -- `GetRealmKey` would answer a placeholder while the realm is unknown.
+    local realm = ask(self, "KnownRealmKey")
     if type(realm) ~= "string" or realm == "" then return nil end
     return region .. "/" .. realm, region
 end
@@ -261,8 +257,9 @@ local function keyText(row)
     if type(key) ~= "table" then return nil end
     local id = whole(key.itemID, 1, INT_MAX)
     if id == nil then return nil end
-    return ("%d:%s:%s:%s"):format(id, tostring(cell(key.itemLevel)), tostring(cell(key.itemSuffix)),
-        tostring(cell(key.battlePetSpeciesID)))
+    return ("%d:%s:%s:%s:%s:%s"):format(id, tostring(cell(key.itemLevel)), tostring(cell(key.itemSuffix)),
+        tostring(cell(key.battlePetSpeciesID)), tostring(cell(key.craftedSecondaryStat1)),
+        tostring(cell(key.craftedSecondaryStat2)))
 end
 
 local function browseList()
@@ -464,8 +461,8 @@ end
 
 -- ── The pack ────────────────────────────────────────────────────────────────
 --
--- A walk is packed for the store over several frames: readings are filed in item id buckets as rows
--- are read, then sorted and formatted within a frame budget, and stored in one write at the end.
+-- A walk is packed for the store over several frames, or at once by a logout: readings are filed in
+-- item id buckets as rows are read, then sorted and formatted, and stored in one write at the end.
 -- The list is sorted by price, so a walk cut short read only the cheapest items: from the price it
 -- reached up, this market's last reading stays, under its own dates; below that, what the walk did
 -- not meet is no longer listed.
@@ -658,12 +655,14 @@ function PACK.lost(self)
     notify(self)
 end
 
--- True while more is left to pack.
-function PACK.step()
+-- True while more is left to pack; with `atOnce` nothing is.
+function PACK.step(atOnce)
     local pack = K.pack
     if pack == nil then return false end
-    local limit = math.max(1, math.floor(number(BBB.AH_WALK_ROWS_PER_TURN, 500)))
-    if not PACK.turn(pack, limit, number(BBB.AH_WALK_WORK_BUDGET_MS, 2)) then return true end
+    local limit = atOnce and math.huge
+        or math.max(1, math.floor(number(BBB.AH_WALK_ROWS_PER_TURN, 500)))
+    local budget = atOnce and math.huge or number(BBB.AH_WALK_WORK_BUDGET_MS, 2)
+    if not PACK.turn(pack, limit, budget) then return true end
     K.pack = nil
     if not PACK.assign(pack) then PACK.lost(pack.self) end
     return false
@@ -727,6 +726,12 @@ local function finish(self, reason)
         at = ask(self, "ServerNow"), key = w.key, kept = kept,
         complete = kept and reason == "finished" }
     notify(self)
+end
+
+--- A /reload fires PLAYER_LOGOUT too, and draws no frame after it.
+function BBB:OnBrowseWalkLogout()
+    finish(self, "closed")
+    PACK.step(true)
 end
 
 -- Whether the desktop app's policy turns market collection off.
@@ -817,7 +822,7 @@ local function onBrowse(self, event, payload)
     record.rows = rows
     record.dt = math.max(0, math.min(PAGE_SCAN_MAX_SECONDS, now - w.firstAnswerAt))
     if record.loose then return pageDone(self, record, true) end
-    if ask(self, "AHRequestAnswered", id, event, nil) ~= true and K.walk == w
+    if ask(self, "AHRequestAnswered", id, event) ~= true and K.walk == w
         and w.pending == record then
         endPage(self, record, "raced")
     end
@@ -904,8 +909,7 @@ local function readTurn(self, w)
     local ctx = { forever = w.version == "forever", dt = w.rowDt or 0,
         cap = capped(BBB.AH_WALK_MAX_KEYS, PAGE_SCAN_MAX_PAIRS),
         priceable = retail and shared.ownScanPriceable or nil,
-        reader = retail and callable(shared.itemClassReader) and shared.itemClassReader() or nil }
-    if retail and not callable(ctx.priceable) then ctx.priceable = function() return false end end
+        reader = retail and shared.itemClassReader() or nil }
     local limit = math.max(1, math.floor(number(BBB.AH_WALK_ROWS_PER_TURN, 500)))
     local budget = number(BBB.AH_WALK_WORK_BUDGET_MS, 2)
     local from, count = millis(), 0
@@ -1216,6 +1220,9 @@ function BBB:StartBrowseWalk()
         hold = nil, lookedAt = nil }
     K.last = nil
     installHooks()
+    if callable(self.AddEventListener) then
+        pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnBrowseWalkLogout", LOGOUT_PRIORITY)
+    end
     listenToVisit(true)
     for _, event in ipairs(WALK_EVENTS) do pcall(frame.RegisterEvent, frame, event) end
     frame:SetScript("OnUpdate", function()

@@ -259,7 +259,7 @@ function P.draw(frame)
             P.shown(region, alone and true or false)
         end
     end
-    frame._lineW, frame._lineH, frame._lineDrawn = w, h, true
+    frame._lineW, frame._lineDrawn = w, true
     frame._lineFrom, frame._lineTo, frame._lineColW = from, to, colW
     return true
 end
@@ -286,16 +286,6 @@ function Line:Clear()
     local held = self._lineCells
     for i = 1, P.CELLS do held[i] = false end
     P.blank(self)
-end
-
--- Day `i`'s share of the rectangle: left, bottom, width and height from the frame's
--- bottom-left, while a line is drawn; nil for a day before its first or after its last.
-function Line:PointRect(i)
-    if not self._lineDrawn or type(i) ~= "number" or i < self._lineFrom or i > self._lineTo
-        or i % 1 ~= 0 then
-        return nil
-    end
-    return (i - self._lineFrom) * self._lineColW, 0, self._lineColW, self._lineH
 end
 
 -- The day whose share holds `x`, in units from the frame's left, while a line is drawn.

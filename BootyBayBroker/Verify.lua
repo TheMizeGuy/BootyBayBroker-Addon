@@ -1,24 +1,13 @@
--- Verify.lua — `/bbb verify`, the READ-ONLY action-capability readout, plus the four
--- `/bbb tasks` read-outs (adapters, receipts, support, search).
+-- `/bbb verify`: which action families can run on this client, why not where they cannot, and what
+-- evidence stands behind each answer, in words that are never translated. And the four `/bbb tasks`
+-- read-outs (adapters, receipts, support, search).
 --
--- `/bbb verify` says which action families can run on THIS client, why not where they
--- cannot, and what evidence stands behind each answer, as closed tokens the owner
--- pastes into `docs/verification/in-client-<flavor>-<yyyymmdd>.md`. It asks each
--- family only what it CAN do and what it WOULD answer for an idle task, and puts
--- nothing on the wire:
---   1. No restricted call, and none of the three upper adapter rungs as a plain word,
---      appears anywhere in this file (test_action_verify.lua greps them as
---      SUBSTRINGS, with a negative control).
---   2. Only `BBB:DescribeAction` and `BBB:DryRunAction` are called, both pure reads.
---   3. Every cross-file call is pcall'd on its own: the slash handler is not wrapped.
---   4. The suite asserts by counter that a run issues zero server requests.
--- Ships in every TOC, absent from the help list (a checklist tool, not a player
--- command). The record is local, rides no consent lane, and lives under its own
--- `verify` key so a probe run cannot overwrite it.
+-- It asks each family only what it can do (`BBB:DescribeAction`), changes nothing in the game and sends
+-- the server nothing, so no restricted call and no later step of an adapter may be named here, not even in
+-- a comment; a test checks that. Its record stays on this computer.
 --
--- It also keeps the session's list of the faults the addon's own boundaries caught and
--- the actions the client blocked or forbade it, for the report `/bbb errors` opens
--- (ErrorReport.lua).
+-- It also keeps the session's list of faults, and of the actions the client blocked or forbade this addon,
+-- for the report `/bbb errors` opens (ErrorReport.lua).
 
 local ADDON_NAME, BBB = ...
 
@@ -346,19 +335,13 @@ local function describeFamily(self, family)
         return { available = false, reason = "api_absent", generation = "n/a",
             mode = "read_only", evidence = "unverified_client" }
     end
-    local out = {
+    return {
         available = row.available == true,
         reason = row.reason,
         generation = GENERATION_SET[row.generation] and row.generation or "n/a",
         mode = row.mode,
         evidence = row.evidence,
     }
-    -- Read-only families have no task to try.
-    if out.available and out.mode ~= "read_only" then
-        local asked, code = pcall(self.DryRunAction, self, family, nil)
-        out.dryRun = asked and code or nil
-    end
-    return out
 end
 
 local function laneConsent(self)
@@ -467,15 +450,13 @@ local function planCells(record)
 end
 
 local function adapterCells(row)
-    local cells = {
+    return {
         "avail=" .. (row.available and "yes" or "no"),
         "reason=" .. token(row.reason),
         "gen=" .. token(row.generation),
         "mode=" .. token(row.mode),
         "evidence=" .. token(row.evidence),
     }
-    if row.dryRun then cells[#cells + 1] = "dry=" .. token(row.dryRun) end
-    return cells
 end
 
 local function printRecord(self, record)
@@ -584,7 +565,7 @@ function BBB:RunActionVerify()
         and BBB.LocaleLabel("VERIFY_RECORDED",
             "/reload or logging out saves the lines above to SavedVariables.")
         or BBB.LocaleLabel("VERIFY_NOT_RECORDED",
-            "Copy the lines above into the in-client checklist."
+            "Copy the lines above to report them."
             .. " This client could not store the record."))
 end
 
@@ -846,7 +827,10 @@ function BBB:PrintWorkflowSearchBudget()
     local active = coordinator.active
     local holder = nil
     if type(active) == "table" then
-        local subject = active.itemKey or active.id
+        local key = active.itemKey
+        -- On the modern house the client's own key, a table.
+        if type(key) == "table" then key = key.itemID end
+        local subject = key or active.id
         if active.band ~= nil then
             holder = tostring(active.band) .. " " .. tostring(subject or "?")
         elseif subject ~= nil then

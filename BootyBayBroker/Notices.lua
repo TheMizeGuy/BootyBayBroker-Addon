@@ -149,22 +149,27 @@ local function faultOf(self, state)
     for _, part in ipairs(state.missing) do
         if part == "realm" then realm = true else character = true end
     end
-    if realm and clientCall(self.GetKnownRealmName, self) == nil then return "unresolved" end
+    if realm and clientCall(self.GetKnownRealmName, self) == nil
+        and not (clientCall(self.RegionUnsettled, self) == true
+            and type(clientCall(self.OwnScanKey, self)) == "string") then
+        return "unresolved"
+    end
     if character then return "partial" end
     return "unconfirmed"
 end
 
--- Whether only the player's own scan prices this WoW Forever market. There nothing but the scan's
--- own key prices, whatever realm is known.
+-- Whether this WoW Forever market has no name to look a desktop delivery up by, so the player's
+-- scan or a price file has to stand on its own.
 local function ownScanOnly(self)
-    return clientCall(self.GetGameVersion, self) == "forever"
-        and clientCall(self.LocalSweepOnlyMarket, self) == true
+    if clientCall(self.GetGameVersion, self) ~= "forever" then return false end
+    return clientCall(self.LocalSweepOnlyMarket, self) == true
+        or (clientCall(self.RegionUnsettled, self) == true
+            and clientCall(self.GetKnownRealmName, self) == nil)
 end
 
 -- Why the identity shuts the price lookup: "realm" where no realm is known, "character" where the
 -- region is unread, or the faction where the market key carries one (all but Retail's). An unread
--- name shuts nothing, since it keys no price. Where only the own scan prices, the lookup is shut
--- unless the scan's key answers.
+-- name shuts nothing, since it keys no price.
 local function pricesClosed(self, state)
     local known = clientCall(self.GetKnownRealmName, self)
     if known ~= nil and #(state and state.missing or EMPTY) == 0 then return nil end
@@ -173,6 +178,7 @@ local function pricesClosed(self, state)
         for _, part in ipairs(known ~= nil and state and state.missing or {}) do
             if part == "faction" then return "character" end
         end
+        if clientCall(self.PackagedPricesOpen, self) == true then return nil end
         return "realm"
     end
     if known == nil then return "realm" end
@@ -273,7 +279,7 @@ local function recordHealth(self, state, fault)
     end
     local since = nil
     if fault then since = kept or now end
-    g.identityHealth = { at = now, since = since, build = build, addon = addon, state = word,
+    g.identityHealth = { since = since, build = build, addon = addon, state = word,
         missing = missing, confirmed = confirmed }
     return true
 end

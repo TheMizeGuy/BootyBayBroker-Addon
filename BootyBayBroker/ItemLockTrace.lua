@@ -414,10 +414,6 @@ function P.frameWork()
     local cap = P.cap
     if cap ~= nil then
         P.flush(cap)
-        if not cap.free and next(cap.busy) == nil then
-            cap.free = true
-            P.sortRow("free")
-        end
         if now ~= nil and cap.at ~= nil and now - cap.at >= TRACE_CAPTURE_SECONDS then
             P.endCapture("time")
         end
@@ -491,7 +487,7 @@ end
 -- stands ("bag:slotxcount"), in the keyring too where `ring` asks. With `bases`, also every carried
 -- stack of those item ids, by key.
 function P.walk(set, ring, bases)
-    local out = { slots = 0, used = 0, inUse = 0, found = {}, n = 0, busy = {}, stacks = {} }
+    local out = { slots = 0, used = 0, inUse = 0, found = {}, n = 0, stacks = {} }
     local api = Containers.readApi()
     if api == nil then return out end
     local bags = {}
@@ -507,10 +503,7 @@ function P.walk(set, ring, bases)
             if Containers.readSlot(api, bag, slot, record) ~= nil then
                 if carried then
                     out.used = out.used + 1
-                    if record.locked then
-                        out.inUse = out.inUse + 1
-                        out.busy[bag .. ":" .. slot] = true
-                    end
+                    if record.locked then out.inUse = out.inUse + 1 end
                 end
                 if set ~= nil then
                     local guid = P.guidAt(bag, slot)
@@ -678,19 +671,15 @@ function P.frameBucket()
     return P.early()
 end
 
--- A capture follows its slots in use through these events, so no frame has to walk the bags.
+-- Outside a capture, the first carried slot a frame frees is kept for `P.closeEarly`.
 function P.lockEvent(column, bag, slot)
     local b = P.frameBucket()
     if b == nil then return end
     local class = P.classOf(b.carried, bag, slot)
     b[column][class] = b[column][class] + 1
-    if class ~= 1 or column == "C" then return end
-    local key = tostring(BBB.PlainValue(bag)) .. ":" .. tostring(BBB.PlainValue(slot))
-    local cap = P.cap
-    if cap ~= nil then
-        cap.busy[key] = column == "L" or nil
-    elseif column == "U" and b.unlocked == nil then
-        b.unlocked, b.where = key, P.context()
+    if class == 1 and column == "U" and P.cap == nil and b.unlocked == nil then
+        b.unlocked = tostring(BBB.PlainValue(bag)) .. ":" .. tostring(BBB.PlainValue(slot))
+        b.where = P.context()
     end
 end
 
@@ -768,7 +757,7 @@ function P.onSort()
     local bases = P.lockBases(set)
     local walk = P.walk(set, true, bases)
     P.cap = { n = store.captured, at = now, rows = 0, cut = 0, carried = carried,
-        pos0 = walk.found, last = walk.found, free = false, busy = walk.busy, bases = bases }
+        pos0 = walk.found, bases = bases }
     P.startFrames(TRACE_CAPTURE_SECONDS)
     P.sortRow("sort", P.cap.n, (now ~= nil and P.clickAt == now) and "click" or "call",
         walk.inUse, walk.used, walk.n, n)
@@ -781,7 +770,8 @@ function P.onSort()
     end
 end
 
-function P.moves(prev, now, kind)
+-- Where each lock's stack ended a sort, for those that ended it elsewhere ("net").
+function P.moves(prev, now)
     local keys = {}
     for guid, at in pairs(now) do
         if prev[guid] ~= at then keys[#keys + 1] = guid end
@@ -790,7 +780,7 @@ function P.moves(prev, now, kind)
         if now[guid] == nil then keys[#keys + 1] = guid end
     end
     table.sort(keys)
-    for _, guid in ipairs(keys) do P.sortRow(kind, T.short(guid), prev[guid], now[guid]) end
+    for _, guid in ipairs(keys) do P.sortRow("net", T.short(guid), prev[guid], now[guid]) end
 end
 
 function P.lockBases(set)
@@ -871,9 +861,7 @@ function P.captureSettle()
     P.flush(cap)
     local walk = P.walk(P.locks(), true, cap.bases)
     P.sortRow("bud", walk.inUse, walk.used)
-    P.moves(cap.last, walk.found, "mv")
     P.keysAfter(cap, walk)
-    cap.last, cap.busy = walk.found, walk.busy
 end
 
 function P.endCapture(reason)
@@ -881,7 +869,7 @@ function P.endCapture(reason)
     if cap == nil then return end
     P.flush(cap)
     local walk = P.walk(P.locks(), true, cap.bases)
-    P.moves(cap.pos0, walk.found, "net")
+    P.moves(cap.pos0, walk.found)
     P.keysAfter(cap, walk)
     local now = P.now()
     local seconds = (now ~= nil and cap.at ~= nil) and ("%.1f"):format(now - cap.at) or nil
@@ -1164,15 +1152,10 @@ function P.ON.PLAYER_EQUIPMENT_CHANGED(slot, has)
     end
 end
 
-function P.ON.UNIT_INVENTORY_CHANGED(unit)
-    if P.cap ~= nil then P.sortRow("uic", unit) end
-end
-
 -- Keeps only the error's type: its words may name an item or a player.
 function P.ON.UI_ERROR_MESSAGE(errorType)
     local code = BBB.PlainValue(errorType)
     if type(code) ~= "number" then code = "?" end
-    if P.cap ~= nil then return P.sortRow("uierr", code) end
     local now = P.now()
     if P.uierrs >= TRACE_UIERR_ROWS or now == nil or P.pickAt == nil
         or now - P.pickAt > P.NEAR_PICKUP or not P.live() then
@@ -1530,17 +1513,7 @@ do
                 return not (asked and BBB.PlainValue(known) == false)
             end
             for event in pairs(P.ON) do
-                if event ~= "UNIT_INVENTORY_CHANGED" and valid(event) then
-                    pcall(frame.RegisterEvent, frame, event)
-                end
-            end
-            if valid("UNIT_INVENTORY_CHANGED") then
-                local unit = P.method(frame, "RegisterUnitEvent")
-                if unit ~= nil then
-                    pcall(unit, frame, "UNIT_INVENTORY_CHANGED", "player")
-                else
-                    pcall(frame.RegisterEvent, frame, "UNIT_INVENTORY_CHANGED")
-                end
+                if valid(event) then pcall(frame.RegisterEvent, frame, event) end
             end
         end
     end

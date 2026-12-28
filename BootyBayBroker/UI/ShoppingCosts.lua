@@ -80,6 +80,16 @@ function own.merchantUnder(task, units, total, hand)
     return sells
 end
 
+-- What he asks where only the dearer units of `fill`, a press's on line `task`, cost more than that: the
+-- press stops there and leaves him the rest. Nil for any other fill.
+function own.merchantStop(task, fill)
+    local sells = type(fill) == "table" and own.yardOf(task).merchant or nil
+    if sells == nil or fill.marginalUnitCopper <= sells.copper or fill.cheapestUnitCopper > sells.copper then
+        return nil
+    end
+    return sells.copper
+end
+
 -- What he asks where line `task` is his to sell: for less than its reading's listings, else than
 -- the price held, else with nothing listed or priced, and within the line's max price. nil for
 -- any other line, and for one read here that the player asked for: a click on it, its name

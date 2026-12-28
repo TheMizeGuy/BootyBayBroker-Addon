@@ -27,7 +27,7 @@ local label = BBB.LocaleLabel
 
 local F = { PAD = 10, ROW = 18, HEADER = 28, PRESS = 22, PRESS_GAP = 6, PRESS_LEAST = 64, ICON = 16,
     ICON_GAP = 4, GAP = 12, ARROW = 14, MARK = 12, MARK_ROOM = 16, STAMP_GAP = 2, LIST_GAP = 4,
-    CLOSE = 24, WIDTH_MIN = 240, WIDTH_MAX = 420, TALLEST = 240, BESIDE = 8, NAME_BYTES = 64,
+    CLOSE = 24, WIDTH_MIN = 240, WIDTH_MAX = 420, TALLEST = 240, BESIDE = 8, NAME_BYTES = 160,
     ZONE_BYTES = 80,
     MINUTE = 60,
     -- The rows of the list before it is opened, the most it shows at once then, and the last runs.
@@ -963,16 +963,10 @@ function F.buildHeader(frame)
     end)
     F.call(header, "SetScript", "OnMouseDown", function() F.dragged = nil end)
     if F.call(frame, "SetMovable", true) and F.callable(header.RegisterForDrag) then
-        pcall(header.RegisterForDrag, header, "LeftButton")
-        F.call(header, "SetScript", "OnDragStart", function()
-            F.dragged = true
-            F.call(frame, "StartMoving")
-        end)
-        F.call(header, "SetScript", "OnDragStop", function()
-            F.call(frame, "StopMovingOrSizing")
+        UI.DragBy(header, frame, function()
             F.call(frame, "SetUserPlaced", false)
             F.keepPlace()
-        end)
+        end, function() F.dragged = true end)
     end
     header.title = UI.Label(header, { font = "head", color = "text.head",
         point = { "LEFT", header, "LEFT", F.PAD, 0 } })

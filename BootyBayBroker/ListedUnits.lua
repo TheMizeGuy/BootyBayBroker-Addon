@@ -65,6 +65,10 @@ local function onOffer(key, calls)
         if units ~= nil and (own or account) then
             units = whole((select(2, BBB:AHSearchModernRowShare(row, calls == COMMODITY))))
         end
+        -- An auction that takes bids alone is for sale at no price.
+        if units ~= nil and calls == ITEM and type(row.buyoutAmount) == "nil" then
+            units = (type(row.minBid) ~= "nil" or type(row.bidAmount) ~= "nil") and 0 or nil
+        end
         if units == nil then return nil end
         n = n + units
     end
@@ -142,7 +146,7 @@ function BBB:ListedUnits(itemId, quote)
     local at = type(quote) == "table" and tonumber(quote.asOf) or nil
     if at == nil then return nil end
     local held = shown[itemId]
-    if held ~= nil and held.at >= at then return held.n, held.at end
+    if held ~= nil and held.at >= at and BBB:HasPassed(held.at) then return held.n, held.at end
     local n = nil
     if quote.fromScan == true then n = scanned(itemId, at) end
     return n, n ~= nil and at or nil

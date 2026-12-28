@@ -182,6 +182,22 @@ local function modernIds(api)
     return ids
 end
 
+local HEAD_ROWS = 10
+
+--- How the modern list starts: its first recipes, each with whether it is learnt, since another
+--- player's book of the same profession lists the same ones. Nil where the client lists none.
+function BBB:CraftListHead()
+    local api = modernNamespace()
+    local ids, parts = api and modernIds(api) or {}, {}
+    for i = 1, HEAD_ROWS do
+        local id = readSpellId(BBB.PlainValue(ids[i]))
+        if id == nil then break end
+        local info = BBB.ClientCall(api.GetRecipeInfo, id)
+        parts[i] = id .. ":" .. tostring(type(info) == "table" and BBB.PlainValue(info.learned))
+    end
+    return parts[1] and table.concat(parts, ",") or nil
+end
+
 -- Whether the client says which recipes are learned; without that its list, which holds unlearned
 -- ones too, is useless. Only a sample is asked here, because this runs on every verdict.
 local function learnedIsReadable(api, ids)
@@ -444,9 +460,6 @@ local function readModernSchematic(row, schematic)
     end
     row.resultQty = readQty(schematic.quantityMin)
     row.resultItemId = readItemId(schematic.outputItemID)
-    if not row.resultItemId and type(schematic.outputItemInfo) == "table" then
-        row.resultItemId = readItemId(schematic.outputItemInfo.itemID)
-    end
 
     local slots = schematic.reagentSlotSchematics
     if type(slots) ~= "table" then
@@ -551,15 +564,19 @@ local function readModernRow(api, id, info, learned)
     return row, kind
 end
 
-local function readModernRows(result, api, ids, ceiling, first)
+local function readModernRows(result, api, ids, ceiling, first, line)
     local count = #ids
     if count > first + ceiling - 1 then count = first + ceiling - 1 end
     for i = first, count do
         local id = readSpellId(ids[i])
-        local info = id and BBB.ClientCall(api.GetRecipeInfo, id) or nil
+        local elsewhere = id and line ~= nil
+            and BBB.PlainValue(BBB.ClientCall(api.IsRecipeInSkillLine, id, line)) == false
+        local info = id and not elsewhere and BBB.ClientCall(api.GetRecipeInfo, id) or nil
         local learned
         if type(info) == "table" then learned = info.learned end
-        if not id or type(info) ~= "table" then
+        if elsewhere then
+            bump(result, "elsewhere")
+        elseif not id or type(info) ~= "table" then
             bump(result, "unreadable")
         elseif learned == nil then
             -- Left out: an unknown flag may mean a recipe this character does not know.
@@ -773,14 +790,15 @@ end
 
 -- ── The capture ─────────────────────────────────────────────────────────────
 
--- `options`: `limit`, `startIndex`, `family`, `sawListUpdate`, and `unlearned`, how many unlearned
--- recipes to read at most (`result.unlearned`). Every row read comes back in `result.rows`, stored
--- or not.
+-- `options`: `limit`, `startIndex`, `family`, `sawListUpdate`, `unlearned`, how many unlearned
+-- recipes to read at most (`result.unlearned`), and `line`, the one expansion of a Retail profession
+-- to read, whose list holds the recipes of them all. Every row read comes back in `result.rows`,
+-- stored or not.
 function BBB:CaptureCraftSchematics(options)
     options = type(options) == "table" and options or {}
     local result = {
         rows = {}, read = 0, stored = 0, evicted = 0, truncated = false,
-        skipped = { header = 0, unlearnt = 0, unreadableLearned = 0, unreadable = 0,
+        skipped = { header = 0, unlearnt = 0, unreadableLearned = 0, unreadable = 0, elsewhere = 0,
             nameOnly = 0, reagentsUnreadable = 0, tooManyReagents = 0, targetBound = 0 },
     }
     local room = readCount(options.unlearned)
@@ -797,7 +815,7 @@ function BBB:CaptureCraftSchematics(options)
     if family == "modern" then
         local api = modernNamespace()
         local ids = api and modernIds(api) or {}
-        if api then readModernRows(result, api, ids, ceiling, first) end
+        if api then readModernRows(result, api, ids, ceiling, first, options.line) end
         -- The client lists recipes but cannot say which are learned, so fall back to the older API.
         if #result.rows == 0 and #ids > 0 and result.skipped.unreadableLearned > 0 then
             result.diagnostic = "modern_learned_unreadable"
@@ -811,7 +829,8 @@ function BBB:CaptureCraftSchematics(options)
     elseif family == "craft" then
         readCraftRows(result, ceiling, first)
     end
-    -- `read` plus `header`, `unlearnt`, `unreadableLearned` and `unreadable` count each index once.
+    -- `read` plus `header`, `unlearnt`, `unreadableLearned`, `unreadable` and `elsewhere` count each
+    -- index once.
     result.read = #result.rows
 
     -- The other counters are of rows already in `read`; a caller reading in pages must not add
@@ -858,8 +877,7 @@ function BBB:CaptureCraftSchematics(options)
         unchanged.generation, unchanged.since = generation, since
     end
 
-    -- The store is the account's but each upload is one character's, so only the last character to
-    -- write it uploads it.
+    -- Who wrote the store last, for `/bbb probe`.
     if result.stored > 0 and characterKey then
         section.schematicsOwner = characterKey
     end
@@ -886,7 +904,7 @@ local function copyCounts(counts)
     return out
 end
 
-local function recordFrom(row, ref)
+local function recordFrom(row)
     local reagents = {}
     for index, entry in ipairs(row.reagents or {}) do
         reagents[index] = { itemId = entry.itemId, qty = entry.qty,
@@ -894,14 +912,13 @@ local function recordFrom(row, ref)
             tierQty = copyCounts(entry.tierQty), name = entry.name }
     end
     return {
-        family = row.family, ref = ref, name = row.name, recipeID = row.recipeID,
+        name = row.name, recipeID = row.recipeID,
         key = row.key, learned = row.learned == true, produces = row.produces,
         outputItemId = row.resultItemId, outputQty = row.resultQty,
         qtyUnknown = row.qtyUnknown == true,
         optionalSlot = row.optionalSlot == true,
         reagents = reagents,
         readable = not (row.reagentsUnreadable or row.tooManyReagents),
-        altVerb = row.altVerb,
     }
 end
 
@@ -912,7 +929,7 @@ local function readLegacyRecipe(index)
     local ok, name, skillType, _, _, altVerb = BBB.ClientCallAll(_G.GetTradeSkillInfo, at)
     if not ok or type(name) ~= "string" or name == "" then return nil, "unreadable" end
     if skillType == "header" or skillType == "subheader" then return nil, "header" end
-    local row = { index = at, name = name, family = "legacy", learned = true }
+    local row = { name = name, learned = true }
     local madeOk, minMade = BBB.ClientCallAll(_G.GetTradeSkillNumMade, at)
     row.resultQty = madeOk and readQty(minMade) or nil
     -- Unknown, never one: a recipe that makes several would show a wrong profit.
@@ -922,7 +939,7 @@ local function readLegacyRecipe(index)
     legacyProduces(row, altVerb)
     readLegacyReagents(row, at)
     assignKey(row)
-    return recordFrom(row, at)
+    return recordFrom(row)
 end
 
 -- The craft window also shows a hunter's Beast Training. No answer counts as no.
@@ -939,7 +956,7 @@ local function readCraftRecipe(index)
     local ok, name, _, craftType = BBB.ClientCallAll(_G.GetCraftInfo, at)
     if not ok or type(name) ~= "string" or name == "" then return nil, "unreadable" end
     if craftType == "header" then return nil, "header" end
-    local row = { index = at, name = name, family = "craft", learned = true }
+    local row = { name = name, learned = true }
     local link = BBB.ClientCall(_G.GetCraftItemLink, at)
     row.resultItemId = itemIdFromLink(link)
     if row.resultItemId then
@@ -956,7 +973,7 @@ local function readCraftRecipe(index)
     end
     readCraftReagents(row, at)
     assignKey(row)
-    return recordFrom(row, at)
+    return recordFrom(row)
 end
 
 -- The level chosen in the dropdown of Retail's recipe form.
@@ -977,7 +994,7 @@ local function readModernRecipe(recipeID, opts)
     if not id then return nil, "unreadable" end
     local info = BBB.ClientCall(api.GetRecipeInfo, id)
     if type(info) ~= "table" then return nil, "unreadable" end
-    local row = { recipeID = id, family = "modern",
+    local row = { recipeID = id,
         name = type(info.name) == "string" and info.name ~= "" and info.name or nil,
         -- Exactly true: Retail lists unlearned recipes too, and an unreadable flag is not a yes.
         learned = info.learned == true }
@@ -1000,7 +1017,7 @@ local function readModernRecipe(recipeID, opts)
         if row.produces == "item" and row.resultQty == nil then row.qtyUnknown = true end
     end
     assignKey(row)
-    return recordFrom(row, id)
+    return recordFrom(row)
 end
 
 local RECIPE_READERS = {
@@ -1083,8 +1100,8 @@ function BBB:CraftSchematicsRepairStamps(ctx)
     return count
 end
 
--- The whole store, for the upload. `truncated` says the account has seen more recipes than the
--- store holds.
+-- The whole store, which stays on this computer. `truncated` says the account has seen more recipes
+-- than the store holds, `owner` who wrote it last; `/bbb probe` reads both.
 function BBB:CraftSchematicStore()
     local out = { count = 0, truncated = false, owner = nil, rows = {} }
     local section = professionsSection(false)

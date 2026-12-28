@@ -9,8 +9,6 @@ local unpack = _G.unpack or table.unpack -- luacheck: ignore 143
 
 -- ── Bounds ──────────────────────────────────────────────────────────────────
 --
--- A saved file is one Lua chunk with room for only 2^18 constants, so even this record is capped.
-local MAX_RECORD_ROWS = 240
 -- Past this, new refusals are dropped: the first one after a run is the one that matters.
 local MAX_BLOCKED_ROWS = 20
 -- A hooked getter can answer any length of text, so every string is cut to this.
@@ -243,19 +241,18 @@ local function armProtectionListener()
     return armed
 end
 
--- The session's one listener; safe to call again. Answers `{ [event] = "armed"|"unknown" }`, or nil
--- without a frame.
+-- Safe to call again. Answers `{ [event] = "armed"|"unknown" }`, or nil without a frame.
 function BBB:ArmProtectionListener()
     return armProtectionListener()
 end
 
--- A copy of the newest refusal, or nil when it is older than `since` on the frame clock. The second
--- answer says the list is full, and then nil does not mean that nothing was refused.
-function BBB:LastProtectionRefusal(since)
-    local full = #blocked >= MAX_BLOCKED_ROWS
-    local newest = blocked[#blocked]
-    if type(newest) ~= "table" then return nil, full end
-    local floor = tonumber(since)
+-- A copy of the newest refusal from `since` to `till` on the frame clock, both optional, or nil. The
+-- second answer says the list was full by then, and then nil does not mean that nothing was refused.
+function BBB:LastProtectionRefusal(since, till)
+    local floor, ceiling, index = tonumber(since), tonumber(till), #blocked
+    while ceiling ~= nil and index > 0 and (blocked[index].at or 0) > ceiling do index = index - 1 end
+    local newest, full = blocked[index], index >= MAX_BLOCKED_ROWS
+    if newest == nil then return nil, full end
     if floor ~= nil and type(newest.at) == "number" and newest.at < floor then
         return nil, full
     end
@@ -387,7 +384,7 @@ local PROBES = {
     -- The number of returns of the calls this addon unpacks.
     { system = "auction", kind = "arity", name = "GetNumAuctionItems(owner)",
         global = "GetNumAuctionItems", args = { "owner", n = 1 },
-        expect = 2, source = "API_GetAuctionItemInfo related list (matrix § 1.1)" },
+        expect = 2, source = "API_GetAuctionItemInfo related list" },
     { system = "auction", kind = "arity", name = "GetAuctionItemInfo(list,1)",
         global = "GetAuctionItemInfo", args = { "list", 1, n = 2 },
         expect = 18, source = "API_GetAuctionItemInfo" },
@@ -611,7 +608,7 @@ local PROBES = {
     -- Compares return 7 with the session's first reading of it.
     { system = "ledger", kind = "mailSample", name = "GetInboxHeaderInfo(1).daysLeft",
         global = "GetInboxHeaderInfo", index = DAYS_LEFT_INDEX,
-        source = "API_GetInboxHeaderInfo return 7 (matrix § 6.1)" },
+        source = "API_GetInboxHeaderInfo return 7" },
     -- From Mail.lua, the only reader of invoices, so that this and the Ledger footer agree.
     { system = "ledger", kind = "readout", name = "ledgerInvoiceState",
         method = "ledgerInvoice" },
@@ -753,14 +750,15 @@ local READOUTS = {
     end,
     -- `api` stands first, because zero faults mean nothing without a reader. `tempSeen` are
     -- temporary invoices never booked, `noClock` rows without a server time to key them, `returns`
-    -- expired auctions not matched yet.
+    -- expired auctions not matched yet, `waiting` invoices kept until the client names the realm.
     ledgerInvoice = function(self)
         local state = guardedAccessor(self, "MailInvoiceState")
         if type(state) ~= "table" then return "absent" end
-        return ("api:%s/rows:%s/arityFaults:%s/tempSeen:%s/noClock:%s/returns:%s/refused:%s")
+        return ("api:%s/rows:%s/arityFaults:%s/tempSeen:%s/noClock:%s/returns:%s/refused:%s/waiting:%s")
             :format(token(state.api), token(state.rows), token(state.arityFaults),
                 token(state.tempInvoicesSeen), token(state.unkeyableNoServerClock),
-                token(state.returnsUnreconciled), token(state.refused))
+                token(state.returnsUnreconciled), token(state.refused),
+                token(guardedAccessor(self, "HeldInvoiceCount")))
     end,
 }
 
@@ -943,19 +941,26 @@ local function clientString(name, ...)
     return value
 end
 
+-- What a call answered. A secret takes no operator, so it is named instead of read, and an answer of
+-- nothing is told apart from a missing call.
+local function answerToken(value)
+    if type(value) == "nil" then return "nil" end
+    if BBB.PlainValue(value) == nil then return "secret" end
+    return token(value)
+end
+
 -- Constants.lua reads `IsHardcoreActive` to keep Hardcore characters on a market of their own. This
 -- cell tells every way it can fail apart, because a failure there counts as a normal realm.
-local function foreverRules(member)
+local function foreverRules(member, ...)
     local rules = globalValue("C_GameRules")
     if rules == nil then return "no-namespace" end
     if type(rules) ~= "table" then return "namespace:" .. type(rules) end
     local read, f = pcall(readMember, rules, member)
     if not read then return "unreadable" end
     if type(f) ~= "function" then return callableVerdict(f) end
-    local ok, value = pcall(f)
+    local ok, value = pcall(f, ...)
     if not ok then return "raised" end
-    if value == nil then return "nil" end
-    return token(value)
+    return answerToken(value)
 end
 
 -- Which reading decided the upload region.
@@ -981,8 +986,34 @@ local function foreverAppRegion()
     local f = BBB.HelperClientRegion
     if type(f) ~= "function" then return "none" end
     local ok, region = pcall(f, BBB)
-    if ok and (region == "US" or region == "EU") then return region end
+    if ok and type(region) == "string" then return token(region) end
     return "none"
+end
+
+-- Battle.net's region number for this account, by which ForeverRegion.lua tells Korea from Taiwan.
+local function foreverBattleNetRegion()
+    local ns = globalValue("C_BattleNet")
+    if type(ns) ~= "table" then return "no-namespace" end
+    local read, f = pcall(readMember, ns, "GetGameAccountInfoByGUID")
+    if not read then return "unreadable" end
+    if type(f) ~= "function" then return callableVerdict(f) end
+    local guid = BBB.PlainValue(clientValue("UnitGUID", "player"))
+    if type(guid) ~= "string" then return "no-guid" end
+    local ok, account = pcall(f, guid)
+    if not ok then return "raised" end
+    if type(account) ~= "table" then return answerToken(account) end
+    local answered, id = pcall(readMember, account, "regionID")
+    if not answered then return "unreadable" end
+    return answerToken(id)
+end
+
+-- One of the three rules that name the ruleset (`ForeverRuleset`), with its number.
+local function foreverRule(name)
+    local enum = globalValue("Enum")
+    local rules = type(enum) == "table" and enum.GameRule or nil
+    local id = type(rules) == "table" and rules[name] or nil
+    if type(id) ~= "number" then return "no-rule" end
+    return foreverRules("IsGameRuleActive", id) .. "/" .. token(id)
 end
 
 local function foreverReadOut()
@@ -997,8 +1028,12 @@ local function foreverReadOut()
         regionVia = here and token(foreverRegionVia()) or "n/a",
         realmId = here and foreverRealmId() or "n/a",
         appRegion = here and foreverAppRegion() or "n/a",
+        battleNetRegion = here and foreverBattleNetRegion() or "n/a",
         faction = token(clientValue("UnitFactionGroup", "player")),
         hardcore = foreverRules("IsHardcoreActive"),
+        ruleHardcore = foreverRule("HardcoreRuleset"),
+        rulePvP = foreverRule("PvPRuleset"),
+        ruleRP = foreverRule("RPRuleset"),
         gameMode = foreverRules("GetActiveGameMode"),
         legacyPredicate = foreverPresence("IsUsingLegacyAuctionClient"),
         legacyQuery = foreverPresence("QueryAuctionItems"),
@@ -1012,8 +1047,9 @@ end
 
 local FOREVER_READ_OUT_CELLS = {
     "build", "projectId", "realm", "normalizedRealm", "regionId", "regionName", "regionVia",
-    "realmId", "appRegion", "faction", "hardcore", "gameMode", "legacyPredicate", "legacyQuery",
-    "replicate", "commodity2589", "commodity6948", "rulesetGlobals",
+    "realmId", "appRegion", "battleNetRegion", "faction", "hardcore", "ruleHardcore", "rulePvP",
+    "ruleRP", "gameMode", "legacyPredicate", "legacyQuery", "replicate", "commodity2589",
+    "commodity6948", "rulesetGlobals",
 }
 
 -- ── The loot sightings block (WoW Forever only) ─────────────────────────────
@@ -1370,28 +1406,18 @@ function BBB:RunCapabilityProbe()
     -- stays the plain name, which other code compares.
     local versionToken = guardedString(self, "GameVersionToken", true) or gameVersion
 
-    local order, grouped = {}, {}
-    local systems, rowCount, droppedRows = {}, 0, 0
+    local order, grouped, systems = {}, {}, {}
     for _, descriptor in ipairs(PROBES) do
         local verdict = runDescriptor(descriptor, self)
         local cells = grouped[descriptor.system]
         if not cells then
             cells = {}
             grouped[descriptor.system] = cells
+            systems[descriptor.system] = {}
             order[#order + 1] = descriptor.system
         end
         cells[#cells + 1] = descriptor.name .. "=" .. verdict
-        if rowCount < MAX_RECORD_ROWS then
-            local bucket = systems[descriptor.system]
-            if not bucket then
-                bucket = {}
-                systems[descriptor.system] = bucket
-            end
-            bucket[descriptor.name] = verdict
-            rowCount = rowCount + 1
-        else
-            droppedRows = droppedRows + 1
-        end
+        systems[descriptor.system][descriptor.name] = verdict
     end
 
     self:Print(BBB.LocaleLabel("PROBE_HEADER",
@@ -1455,9 +1481,6 @@ function BBB:RunCapabilityProbe()
         auctionGeneration = generation,
         auctionGenerationEvidence = evidence,
         systems = systems,
-        rowCount = rowCount,
-        droppedRows = droppedRows > 0 and droppedRows or nil,
-        -- Under keys of their own, because `rowCount` counts only descriptors.
         craftread = craft,
         forever = forever,
         sightings = sightings,
@@ -1468,10 +1491,10 @@ function BBB:RunCapabilityProbe()
     -- SavedVariables are written only on /reload, logout or exit.
     self:Print(stored
         and BBB.LocaleLabel("PROBE_RECORDED",
-            "Copy the lines above into the probe result file; /reload"
-            .. " or log out also writes them to SavedVariables.")
+            "Copy the lines above to report them; /reload or logging out"
+            .. " also saves them to SavedVariables.")
         or BBB.LocaleLabel("PROBE_NOT_RECORDED",
-            "Copy the lines above into the probe result file."
+            "Copy the lines above to report them."
             .. " This client could not store the record."))
 end
 

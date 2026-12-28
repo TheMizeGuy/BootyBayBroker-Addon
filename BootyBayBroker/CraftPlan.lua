@@ -1,7 +1,7 @@
 -- CraftPlan.lua — Retail and WoW Forever: what the craft queue takes before it can be made, worked
 -- out afresh from the queue, the stock and the recipes this character knows and never stored: the
 -- parts it makes first, what is left to buy, and the one write of that to the crafting menu's
--- shopping list. `_Mainline.toc` alone lists this file, last of the three that take Crafting.lua's
+-- shopping list. `_Mainline.toc` alone lists this file, last of the two that take Crafting.lua's
 -- private table at load.
 --
 -- One count over the whole queue, so two recipes never both claim one stack. What the account
@@ -492,7 +492,7 @@ function P.waits(made, row)
     if row.origin ~= "local" or not row.readable or row.status ~= "short" or row.lacking ~= nil then
         return
     end
-    local first, more, takes = nil, 0, {}
+    local first, takes = nil, {}
     for _, reagent in ipairs(row.reagents) do
         local lacks = (tonumber(reagent.perCraft) or 0) - (tonumber(reagent.have) or 0)
             - (tonumber(reagent.locked) or 0)
@@ -503,12 +503,11 @@ function P.waits(made, row)
             end
             if by == nil then return end
             takes[by] = math.min(reagent.missing, made[by])
-            if first == nil then first = { itemId = by, units = takes[by] } else more = more + 1 end
+            first = first or { itemId = by, units = takes[by] }
         end
     end
     if first == nil then return end
     for id, units in pairs(takes) do made[id] = made[id] - units end
-    first.more = more
     row.waits, row.status = first, "parts"
 end
 

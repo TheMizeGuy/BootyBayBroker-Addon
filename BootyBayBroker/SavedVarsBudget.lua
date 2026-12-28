@@ -1,10 +1,10 @@
 -- SavedVarsBudget.lua — the logout safety net for the account-wide SavedVariables file.
 --
 -- WoW loads `BootyBayBrokerDB` as ONE Lua 5.1 chunk whose constant table holds at most
--- 262,143 distinct literals (docs/research/savedvars-constant-table-20260905.md). Past
--- it the file does not compile, AceDB opens defaults, and the next flush silently
--- overwrites everything. Collectors.lua's AGGREGATE BUDGET block bills the caps; this
--- is the stop for the account that still reaches the line.
+-- 262,143 distinct literals (decision 19 in docs/addon/storage-and-bridge.md). Past it the
+-- file does not compile, AceDB opens defaults, and the next flush silently overwrites
+-- everything. addon/tests/test_savedvars_budget.lua adds up the caps; this is the stop for
+-- the account that still reaches the line.
 --
 -- WHEN: PLAYER_LOGOUT, through Collectors.lua's fan-out at SAVED_VARS_LOGOUT_PRIORITY,
 -- after AceDB's logout pass and every collector's flush, so the count describes the
@@ -34,7 +34,7 @@
 --      read longest ago first), `global.gearRecords` (what each character wore, the record
 --      written longest ago first), then `global.recipesKnown` (each character's copy of its
 --      known recipes, the oldest copy first);
---   7. a STANDALONE install's sweep summaries (`global.localScanPrices`), oldest first,
+--   7. the scan summaries kept on this computer (`global.localScanPrices`), oldest first,
 --      same rule, last because nothing of them was ever uploaded.
 -- Then it STOPS. Characters, locations, the Black Market, workflow receipts, the post
 -- lane's bookkeeping (`global.ahActions`), what the lists' items last cost
@@ -196,8 +196,7 @@ local function size(t)
     return n
 end
 
--- For the record. Scanner.lua's own reader is private, and this file also ships where that one does
--- not load.
+-- For the record. ScanStore.lua's own reader is private.
 local function exportRows(envelope, packed)
     if packed then
         local count = rawget(envelope, "rowCount")
@@ -212,12 +211,7 @@ end
 
 -- An unreadable stamp is 0, so it sorts oldest.
 local function sweepStamp(envelope)
-    if type(BBB.NormalizeStamp) == "function" then
-        return BBB.NormalizeStamp(envelope, "scannedAt")
-    end
-    local at = tonumber(envelope.scannedAt)
-    if not at or at ~= at or at >= HUGE or at <= -HUGE then return 0 end
-    return at
+    return BBB.NormalizeStamp(envelope, "scannedAt")
 end
 
 local function byStampThenKey(a, b)
@@ -237,12 +231,7 @@ local function byStampThenOwner(a, b)
 end
 
 local function readingStamp(reading)
-    if type(BBB.NormalizeStamp) == "function" then
-        return BBB.NormalizeStamp(reading, "at")
-    end
-    local at = tonumber(reading.at)
-    if not at or at ~= at or at >= HUGE or at <= -HUGE then return 0 end
-    return at
+    return BBB.NormalizeStamp(reading, "at")
 end
 
 -- The newest time in a packed string whose entries each end in one.
@@ -338,12 +327,8 @@ local function ladder(root, locale)
     if type(received) == "table" then
         for key, envelope in next, received do
             if type(envelope) == "table" then
-                local stamp = 0
-                if type(BBB.NormalizeStamp) == "function" then
-                    stamp = BBB.NormalizeStamp(envelope, "receivedAt")
-                end
                 peers[#peers + 1] = { parent = received, key = key, kind = "cache",
-                    store = "peerPrices", stamp = stamp }
+                    store = "peerPrices", stamp = BBB.NormalizeStamp(envelope, "receivedAt") }
             end
         end
     end

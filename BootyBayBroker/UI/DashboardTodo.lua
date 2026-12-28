@@ -54,11 +54,12 @@ local W = {
 
 function W.oldest(age) return BBB.FormatLabel("UI_DASH_VALUE_OLDEST", "oldest price: %s", age) end
 
-function W.posted(count, undercut)
-    if undercut > 0 then
-        return BBB.FormatLabel("AUC_STATUS_POSTED_UNDERCUT", "%d posted · %d undercut", count, undercut)
-    end
-    return BBB.FormatLabel("AUC_STATUS_POSTED", "%d posted", count)
+-- `more`: there may be others than those counted.
+function W.posted(count, undercut, more)
+    local said = undercut > 0
+        and BBB.FormatLabel("AUC_STATUS_POSTED_UNDERCUT", "%d posted · %d undercut", count, undercut)
+        or BBB.FormatLabel("AUC_STATUS_POSTED", "%d posted", count)
+    return more and (said:gsub(count, "%0+", 1)) or said
 end
 
 -- ── What the lines say ──────────────────────────────────────────────────────
@@ -181,7 +182,7 @@ function D.auctions(model, undercut)
     local under = undercut ~= nil and undercut.state == "warn" and tonumber(undercut.count) or 0
     return { kind = "auctions", section = "myauctions", state = under > 0 and undercut.state or nil,
         name = callable(UI.SectionLabel) and UI.SectionLabel("myauctions") or "myauctions",
-        detail = W.posted(count, under), copper = a.asked,
+        detail = W.posted(count, under, a.partial), copper = a.asked, plus = a.partial == true,
         tip = function(tip, tips, money)
             tips.row(tip, W.listed(), tostring(count))
             if under > 0 then tips.row(tip, W.undercut(), tostring(under)) end

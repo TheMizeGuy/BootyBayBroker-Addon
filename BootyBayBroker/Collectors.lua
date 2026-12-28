@@ -60,7 +60,7 @@ function BBB.CharacterRecordRecreated(entry, level, class)
 end
 
 -- Creates or updates the current character's record and stamps it. `allowLocalOnly`: also while
--- only gold is kept on this computer; the record then holds identity, gold and time alone.
+-- only gold may be recorded; then identity and time alone are written here.
 function BBB:EnsureCharacterEntry(allowLocalOnly)
     local region = self:GetUploadRegionKey()
     -- The WoW Forever ruleset may have been read differently at login. This comes before the
@@ -108,6 +108,7 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
         chars[key] = entry
     end
     entry.region = region
+    entry.regionCertain = self:RegionCertain()
     entry.realm = self:GetRealmDisplayName()
     entry.normalizedRealm = realm
     entry.name = name
@@ -122,12 +123,12 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
     entry.svSchema = BBB.SV_SCHEMA
     entry.addonVersion = BBB.version
 
-    -- With gold only, everything else is cleared here, because every collector passes through this
-    -- function. The mail gold stays.
+    -- A withdrawn consent clears all but identity and gold here too, because every collector passes
+    -- through this function. A missing key only stops new recording.
     if fullCollection then
         if level and level > 0 then entry.level = level end
         if type(class) == "string" then entry.class = class end
-    else
+    elseif self.appInfo.characterCollectionEnabled == false then
         entry.level = nil
         entry.class = nil
         entry.inventory = nil
@@ -352,12 +353,7 @@ end
 -- Why bags and auctions are not collected here, or nil when they are. Consent comes first, then
 -- what the region allows.
 local function payloadLanesClosedText(self)
-    if self:CharacterCollectionAllowed() then
-        -- Only a build with neither collector gets past this.
-        if self.InitInventory or self.InitOwnedAuctions then return nil end
-        return BBB.LocaleLabel("CMD_CHAR_NO_PAYLOAD_COLLECTORS",
-            "Only gold is collected on this game version.")
-    end
+    if self:CharacterCollectionAllowed() then return nil end
     -- An install without the desktop app has nothing to switch on. This is about this list only:
     -- the Dashboard keeps bags and listings either way.
     if self:IsStandalone() then
@@ -382,11 +378,15 @@ local function payloadLanesClosedText(self)
     if localOnly ~= "" and self:CharacterCollectionConsented() then
         return (localOnly:gsub("^%s+", ""))
     end
-    -- A desktop app that has written no settings yet is not a switch that is off.
+    -- Neither a desktop app that has written no settings yet nor one that leaves this key out, as it
+    -- does while its sync is paused, is a switch that is off.
     local closed
     if not self:CollectionPolicyUnwritten() then
-        closed = BBB.LocaleLabel("CMD_CHAR_SYNC_OFF",
-            "Character sync is off. Enable it in the BootyBayBroker desktop app, then /reload.")
+        closed = self.appInfo.characterCollectionEnabled == false
+            and BBB.LocaleLabel("CMD_CHAR_SYNC_OFF",
+                "Character sync is off. Enable it in the BootyBayBroker desktop app, then /reload.")
+            or BBB.LocaleLabel("CMD_CHAR_SYNC_PAUSED", "Character sync is paused. Open the"
+                .. " BootyBayBroker desktop app to see why, then /reload.")
     elseif type(self.AppNotSignedIn) == "function" and self:AppNotSignedIn() then
         closed = self:PolicyUnwrittenText() .. "."
     else
@@ -614,10 +614,10 @@ function BBB:PrintCharacterStatus()
 end
 
 function BBB:PrintBmahStatus()
-    -- BlackMarket.lua loads only on game versions with a Black Market.
+    -- BlackMarket.lua loads on Retail and MoP Classic alone.
     if not self.InitBlackMarket then
         self:Print(BBB.LocaleLabel("CMD_BMAH_NO_VERSION",
-            "The Black Market auction house does not exist on this game version."))
+            "The Black Market is not collected on this game version."))
         return
     end
     local bmah = globalSection(self, "bmah") or {}
@@ -632,10 +632,6 @@ function BBB:PrintBmahStatus()
         elseif not self:IsBmahUploadSupported() then
             self:Print(BBB.LocaleLabel("CMD_BMAH_REGION_CLOSED",
                 "The Black Market is not collected for this realm's region."))
-        elseif not self:MarketCollectionConsented() and self:IsStandalone() then
-            self:Print(BBB.LocaleLabel("CMD_BMAH_STANDALONE",
-                "Black Market data is recorded only when the desktop app is in use, and"
-                .. " this install runs without it."))
         elseif not self:MarketCollectionConsented() and self:CollectionPolicyUnwritten() then
             self:Print(self:PolicyUnwrittenText() .. ".")
         elseif not self:MarketCollectionConsented() then

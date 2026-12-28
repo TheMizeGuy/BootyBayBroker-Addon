@@ -46,18 +46,11 @@ local SECTION_OF_KIND = {
     move = "warehouse", mail = "mail", vendor = "vendor", destroy = "destroy",
 }
 
--- Used where Actions.lua does not publish `ACTION_NOTE_KINDS`.
-local NOTE_KINDS_FALLBACK = { acknowledge = true, manual_note = true, restock_note = true }
-
 local function isNote(kind)
-    local list = BBB.ACTION_NOTE_KINDS
-    if type(list) == "table" then
-        for i = 1, #list do
-            if list[i] == kind then return true end
-        end
-        return false
+    for _, note in ipairs(BBB.ACTION_NOTE_KINDS) do
+        if note == kind then return true end
     end
-    return NOTE_KINDS_FALLBACK[kind] == true
+    return false
 end
 
 -- ── The vocabulary ──────────────────────────────────────────────────────────
@@ -257,7 +250,6 @@ local WHY_TEXT = {
     end,
     wrong_realm = function() return label("UI_TASKS_WHY_REALM", "Another realm's task") end,
     in_combat = function() return label("UI_TASKS_WHY_COMBAT", "In combat") end,
-    plan_stale = function() return label("UI_TASKS_WHY_STALE", "Task list out of date") end,
 }
 
 local function whyNeutralText()
@@ -303,6 +295,24 @@ local function blockedText(row)
     return nil
 end
 
+-- The section's own sentence for an item the player skips in every task, by the task's kind.
+local IGNORED_TEXT = {
+    move = { "MoveRefusalText", "locally_ignored" }, vendor = { "VendorRefusalText", "locally_ignored" },
+    destroy = { "DestroyRefusalText", "locally_ignored" }, mail = { "MailSendRefusalText", "item_ignored" },
+}
+
+-- A skip in Shopping has no sentence of its own: the word says it.
+local function skippedText(row)
+    if row.kind == "buy" then return nil end
+    if row.reason == "ignored" then
+        local said = IGNORED_TEXT[row.kind]
+        local ok, text = pcall(BBB[said[1]], BBB, said[2])
+        return ok and type(text) == "string" and text or nil
+    end
+    return label("LOGISTICS_SKIPPED_TASK",
+        "you skipped this task; it is offered again after a reload or the next task list.")
+end
+
 local function withProgress(row, sentence)
     if row == nil or row.done == nil or row.requested == nil or row.done >= row.requested
         or type(sentence) ~= "string" then
@@ -328,14 +338,8 @@ local STATES = {
         -- The info kind, so the bar wears the same mark as the row's badge.
         status = "waiting", group = "waiting", barKind = "pending",
         because = function(row)
-            local resolver = row and QUEUED_TEXT[PLACE_OF_KIND[row.kind] or ""] or nil
-            if resolver ~= nil then return withProgress(row, resolver()) end
-            if type(BBB.LogisticsBlockedText) == "function" then
-                local ok, text = pcall(BBB.LogisticsBlockedText, BBB, "house_closed")
-                if ok and type(text) == "string" then return withProgress(row, text) end
-            end
-            return withProgress(row,
-                label("UI_TASKS_QUEUED_BECAUSE", "you can do it once its window is open."))
+            local resolver = QUEUED_TEXT[PLACE_OF_KIND[row.kind] or ""]
+            return resolver and withProgress(row, resolver()) or nil
         end,
     },
     blocked = {
@@ -361,6 +365,12 @@ local STATES = {
             return blockedText(row)
                 or label("UI_TASKS_BLOCKED_BECAUSE", "this task cannot run here.")
         end,
+    },
+    -- Taken off by the player in the task's section, which is also where it is taken back. Only a
+    -- purchase has no press for that: it stays skipped until the website changes the task.
+    skipped = {
+        status = "skipped", mark = "skipped", group = "skipped", barKind = "disarmed",
+        because = skippedText,
     },
     -- The game refused this family's call here, so the player does it in the game's own window.
     handOnly = {
@@ -425,7 +435,7 @@ local function detailText(row)
         end
         return placeText(row.kind) or TEXT.detailAnywhere()
     elseif state == "queued" then
-        return openText(row.kind) or whyOtherText()
+        return openText(row.kind)
     elseif state == "blocked" then
         if row.cause == "task_expired" then return TEXT.whyTaskExpired() end
         if row.cause == "neutral_house" then return whyNeutralText() end
@@ -440,6 +450,8 @@ local function detailText(row)
         local resolver = WHY_TEXT[row.reason or ""]
         if resolver ~= nil then return resolver() end
         return whyOtherText()
+    elseif state == "skipped" then
+        return placeText(row.kind) or TEXT.detailAnywhere()
     elseif state == "handOnly" then
         return TEXT.detailByHand()
     elseif state == "waiting" then
@@ -490,6 +502,15 @@ local function moveWaitsOnBank(block, shut)
     return legShut(block.from, shut) or legShut(block.to, shut)
 end
 
+-- Display only, for the same reason: some profession's window is enough for `WorkflowActionTask`,
+-- while the press refuses a craft in another profession's window or in another player's book.
+local function craftWaitsOnWindow(block)
+    if ask("CraftForeignRead") ~= nil then return true end
+    local open, child = ask("CraftOpenLineNames")
+    local wanted = block.recipe.profession
+    return type(open) == "string" and wanted ~= open and wanted ~= child
+end
+
 -- The family a switched-off task belongs to, which the refusal does not name. A vendor task's
 -- direction picks between two.
 local function refusedFamily(task)
@@ -504,6 +525,61 @@ local function refusedFamily(task)
     return type(families) == "table" and families[1] or nil
 end
 
+-- ── What a task's own section says of it ────────────────────────────────────
+
+local LOGISTICS_SECTION = { move = "warehouse", mail = "mail", vendor = "vendor", destroy = "destroy" }
+
+-- A section's rows by task, or false where it gives none. `reads` keeps them for one read.
+local function sectionRows(id, reads, method, ...)
+    if reads[id] == nil then
+        local rows = ask(method, ...)
+        reads[id] = type(rows) == "table" and {} or false
+        for _, row in ipairs(reads[id] and rows or {}) do
+            if type(row.taskUid) == "string" then reads[id][row.taskUid] = row end
+        end
+    end
+    return reads[id]
+end
+
+-- "done" where the section has nothing left to do on the task: finished there, ticked by the player
+-- or covered by goods he holds. "skipped" where he took the task off and "ignored" where he took its
+-- item off every task. "absent" where the section leaves it out: only locked stock could fill it, or
+-- a rule of the player's moves its item. Else false. Then how much of it is done, and of how much.
+local function sectionSays(task, reads)
+    local uid, sectionId = task.taskUid, LOGISTICS_SECTION[task.kind]
+    if sectionId ~= nil then
+        local rows = sectionRows(sectionId, reads, "LogisticsRows", sectionId)
+        local row = rows and rows[uid]
+        if not row then return rows and "absent" end
+        local sequence = ask("LogisticsPlanSequence")
+        local over = (row.done or ask("LogisticsTicked", row.key, sequence) == true) and "done" or false
+        for _, key in ipairs(row.itemKeys or { row.itemKey }) do
+            if ask("LogisticsIgnored", key) == true then over = "ignored" end
+        end
+        if ask("LogisticsTaskSkipped", row.key, sequence) == true then over = "skipped" end
+        return over, row.progress.qty, row.progress.requestedQty
+    elseif task.kind == "gather" then
+        local rows = sectionRows("gather", reads, "CraftGatherRows")
+        local row = rows and rows[uid]
+        if row then return row.done and "done" or false, nil, row.need end
+    elseif task.kind == "post" then
+        -- Away from the house its rows are a preview, and the saved count of what the task listed
+        -- stands in for them. Where the game's own window is not up, every read makes them all anew.
+        local rows = ask("AHVisitOpen") == true and sectionRows("post", reads, "AHPostQueue")
+        local row = rows and rows[uid]
+        if not row then return false, ask("AHPostTaskListed", uid, task.revision) end
+        return row.state == "done" and "done" or false, row.posted, row.qty
+    elseif task.kind == "buy" then
+        if ask("ShoppingIsSkipped", uid) == true then return "skipped" end
+        -- What the player took off as held already leaves less to buy, or nothing.
+        local held, plan = tonumber((ask("ShoppingStockOffset", uid))) or 0, task.progress
+        if held > 0 and ask("ShoppingRemaining", task) == 0 then
+            return "done", nil, task.requestedQty or (type(plan) == "table" and plan.requestedQty)
+        end
+    end
+    return false
+end
+
 -- Display only: how far a task got, as the plan's count or this character's own running total,
 -- whichever is larger. A gather or a cancel scan asks for no quantity it could finish.
 local PROGRESS = {
@@ -513,18 +589,6 @@ local PROGRESS = {
         return requested - left
     end,
     craft = function(task) return ask("CraftTaskProgress", task) end,
-    move = function(task)
-        local progress = ask("MoveProgress", task.taskUid)
-        return type(progress) == "table" and tonumber(progress.qty) or nil
-    end,
-    destroy = function(task)
-        local progress = ask("DestroyProgress", task.taskUid)
-        return type(progress) == "table" and tonumber(progress.qty) or nil
-    end,
-    vendor = function(task)
-        local progress = ask("VendorBuyProgress", task.taskUid)
-        return type(progress) == "table" and tonumber(progress.qty) or nil
-    end,
 }
 
 local NO_PROGRESS_KINDS = { gather = true, cancel_scan = true }
@@ -535,30 +599,37 @@ local function wholeCount(value)
     return math.floor(value)
 end
 
--- `done, requested` where some of the task is done, else nil.
-local function progressOf(task)
+-- `done, requested` where some of the task is done, else nil. `own` and `want` are its section's.
+local function progressOf(task, own, want)
     if NO_PROGRESS_KINDS[task.kind] or isNote(task.kind) then return nil end
     local plan = type(task.progress) == "table" and task.progress or nil
     local requested = wholeCount(task.requestedQty) or (plan and wholeCount(plan.requestedQty))
+        or wholeCount(want)
     if requested == nil then return nil end
     local done = plan and wholeCount(plan.qty) or 0
     local reader = PROGRESS[task.kind]
     if reader ~= nil then
-        local ok, own = pcall(reader, task, requested)
-        own = ok and wholeCount(own) or nil
-        if own ~= nil and own > done then done = own end
+        local ok, count = pcall(reader, task, requested)
+        own = ok and count or nil
     end
+    own = wholeCount(own)
+    if own ~= nil and own > done then done = own end
     if done <= 0 then return nil end
     if done > requested then done = requested end
     return done, requested
 end
 
--- Compared whole, as `WorkflowActionTask` compares it.
-local function assignedElsewhere(task)
+-- The refusal word where the task is another realm's or character's, else nil. A name is compared
+-- whole, as `WorkflowActionTask` compares it.
+local function elsewhereWord(task)
+    local inScope, axis = ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue,
+        task.scopeGameVersion)
+    if inScope == false then
+        return axis == "character" and "wrong_character" or "wrong_realm"
+    end
     local assigned = task.assignedCharacter
-    if type(assigned) ~= "string" then return false end
-    local name = ask("GetPlayerName")
-    return type(name) ~= "string" or name ~= assigned
+    if type(assigned) ~= "string" or assigned == ask("GetPlayerName") then return nil end
+    return "wrong_character"
 end
 
 -- `unverified_client` is a refusal from this session. A stored `player-executes` is an earlier one:
@@ -578,36 +649,29 @@ local function taskExpired(task)
     return type(now) == "number" and now == now and now >= untilAt
 end
 
-local function verdict(task, shut, done, requested)
+local function verdict(task, shut, over, done, requested)
     if isNote(task.kind) then
         local yes, delivered = acknowledged(task)
         if yes then return "done", delivered and "delivered" or "pending" end
         return "waiting"
     end
-    if done ~= nil and done >= requested then return "complete" end
+    if over == "done" or (done ~= nil and done >= requested) then return "complete" end
     local block, reason, _, cause = ask("WorkflowActionTask", task.taskUid)
+    -- A shut window, a fight, a switch and the task's own time are reported before the realm and
+    -- the character are checked, so whose task it is comes first here: another character's is
+    -- muted, whatever else stops it.
+    local theirs = block == nil and elsewhereWord(task) or nil
+    if theirs ~= nil then return "elsewhere", theirs end
+    if over == "skipped" or over == "ignored" then return "skipped", over end
     if block ~= nil then
-        if task.kind == "move" and moveWaitsOnBank(block, shut) then
+        if (task.kind == "move" and moveWaitsOnBank(block, shut))
+            or (task.kind == "craft" and craftWaitsOnWindow(block)) then
             return "queued", "house_closed"
         end
         if refusedHere(task, nil) then return "handOnly" end
         return "ready"
     end
-    -- A shut window can be reported before the realm and the character are checked, so both are
-    -- checked here: another character's task must not read as waiting for a window this one could
-    -- open.
-    if reason == "house_closed" then
-        local inScope, axis = ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue,
-            task.scopeGameVersion)
-        if inScope == false then
-            return "elsewhere", axis == "character" and "wrong_character" or "wrong_realm"
-        end
-        if assignedElsewhere(task) then return "elsewhere", "wrong_character" end
-        return "queued", reason
-    end
-    if reason == "wrong_character" or (reason == "wrong_realm" and cause ~= "neutral_house") then
-        return "elsewhere", reason
-    end
+    if reason == "house_closed" then return "queued", reason end
     if reason == "adapter_unsupported" and refusedHere(task, cause) then
         return "handOnly", reason, cause
     end
@@ -622,14 +686,14 @@ end
 -- ── The view ────────────────────────────────────────────────────────────────
 
 local view = {
-    container = nil, window = nil, list = nil, provider = nil, bar = nil,
+    container = nil, list = nil, provider = nil, bar = nil,
     rows = {}, painting = false, dirty = true, listening = false,
     fighting = false,
 }
 
 -- The For column is there only while some row names a character.
-local SAMPLED_STATES = { "ready", "queued", "blocked", "elsewhere", "handOnly", "waiting",
-    "done" }
+local SAMPLED_STATES = { "ready", "queued", "blocked", "elsewhere", "skipped", "handOnly",
+    "waiting", "done" }
 
 local function statusSample()
     local widest, wide = "", 0
@@ -653,6 +717,12 @@ end
 -- Titles are measured up to this length, so a narrow window drops Details before it cuts an
 -- ordinary title. A longer title is cut, with the whole of it on hover.
 local TITLE_SAMPLE_BYTES = 34
+
+-- A text's bytes, by which the floors go, but a Korean syllable's three as the 1.8 letters it is wide.
+function view.sizeOf(text)
+    local _, wide = text:gsub("[\227-\237]", "")
+    return #text - 1.2 * wide
+end
 
 -- `measure` gives the drawn width; without it the byte length stands in.
 function view.widestOf(texts, measure)
@@ -689,7 +759,7 @@ local TITLE_FLOOR_SAMPLE = "Craft 4 Bolt of Linen Cloth"
 
 local function titleFloor()
     local sample = view.longestOf(view.titleSamples)
-    if sample == nil or #sample < #TITLE_FLOOR_SAMPLE then return TITLE_FLOOR_SAMPLE end
+    if sample == nil or view.sizeOf(sample) < #TITLE_FLOOR_SAMPLE then return TITLE_FLOOR_SAMPLE end
     return sample
 end
 
@@ -860,7 +930,6 @@ local function makeProvider()
 
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
 
     -- The one item a task is about; nil for a note or a task naming several items.
     function provider:hoverItem(id)
@@ -961,7 +1030,8 @@ local function makeProvider()
             if type(detail) == "string" and detail ~= "" then details[#details + 1] = detail end
             local title = rows[i].title
             if type(title) == "string" and title ~= "" and type(BBB.SafeEcho) == "function" then
-                local ok, safe = pcall(BBB.SafeEcho, title, TITLE_SAMPLE_BYTES)
+                local bytes = math.floor(TITLE_SAMPLE_BYTES * #title / view.sizeOf(title))
+                local ok, safe = pcall(BBB.SafeEcho, title, bytes)
                 if ok and type(safe) == "string" then titles[#titles + 1] = safe end
                 ok, safe = pcall(BBB.SafeEcho, title, UI.UNTRUSTED_DEFAULT_BYTES)
                 if ok and type(safe) == "string" then whole[#whole + 1] = safe end
@@ -976,48 +1046,27 @@ local function makeProvider()
     return provider
 end
 
--- ── Tasks the item lock hides ───────────────────────────────────────────────
+-- ── Tasks their own section leaves out ──────────────────────────────────────
 --
--- A task its own section leaves out because only locked stock could fill it is left out here too,
--- so the counts and Go to follow the section. Crafting keeps such rows and says Locked there.
-local LOCK_SECTION = { move = "warehouse", mail = "mail", vendor = "vendor", destroy = "destroy" }
-
+-- They are left out here too, so the counts and Go to follow the section. Crafting keeps a row that
+-- only locked stock could fill and says Locked there.
 local function namesLockedItem(task)
     local containers = BBB.Containers
     if type(containers) ~= "table" or type(containers.playerHeldKey) ~= "function" then
         return false
     end
     local identity = ask("WorkflowTaskIdentity", task.taskUid)
-    if type(identity) ~= "table" then return false end
-    local keys = { identity.itemKey }
-    for _, entry in ipairs(type(identity.items) == "table" and identity.items or {}) do
-        if type(entry) == "table" then keys[#keys + 1] = entry.k end
-    end
-    for _, key in pairs(keys) do
-        if type(key) == "string" and containers.playerHeldKey(key) then return true end
-    end
-    return false
+    local key = type(identity) == "table" and identity.itemKey or nil
+    return type(key) == "string" and containers.playerHeldKey(key) == true
 end
 
--- `sets` keeps each logistics section's hidden uids for one read.
-local function lockHides(row, sets)
-    if type(row) ~= "table" or row.state == "elsewhere" or isNote(row.kind)
-        or type(row.task) ~= "table" or not namesLockedItem(row.task) then
-        return false
-    end
-    local section = LOCK_SECTION[row.kind]
-    if section ~= nil then
-        sets = sets or {}
-        if sets[section] == nil then
-            local uids = ask("LogisticsLockHiddenUids", section)
-            sets[section] = type(uids) == "table" and uids or {}
-        end
-        return sets[section][row.taskUid] == true
-    end
+-- `over` is what the section said of it at this read.
+local function leftOut(row, over)
+    if row.state == "elsewhere" then return false end
     if row.kind == "post" and type(BBB.AHPostRow) == "function" then
-        return ask("AHPostRow", row.taskUid) == nil
+        return namesLockedItem(row.task) and ask("AHPostRow", row.taskUid) == nil
     end
-    return false
+    return over == "absent"
 end
 
 -- Adapters register lazily, so all of them are asked for first: an unregistered family reads
@@ -1027,12 +1076,14 @@ local function readRows()
     local tasks = ask("WorkflowTasks")
     local rows = {}
     if type(tasks) ~= "table" then return rows end
-    local shut, sync = {}, nil
+    local shut, reads, sync = {}, {}, nil
     for i = 1, #tasks do
         local task = tasks[i]
         if type(task) == "table" then
-            local done, requested = progressOf(task)
-            local state, reason, cause = verdict(task, shut, done, requested)
+            local over, own, want = sectionSays(task, reads)
+            local done, requested = progressOf(task, own, want)
+            if over == "done" and requested == nil then requested = wholeCount(want) end
+            local state, reason, cause = verdict(task, shut, over, done, requested)
             if state == "waiting" and sync == nil then sync = noteSync() end
             rows[#rows + 1] = {
                 ordinal = i, task = task, taskUid = task.taskUid, kind = task.kind,
@@ -1040,14 +1091,15 @@ local function readRows()
                 section = SECTION_OF_KIND[task.kind], state = state, reason = reason,
                 cause = cause,
                 family = reason == "adapter_disabled" and refusedFamily(task) or nil,
-                done = done, requested = requested,
+                over = over, done = done, requested = requested,
                 sync = state == "waiting" and sync or nil,
             }
         end
     end
-    local kept, sets = {}, {}
+    local kept = { absent = {} }
     for _, row in ipairs(rows) do
-        if not lockHides(row, sets) then kept[#kept + 1] = row end
+        local into = leftOut(row, row.over) and kept.absent or kept
+        into[#into + 1] = row
     end
     return kept
 end
@@ -1083,8 +1135,7 @@ local SELECT = {
         ask("SelectCraftingTab", "gather")
         ask("SelectCraftGatherRow", row.taskUid)
     end,
-    -- A cancel scan has no entry: its rows are the player's own auctions, which the task does not
-    -- name.
+    cancel_scan = function(row) ask("CancelScanTaskNext", row.taskUid) end,
 }
 -- A jump goes to the task list even if the player left the section on a different tab.
 for kind, where in pairs({ move = { "warehouse", "moves" }, mail = { "mail" },
@@ -1105,18 +1156,16 @@ local function selectedRow()
     return view.rows[ordinal]
 end
 
+-- Wherever it is: an auction house list stands on the house's own tab while that is open.
 local function openSection(sectionId)
-    local win = view.window
-    if win == nil or type(win.Select) ~= "function" then return false end
-    pcall(win.Select, win, sectionId, true)
-    return true
+    return type(UI.ShowSection) == "function" and UI.ShowSection(sectionId) == true
 end
 
 local function goTo(row)
     if type(row) ~= "table" or row.section == nil then return false end
     -- The task's items may have been locked since its row was drawn; its section no longer shows
     -- it.
-    if lockHides(row) then
+    if leftOut(row, (sectionSays(row.task, {}))) then
         BBB:TasksViewRefresh()
         return false
     end
@@ -1181,9 +1230,9 @@ local function paintBarNow()
     end
     if row.section ~= nil and go ~= nil then
         view.goSection = row.section
-        -- The section cannot do an expired task or another character's, so the press is not the
-        -- bar's lead.
-        local quiet = row.state == "elsewhere"
+        -- The section cannot do an expired task or another character's, nor one the player skips, so
+        -- the press is not the bar's lead.
+        local quiet = row.state == "elsewhere" or row.state == "skipped"
             or (row.state == "blocked" and row.cause == "task_expired")
         if type(go.SetKind) == "function" then go:SetKind(quiet and "secondary" or "primary") end
         go:Refresh()
@@ -1304,6 +1353,7 @@ local OVERVIEW = {
     { id = "waiting", status = "waiting" },
     { id = "toRead", tone = "info", word = TEXT.wordToRead, mark = "toRead" },
     { id = "queued", status = "queued" },
+    { id = "skipped", status = "skipped" },
     { id = "done", status = "done" },
 }
 
@@ -1319,6 +1369,8 @@ local function overviewCounts(rows)
     return counts
 end
 
+-- Where the groups are wider than the page, the last ones keep their mark and their count alone, as
+-- the sidebar's badges do.
 local function paintOverview(rows)
     local header, strip = view.header, view.strip
     if header == nil or strip == nil then return end
@@ -1329,33 +1381,45 @@ local function paintOverview(rows)
     end
     local counts = overviewCounts(rows)
     local gap = themeSpace("lg", 12)
-    local x = 0
-    for i = 1, #OVERVIEW do
-        local group = OVERVIEW[i]
-        local id = group.id
-        local badge = strip.badges[id]
-        if badge ~= nil then
-            if counts[id] > 0 then
-                if group.word ~= nil then
-                    badge:SetState(group.tone, group.word, nil, group.mark)
-                else
-                    badge:SetStatus(group.status)
-                end
-                badge:SetCount(counts[id])
-                -- `PaddedWidth` keeps the badge's ends clear of its mark and figure.
-                local w = badge:PaddedWidth()
-                call(badge, "SetWidth", w)
-                call(badge, "ClearAllPoints")
-                call(badge, "SetPoint", "LEFT", strip, "LEFT", x, 0)
-                call(badge, "Show")
-                x = x + w + gap
+    local shown, width = {}, -gap
+    for _, group in ipairs(OVERVIEW) do
+        local badge, count = strip.badges[group.id], counts[group.id]
+        if badge ~= nil and count > 0 then
+            if group.word ~= nil then
+                badge:SetState(group.tone, group.word, nil, group.mark)
             else
-                badge:SetCount(nil)
-                call(badge, "Hide")
+                badge:SetStatus(group.status)
             end
+            badge:SetCount(count)
+            shown[#shown + 1] = group
+            width = width + gap + badge:PaddedWidth()
+        elseif badge ~= nil then
+            badge:SetCount(nil)
+            call(badge, "Hide")
         end
     end
-    local width = math.max(1, x - gap)
+    -- No number, or 0, until the client has laid the page out; its size event then paints again.
+    local room = call(header, "GetWidth")
+    for i = #shown, 1, -1 do
+        if type(room) ~= "number" or room <= 0 or width <= room then break end
+        local group = shown[i]
+        local badge = strip.badges[group.id]
+        width = width - badge:PaddedWidth()
+        badge:SetState(group.tone or UI.StatusState(group.status), nil, nil, group.mark or group.status)
+        width = width + badge:PaddedWidth()
+    end
+    local x = 0
+    for _, group in ipairs(shown) do
+        local badge = strip.badges[group.id]
+        -- `PaddedWidth` keeps the badge's ends clear of its mark and figure.
+        local w = badge:PaddedWidth()
+        call(badge, "SetWidth", w)
+        call(badge, "ClearAllPoints")
+        call(badge, "SetPoint", "LEFT", strip, "LEFT", x, 0)
+        call(badge, "Show")
+        x = x + w + gap
+    end
+    width = math.max(1, width)
     call(strip, "SetWidth", width)
     call(strip, "Show")
     call(header, "Mount", "tabs", strip, width)
@@ -1593,12 +1657,7 @@ local function layoutEmpty()
 end
 
 local function combatNote()
-    local title = type(UI.ActionTitle) == "function" and UI.ActionTitle("combat") or nil
-    local because = type(UI.CombatText) == "function" and UI.CombatText() or nil
-    if type(title) == "string" and type(because) == "string" then
-        return title .. ": " .. because
-    end
-    return UI.OpenOnCapital(UI.ReasonText("IN_COMBAT"))
+    return UI.ActionTitle("combat") .. ": " .. UI.CombatText()
 end
 
 -- Rows past the model's steps are cleared, so none of a previous state's stays.
@@ -1698,9 +1757,11 @@ local function paint()
         rows = readRows()
         hidden = hiddenText(state)
     end
-    local picked = selectedRow()
-    view.rows = rows
+    local picked = selectedRow() or view.picked
+    view.rows, view.picked = rows, nil
     if #rows == 0 then
+        -- Kept until rows return, because the hidden list still marks the place it stood in.
+        view.picked = picked
         paintMeta(nil)
         paintOverview(nil)
         -- With no rows, the count of hidden ones is part of the empty state instead.
@@ -1739,26 +1800,39 @@ end
 local invalidations = 0
 local cached = { key = nil, rows = nil }
 
+-- The profession window's book, asked at every read: WoW Forever's window may turn to another profession
+-- without an event.
+local function openBook()
+    local open, child = ask("CraftOpenLineNames")
+    return ("%s:%s:%s"):format(tostring(open), tostring(child), tostring((ask("CraftForeignRead"))))
+end
+
 local function planKey()
     local state = ask("WorkflowPlanState") or {}
     local paused = ask("ActionFamiliesReleaseOff")
-    return ("%s:%s:%s:%d:%s"):format(tostring(state.status), tostring(state.planSequence),
+    return ("%s:%s:%s:%d:%s:%s"):format(tostring(state.status), tostring(state.planSequence),
         tostring(state.expiresAt), invalidations,
-        type(paused) == "table" and table.concat(paused, ",") or "")
+        type(paused) == "table" and table.concat(paused, ",") or "", openBook())
 end
 
--- A buy settles on its own deadline with no event `planKey` sees, so each counted row's progress is
--- read again. Progress never goes back, so no uncounted row can join the count.
-local BADGE_COUNTED = { ready = true, handOnly = true, blocked = true }
+-- A section finishes a task, and a skip, a tick or a rule comes and goes, with no event `planKey`
+-- sees, so what these rows and the left out ones stand on is read again. The finished ones too: a
+-- section counts what is on its way, and the game may still refuse it. The other states wait for a
+-- window, belong to somebody else or are notes.
+local BADGE_MOVES = { ready = true, handOnly = true, blocked = true, complete = true, skipped = true }
 
-local function progressMoved(rows)
+local function sectionsMoved(rows)
     if type(rows) ~= "table" then return false end
-    for i = 1, #rows do
-        local row = rows[i]
-        if BADGE_COUNTED[row.state] and type(row.task) == "table"
-            and progressOf(row.task) ~= row.done then
-            return true
-        end
+    local reads = {}
+    local function moved(row)
+        local over, own, want = sectionSays(row.task, reads)
+        return over ~= row.over or progressOf(row.task, own, want) ~= row.done
+    end
+    for _, row in ipairs(rows) do
+        if BADGE_MOVES[row.state] and moved(row) then return true end
+    end
+    for _, row in ipairs(rows.absent or {}) do
+        if moved(row) then return true end
     end
     return false
 end
@@ -1824,7 +1898,7 @@ end
 
 local function currentRows()
     local key = planKey()
-    if cached.key ~= key or progressMoved(cached.rows) then
+    if cached.key ~= key or sectionsMoved(cached.rows) then
         cached.key, cached.rows = key, readRows()
         armExpiry()
     end
@@ -1839,8 +1913,49 @@ local HOST_EVENTS = {
     "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "MAIL_SHOW", "MAIL_CLOSED",
     "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "MERCHANT_SHOW", "MERCHANT_CLOSED",
     "TRADE_SKILL_SHOW", "TRADE_SKILL_CLOSE", "CRAFT_SHOW", "CRAFT_CLOSE",
-    "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
+    "TRADE_SKILL_LIST_UPDATE", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
 }
+
+local function visible()
+    local container = view.container
+    return container ~= nil and call(container, "IsVisible") == true
+end
+
+local function readAgain()
+    invalidations = invalidations + 1
+    if visible() then
+        BBB:TasksViewRefresh()
+        return
+    end
+    view.dirty = true
+    -- With the window closed the badge waits for its next showing, so a fight does not cost a read
+    -- of every task.
+    local win = type(UI.WindowFrame) == "function" and UI.WindowFrame() or nil
+    if call(win, "IsVisible") == true and type(UI.RefreshSectionBadge) == "function" then
+        pcall(UI.RefreshSectionBadge, SECTION_ID)
+    end
+end
+
+-- One read on the next frame for all that asks inside this one. Answers false without a timer.
+local function readNextFrame()
+    if view.readDue then return true end
+    view.readDue = true
+    local armed = type(BBB.ClientAfter) == "function" and BBB.ClientAfter(0, function()
+        view.readDue = nil
+        readAgain()
+    end)
+    if not armed then view.readDue = nil end
+    return armed and true or false
+end
+
+-- `TRADE_SKILL_LIST_UPDATE` comes at every craft and filter too, and from `BBB:CraftKnownNudge` where a
+-- window turned with no event. It counts only where the book is another one.
+local function sameBook()
+    local book = openBook()
+    if view.book == book then return true end
+    view.book = book
+    return false
+end
 
 local function ensureListening()
     if view.listening then return end
@@ -1850,26 +1965,13 @@ local function ensureListening()
     local containers = BBB.Containers
     if type(containers) == "table" and type(containers.onLockChange) == "function" then
         containers.onLockChange(function()
-            if view.lockDue then return end
-            view.lockDue = true
-            local function reread()
-                view.lockDue = nil
-                BBB:OnTasksViewHostChanged("ITEM_LOCK_CHANGED")
-            end
-            if not (type(BBB.ClientAfter) == "function" and BBB.ClientAfter(0, reread)) then
-                reread()
-            end
+            if not readNextFrame() then readAgain() end
         end)
     end
     if type(BBB.AddEventListener) ~= "function" then return end
     for i = 1, #HOST_EVENTS do
         pcall(BBB.AddEventListener, BBB, HOST_EVENTS[i], "OnTasksViewHostChanged")
     end
-end
-
-local function visible()
-    local container = view.container
-    return container ~= nil and call(container, "IsVisible") == true
 end
 
 --- Repaints the section now; answers whether it painted.
@@ -1889,25 +1991,17 @@ function BBB:TasksViewRefresh()
 end
 
 -- The flag is set before the repaint, because `PLAYER_REGEN_DISABLED` fires while
--- `InCombatLockdown` still answers false.
+-- `InCombatLockdown` still answers false. For the same reason, and because the game shows most
+-- windows on another event than their own, all of it is read once more on the next frame.
 function BBB:OnTasksViewHostChanged(event)
+    if event == "TRADE_SKILL_LIST_UPDATE" and sameBook() then return end
     if event == "PLAYER_REGEN_DISABLED" then
         view.fighting = true
     elseif event == "PLAYER_REGEN_ENABLED" then
         view.fighting = false
     end
-    invalidations = invalidations + 1
-    if visible() then
-        self:TasksViewRefresh()
-        return
-    end
-    view.dirty = true
-    -- With the window closed the badge waits for its next showing, so a fight does not cost a read
-    -- of every task.
-    local win = type(UI.WindowFrame) == "function" and UI.WindowFrame() or nil
-    if call(win, "IsVisible") == true and type(UI.RefreshSectionBadge) == "function" then
-        pcall(UI.RefreshSectionBadge, SECTION_ID)
-    end
+    readAgain()
+    readNextFrame()
 end
 
 -- ── The build ───────────────────────────────────────────────────────────────
@@ -1996,8 +2090,8 @@ local function buildOverview(header)
     return strip
 end
 
-local function build(container, win)
-    view.container, view.window = container, win
+local function build(container)
+    view.container = container
     if type(UI.Stack) ~= "function" or type(UI.List) ~= "function"
         or type(UI.ActionBar) ~= "function" then
         return true
@@ -2019,6 +2113,7 @@ local function build(container, win)
         if view.header then
             view.strip = buildOverview(view.header)
             view.header.overview = view.strip
+            call(view.header, "HookScript", "OnSizeChanged", function() paintOverview(view.rows) end)
             stack:Add(view.header, { measure = true })
         end
     end
@@ -2098,8 +2193,6 @@ local function build(container, win)
             -- The button's own caption, so its ink follows `SetKind`.
             view.go:SetWords(function() return goToText(view.goSection) end)
             view.go.label = view.go.caption
-            function view.go:SetBarMode() end
-            function view.go:BarPressWidth() return self:FitWidth() end
             call(view.go, "Hide")
             -- The slot is as wide as the widest section name, so it does not change with the task.
             local family = {}
@@ -2166,16 +2259,14 @@ end
 
 local entry = {}
 
-entry.build = function(container, win)
-    return build(container, win)
-end
+entry.build = build
 
 entry.activate = function()
     return BBB:TasksViewRefresh()
 end
 
 -- Blocked rows are counted first, else the rows this character can do now. Another character's
--- task, a note, a finished task and one the website paused count for neither.
+-- task, a note, a finished or skipped task and one the website paused count for neither.
 entry.badge = function()
     ensureListening()
     local rows = currentRows()

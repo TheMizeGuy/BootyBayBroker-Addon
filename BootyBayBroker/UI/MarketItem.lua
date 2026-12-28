@@ -440,8 +440,10 @@ function K.ownQuote(page, q)
     return own
 end
 
--- The average cost of the units on record (LedgerProfit.lua), a record and never a price.
+-- The average cost of the units on record (LedgerProfit.lua), a record and never a price. Nil for an
+-- item that comes in versions: the Ledger records the item, not the version.
 function K.costBasis(id)
+    if K.comesInVersions(id) then return nil end
     local basis = K.ask("LedgerCostBasis")
     local item = type(basis) == "table" and type(basis.items) == "table" and basis.items[id] or nil
     if type(item) ~= "table" or not item.auction or (tonumber(item.units) or 0) <= 0
@@ -607,8 +609,9 @@ function K.showVersions(page, shown)
         if entry ~= nil and figure == nil then name = TEXT.join(name, TEXT.noPrice()) end
         page.vNames[i] = name
         K.call(grid, "SetMoney", rowId, figure)
+        -- `false` and not nil, which would leave the chip on what its row showed before.
         K.call(grid, "SetQuote", rowId, figure and entry.q or nil,
-            (figure and not entry.buyout) and "market" or nil)
+            (figure and not entry.buyout) and "market" or false)
         K.call(grid, "ShowRow", rowId, entry ~= nil)
         local row = K.call(grid, "Row", rowId)
         if type(row) == "table" and row.label ~= nil then K.call(row.label, "Refresh") end
@@ -813,7 +816,7 @@ end
 -- ── The market value by day ─────────────────────────────────────────────────
 
 -- Whether the desktop app would bring this realm its lines and never wrote to this install: on WoW
--- Forever's US and EU realms, and not on a Mac, where the app does not run.
+-- Forever where prices are delivered, and not on a Mac, where the app does not run.
 function K.appWouldBring()
     return K.ask("GetGameVersion") == "forever" and K.ask("CanReceivePriceDelivery") == true
         and K.ask("IsStandalone") == true and K.ask("GameRunsOnMac") ~= true
@@ -859,16 +862,18 @@ function K.realmSlug(name)
     return slug ~= "" and slug or nil
 end
 
--- The regions the website's item page takes, by the game.
-K.WEB_REGIONS = { forever = { US = "us", EU = "eu" },
-    retail = { US = "us", EU = "eu", KR = "kr", TW = "tw" } }
+-- The regions the website's item page takes.
+K.WEB_REGIONS = { US = "us", EU = "eu", KR = "kr", TW = "tw" }
 
 -- The player's own house in that page's address: the region, and on WoW Forever the realm and the
--- faction. "" where the site has no page for it or the game has not named the realm.
+-- faction. "" where the site has no page for it, which would show another region's prices without a
+-- word, or the game has not named the realm.
 function K.house(version)
-    local region = K.WEB_REGIONS[version][K.ask("GetUploadRegionKey") or ""]
+    local key = K.ask("GetUploadRegionKey")
+    local region = K.WEB_REGIONS[key or ""]
     if region == nil then return "" end
     if version ~= "forever" then return "?region=" .. region end
+    if K.ask("ForeverRegionOpen", key) ~= true then return "" end
     local realm = K.realmSlug(K.ask("GetDisplayRealmName"))
     if realm == nil then return "" end
     local faction = K.ask("GetUploadFaction")

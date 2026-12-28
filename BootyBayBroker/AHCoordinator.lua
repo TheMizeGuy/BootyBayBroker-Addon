@@ -48,8 +48,7 @@ BBB.AHC_VISIT_SEARCH_BUDGET = BBB.AHC_VISIT_SEARCH_BUDGET or 60
 -- scan is never parked for good.
 BBB.AHC_PAUSE_SCAN_SECONDS = BBB.AHC_PAUSE_SCAN_SECONDS or 8
 
--- ROWS_PER_TURN is enforced here. WORK_BUDGET_MS is only published, for the files that read the
--- rows.
+-- What one turn may read, for the files that read rows.
 BBB.AHC_ROWS_PER_TURN = BBB.AHC_ROWS_PER_TURN or 500
 BBB.AHC_WORK_BUDGET_MS = BBB.AHC_WORK_BUDGET_MS or 2
 
@@ -112,7 +111,6 @@ end
 local requestSeq = 0
 local epoch = 0
 local active = nil            -- the one in-flight request, or nil
-local snapshot = nil          -- the rows the last claimed response produced
 local visitSearches = 0       -- searches this visit, spent against AHC_VISIT_SEARCH_BUDGET
 local pauseCalls = 0          -- PauseScanForPlayerAction calls this run
 local runToken = nil          -- the P0b list run that owns those pause calls
@@ -132,8 +130,6 @@ local visitOpen = nil         -- our own three-state view of the visit
 local legacyHookInstalled = false
 local eventFrame = nil
 local foreignResultsFor = nil      -- the request a NON-matching modern event landed in
-local readSeconds = 0              -- what the last adapter read cost, measured
-local rowsTruncated = false        -- whether AHC_ROWS_PER_TURN bound that read
 local wired = false
 
 local armResponseEvents, disarmResponseEvents
@@ -535,17 +531,14 @@ local function finish(self, request, ok, result, reason)
         if disarmResponseEvents then disarmResponseEvents() end
     end
     request.done = true
-    if ok then
-        snapshot = result
-        -- The posting queue and Shopping hear of the new reading before the caller gets its answer.
-        if type(request.itemKey) == "table" and callable(BBB.OnAHResultClaimed) then
+    -- The posting queue and Shopping hear of the new reading before the caller gets its answer.
+    if ok and type(request.itemKey) == "table" then
+        if callable(BBB.OnAHResultClaimed) then
             pcall(BBB.OnAHResultClaimed, BBB, request.itemKey, request.family)
         end
-        if type(request.itemKey) == "table" and callable(BBB.ShoppingResultClaimed) then
+        if callable(BBB.ShoppingResultClaimed) then
             pcall(BBB.ShoppingResultClaimed, BBB, request.itemKey, request.family, request.band)
         end
-    else
-        snapshot = nil
     end
     if callable(request.onDone) then
         pcall(request.onDone, ok, result, reason)
@@ -566,9 +559,9 @@ local function armDeadline(self, request)
 end
 
 -- Submits one request; answers its id, or nil and a refusal. `issue` makes the client call and
--- `read` returns the rows once the answer is ours. `exactKey`: only an event with all four cells of
--- `itemKey` answers. `versionKey`: item, suffix and pet species must match, since the game fills in
--- the level. `resume`: `issue` asks for more rows, so a `*_ADDED` event answers. `runToken` names a
+-- `read` returns the rows once the answer is ours. `exactKey`: only an event with every cell of
+-- `itemKey` answers. `versionKey`: item, suffix, pet species and crafted stats must match, since the
+-- game fills in the level. `resume`: `issue` asks for more rows, so a `*_ADDED` event answers. `runToken` names a
 -- list run. `timeout` and `browse` are for band W, which AHWatch.lua paces.
 function BBB:AHRequest(spec)
     if type(spec) ~= "table" then return nil, "adapter_disabled" end
@@ -653,7 +646,6 @@ function BBB:AHRequest(spec)
     }
     request.fingerprint = fingerprint(request.name, request.exactMatch, request.page)
     active = request
-    snapshot = nil
     foreignResultsFor = nil
     if band == "P1" then lastRefreshAt = at end
 
@@ -685,36 +677,22 @@ function BBB:AHRequest(spec)
     return request.id, nil
 end
 
--- Cancels a request, or whatever is active when `id` is nil, and drops the rows, so no price stays
--- on screen without an action behind it.
+-- Cancels a request, or whatever is active when `id` is nil. Answers whether there was one.
 function BBB:AHCancel(id, reason)
     if not CANCEL_REASON_SET[reason] then reason = "cancelled" end
     -- A parked search counts as active: after the player stops it, nothing may go out when the gate
     -- reopens.
     if id == nil then releaseWaiter(false, reason) end
     local request = active
-    if request == nil then
-        snapshot = nil
-        return false
-    end
-    if id ~= nil and request.id ~= id then return false end
+    if request == nil or (id ~= nil and request.id ~= id) then return false end
     finish(self, request, false, nil, reason)
     return true
 end
 
--- Where Scanner.lua is loaded, the end of a visit is noticed here, when the rows are read.
+-- Where Scanner.lua is loaded, the end of a visit is noticed here, when the request is asked after.
 local function settleVisit(self)
-    if snapshot == nil and active == nil then return end
-    if auctionHouseOpen(self) then return end
-    if active then self:AHCancel(active.id, "ah_closed") end
-    snapshot = nil
-end
-
---- The rows of the last answer. A cancel, another query on the legacy slot, a change of auction
---- house or the end of the visit clears them.
-function BBB:AHSnapshot()
-    settleVisit(self)
-    return snapshot
+    if active == nil or auctionHouseOpen(self) then return end
+    self:AHCancel(active.id, "ah_closed")
 end
 
 function BBB:AHActiveRequest()
@@ -735,7 +713,6 @@ function BBB:AHCoordinatorState()
         generation = self:AHGeneration(),
         epoch = epoch,
         active = self:AHActiveRequest(),
-        hasSnapshot = self:AHSnapshot() ~= nil,
         visitSearches = spent,
         visitBudget = budget,
         modernWindow = self:AHModernWindowSpend(),
@@ -744,9 +721,7 @@ function BBB:AHCoordinatorState()
         gateWaiting = gateWaiting,
         gateParked = gateWaiter ~= nil,
         pauseCalls = pauseCalls,
-        readSeconds = readSeconds,
         workBudgetMs = math.max(0, tonumber(BBB.AHC_WORK_BUDGET_MS) or 2),
-        rowsTruncated = rowsTruncated,
         legacyHook = legacyHookInstalled,
         auctionHouseOpen = auctionHouseOpen(self),
         selfQueryDepth = tonumber(BBB.AH_SELF_QUERY_DEPTH) or 0,
@@ -780,25 +755,12 @@ local function deliver(self, request)
     end
     local rows = nil
     if callable(request.read) then
-        local startedAt = nowSeconds()
         local ok, value = pcall(request.read, request)
-        readSeconds = math.max(0, nowSeconds() - startedAt)
         if not ok then
             finish(self, request, false, nil, "cancelled")
             return
         end
         rows = value
-    end
-    -- A cut is recorded, so that a part of the result is not shown as the whole market.
-    rowsTruncated = false
-    if type(rows) == "table" then
-        local cap = math.max(1, math.floor(tonumber(BBB.AHC_ROWS_PER_TURN) or 500))
-        if #rows > cap then
-            local trimmed = {}
-            for i = 1, cap do trimmed[i] = rows[i] end
-            rows = trimmed
-            rowsTruncated = true
-        end
     end
     finish(self, request, true, rows, nil)
 end
@@ -818,8 +780,10 @@ end
 
 -- false for another item's event, nil when the event has no usable key. The caller then takes it,
 -- because the read asks for our own item anyway.
-local KEY_CELLS = { "itemID", "itemLevel", "itemSuffix", "battlePetSpeciesID" }
-local VERSION_CELLS = { "itemSuffix", "battlePetSpeciesID" }
+-- The crafted stats come with Retail 12.2.0; absent, a cell reads 0.
+local KEY_CELLS = { "itemID", "itemLevel", "itemSuffix", "battlePetSpeciesID", "craftedSecondaryStat1",
+    "craftedSecondaryStat2" }
+local VERSION_CELLS = { "itemSuffix", "battlePetSpeciesID", "craftedSecondaryStat1", "craftedSecondaryStat2" }
 
 local function keyMatches(request, payload)
     if payload == nil then return nil end          -- no usable key: fall back
@@ -1024,7 +988,6 @@ function BBB:OnAHCoordinatorClosed()
     -- draw before this file hears of it.
     abandonGateWait("ah_closed")
     if active then self:AHCancel(active.id, "ah_closed") end
-    snapshot = nil
 end
 
 --- Combat disables the button that would have used the answer.

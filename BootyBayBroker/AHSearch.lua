@@ -1,6 +1,7 @@
--- Searches either auction house for one item. This is not a scan: the answer is never saved,
--- exported or uploaded, so it is allowed on every edition. "Nothing is listed" may be said only
--- where the whole listing was read, or its cheapest part in an order the rows confirm.
+-- Searches either auction house for one item. This is not a scan: the listings it reads are never
+-- saved, exported or uploaded, so it is allowed on every edition. Only ListAlerts.lua keeps a price
+-- of it, the cheapest of an item on a list. "Nothing is listed" may be said only where the whole
+-- listing was read, or its cheapest part in an order the rows confirm.
 local _, BBB = ...
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
@@ -182,6 +183,10 @@ function BBB:AHSearchVariantNamed(variant)
     return false
 end
 
+-- The cells Retail 12.2.0 adds to an item key. MakeItemKey takes neither, and a client without them has them absent,
+-- which reads as 0.
+local CRAFTED_CELLS = { "craftedSecondaryStat1", "craftedSecondaryStat2" }
+
 -- A clean copy of the house key of an item the player holds, or nil where it names another item or
 -- a pet. A search by such a key finds one version; a key with the id alone finds them all.
 function BBB:AHSearchHouseKey(key, itemId)
@@ -192,7 +197,13 @@ function BBB:AHSearchHouseKey(key, itemId)
         return nil
     end
     if (tonumber(key.battlePetSpeciesID or 0) or 1) ~= 0 then return nil end
-    return { itemID = itemId, itemLevel = level, itemSuffix = suffix }
+    local clean = { itemID = itemId, itemLevel = level, itemSuffix = suffix }
+    for _, cell in ipairs(CRAFTED_CELLS) do
+        local stat = tonumber(key[cell] or 0)
+        if not stat or stat ~= math.floor(stat) then return nil end
+        if stat ~= 0 then clean[cell] = stat end
+    end
+    return clean
 end
 
 -- Whether a search can find exactly this item, asked before any query. The legacy house shares one
@@ -249,7 +260,7 @@ function BBB:AHSearchVersionKey(itemId, houseSuffix)
     return key
 end
 
-local KEY_CELLS = { "itemID", "itemLevel", "itemSuffix", "battlePetSpeciesID" }
+local KEY_CELLS = { "itemID", "itemLevel", "itemSuffix", "battlePetSpeciesID", CRAFTED_CELLS[1], CRAFTED_CELLS[2] }
 
 local function keyCellsEqual(a, b)
     for _, cell in ipairs(KEY_CELLS) do
@@ -841,8 +852,9 @@ local function completeSearch(self, search)
     local totalTrusted = numTotal ~= nil and numTotal >= search.rowsRead
     local whole
     if search.generation == "modern" then
-        -- A read that the time budget or the row limit cut short is only a part.
-        whole = search.hasFullResults == true and not search.budgetStopped
+        -- A read that the time budget or the row limit cut short is only a part, and so is one with a
+        -- row nobody could read.
+        whole = search.hasFullResults == true and not search.budgetStopped and search.droppedRows == 0
             and search.rowsRead >= (tonumber(search.rowsHeld) or 0)
     else
         whole = totalTrusted and search.rowsRead >= numTotal
@@ -1231,8 +1243,9 @@ end
 local heldKeys = {}
 
 local function keyCells(key)
-    return ("%s:%s:%s:%s"):format(tostring(key.itemID or 0), tostring(key.itemLevel or 0),
-        tostring(key.itemSuffix or 0), tostring(key.battlePetSpeciesID or 0))
+    local cells = {}
+    for index, cell in ipairs(KEY_CELLS) do cells[index] = tostring(key[cell] or 0) end
+    return table.concat(cells, ":")
 end
 
 -- Whether the modern house can search this key, and whether the item is a commodity. No answer from
@@ -1279,38 +1292,10 @@ local function itemKeyVerdict(self, ns, key, itemId, exact)
         or info.isPet == true then
         return "refuse", "item_key_ambiguous"
     end
-    if type(info.isCommodity) ~= "boolean" then
+    if type((BBB.PlainValue(info.isCommodity))) ~= "boolean" then
         return "refuse", "search_shape_unverified"
     end
     return "proceed", nil, info
-end
-
--- Time left as a band from 1 to 4. Item rows give the client's 0-based enum and commodity rows give
--- seconds. These edges are used where the client does not name its own.
-local BAND_EDGES_SECONDS = { 30 * 60, 2 * 60 * 60, 12 * 60 * 60 }
-
-local function bandFromEnum(value)
-    local band = tonumber(value)
-    if band == nil or band ~= math.floor(band) or band < 0 or band > 3 then return nil end
-    return band + 1
-end
-
-local function bandFromSeconds(ns, value)
-    local seconds = tonumber(value)
-    if seconds == nil or seconds ~= seconds or seconds < 0 then return nil end
-    if ns and callable(ns.GetTimeLeftBandInfo) then
-        for band = 0, 3 do
-            local ok, low, high = pcall(ns.GetTimeLeftBandInfo, band)
-            low, high = tonumber(low), tonumber(high)
-            if ok and low and high and seconds >= low and seconds <= high then
-                return band + 1
-            end
-        end
-    end
-    for index, edge in ipairs(BAND_EDGES_SECONDS) do
-        if seconds < edge then return index end
-    end
-    return #BAND_EDGES_SECONDS + 1
 end
 
 -- Where nothing said earlier whether the item is a commodity, the event that answers does.
@@ -1520,13 +1505,21 @@ local function readModernRows(self, search, request)
     local names = search.ownNames
     local player = BBB:GetPlayerName()
     local me = type(player) == "string" and BBB.FoldCase(player) or nil
-    local count
+    -- A row nobody could read, and, ahead of the cheapest one read, a cheaper listing it may be.
+    local function dropRow()
+        search.droppedRows = search.droppedRows + 1
+        if search.matched == 0 then search.sortBroken = true end
+    end
+    local answered, count
     if search.commodity then
-        local ok, n = guarded(ns.GetNumCommoditySearchResults, search.itemId)
-        count = ok and (tonumber(n) or 0) or 0
+        answered, count = guarded(ns.GetNumCommoditySearchResults, search.itemId)
     else
-        local ok, n = guarded(ns.GetNumItemSearchResults, search.itemKey)
-        count = ok and (tonumber(n) or 0) or 0
+        answered, count = guarded(ns.GetNumItemSearchResults, search.itemKey)
+    end
+    count = answered and tonumber((BBB.PlainValue(count))) or nil
+    if count == nil then
+        count = 0
+        dropRow()
     end
     search.rowsHeld = count
     local walk = search.commodity and self:AHSearchBuyWalk() or nil
@@ -1543,7 +1536,7 @@ local function readModernRows(self, search, request)
         if walk ~= nil then walk.row(ok and info or nil) end
         -- Never default a missing field: a buyout of zero would look free.
         if not ok or type(info) ~= "table" then
-            search.droppedRows = search.droppedRows + 1
+            dropRow()
         else
             local quantity = tonumber(info.quantity)
             local buyout, perAuction
@@ -1602,14 +1595,8 @@ local function readModernRows(self, search, request)
                 end
             end
             if not quantity or quantity <= 0 or buyout == nil then
-                search.droppedRows = search.droppedRows + 1
+                dropRow()
             elseif proven then
-                local band
-                if search.commodity then
-                    band = bandFromSeconds(ns, info.timeLeftSeconds)
-                else
-                    band = bandFromEnum(info.timeLeft)
-                end
                 local own, competing, unread =
                     modernRowShare(names, info, quantity, search.commodity == true)
                 local entry = {
@@ -1618,7 +1605,6 @@ local function readModernRows(self, search, request)
                     buyoutCopper = buyout,
                     bidCopper = tonumber(info.bidAmount) or tonumber(info.minBid) or 0,
                     auctionId = tonumber(info.auctionID),
-                    timeLeft = band,
                     page = search.page,
                     indexOnPage = index,
                     commodity = search.commodity or false,
@@ -1926,6 +1912,9 @@ function BBB:AHSearchModern(request)
                 ok, key = pcall(ns.MakeItemKey, search.itemId)
             end
             if ok and type(key) == "table" then built = key end
+            for _, cell in ipairs(built and exact and CRAFTED_CELLS or {}) do
+                if exact[cell] ~= nil then built[cell] = exact[cell] end
+            end
         end
         search.itemKey = built or exact or { itemID = search.itemId }
     end
@@ -2032,6 +2021,7 @@ resolveInfoWait = function(self, event, itemId)
     search.awaitingInfo = false
     local retry = search.retry
     search.retry = nil
+    if outOfSight(search) then return finish(self, search, false, nil, "surface_hidden") end
     if callable(retry) then pcall(retry) end
 end
 

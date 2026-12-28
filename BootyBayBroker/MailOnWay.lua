@@ -46,18 +46,16 @@ end
 --
 -- "1~<letter>;<letter>~<end>,<end>". A letter is `<sent>,<read or empty>,<copper>,<items>`; letters
 -- of one hour share an entry, whose `<sent>` is "<first>-<last>". Items are `<id>.<count>` joined
--- by "/", with room for a third part, the goods' cost. The ends are those of returned letters
--- already taken off. Numbers go through %.0f because the client's %d casts to 32 bits.
+-- by "/". The ends are those of returned letters already taken off. Numbers go through %.0f because
+-- the client's %d casts to 32 bits.
 
 local function num(n) return ("%.0f"):format(n) end
 
 local function unpackItems(text)
     local items = {}
-    for id, count, rest in text:gmatch("(%d+)%.(%d+)([^/]*)") do
+    for id, count in text:gmatch("(%d+)%.(%d+)") do
         id, count = whole(id, 1, 2 ^ 31), whole(count, 1, W.COUNT)
-        if id and count then
-            items[id] = { count = count, cost = whole(rest:match("^%.(%d+)$"), 0, W.COPPER) }
-        end
+        if id and count then items[id] = { count = count } end
     end
     return items
 end
@@ -66,10 +64,7 @@ local function packItems(items)
     local ids = {}
     for id in pairs(items) do ids[#ids + 1] = id end
     table.sort(ids)
-    for i, id in ipairs(ids) do
-        local item = items[id]
-        ids[i] = num(id) .. "." .. num(item.count) .. (item.cost and "." .. num(item.cost) or "")
-    end
+    for i, id in ipairs(ids) do ids[i] = num(id) .. "." .. num(items[id].count) end
     return table.concat(ids, "/")
 end
 
@@ -191,10 +186,13 @@ function BBB:MailOnWayLetters(text, readAt, now)
     return out
 end
 
---- The text after the receiver's mailbox was read at `readAt`, or nil where nothing is left.
+--- The text after the receiver's mailbox was read at `readAt` (nil for never), or nil where nothing is left.
 function BBB:MailOnWaySettled(text, readAt, now)
     if type(text) ~= "string" or type(now) ~= "number" then return nil end
-    return W.pack(W.settle(W.unpack(text), tonumber(readAt) or 0), now)
+    local model = W.unpack(text)
+    -- One filed ahead of the clock was sent by now, or no reading would answer for it until then.
+    for _, letter in ipairs(model.letters) do letter.at = math.min(letter.at, now) end
+    return W.pack(W.settle(model, tonumber(readAt) or 0), now)
 end
 
 --- What is on its way to a character: `{ [itemId] = count }`.

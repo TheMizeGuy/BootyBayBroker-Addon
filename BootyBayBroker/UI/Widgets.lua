@@ -43,7 +43,6 @@ local function themeRow(density, fallback)
     return height
 end
 
--- `Theme.state` builds a table per call, so update paths read this only behind a change latch.
 local function themeState(id)
     local theme = themeTable()
     if not theme or type(theme.state) ~= "function" then return nil end
@@ -156,11 +155,8 @@ end
 
 -- The client composes the text itself, so a repaint builds no string. Only this file's own formats,
 -- checked locale values and numbers may come here: nothing from disk may reach the escape parser.
--- False where the client cannot do it; the caller then uses `applyText`.
 local function applyFormatted(region, fmt, ...)
-    local setter = region.SetFormattedText
-    if type(setter) ~= "function" then return false end
-    local ok = pcall(setter, region, fmt, ...)
+    local ok = pcall(region.SetFormattedText, region, fmt, ...)
     if ok then ctl.followScript(region, fmt:find(FOREIGN_SCRIPT) ~= nil) end
     return ok
 end
@@ -214,24 +210,19 @@ local COLUMN_LABELS = {
     QTY = function() return label("UI_COL_QTY", "Qty") end,
     NEED = function() return label("UI_COL_NEED", "Need") end,
     HAVE = function() return label("UI_COL_HAVE", "Have") end,
-    CAP = function() return label("UI_COL_CAP", "Max price") end,
     STATUS = function() return label("UI_COL_STATUS", "Status") end,
     TIME_LEFT = function() return label("UI_COL_TIME_LEFT", "Time left") end,
     REASON = function() return label("UI_COL_REASON", "Reason") end,
     RECIPE = function() return label("UI_COL_RECIPE", "Recipe") end,
     MAKE = function() return label("UI_COL_MAKE", "Make") end,
-    HAVE_MATS = function() return label("UI_COL_HAVE_MATS", "Have mats") end,
     FROM = function() return label("UI_COL_FROM", "From") end,
     TO = function() return label("UI_COL_TO", "To") end,
     BECAUSE = function() return label("UI_COL_BECAUSE", "Because") end,
     WHEN = function() return label("UI_COL_WHEN", "When") end,
     WHAT = function() return label("UI_COL_WHAT", "What") end,
-    AMOUNT = function() return label("UI_COL_AMOUNT", "Amount") end,
     KIND = function() return label("UI_COL_KIND", "Kind") end,
-    MONEY = function() return label("UI_COL_MONEY", "Money") end,
     ACTION = function() return label("UI_COL_ACTION", "Action") end,
     PROGRESS = function() return label("UI_COL_PROGRESS", "Progress") end,
-    VENDOR_VALUE = function() return label("UI_COL_VENDOR_VALUE", "Vendor value") end,
     FOR = function() return label("UI_COL_FOR", "For") end,
     STATE = function() return label("UI_COL_STATE", "State") end,
     TASK = function() return label("UI_COL_TASK", "Task") end,
@@ -260,8 +251,6 @@ end
 
 local BUTTON_CAPTIONS = {
     CLOSE = function() return label("UI_BTN_CLOSE", "Close") end,
-    RESET_POSITION = function() return label("UI_BTN_RESET_POSITION", "Reset position") end,
-    SEND_TO_LIST = function() return label("UI_BTN_SEND_TO_LIST", "Send to list") end,
     SKIP = function() return label("UI_BTN_SKIP", "Skip") end,
     RESCAN = function() return label("UI_BTN_RESCAN", "Rescan") end,
     ACKNOWLEDGE = function() return label("UI_BTN_ACKNOWLEDGE", "Acknowledge") end,
@@ -285,15 +274,8 @@ local REASON_TEXTS = {
         return label("ACTION_REASON_RELEASE_OFF",
             "this is paused for now; do it in the game's own window meanwhile.")
     end,
-    ADAPTER_UNBUILT = function()
-        return label("UI_REASON_ADAPTER_UNBUILT",
-            "this version of WoW does not offer what that action needs.")
-    end,
     IN_COMBAT = function()
         return label("UI_REASON_IN_COMBAT", "not while you are in combat.")
-    end,
-    NOT_BUILT = function()
-        return label("UI_REASON_NOT_BUILT", "the game would not build this control.")
     end,
     STEPPER_AT_MIN = function()
         return label("UI_REASON_STEPPER_AT_MIN", "as low as it goes.")
@@ -342,12 +324,11 @@ local function createFrame(kind, parent, template, name)
     return frame
 end
 
-local function createFontString(parent, layer, inherits)
+local function createFontString(parent, layer)
     if type(parent) ~= "table" or type(parent.CreateFontString) ~= "function" then
         return nil
     end
-    local ok, region = pcall(parent.CreateFontString, parent, nil,
-        layer or "OVERLAY", inherits)
+    local ok, region = pcall(parent.CreateFontString, parent, nil, layer or "OVERLAY")
     if not ok or type(region) ~= "table" then return nil end
     return region
 end
@@ -412,6 +393,24 @@ function ctl.clearPaint(texture)
     return (call(texture, "SetColorTexture", 0, 0, 0, 0))
 end
 
+-- The texts in an ink that another suite's accent moves (UI/HostSkin.lua), by token, and what each of
+-- these inks was when they were drawn.
+ctl.HOST_INKS = { ["accent"] = true, ["accent.text"] = true, ["text.head"] = true }
+ctl.inks, ctl.inkWas = setmetatable({}, { __mode = "k" }), {}
+
+function ctl.noteInk(region, token, r, g, b)
+    local moves = ctl.HOST_INKS[token]
+    ctl.inks[region] = moves and token or nil
+    if moves and ctl.inkWas[token] == nil then ctl.inkWas[token] = { r, g, b } end
+end
+
+-- Whether a text still wears that ink: a surface may have given it another since.
+function ctl.wears(region, ink)
+    local ok, r, g, b = pcall(region.GetTextColor, region)
+    return ok and type(r) == "number" and math.abs(r - ink[1]) + math.abs(g - ink[2])
+        + math.abs(b - ink[3]) < 0.02
+end
+
 function UI.RepaintAll()
     local count = 0
     for texture, entry in pairs(ctl.paints) do
@@ -427,6 +426,13 @@ function UI.RepaintAll()
             if call(texture, method, r, g, b, entry.alpha or a) then count = count + 1 end
         end
     end
+    for region, token in pairs(ctl.inks) do
+        if ctl.wears(region, ctl.inkWas[token])
+            and call(region, "SetTextColor", themeColor(token)) then
+            count = count + 1
+        end
+    end
+    for token, ink in pairs(ctl.inkWas) do ink[1], ink[2], ink[3] = themeColor(token) end
     return count
 end
 
@@ -472,7 +478,9 @@ end
 local function paintText(region, token)
     local r, g, b, a = themeColor(token)
     if r == nil then return false end
-    return (call(region, "SetTextColor", r, g, b, a))
+    local ok = call(region, "SetTextColor", r, g, b, a)
+    if ok then ctl.noteInk(region, token, r, g, b) end
+    return ok
 end
 
 local function fillBackground(frame, token)
@@ -575,13 +583,10 @@ local function carries(frame, candidate)
     return true
 end
 
--- Answers the frame and the template that built it. A lone `opts.template` has no fallback: it
--- builds, or the frame is nil.
+-- Answers the frame and the template that built it.
 local function createNative(kind, parent, opts)
     local candidates = templateCandidates(opts.templates)
-    if candidates == nil then
-        return createFrame(kind, parent, opts.template, opts.name), nil
-    end
+    if candidates == nil then return createFrame(kind, parent, nil, opts.name), nil end
     for i = 1, #candidates do
         local candidate = candidates[i]
         local frame = createFrame(kind, parent, candidate.name, opts.name)
@@ -599,7 +604,7 @@ local function createNative(kind, parent, opts)
         local frame = createFrame(kind, parent, opts.fallbackTemplate, opts.name)
         if frame ~= nil then return frame, nil end
     end
-    return createFrame(kind, parent, opts.template, opts.name), nil
+    return createFrame(kind, parent, nil, opts.name), nil
 end
 
 -- ── A template's scripts ──────────────────────────────────────────────────────
@@ -617,13 +622,50 @@ local function clearTemplateScripts(frame)
     return true
 end
 
--- Shows the template's own selected art directly, never through `PanelTemplates_SetTab`. False
--- where the template has none: the caller draws its own.
-local paintNativeTab
+-- A Blizzard tab shows its selected state by its template's own textures, swapped here and never
+-- through `PanelTemplates_SetTab`. The caption moves with the art, as in Blizzard's
+-- `PanelTemplates_SelectTab` for a tab under its window: +2 idle and -3 selected, unless the
+-- template's own fields say otherwise. False where the template has no such art: the caller draws
+-- its own.
+do
+    local ACTIVE = { "LeftActive", "MiddleActive", "RightActive" }
+    local IDLE = { "Left", "Middle", "Right" }
 
-function UI.SetNativeTabSelected(button, active)
-    if type(button) ~= "table" then return false end
-    return paintNativeTab(button, active and true or false)
+    local function showArt(button, names, shown)
+        local touched = 0
+        for i = 1, #names do
+            local texture = button[names[i]]
+            if type(texture) == "table" and call(texture, shown and "Show" or "Hide") then
+                touched = touched + 1
+            end
+        end
+        return touched
+    end
+
+    local function placeCaption(button, active)
+        local region = button.caption
+        if type(region) ~= "table" then region = button.Text end
+        if type(region) ~= "table" then return false end
+        local x, y
+        if active then
+            x = tonumber(button.selectedTextX) or 0
+            y = tonumber(button.selectedTextY) or -3
+        else
+            x = tonumber(button.deselectedTextX) or 0
+            y = tonumber(button.deselectedTextY) or 2
+        end
+        call(region, "ClearAllPoints")
+        return (call(region, "SetPoint", "CENTER", button, "CENTER", x, y))
+    end
+
+    function UI.SetNativeTabSelected(button, active)
+        if type(button) ~= "table" then return false end
+        active = active and true or false
+        if showArt(button, ACTIVE, active) == 0 then return false end
+        showArt(button, IDLE, not active)
+        placeCaption(button, active)
+        return true
+    end
 end
 
 function UI.NativeTemplate(frame)
@@ -780,21 +822,16 @@ local function lineHeightOf(region, token)
     if ok and type(height) == "number" and height > 0 then return height end
     local theme = themeTable()
     local size = 12
-    if theme and type(theme.font) == "function" then
-        local fine, descriptor = pcall(theme.font, token or "body")
-        if fine and type(descriptor) == "table" and type(descriptor.size) == "number" then
-            size = descriptor.size
-        end
+    if theme and type(theme.fontSize) == "function" then
+        local fine, answer = pcall(theme.fontSize, token or "body")
+        if fine and type(answer) == "number" then size = answer end
     end
     return size * 1.2
 end
 
-local function capLines(region, lines, token)
+local function capLines(region, lines)
     region._lineCap = lines
-    if call(region, "SetMaxLines", lines) then return "maxLines" end
-    call(region, "SetHeight", lines * lineHeightOf(region, token))
-    call(region, "SetNonSpaceWrap", false)
-    return "height"
+    call(region, "SetMaxLines", lines)
 end
 
 -- Shared by every label: the state is on the region, so a label carries no closure of its own.
@@ -876,16 +913,17 @@ end
 
 function UI.Label(parent, opts)
     opts = options(opts) or {}
-    local region = createFontString(parent, opts.layer, opts.inherits)
+    local region = createFontString(parent, opts.layer)
     if not region then return nil end
     applyThemeFont(region, opts.font or "body")
     guarded(labelRun, region, opts.justify or "LEFT",
         type(opts.width) == "number" and opts.width or nil, opts.wrap and true or false,
         themeColor(opts.color or "text.hi"))
+    if ctl.HOST_INKS[opts.color] then ctl.noteInk(region, opts.color, themeColor(opts.color)) end
     if opts.wrap then
         local lines = tonumber(opts.maxLines) or DEFAULT_WRAP_LINES
         if lines < 1 then lines = 1 end
-        capLines(region, math.floor(lines), opts.font or "body")
+        capLines(region, math.floor(lines))
     end
     anchor(region, opts.point)
 
@@ -917,27 +955,11 @@ function UI.Panel(parent, opts)
     if bg == nil then bg = "bg.panel" end
     if border == nil and material ~= nil then border = "line.hard" end
     local frame = UI.Frame(parent, {
-        kind = opts.kind, template = opts.template,
         width = opts.width, height = opts.height, point = opts.point,
-        material = material, bg = bg or nil, border = border or nil,
-        level = opts.level, strata = opts.strata,
+        material = material, bg = bg or nil, border = border or nil, level = opts.level,
     })
     if not frame then return nil end
-    frame.padding = type(opts.padding) == "number" and opts.padding
-        or themeSpace("md", 8)
-    if opts.title ~= nil or opts.titleFallback ~= nil then
-        frame.title = UI.Label(frame, {
-            key = opts.title, fallback = opts.titleFallback,
-            font = "head", color = "text.head",
-            point = { "TOPLEFT", frame, "TOPLEFT", frame.padding, -frame.padding },
-        })
-    end
-
-    function frame:SetTitle(key, fallback)
-        if not self.title then return false end
-        return self.title:SetKey(key, fallback)
-    end
-
+    frame.padding = themeSpace("md", 8)
     return frame
 end
 
@@ -947,7 +969,6 @@ end
 function UI.Value(parent, opts)
     opts = options(opts) or {}
     local region = UI.Label(parent, {
-        layer = opts.layer, inherits = opts.inherits,
         font = opts.font or "num", color = opts.color or "text.hi",
         justify = opts.justify or "RIGHT", width = opts.width, point = opts.point,
     })
@@ -1003,19 +1024,11 @@ local sizedTails = {}
 
 local function numberFaceSize()
     local theme = themeTable()
-    if theme and type(theme.font) == "function" then
-        local ok, descriptor = pcall(theme.font, "num")
-        if ok and type(descriptor) == "table" and type(descriptor.size) == "number" then
-            return descriptor.size
-        end
+    if theme and type(theme.fontSize) == "function" then
+        local ok, size = pcall(theme.fontSize, "num")
+        if ok and type(size) == "number" then return size end
     end
     return 12
-end
-
--- With the client's separator: "1.234" in German, "1234" in French.
-local function groupGold(text)
-    if type(BBB.GroupDigits) ~= "function" then return text end
-    return BBB.GroupDigits(text)
 end
 
 -- A one-digit silver or copper count that follows a higher coin.
@@ -1038,26 +1051,36 @@ function UI.CompactMoney(text, size, unpadded, tight)
     local out = text:gsub(LINE_COIN_TAIL, tail)
     if unpadded ~= true then out = out:gsub(LONE_LOWER_DIGIT, PADDED_LOWER_DIGIT) end
     if tight ~= true then out = out:gsub(COIN_THEN_DIGIT, SPACED_COIN_DIGIT) end
-    -- The leading digits are the gold whenever a gold coin is present.
-    if out:find("^%d%d%d%d") and out:find("GoldIcon", 1, true) then
-        out = groupGold(out)
-    end
     return out
 end
 
+-- Stands hidden labels that measure, with the frame that holds them, under `region`: the theme sizes
+-- a text by the window it is in, and the auction house's may differ from ours, which stands for nil.
+function UI.MeasureUnder(region, ...)
+    local theme = themeTable()
+    for i = 1, select("#", ...) do
+        local probe = select(i, ...)
+        if type(probe) == "table" then
+            call(probe:GetParent(), "SetParent", region)
+            if theme then pcall(theme.SetClientFace, probe, probe._clientFace) end
+        end
+    end
+end
+
 -- The money column's width is measured from the most it must hold, 99,999g 99s 99c, in the number
--- face. Kept until the scale changes, which can change the face.
+-- face as it is drawn under `under` (UI.MeasureUnder). Kept until the scale changes, which can
+-- change the face.
 UI.MONEY_COLUMN_FLOOR = 96
 local WORST_CASE_COPPER = 999999999
--- One entry per form (tight or not), beside the face it was measured in.
+-- By form (tight or not), then by the size of the face each was measured in.
 local moneyColumns = { [true] = {}, [false] = {} }
-local moneyProbe = nil
+local moneyProbe, moneyUnder = nil, nil
 
 -- Held here: the theme's listener registry is weak-keyed.
 local moneyWidthListener = {
     OnThemeChanged = function(_, kind)
         if kind == nil or kind == "scale" then
-            moneyColumns[true].width, moneyColumns[false].width = nil, nil
+            moneyColumns[true], moneyColumns[false] = {}, {}
         end
     end,
 }
@@ -1071,34 +1094,38 @@ local function moneyProbeFace()
     return path, size
 end
 
-function UI.MoneyColumnWidth(tight)
+function UI.MoneyColumnWidth(tight, under)
     tight = tight == true
-    -- Listeners hear a broadcast in no fixed order. One that lays itself out before the cache is
-    -- dropped would keep the old face's width all session, so the cache answers only for the face
-    -- it was measured in.
-    local entry = moneyColumns[tight]
-    if entry.width ~= nil then
-        local path, size = moneyProbeFace()
-        if path == entry.path and size == entry.size then return entry.width end
-        entry.width = nil
-    end
     local floorWidth = UI.MONEY_COLUMN_FLOOR
     if type(BBB.FormatMoneyIcons) ~= "function" then return floorWidth end
     if moneyProbe == nil then
-        local host = createFrame("Frame")
-        moneyProbe = host and createFontString(host, "OVERLAY") or false
-        if moneyProbe then call(host, "Hide") end
+        local host = createFrame("Frame", under)
+        moneyProbe = host and createFontString(host) or false
+        if moneyProbe then
+            moneyUnder = under
+            call(host, "Hide")
+            moneyProbe._ownCoins = true
+            applyThemeFont(moneyProbe, "num")
+        end
     end
     if not moneyProbe then return floorWidth end
-    applyThemeFont(moneyProbe, "num")
+    if moneyUnder ~= under then
+        moneyUnder = under
+        UI.MeasureUnder(under, moneyProbe)
+    end
+    -- Listeners hear a broadcast in no fixed order. One that lays itself out before the cache is
+    -- dropped would keep the old face's width all session, so the cache answers only for the face
+    -- it was measured in.
+    local path, size = moneyProbeFace()
+    local entry = moneyColumns[tight][size or 0]
+    if entry ~= nil and entry.path == path then return entry.width end
     local ok, line = pcall(BBB.FormatMoneyIcons, BBB, WORST_CASE_COPPER)
     if not ok or type(line) ~= "string" then return floorWidth end
-    applyText(moneyProbe, UI.CompactMoney(line, nil, nil, tight))
-    local measured = UI.TextWidth(moneyProbe, 0) + 2 * themeSpace("sm", 4)
-    local width = math.ceil(measured)
-    if width < floorWidth then width = floorWidth end
-    entry.width = width
-    entry.path, entry.size = moneyProbeFace()
+    applyText(moneyProbe, UI.CompactMoney(line, ctl.coinSize(moneyProbe), nil, tight))
+    local width = math.max(floorWidth, math.ceil(UI.TextWidth(moneyProbe, 0) + 2 * themeSpace("sm", 4)))
+    -- Emptied, so that no sum stands in a label under the page it was measured for.
+    applyText(moneyProbe, nil)
+    moneyColumns[tight][size or 0] = { path = path, width = width }
     if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(moneyWidthListener) end
     return width
 end
@@ -1126,37 +1153,35 @@ end
 -- too large, into the line under them.
 function UI.CoinSize(size)
     -- Builds nothing: a bound cell asks on every bind.
-    local theme = themeTable()
-    local ok, cap = false, nil
-    if theme and type(theme.fontSize) == "function" then ok, cap = pcall(theme.fontSize, "num") end
-    if not ok or type(cap) ~= "number" then cap = numberFaceSize() end
-    cap = math.floor(cap + 0.5)
+    local cap = math.floor(numberFaceSize() + 0.5)
     size = tonumber(size)
     if size == nil or size ~= size or size <= 0 then return cap end
     size = math.floor(size + 0.5)
     return size > cap and cap or size
 end
 
--- Nil, for the number face's size, where the region cannot say its own.
+-- Nil, for the number face's size, where the region cannot say its own. Digits in that face or in the body's,
+-- which is as large, name their coins themselves (`_ownCoins`): in the auction house's window they are not
+-- drawn at the size ours has.
 function ctl.coinSize(region)
     local getFont = type(region) == "table" and region.GetFont or nil
     if type(getFont) ~= "function" then return nil end
     local ok, _, size = pcall(getFont, region)
     size = ok and tonumber(size) or nil
     if size == nil or size ~= size or size <= 0 then return nil end
-    return UI.CoinSize(size)
+    return region._ownCoins and math.floor(size + 0.5) or UI.CoinSize(size)
 end
 
 function UI.MoneyText(parent, opts)
     opts = options(opts) or {}
     local region = UI.Label(parent, {
-        layer = opts.layer, inherits = opts.inherits,
         font = opts.font or "num", color = opts.color or "text.hi",
         justify = opts.justify or "RIGHT", width = opts.width, point = opts.point,
     })
     if not region then return nil end
     region._icons = opts.icons ~= false
     region._moneyMode = opts.mode == "table" and "table" or "line"
+    region._ownCoins = (opts.font or "num") == "num" or nil
     region._unpadded = opts.pad == false or nil
     region._tight = opts.tight == true or nil
 
@@ -1198,8 +1223,6 @@ function UI.MoneyText(parent, opts)
         return applyText(self, "-" .. text)
     end
 
-    function region:MoneyMode() return self._moneyMode end
-
     function region:SetTight(tight)
         tight = tight == true or nil
         if self._tight == tight then return false end
@@ -1229,18 +1252,7 @@ end
 -- ── Binders that build no string ──────────────────────────────────────────────
 --
 -- For lists that repaint hundreds of figures a second: the client fills a constant format with
--- integers, so a changed value allocates nothing. Each falls back to its setter's string where
--- there is no `SetFormattedText`.
-
--- Kept, because `Theme.state` builds a table per call.
-function ctl.mutedGlyph()
-    local glyph = ctl.mutedGlyphText
-    if glyph == nil then
-        glyph = stateGlyph("muted")
-        ctl.mutedGlyphText = glyph
-    end
-    return glyph
-end
+-- integers, so a changed value allocates nothing.
 
 -- `text.low` is too faint on a raised (hovered or selected) row, so it lifts to `text.mid` there.
 -- Only the change into or out of muted paints, so a colour the caller laid on a figure stands.
@@ -1345,7 +1357,8 @@ function ctl.moneyFormatSet(size)
     return set
 end
 
--- Draws what `SetCopper` draws without building a string, and falls back to it where it cannot.
+-- Draws what `SetCopper` draws without building a string; line money and an icon-less cell go
+-- through `SetCopper` itself.
 function ctl.bindCopper(self, copper)
     if self._moneyMode ~= "table" or not self._icons
         or type(BBB.FormatMoneyIcons) ~= "function" or type(BBB.GroupDigits) ~= "function"
@@ -1390,9 +1403,8 @@ function ctl.bindCopper(self, copper)
     else
         ok = applyFormatted(self, shape.copper, c)
     end
-    if not ok then return self:SetCopper(copper) end
-    self._content, self._copper, self._moneySet, self._copperOk = "boundMoney", copper, set, true
-    return true
+    self._content, self._copper, self._moneySet, self._copperOk = "boundMoney", copper, set, ok
+    return ok
 end
 
 -- Four groups cover every count the client's 32-bit `%d` can print.
@@ -1439,11 +1451,6 @@ function ctl.bindCount(self, value)
         ok = applyFormatted(self, set[4], math.floor(n / 1000000000),
             math.floor(n / 1000000) % 1000, math.floor(n / 1000) % 1000, n % 1000)
     end
-    if not ok then
-        local digits = ("%d"):format(n)
-        if set.grouped then digits = BBB.GroupDigits(digits) end
-        ok = applyText(self, digits)
-    end
     self._content, self._value, self._countSet, self._valueOk = "count", value, set, ok
     return ok
 end
@@ -1470,7 +1477,7 @@ end
 -- Held here: the theme's listener registry is weak-keyed.
 ctl.binderListener = {
     OnThemeChanged = function()
-        ctl.moneyFormats, ctl.mutedGlyphText = nil, nil
+        ctl.moneyFormats = nil
         ctl.qualityInks = {}
     end,
 }
@@ -1627,8 +1634,6 @@ function UI.AttachTooltip(frame, opts)
     if type(frame) ~= "table" or not opts then return false end
     local wire = frame.HookScript or frame.SetScript
     if type(wire) ~= "function" then return false end
-    local caption = opts.caption
-    local captionKey, captionFallback = opts.captionKey, opts.captionFallback
     -- Resolved on each hover, because a control's caption can change.
     local captionFn = type(opts.captionFn) == "function" and opts.captionFn or nil
     -- The words on the control where `captionFn` heads the hover with others: said while they are cut.
@@ -1659,15 +1664,12 @@ function UI.AttachTooltip(frame, opts)
             local fine, why = pcall(reasonFn)
             if not fine or type(why) ~= "string" or why == "" then return end
         end
-        local head = caption
+        local head = nil
         local cut = wordsFn ~= nil and self.caption ~= nil and ctl.pastWidth(self.caption)
         local headFn = cut and wordsFn or captionFn
-        if head == nil and headFn ~= nil then
+        if headFn ~= nil then
             local resolved, text = pcall(headFn)
             if resolved and type(text) == "string" then head = text end
-        end
-        if head == nil and captionKey ~= nil then
-            head = label(captionKey, captionFallback)
         end
         if body == nil and (bodyKey ~= nil or bodyFallback ~= nil) then
             body = label(bodyKey, bodyFallback)
@@ -2030,20 +2032,16 @@ function UI.Button(parent, opts)
         local ok, region = pcall(frame.GetFontString, frame)
         if ok and type(region) == "table" then caption = region end
     end
-    -- Blizzard's tab art is drawn for its own font and gold text, so a native caption keeps both.
-    if caption and not native then
-        applyThemeFont(caption, frame._font)
-        ctl.placeCaption(frame, caption)
-    end
+    -- Only a template brings one. Blizzard's art is drawn for its own font and gold text, so a
+    -- native caption keeps both.
     frame.caption = caption
     ctl.inkPress(frame)
 
     -- A button without a template has no caption region, and its `SetText` draws nothing, so one is
-    -- made at the first word, which can come after the build. `_ownCaption` is for a client without
-    -- `SetFontString`, where the word is written to the region itself.
+    -- made at the first word, which can come after the build.
     local function ensureCaption()
         if frame.caption ~= nil then return frame.caption end
-        local region = createFontString(frame, "OVERLAY", nil)
+        local region = createFontString(frame)
         if region == nil then return nil end
         call(region, "SetJustifyH", "CENTER")
         call(region, "SetWordWrap", false)
@@ -2052,9 +2050,7 @@ function UI.Button(parent, opts)
         -- A native button gets here only where its template had no font string, so there is no
         -- Blizzard font to keep. A word that arrives while the press is greyed is drawn greyed.
         applyThemeFont(region, frame._font)
-        if not call(frame, "SetFontString", region) then
-            frame._ownCaption = region
-        end
+        call(frame, "SetFontString", region)
         frame.caption = region
         if frame._native then
             paintText(region, frame._uiEnabled == false and ctl.OFF_TEXT or frame._textToken)
@@ -2092,30 +2088,17 @@ function UI.Button(parent, opts)
         -- screen.
         if text == nil and self._untrustedText ~= nil then
             ensureCaption()
-            local ok = applyUntrusted(self, self._untrustedText, self._untrustedBytes,
-                false)
-            if self._ownCaption ~= nil then
-                applyUntrusted(self._ownCaption, self._untrustedText,
-                    self._untrustedBytes, false)
-            end
+            local ok = applyUntrusted(self, self._untrustedText, self._untrustedBytes, false)
             if self._fit then self:FitWidth() end
             return ok
         end
         -- A press told it has no word must not keep its old one.
         if text == nil then
-            if self.caption ~= nil then
-                applyText(self, nil)
-                if self._ownCaption ~= nil then applyText(self._ownCaption, nil) end
-            end
+            if self.caption ~= nil then applyText(self, nil) end
             return false
         end
         ensureCaption()
         local placed = applyText(self, text)
-        -- Without `SetFontString` the region was never joined to the button, so it needs the word
-        -- too.
-        if self._ownCaption ~= nil then
-            placed = applyText(self._ownCaption, text)
-        end
         if self._fit then self:FitWidth() end
         return placed
     end
@@ -2148,7 +2131,6 @@ function UI.Button(parent, opts)
     function frame:SetUntrusted(value, maxBytes)
         self._captionId, self._key, self._fallback, self._wordsFn = nil, nil, nil, nil
         self._untrustedText, self._untrustedBytes = value, maxBytes
-        if value == nil then self._untrustedText = nil end
         return self:Refresh()
     end
 
@@ -2296,11 +2278,7 @@ function UI.Button(parent, opts)
     end
 
     frame:Refresh()
-    if opts.enabled == false then
-        frame:SetUIEnabled(false)
-    else
-        frame._uiEnabled = true
-    end
+    frame._uiEnabled = true
     return frame
 end
 
@@ -2334,7 +2312,6 @@ function ctl.glyphCell(name, pixels)
     return cell or nil
 end
 
--- The theme's loader asks for the smoothest filter the client takes.
 local function loadGlyphFile(texture, path)
     local theme = themeTable()
     if theme and type(theme.loadGlyph) == "function" then
@@ -2390,11 +2367,11 @@ function UI.ForgetGlyph(texture)
     if type(texture) == "table" then ctl.forgetGlyph(texture) end
 end
 
-function ctl.tintGlyph(texture, token, alpha)
+function ctl.tintGlyph(texture, token)
     local r, g, b, a = themeColor(token, texture)
     if r == nil then return false end
-    local ok = call(texture, "SetVertexColor", r, g, b, alpha or a)
-    if ok then ctl.recordPaint(texture, token, alpha, true) end
+    local ok = call(texture, "SetVertexColor", r, g, b, a)
+    if ok then ctl.recordPaint(texture, token, nil, true) end
     return ok
 end
 
@@ -2480,7 +2457,7 @@ function UI.Glyph(parent, name, opts)
     -- Cut before the cell is named: the cut's pixels choose the sheet.
     ctl.cutToPixels(texture, tonumber(opts.size) or ctl.GLYPH_UNITS, "wh")
     if name ~= nil and not ctl.setGlyph(texture, name) then return nil end
-    if opts.token ~= nil then ctl.tintGlyph(texture, opts.token, opts.alpha) end
+    if opts.token ~= nil then ctl.tintGlyph(texture, opts.token) end
     anchor(texture, opts.point)
     if name == nil then call(texture, "Hide") end
     return texture
@@ -2490,15 +2467,9 @@ end
 -- ready from done. The ASCII marks remain for chat lines, tooltips and a missing atlas.
 ctl.STATE_GLYPHS = { ok = "ok", warn = "warn", danger = "close", info = "info",
     muted = "minus", done = "check", skipped = "chevronRight" }
--- For an atlas without a mark for ready.
-ctl.STATE_GLYPH_FALLBACK = { ok = "plus" }
 
 function UI.StateGlyphName(state)
-    if type(state) ~= "string" then return nil end
-    local name = ctl.STATE_GLYPHS[state]
-    local fallback = ctl.STATE_GLYPH_FALLBACK[state]
-    if fallback ~= nil and ctl.glyphCell(name) == nil then return fallback end
-    return name
+    return type(state) == "string" and ctl.STATE_GLYPHS[state] or nil
 end
 
 -- The art fills about two thirds of its cell, so a cell a tenth over the type size draws the mark
@@ -2506,9 +2477,9 @@ end
 function ctl.markUnits(token)
     local size = 12
     local theme = themeTable()
-    if theme and type(theme.font) == "function" then
-        local ok, d = pcall(theme.font, token)
-        if ok and type(d) == "table" and type(d.size) == "number" then size = d.size end
+    if theme and type(theme.fontSize) == "function" then
+        local ok, answer = pcall(theme.fontSize, token)
+        if ok and type(answer) == "number" then size = answer end
     end
     return size * 1.1
 end
@@ -2560,15 +2531,13 @@ function ctl.glyphMark(button, name, size)
     return glyph
 end
 
--- A press that is one glyph. It has no word, so its hover must say what it does: `tooltipFn`, or
--- `tooltipKey` and `tooltipFallback`.
+-- A press that is one glyph. It has no word, so its hover must say what it does: `tooltipFn`.
 function UI.IconButton(parent, opts)
     opts = options(opts) or {}
     local side = tonumber(opts.size) or ctl.control("md", DEFAULT_BUTTON_HEIGHT)
     local frame = UI.Button(parent, {
         kind = opts.kind or "ghost", width = side, height = side, point = opts.point,
-        onClick = opts.onClick, enabled = opts.enabled,
-        tooltipKey = opts.tooltipKey, tooltipFallback = opts.tooltipFallback,
+        onClick = opts.onClick,
     })
     if frame == nil then return nil end
     if type(opts.tooltipFn) == "function" then frame._hintFn = opts.tooltipFn end
@@ -2653,105 +2622,6 @@ end
 do
 -- ── UI.TabBar ─────────────────────────────────────────────────────────────────
 --
--- A native tab shows its selected state by toggling its template's own textures, never through
--- `PanelTemplates_SetTab`; the modern and Classic templates name them differently. `caption` marks
--- the set whose caption moves with the art, `middles` the pieces whose width we set.
-local NATIVE_TAB_ACTIVE_SETS = {
-    { "LeftActive", "MiddleActive", "RightActive", caption = true },
-    { "LeftDisabled", "MiddleDisabled", "RightDisabled", caption = false,
-        middles = { "Middle", "MiddleDisabled" } },
-}
-local NATIVE_TAB_IDLE = { "Left", "Middle", "Right" }
-
-local function showTabArt(button, names, shown)
-    local touched = 0
-    for i = 1, #names do
-        local texture = button[names[i]]
-        if type(texture) == "table" then
-            if call(texture, shown and "Show" or "Hide") then touched = touched + 1 end
-        end
-    end
-    return touched
-end
-
--- The caption moves with the art, as in Blizzard's `PanelTemplates_SelectTab`: +2 idle and -3
--- selected for a bottom tab, -8 and -4 for a top one, unless the template's own fields say
--- otherwise.
-local function placeNativeTabCaption(button, active)
-    local region = button.caption
-    if type(region) ~= "table" then region = button.Text end
-    if type(region) ~= "table" then return false end
-    local x, y
-    if active then
-        x = tonumber(button.selectedTextX) or 0
-        y = tonumber(button.selectedTextY) or -3
-        if button.isTopTab then y = -y - 7 end
-    else
-        x = tonumber(button.deselectedTextX) or 0
-        y = tonumber(button.deselectedTextY) or 2
-        if button.isTopTab then y = -y - 6 end
-    end
-    call(region, "ClearAllPoints")
-    return (call(region, "SetPoint", "CENTER", button, "CENTER", x, y))
-end
-
--- True where the template drew the selected state, so the caller need not.
-function paintNativeTab(button, active)
-    for i = 1, #NATIVE_TAB_ACTIVE_SETS do
-        local set = NATIVE_TAB_ACTIVE_SETS[i]
-        if showTabArt(button, set, active) > 0 then
-            showTabArt(button, NATIVE_TAB_IDLE, not active)
-            if set.caption then placeNativeTabCaption(button, active) end
-            return true
-        end
-    end
-    return false
-end
-
-local function nativeTabSet(button)
-    for i = 1, #NATIVE_TAB_ACTIVE_SETS do
-        local set = NATIVE_TAB_ACTIVE_SETS[i]
-        if button[set[1]] ~= nil then return set end
-    end
-    return nil
-end
-
--- `PanelTemplates_TabResize` sized the Classic tab's middle pieces while the button had no caption,
--- so they arrive 0 wide. This is its arithmetic over our own textures.
-local function fitNativeTabArt(button, width)
-    local set = nativeTabSet(button)
-    if set == nil or set.middles == nil then return false end
-    width = tonumber(width)
-    if width == nil then
-        local _, measured = call(button, "GetWidth")
-        width = tonumber(measured)
-    end
-    if width == nil or width <= 0 then return false end
-    local _, side = call(button.Left, "GetWidth")
-    side = tonumber(side)
-    if side == nil then return false end
-    local middle = math.max(width - (2 * side), 1)
-    local fitted = false
-    for i = 1, #set.middles do
-        local piece = button[set.middles[i]]
-        if type(piece) == "table" and call(piece, "SetWidth", middle) then fitted = true end
-    end
-    if type(button.HighlightTexture) == "table" then
-        call(button.HighlightTexture, "SetWidth", width)
-    end
-    return fitted
-end
-
-local function armNativeTabArt(button)
-    local set = nativeTabSet(button)
-    if set == nil or set.middles == nil then return false end
-    call(button, "SetScript", "OnSizeChanged", function(self, width)
-        fitNativeTabArt(self, width)
-    end)
-    fitNativeTabArt(button)
-    return true
-end
-
 -- The chosen tab takes the tone of the surface it opens into, with a mark along its top, and breaks
 -- the bar's rule, which runs under the idle ones. `opts.ground` names that surface's tone; the bar
 -- then draws no rule, since the surface's own edge is the line.
@@ -2901,19 +2771,7 @@ function ctl.captionCut(button)
     local caption = button.caption
     if caption == nil then return false end
     local ok, cut = call(caption, "IsTruncated")
-    if ok and type(cut) == "boolean" then return cut end
-    return ctl.pastWidth(caption)
-end
-
--- As the client's own tabs do. A greyed tab's tooltip already says its word whole.
-function ctl.tabEnter(button)
-    if not button:IsUIEnabled() or not ctl.captionCut(button) then return end
-    local tip = _G.GameTooltip
-    if type(tip) ~= "table" or type(tip.SetOwner) ~= "function"
-        or type(tip.AddLine) ~= "function" or type(tip.Show) ~= "function" then
-        return
-    end
-    pcall(drawTooltip, tip, button, button:GetText(), nil, nil)
+    return ok and cut == true
 end
 
 function ctl.dropOwnedTip(owner)
@@ -2941,38 +2799,26 @@ function ctl.permutation(order, ids)
     return out
 end
 
+-- Each tab is as wide as its word, and a hidden one takes no room.
 function UI.TabBar(parent, opts)
     opts = options(opts) or {}
     local tabs = type(opts.tabs) == "table" and opts.tabs or nil
     if not tabs or #tabs == 0 then return nil end
-    local height = themeRow(opts.size == "sm" and "compact" or "header", 22)
-    local frame = UI.Frame(parent, {
-        width = opts.width, height = height, point = opts.point,
-    })
+    local height = themeRow("header", 22)
+    local frame = UI.Frame(parent, { height = height, point = opts.point })
     if not frame then return nil end
     frame.tabs = {}
     frame.order = {}
     -- The tabs that were told a widest word (`SetTabWords`).
     frame._told = {}
-    local nativeTabs = opts.native == true
-        and templateCandidates(opts.tabTemplates) ~= nil
 
     local gap = themeSpace("sm", 4)
-    local x = 0
-    local themed = false
     for i = 1, #tabs do
         local spec = tabs[i]
         if type(spec) == "table" and spec.id ~= nil then
-            local width = type(spec.width) == "number" and spec.width
-                or (type(opts.tabWidth) == "number" and opts.tabWidth) or 96
             local button = UI.Button(frame, {
-                -- A native tab whose templates all failed wears the tab plate too.
-                kind = "flat", material = "tab", width = width,
-                -- A native tab keeps its template's height.
-                height = (not nativeTabs) and height or nil,
-                native = nativeTabs or nil, templates = opts.tabTemplates,
+                kind = "flat", material = "tab", height = height,
                 key = spec.key, fallback = spec.fallback, caption = spec.caption,
-                point = { "TOPLEFT", frame, "TOPLEFT", x, 0 },
                 -- The bar plays the sound itself, and only for a newly chosen tab.
                 sound = false,
                 onClick = function()
@@ -2981,29 +2827,12 @@ function UI.TabBar(parent, opts)
                 end,
             })
             if button then
-                button._tabId = spec.id
-                -- A tab in Blizzard's art shows its selection itself.
-                if not button._native then
-                    button._painter = ctl.paintTab
-                    button._tabGround = type(opts.ground) == "string" and opts.ground or nil
-                    button.selection = ctl.tabMark(button)
-                    button.foot = ctl.tabFoot(button)
-                    -- Bounded, so the client cuts a word too long for a tab of a stated width.
-                    local word = (not opts.fit) and button:EnsureCaption() or nil
-                    if word ~= nil then
-                        local inset = themeSpace("sm", 4)
-                        call(word, "ClearAllPoints")
-                        call(word, "SetPoint", "LEFT", button, "LEFT", inset, 0)
-                        call(word, "SetPoint", "RIGHT", button, "RIGHT", -inset, 0)
-                    end
-                    ctl.hookScript(button, "OnEnter", ctl.tabEnter)
-                    themed = true
-                else
-                    armNativeTabArt(button)
-                end
+                button._painter = ctl.paintTab
+                button._tabGround = type(opts.ground) == "string" and opts.ground or nil
+                button.selection = ctl.tabMark(button)
+                button.foot = ctl.tabFoot(button)
                 frame.tabs[spec.id] = button
                 frame.order[#frame.order + 1] = spec.id
-                x = x + width + gap
             end
         end
     end
@@ -3011,13 +2840,11 @@ function UI.TabBar(parent, opts)
 
     -- The rule shows between and past the tabs. It is made either way and hidden while the bar
     -- names the surface it opens into.
-    if themed then
-        frame.rule = ctl.rule(frame, "BORDER", "line.hard", "h")
-        if frame.rule then
-            call(frame.rule, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
-            call(frame.rule, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
-            if type(opts.ground) == "string" then call(frame.rule, "Hide") end
-        end
+    frame.rule = ctl.rule(frame, "BORDER", "line.hard", "h")
+    if frame.rule then
+        call(frame.rule, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
+        call(frame.rule, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+        if type(opts.ground) == "string" then call(frame.rule, "Hide") end
     end
 
     -- Changes the surface the bar opens into; nil goes back to the one it was built with.
@@ -3026,7 +2853,7 @@ function UI.TabBar(parent, opts)
             or (type(opts.ground) == "string" and opts.ground) or nil
         for i = 1, #self.order do
             local button = self.tabs[self.order[i]]
-            if not button._native and button._tabGround ~= ground then
+            if button._tabGround ~= ground then
                 button._tabGround = ground
                 ctl.paintTab(button)
             end
@@ -3035,14 +2862,9 @@ function UI.TabBar(parent, opts)
         return ground
     end
 
-    -- `opts.fit` makes each tab as wide as its word, and a hidden tab takes no room. In a row wider
-    -- than `opts.room` the padding shrinks first; with `opts.wrap` the minimum width goes next, and
-    -- then the tabs fold into more rows. No word is ever cut.
+    -- In a row wider than `opts.room` the padding shrinks first; with `opts.wrap` the minimum width
+    -- goes next, and then the tabs fold into more rows. No word is ever cut.
     local function tabWidth(button, pad, floor)
-        if button._native then
-            local fine, measured = call(button, "GetWidth")
-            return (fine and tonumber(measured)) or 0
-        end
         local ink = (button._keepsWidest and button._widestInk) or button._plainInk
             or (button.caption and UI.TextWidth(button.caption, 0)) or 0
         return math.max(floor, math.ceil(ink + 2 * pad))
@@ -3087,7 +2909,7 @@ function UI.TabBar(parent, opts)
     local function fitRow(self)
         local md, sm, floor = themeSpace("md", 8), themeSpace("sm", 4), ctl.TAB_FIT_FLOOR
         local room = opts.room
-        if not opts.fit or room == nil then return md, floor, nil, 1 end
+        if room == nil then return md, floor, nil, 1 end
         if type(room) == "function" then
             local ok, answer = pcall(room)
             room = ok and answer or nil
@@ -3147,36 +2969,25 @@ function UI.TabBar(parent, opts)
         local left, top, rows, widest = 0, 0, 1, 0
         for i = 1, #self.order do
             local button = self.tabs[self.order[i]]
+            -- Sized while hidden too, so it has the row's padding when it is shown.
+            local width = tabWidth(button, pad, floor)
+            call(button, "SetWidth", width)
             local ok, visible = call(button, "IsShown")
             if not ok or visible ~= false then
-                local width
-                if opts.fit and not button._native then
-                    width = tabWidth(button, pad, floor)
-                    call(button, "SetWidth", width)
-                else
-                    local fine, measured = call(button, "GetWidth")
-                    width = (fine and tonumber(measured)) or 0
-                end
                 if fold ~= nil and left > 0 and left + gap + width > fold then
                     if left > widest then widest = left end
                     rows, left, top = rows + 1, 0, top + height + gap
                 elseif left > 0 then
                     left = left + gap
                 end
-                -- A native tab keeps the place it was built at.
-                if not button._native then
-                    call(button, "ClearAllPoints")
-                    call(button, "SetPoint", "TOPLEFT", self, "TOPLEFT", left, -top)
-                end
+                call(button, "ClearAllPoints")
+                call(button, "SetPoint", "TOPLEFT", self, "TOPLEFT", left, -top)
                 left = left + width
-            elseif opts.fit and not button._native then
-                -- Sized while hidden too, so it has the row's padding when it is shown.
-                call(button, "SetWidth", tabWidth(button, pad, floor))
             end
         end
         if left > widest then widest = left end
         self._rows, self._rowWidth = rows, widest
-        if opts.fit then call(self, "SetWidth", widest) end
+        call(self, "SetWidth", widest)
         if opts.wrap then call(self, "SetHeight", rows * height + (rows - 1) * gap) end
         for _, button in ipairs(self._told) do
             button:Refresh()
@@ -3191,7 +3002,7 @@ function UI.TabBar(parent, opts)
     -- gives way first.
     function frame:SetTabWords(id, words, widest, yields)
         local button = self.tabs[id]
-        if button == nil or button._native then return false end
+        if button == nil then return false end
         if yields ~= nil then button._yields = yields == true end
         button._words = type(words) == "function" and words or nil
         local first = button._widest == nil
@@ -3247,23 +3058,13 @@ function UI.TabBar(parent, opts)
             local tabId = self.order[i]
             local button = self.tabs[tabId]
             local active = tabId == id
-            local painted = button._native and paintNativeTab(button, active)
-            -- A native caption keeps its template's colours. A themed tab stores its ink, so a
-            -- later `SetUIEnabled(true)` keeps it.
-            if not painted and not button._native then
-                button._tabActive = active
-                button._textToken = active and "text.hi" or "text.mid"
-                -- The chosen tab's word does not move under a press.
-                button._pressStill = active or nil
-                ctl.pressOffset(button, ctl.clickable(button))
-                ctl.paintTab(button)
-            elseif not painted and button.selection then
-                if active then
-                    paintTexture(button.selection, "select.mark")
-                else
-                    ctl.clearPaint(button.selection)
-                end
-            end
+            button._tabActive = active
+            -- Stored, so a later `SetUIEnabled(true)` keeps it.
+            button._textToken = active and "text.hi" or "text.mid"
+            -- The chosen tab's word does not move under a press.
+            button._pressStill = active or nil
+            ctl.pressOffset(button, ctl.clickable(button))
+            ctl.paintTab(button)
         end
         -- As in the client, choosing a tab hides the tooltip it holds.
         ctl.dropOwnedTip(self.tabs[id])
@@ -3277,7 +3078,7 @@ function UI.TabBar(parent, opts)
     -- and the choice stands.
     function frame:SetLit(lit)
         local button = self.tabs[self._selected]
-        if button == nil or button._native then return false end
+        if button == nil then return false end
         button._tabActive, button._pressStill = lit == true, lit == true or nil
         button._textToken = lit == true and "text.hi" or "text.mid"
         ctl.pressOffset(button, ctl.clickable(button))
@@ -3285,14 +3086,7 @@ function UI.TabBar(parent, opts)
         return true
     end
 
-    function frame:Refresh()
-        for i = 1, #self.order do
-            self.tabs[self.order[i]]:Refresh()
-        end
-        if opts.fit then self:Layout() end
-    end
-
-    if opts.fit then frame:Layout() end
+    frame:Layout()
     -- A stored tab that this build no longer has falls back to the first: with none selected the
     -- player would be stuck.
     if not frame:Select(opts.selected) then frame:Select(frame.order[1]) end
@@ -3303,9 +3097,9 @@ end
 -- ── UI.ChipGroup ──────────────────────────────────────────────────────────────
 --
 -- A segmented control: one of a few choices, with one raised thumb that moves into the chosen one.
--- A chip is `{ id }` with `text` (a resolver), `key` and `fallback`, `caption` or `untrusted`.
--- `Select(nil)` chooses none; `Select(id, true)` reports nothing. `chipWidth` makes them equal;
--- otherwise each fits its word. Past `SetRoom(width)` they go on to further lines.
+-- A chip is `{ id }` with `text` (a resolver), or `key` and `fallback`, and fits its word.
+-- `Select(nil)` chooses none; `Select(id, true)` reports nothing. Past `SetRoom(width)` they go on
+-- to further lines.
 UI.CHIP_MIN_WIDTH = 44
 -- Units between a plate and its member's edge.
 ctl.CHIP_INSET = 2
@@ -3376,8 +3170,7 @@ function UI.ChipGroup(parent, opts)
         if type(spec) == "table" and spec.id ~= nil then
             local chip = UI.Button(frame, {
                 kind = "flat", material = false, height = height,
-                width = tonumber(opts.chipWidth) or UI.CHIP_MIN_WIDTH,
-                key = spec.key, fallback = spec.fallback, caption = spec.caption,
+                width = UI.CHIP_MIN_WIDTH, key = spec.key, fallback = spec.fallback,
                 point = { "TOPLEFT", frame, "TOPLEFT", 0, 0 },
                 -- The group plays the sound itself, and only for a newly chosen member.
                 sound = false,
@@ -3387,11 +3180,7 @@ function UI.ChipGroup(parent, opts)
                 end,
             })
             if chip then
-                if type(spec.text) == "function" then
-                    chip:SetWords(spec.text)
-                elseif spec.untrusted ~= nil then
-                    chip:SetUntrusted(spec.untrusted, spec.maxBytes)
-                end
+                if type(spec.text) == "function" then chip:SetWords(spec.text) end
                 chip._chipId, chip._group = spec.id, frame
                 chip._painter = ctl.paintChip
                 -- Over the thumb, whatever level the client gave it.
@@ -3413,17 +3202,13 @@ function UI.ChipGroup(parent, opts)
 
     function frame:Layout()
         local pad = self._tight and themeSpace("sm", 4) + 1 or themeSpace("md", 8)
-        local floor = tonumber(opts.minWidth) or UI.CHIP_MIN_WIDTH
         local x, y, widest = 0, 0, 0
         for i = 1, #self.order do
             local chip = self.buttons[self.order[i]]
             local ok, visible = call(chip, "IsShown")
             if not ok or visible ~= false then
-                local width = tonumber(opts.chipWidth)
-                if width == nil then
-                    local ink = chip.caption and UI.TextWidth(chip.caption, 0) or 0
-                    width = math.max(floor, math.ceil(ink + 2 * pad))
-                end
+                local ink = chip.caption and UI.TextWidth(chip.caption, 0) or 0
+                local width = math.max(UI.CHIP_MIN_WIDTH, math.ceil(ink + 2 * pad))
                 if self._room ~= nil and x > 0 and x + width > self._room then
                     x, y = 0, y + height
                 end
@@ -3435,7 +3220,7 @@ function UI.ChipGroup(parent, opts)
             end
         end
         call(self, "SetWidth", widest)
-        if self._room ~= nil then call(self, "SetHeight", y + height) end
+        if self._high ~= y + height then call(self, "SetHeight", y + height) end
         self._width, self._high = widest, y + height
         if self.surface ~= nil then self.surface:Recut() end
         -- A new scale changes the pixels the inset is made of, so the thumb is seated again.
@@ -3538,18 +3323,16 @@ function UI.ChipGroup(parent, opts)
 end
 -- ── UI.CheckBox ───────────────────────────────────────────────────────────────
 --
--- Our own flag is the truth and the client's checked state mirrors it, because not every client has
--- that setter. The client's art is the tick where the atlas draws nothing.
+-- With `row = true` a press that carries the box and its words, so that a click on the words ticks
+-- it. Without it the box alone: a picture in a row that takes the click itself. The client's art is
+-- the tick where the atlas draws nothing.
 local CHECK_ART = "Interface\\Buttons\\UI-CheckBox-Check"
 
--- ── The check row ─────────────────────────────────────────────────────────────
---
--- `UI.CheckBox` with `row = true`: a press that carries the box and its words, so a click on the
--- words ticks it. `faceRoom` keeps room after the words for a wider face.
 UI.CHECK_BOX_SIZE = 20
 
+-- `faceRoom` keeps room after the words for a wider face.
 function ctl.checkRow(parent, opts)
-    local boxSize = tonumber(opts.boxSize) or UI.CHECK_BOX_SIZE
+    local boxSize = UI.CHECK_BOX_SIZE
     local gap = themeSpace("sm", 4)
     local row
     row = UI.Button(parent, {
@@ -3558,7 +3341,6 @@ function ctl.checkRow(parent, opts)
         font = opts.font, width = opts.width, point = opts.point,
         height = tonumber(opts.height) or ctl.control("md", 22),
         key = opts.key, fallback = opts.fallback,
-        enabled = opts.enabled,
         -- The row plays an on or an off sound instead.
         sound = false,
         onClick = function(self)
@@ -3570,20 +3352,11 @@ function ctl.checkRow(parent, opts)
     })
     if not row then return nil end
     call(row, "RegisterForClicks", "LeftButtonUp")
-    if type(opts.text) == "function" then
-        row:SetWords(opts.text)
-    elseif opts.untrusted ~= nil then
-        row:SetUntrusted(opts.untrusted, opts.maxBytes)
-    end
+    if type(opts.text) == "function" then row:SetWords(opts.text) end
     row.box = UI.CheckBox(row, {
         size = boxSize, checked = opts.checked,
         point = { "LEFT", row, "LEFT", 0, 0 },
     })
-    if row.box then
-        -- The row takes the click; the box is its picture.
-        call(row.box, "EnableMouse", false)
-        if row.box.text then call(row.box.text, "Hide") end
-    end
     row.text = row.caption
     row._checked = opts.checked and true or false
 
@@ -3613,7 +3386,6 @@ function ctl.checkRow(parent, opts)
         if self.box then self.box:SetGreyed(not result) end
         return result
     end
-    if opts.enabled == false then row:SetUIEnabled(false) end
 
     if opts.fit then call(row, "SetWidth", row:Measure()) end
     return row
@@ -3623,10 +3395,11 @@ function UI.CheckBox(parent, opts)
     opts = options(opts) or {}
     if opts.row == true then return ctl.checkRow(parent, opts) end
     local size = type(opts.size) == "number" and opts.size or DEFAULT_ICON_SIZE
-    local frame = createFrame("CheckButton", parent, opts.template)
+    local frame = createFrame("CheckButton", parent)
     if not frame then return nil end
     sizeFrame(frame, size, size)
     anchor(frame, opts.point)
+    call(frame, "EnableMouse", false)
     -- The edit field's ground, corners and ring, so a box matches the fields beside it.
     local field = ctl.recipe("field")
     local radius = field and field.radius or 0
@@ -3655,20 +3428,11 @@ function UI.CheckBox(parent, opts)
         font = "body", color = "accent",
         point = { "CENTER", frame, "CENTER", 0, 0 },
     })
-    frame.text = UI.Label(frame, {
-        key = opts.key, fallback = opts.fallback, font = "body", color = "text.hi",
-        point = { "LEFT", frame, "RIGHT", themeSpace("sm", 4), 0 },
-    })
-
-    -- Taken before ours replaces it under the same name.
-    local clientSetChecked = type(frame.SetChecked) == "function" and frame.SetChecked
-        or nil
 
     function frame:SetChecked(checked)
         checked = checked and true or false
         if self._checked == checked then return checked end
         self._checked = checked
-        if clientSetChecked then pcall(clientSetChecked, self, checked) end
         if self.check then
             call(self.check, checked and "Show" or "Hide")
         elseif self.mark then
@@ -3698,19 +3462,6 @@ function UI.CheckBox(parent, opts)
         end
         return greyed
     end
-
-    function frame:IsGreyed() return self._greyed == true end
-
-    function frame:Refresh()
-        if self.text then self.text:Refresh() end
-    end
-
-    call(frame, "SetScript", "OnClick", function(self)
-        local next = not self:GetChecked()
-        self:SetChecked(next)
-        if not self._greyed then ctl.sound(next and "checkOn" or "checkOff") end
-        if type(opts.onToggle) == "function" then pcall(opts.onToggle, next) end
-    end)
 
     frame._checked = nil
     frame:SetChecked(opts.checked)
@@ -3780,7 +3531,7 @@ end
 
 function UI.EditBox(parent, opts)
     opts = options(opts) or {}
-    local frame = createFrame("EditBox", parent, opts.template)
+    local frame = createFrame("EditBox", parent)
     if not frame then return nil end
     sizeFrame(frame, opts.width, opts.height or ctl.control("md", 22))
     anchor(frame, opts.point)
@@ -3935,8 +3686,8 @@ end
 -- ── UI.LevelRange ─────────────────────────────────────────────────────────────
 --
 -- The game's two level boxes; 0 means no bound. A range is committed on Enter, when a box loses the
--- keyboard and on `Commit()`, and `onChange(min, max)` runs only if that moved it. `clamp` lowers a
--- minimum above the maximum, as the modern auction house does. `SetRange` reports nothing.
+-- keyboard and on `Commit()`, and `onChange(min, max)` runs only if that moved it. `SetClamp(true)`
+-- lowers a minimum above the maximum, as the modern auction house does. `SetRange` reports nothing.
 UI.LEVEL_BOX_WIDTH = 36
 
 function ctl.levelOf(box)
@@ -3954,14 +3705,11 @@ end
 
 function UI.LevelRange(parent, opts)
     opts = options(opts) or {}
-    local height = tonumber(opts.height) or ctl.control("md", 22)
-    local boxWidth = tonumber(opts.boxWidth) or UI.LEVEL_BOX_WIDTH
+    local height, boxWidth = ctl.control("md", 22), UI.LEVEL_BOX_WIDTH
     local gap = 2 * themeSpace("sm", 4) + 6
-    local frame = UI.Frame(parent, { point = opts.point, width = 2 * boxWidth + gap,
-        height = height })
+    local frame = UI.Frame(parent, { width = 2 * boxWidth + gap, height = height })
     if not frame then return nil end
     frame._min, frame._max = 0, 0
-    frame._clamp = opts.clamp == true
 
     function frame:SetClamp(on) self._clamp = on == true end
 
@@ -4023,10 +3771,9 @@ end
 
 -- ── UI.SearchBox ──────────────────────────────────────────────────────────────
 --
--- Delivers the query on the keystroke's own frame, at most once a frame; `opts.delay` (seconds)
--- holds it back for a slow filter. A shift-clicked link becomes the item's name. The client inserts
--- links only into its own boxes, so `opts.onLink(itemId, link, name)` hooks its inserter and hears
--- the item in place of `onChange`.
+-- Delivers the query on the keystroke's own frame, at most once a frame. A shift-clicked link
+-- becomes the item's name. The client inserts links only into its own boxes, so `opts.onLink(itemId,
+-- link, name)` hooks its inserter and hears the item in place of `onChange`.
 
 -- The client's own magnifier, for a build without the atlas. A client without the file draws
 -- nothing.
@@ -4068,8 +3815,9 @@ do
         return text
     end
 
-    -- For searches alone: accents come off too, so "epee" finds "Épée". Never compare names with
-    -- it, since two characters' names may differ only by an accent.
+    -- For searches alone: accents come off too, so "epee" finds "Épée", and the French client's
+    -- curly apostrophe reads as the straight one a player types. Never compare names with it, since
+    -- two characters' names may differ only by an accent.
     local BARE = { ["\195\166"] = "ae", ["\195\167"] = "c", ["\195\177"] = "n",
         ["\195\184"] = "o", ["\195\189"] = "y", ["\195\191"] = "y", ["\195\159"] = "ss",
         ["\197\147"] = "oe", ["\209\145"] = "\208\181" }
@@ -4077,10 +3825,12 @@ do
         o = { 0xB2, 0xB6 }, u = { 0xB9, 0xBC } }) do
         for b = run[1], run[2] do BARE["\195" .. char(b)] = letter end
     end
+    local CURLY = "\226\128\153"
 
     function UI.SearchFold(text)
         text = UI.FoldText(text)
         if find(text, "[\195\197\209]") then text = gsub(text, "[\195\197\209][\128-\191]", BARE) end
+        if find(text, CURLY, 1, true) then text = gsub(text, CURLY, "'") end
         return text
     end
 end
@@ -4094,7 +3844,6 @@ function UI.SearchBox(parent, opts)
     opts = options(opts) or {}
     local box = UI.EditBox(parent, {
         width = opts.width, height = opts.height, point = opts.point,
-        maxLetters = opts.maxLetters, maxBytes = opts.maxBytes,
         placeholderKey = opts.placeholderKey,
         placeholderFallback = opts.placeholderFallback,
     })
@@ -4177,9 +3926,6 @@ function UI.SearchBox(parent, opts)
         return reduceItemLink(self:GetContents())
     end
 
-    local delay = tonumber(opts.delay)
-    if delay ~= nil and delay <= 0 then delay = nil end
-
     local function deliver()
         box._pending = false
         box._deliveredAt = ctl.frameTime()
@@ -4198,24 +3944,13 @@ function UI.SearchBox(parent, opts)
         if quiet then self._delivered = self:Query() else deliver() end
     end
 
-    -- A second keystroke in the same frame waits for the next one. Without `C_Timer` every
-    -- keystroke is delivered: a filter that never runs is worse than one that runs twice.
+    -- A second keystroke in the same frame waits for the next one.
     local function schedule()
-        local now = ctl.frameTime()
-        if delay == nil and (now == nil or box._deliveredAt ~= now) and not box._pending then
-            return deliver()
-        end
-        local timer = _G.C_Timer
-        if type(timer) ~= "table" or type(timer.After) ~= "function" then
-            return deliver()
-        end
         if box._pending then return end
+        local now = ctl.frameTime()
+        if now == nil or box._deliveredAt ~= now then return deliver() end
         box._pending = true
-        local ok = pcall(timer.After, delay or 0, deliver)
-        if not ok then
-            box._pending = false
-            deliver()
-        end
+        _G.C_Timer.After(0, deliver)
     end
 
     call(box, "SetScript", "OnTextChanged", function(self)
@@ -4292,19 +4027,24 @@ function ctl.frameTime()
     return now
 end
 
--- The timer can run late, so the click handler must also check the deadline itself.
+-- The timer can run late, so the click handler must also check the deadline itself. It can run a moment
+-- early too: it waits out the rest then, a few times at most, or a clock that stands still would hold it.
 function UI.ExpireConfirmation(owner, seconds, disarm)
-    local timer = rawget(_G, "C_Timer")
-    if type(timer) ~= "table" or type(timer.After) ~= "function" then return end
-    local token, start = {}, ctl.frameTime()
+    local token, start, early = {}, ctl.frameTime(), 0
     owner._confirmation = token
-    pcall(timer.After, seconds, function()
+    local function wake()
         if owner._confirmation ~= token then return end
-        owner._confirmation = nil
         local now = ctl.frameTime()
-        if start and now and now - start < seconds then return end
-        disarm()
-    end)
+        local left = start and now and seconds - (now - start) or 0
+        if left > 0 and early < 8 then
+            early = early + 1
+            _G.C_Timer.After(left, wake)
+            return
+        end
+        owner._confirmation = nil
+        if left <= 0 then disarm() end
+    end
+    _G.C_Timer.After(seconds, wake)
 end
 
 -- As in the client's search box: letting the keyboard go puts both out only when the box is empty.
@@ -4422,15 +4162,17 @@ function ctl.popupGap(frame)
 end
 
 -- While a list is open, a press outside closes it and still reaches what it landed on, as with the
--- client's menus. Nil where the client refuses `GLOBAL_MOUSE_DOWN`; `ctl.dropCatcher` stands in
--- there.
+-- client's menus. One frame listens for every list, and only while one is open.
+function ctl.hearPresses(on)
+    local watcher = ctl.watcher or (on and ctl.pressWatcher())
+    if watcher then
+        call(watcher, on and "RegisterEvent" or "UnregisterEvent", "GLOBAL_MOUSE_DOWN")
+    end
+end
+
 function ctl.pressWatcher()
-    if ctl.watcher ~= nil then return ctl.watcher or nil end
-    ctl.watcher = false
     local watcher = createFrame("Frame", _G.UIParent)
-    if not watcher or type(watcher.RegisterEvent) ~= "function" then return nil end
-    if not pcall(watcher.RegisterEvent, watcher, "GLOBAL_MOUSE_DOWN") then return nil end
-    call(watcher, "UnregisterEvent", "GLOBAL_MOUSE_DOWN")
+    if not watcher then return nil end
     -- A hidden frame still hears its events.
     call(watcher, "Hide")
     call(watcher, "SetScript", "OnEvent", function()
@@ -4441,30 +4183,14 @@ function ctl.pressWatcher()
         -- A press on the button that opened a menu is left to it: closed here first, its click
         -- would open the menu again.
         local onAnchor = open._anchor ~= nil and select(2, call(open._anchor, "IsMouseOver"))
-        if onField ~= true and onList ~= true and onAnchor ~= true then ctl.dismiss(open) end
+        if onAnchor == true then
+            ctl.commitLevels(open)
+        elseif onField ~= true and onList ~= true then
+            ctl.dismiss(open)
+        end
     end)
     ctl.watcher = watcher
     return watcher
-end
-
--- For a client without `GLOBAL_MOUSE_DOWN`: a full-screen frame under the list. A press on it
--- closes the list and goes no further.
-function ctl.dropCatcher()
-    if ctl.catcher ~= nil then return ctl.catcher end
-    local root = _G.UIParent
-    if type(root) ~= "table" then return nil end
-    local catcher = createFrame("Frame", root)
-    if not catcher then return nil end
-    call(catcher, "SetFrameStrata", ctl.POPUP_STRATA)
-    call(catcher, "SetAllPoints", root)
-    call(catcher, "EnableMouse", true)
-    call(catcher, "SetScript", "OnMouseDown", function()
-        local open = ctl.openDropdown
-        if open ~= nil then ctl.dismiss(open) end
-    end)
-    call(catcher, "Hide")
-    ctl.catcher = catcher
-    return catcher
 end
 
 -- Escape must close an open list and not the window under it, so a keyboard frame takes that key
@@ -4507,15 +4233,10 @@ function ctl.isEscapeKey(key)
     return ok and action == "TOGGLEGAMEMENU"
 end
 
--- "keys", or false where the client's frames take no keyboard.
-function ctl.escapeRoad()
-    if ctl.road ~= nil then return ctl.road end
-    ctl.road = false
+function ctl.escapeFrame()
+    if ctl.escapeKeys ~= nil then return ctl.escapeKeys end
     local keys = createFrame("Frame", _G.UIParent)
-    if not keys or type(keys.EnableKeyboard) ~= "function"
-        or type(keys.SetPropagateKeyboardInput) ~= "function" then
-        return ctl.road
-    end
+    if not keys then return nil end
     call(keys, "SetFrameStrata", "FULLSCREEN_DIALOG")
     call(keys, "SetSize", 1, 1)
     call(keys, "Hide")
@@ -4529,17 +4250,16 @@ function ctl.escapeRoad()
         ctl.passKeys(self, true)
     end)
     ctl.escapeKeys = keys
-    ctl.road = "keys"
-    return ctl.road
+    return keys
 end
 
--- `close(owner)` runs on Escape. Answers whether this client lets a layer take the key.
+-- `close(owner)` runs on Escape. Answers whether the layer holds the key; in combat it may not.
 function UI.HoldEscape(owner, close)
     if owner == nil or type(close) ~= "function" then return false end
-    if ctl.escapeRoad() ~= "keys" then return false end
-    if not ctl.passKeys(ctl.escapeKeys, true) then return false end
+    local keys = ctl.escapeFrame()
+    if keys == nil or not ctl.passKeys(keys, true) then return false end
     ctl.escapeHolds[owner] = close
-    call(ctl.escapeKeys, "Show")
+    call(keys, "Show")
     return true
 end
 
@@ -4648,15 +4368,6 @@ function ctl.inkChoice(row)
     if row.count ~= nil then row.count:SetRaised(raised) end
 end
 
-function ctl.choiceCut(row)
-    local caption = row.caption
-    if caption == nil then return false end
-    local ok, cut = call(caption, "IsTruncated")
-    if ok and type(cut) == "boolean" then return cut end
-    local okWidth, width = call(caption, "GetWidth")
-    return okWidth and type(width) == "number" and UI.TextWidth(caption, 0) > width + 0.5
-end
-
 -- The client's menus light a disabled entry faintly too (`MenuVariants.DisabledHighlightOpacity`).
 ctl.OFF_LIGHT = 0.4
 
@@ -4685,7 +4396,7 @@ function ctl.choiceEnter(row)
         row._itemTip = ctl.itemTip(row, id, link) or nil
         if row._itemTip then return end
     end
-    if not ctl.choiceCut(row) then return end
+    if not ctl.captionCut(row) then return end
     local tip = _G.GameTooltip
     if type(tip) ~= "table" or type(tip.SetOwner) ~= "function"
         or type(tip.AddLine) ~= "function" or type(tip.Show) ~= "function" then
@@ -4962,7 +4673,7 @@ function UI.Dropdown(parent, opts)
     if popup then
         call(popup, "Hide")
         popup.rows = {}
-        -- Leaves a level below for the catcher and the overlay's shadow.
+        -- Leaves a level below for the overlay's shadow.
         local okLevel, level = call(popup, "GetFrameLevel")
         if not okLevel or type(level) ~= "number" or level < 2 then
             call(popup, "SetFrameLevel", 2)
@@ -5277,8 +4988,7 @@ function UI.Dropdown(parent, opts)
     local function standDown(self)
         if ctl.openDropdown == self then
             ctl.openDropdown = nil
-            if ctl.catcher ~= nil then call(ctl.catcher, "Hide") end
-            if ctl.watcher then call(ctl.watcher, "UnregisterEvent", "GLOBAL_MOUSE_DOWN") end
+            ctl.hearPresses(false)
             UI.ReleaseEscape(self)
         end
     end
@@ -5328,18 +5038,8 @@ function UI.Dropdown(parent, opts)
             self._listOpen = true
             ctl.paintDropField(self)
             ctl.openDropdown = self
-            if opts.escape ~= false then UI.HoldEscape(self, ctl.closeDropdown) end
-            local watcher = type(self.popup.IsMouseOver) == "function"
-                and type(self.IsMouseOver) == "function" and ctl.pressWatcher() or nil
-            local catcher = watcher == nil and ctl.dropCatcher() or nil
-            if watcher then call(watcher, "RegisterEvent", "GLOBAL_MOUSE_DOWN") end
-            if catcher then
-                local okLevel, level = call(self.popup, "GetFrameLevel")
-                if okLevel and type(level) == "number" and level >= 2 then
-                    call(catcher, "SetFrameLevel", level - 1)
-                end
-                call(catcher, "Show")
-            end
+            UI.HoldEscape(self, ctl.closeDropdown)
+            ctl.hearPresses(true)
         end
         return shown
     end
@@ -5367,8 +5067,7 @@ function UI.Dropdown(parent, opts)
 
     -- A field hidden with its list open must not come back with it open.
     ctl.hookScript(frame, "OnHide", function(self) self:Close() end)
-    -- The catcher is the screen's child: left shown after its window closed, it would swallow the
-    -- next click anywhere.
+    -- However the list was hidden, it stops listening and gives Escape up.
     if popup then ctl.hookScript(popup, "OnHide", function() standDown(frame) end) end
 
     bindRows(frame)
@@ -5682,10 +5381,6 @@ end
 
 function ctl.menuMethods.IsOpen(menu) return ctl.menuOwner == menu and ctl.menuShown() end
 
-function ctl.menuMethods.OwnerIs(menu, frame)
-    return menu._owner == frame and menu:IsOpen()
-end
-
 function ctl.menuMethods.Close(menu)
     if ctl.menuOwner ~= menu or ctl.menuFrame == nil then return false end
     ctl.menuFrame:Close()
@@ -5716,6 +5411,7 @@ function ctl.menuPress(row)
     end
     ctl.sound("press")
     if kind == "radio" or entry.keepOpen == true then
+        if entry.keepOpen == true then ctl.commitLevels(ctl.menuFrame) end
         if type(entry.onPress) == "function" then pcall(entry.onPress) end
         ctl.menuMarks(ctl.menuFrame)
         return
@@ -5767,8 +5463,7 @@ function ctl.buildMenu()
         self._anchor, self._entries = nil, nil
         if ctl.openDropdown == self then
             ctl.openDropdown = nil
-            if ctl.catcher ~= nil then call(ctl.catcher, "Hide") end
-            if ctl.watcher then call(ctl.watcher, "UnregisterEvent", "GLOBAL_MOUSE_DOWN") end
+            ctl.hearPresses(false)
             UI.ReleaseEscape(self)
         end
         ctl.menuOwner = nil
@@ -5903,11 +5598,6 @@ function ctl.bindMenuRow(frame, row, entry, inset, edge)
         if row.box == nil then
             row.box = UI.CheckBox(row, { size = UI.MENU_BOX_SIZE,
                 point = { "LEFT", row, "LEFT", inset, 0 } })
-            -- The row takes the click; the box is its picture.
-            if row.box then
-                call(row.box, "EnableMouse", false)
-                call(row.box, "SetScript", "OnClick", nil)
-            end
         end
         local left = inset + UI.MENU_BOX_SIZE + themeSpace("sm", 4)
         if row._captionLeft ~= left then
@@ -6069,21 +5759,14 @@ function ctl.menuMethods.Open(menu, entries, at)
     if ctl.openDropdown ~= frame then
         ctl.openDropdown = frame
         UI.HoldEscape(frame, ctl.closeDropdown)
-        local watcher = type(frame.IsMouseOver) == "function" and ctl.pressWatcher() or nil
-        local catcher = watcher == nil and ctl.dropCatcher() or nil
-        if watcher then call(watcher, "RegisterEvent", "GLOBAL_MOUSE_DOWN") end
-        if catcher then
-            local okLevel, level = call(frame, "GetFrameLevel")
-            if okLevel and type(level) == "number" and level >= 2 then
-                call(catcher, "SetFrameLevel", level - 1)
-            end
-            call(catcher, "Show")
-        end
+        ctl.hearPresses(true)
     end
     return true
 end
 
--- Keeps the menu's top-left corner and the words being typed in its level boxes.
+-- Keeps the menu's top-left corner, where the screen has the room, and the words being typed in its
+-- level boxes. A box that says what was committed takes the entry's figure instead, which the
+-- caller may have cleared.
 function ctl.menuMethods.Rebind(menu, entries)
     local frame = ctl.menuFrame
     if frame == nil or frame._closing or not menu:IsOpen() then return false end
@@ -6092,29 +5775,45 @@ function ctl.menuMethods.Rebind(menu, entries)
         return false
     end
     local range = frame.range
-    local typing = range and range._entry ~= nil and { range.min:GetContents(),
-        range.max:GetContents() } or nil
+    local low, high = nil, nil
+    if range and range._entry ~= nil then
+        low, high = ctl.typedLevel(range.min, range._min), ctl.typedLevel(range.max, range._max)
+    end
     local widest, height = ctl.layMenu(frame, entries)
     if widest == nil then return false end
-    if typing ~= nil and range._entry ~= nil then
-        ctl.showLevelText(range.min, typing[1])
-        ctl.showLevelText(range.max, typing[2])
+    if range and range._entry ~= nil then
+        if low ~= nil then range.min:SetContents(low) end
+        if high ~= nil then range.max:SetContents(high) end
     end
     call(frame, "SetSize", widest, height)
     if frame._anchor ~= nil then
         ctl.anchorBelow(frame, frame._anchor, widest, height)
         return true
     end
-    local top = frame._top or height
+    local root, left, top = _G.UIParent, frame._left or 0, frame._top or height
     if top - height < 0 then top = height end
-    frame._top = top
+    local ok, width = call(root, "GetWidth")
+    if ok and type(width) == "number" then
+        local room = width * (ctl.scaleOf(root) or 1) / (ctl.scaleOf(frame) or 1) - widest
+        if left > room then left = math.max(0, room) end
+    end
+    frame._left, frame._top = left, top
     call(frame, "ClearAllPoints")
-    call(frame, "SetPoint", "TOPLEFT", _G.UIParent, "BOTTOMLEFT", frame._left or 0, top)
+    call(frame, "SetPoint", "TOPLEFT", root, "BOTTOMLEFT", left, top)
     return true
 end
 
-function ctl.showLevelText(box, text)
-    if box ~= nil and box:GetContents() ~= text then box:SetContents(text) end
+-- A level box's words while they are not committed, else nil.
+function ctl.typedLevel(box, committed)
+    if box == nil or ctl.levelOf(box) == committed then return nil end
+    return box:GetContents()
+end
+
+-- For a press that leaves the menu open and may clear the levels. In the client's own menu every
+-- digit typed counts at once.
+function ctl.commitLevels(layer)
+    local range = layer.range
+    if range and range._entry ~= nil then range:Commit() end
 end
 
 -- ── UI.PopupList ──────────────────────────────────────────────────────────────
@@ -6144,11 +5843,7 @@ function UI.PopupList(owner, opts)
         strata = ctl.POPUP_STRATA })
     if not frame then return nil end
     call(frame, "ClearAllPoints")
-    if type(opts.point) == "table" then
-        anchor(frame, opts.point)
-    else
-        call(frame, "SetPoint", "TOPLEFT", owner, "BOTTOMLEFT", 0, -ctl.popupGap(owner))
-    end
+    call(frame, "SetPoint", "TOPLEFT", owner, "BOTTOMLEFT", 0, -ctl.popupGap(owner))
     call(frame, "Hide")
     local okLevel, level = call(frame, "GetFrameLevel")
     if not okLevel or type(level) ~= "number" or level < 2 then call(frame, "SetFrameLevel", 2) end
@@ -6323,8 +6018,7 @@ function UI.PopupList(owner, opts)
         ctl.lightOwner(owner, false)
         if ctl.openDropdown ~= self then return end
         ctl.openDropdown = nil
-        if ctl.catcher ~= nil then call(ctl.catcher, "Hide") end
-        if ctl.watcher then call(ctl.watcher, "UnregisterEvent", "GLOBAL_MOUSE_DOWN") end
+        ctl.hearPresses(false)
         UI.ReleaseEscape(self)
     end
 
@@ -6354,17 +6048,8 @@ function UI.PopupList(owner, opts)
         ctl.lightOwner(owner, true)
         if ctl.openDropdown ~= self then
             ctl.openDropdown = self
-            if opts.escape ~= false then UI.HoldEscape(self, ctl.closeDropdown) end
-            local watcher = type(self.IsMouseOver) == "function" and ctl.pressWatcher() or nil
-            local catcher = watcher == nil and ctl.dropCatcher() or nil
-            if watcher then call(watcher, "RegisterEvent", "GLOBAL_MOUSE_DOWN") end
-            if catcher then
-                local okAt, at = call(self, "GetFrameLevel")
-                if okAt and type(at) == "number" and at >= 2 then
-                    call(catcher, "SetFrameLevel", at - 1)
-                end
-                call(catcher, "Show")
-            end
+            UI.HoldEscape(self, ctl.closeDropdown)
+            ctl.hearPresses(true)
         end
         return true
     end
@@ -6432,10 +6117,8 @@ function UI.ProgressBar(parent, opts)
     opts = options(opts) or {}
     local height = type(opts.height) == "number" and opts.height or DEFAULT_BAR_HEIGHT
     local width = type(opts.width) == "number" and opts.width or 120
-    local frame = createFrame("Frame", parent, opts.template)
+    local frame = createFrame("Frame", parent)
     if not frame then return nil end
-    -- For callers that would dress a client StatusBar themselves: this bar is never one.
-    frame._statusBar = false
     sizeFrame(frame, width, height)
     anchor(frame, opts.point)
     -- The rim keeps 3:1 contrast on the bar's ground, so that the player sees where the bar ends.
@@ -6641,8 +6324,7 @@ function UI.Badge(parent, opts)
     })
     if not frame.glyph and not frame.text then return nil end
     frame._wordColor = opts.wordColor == "text" and "text" or "state"
-    -- `bounded`: the caller's two horizontal anchors give the badge its width.
-    frame._bounded = type(opts.width) == "number" or opts.bounded == true
+    frame._bounded = type(opts.width) == "number"
     frame._baseWidth = type(opts.width) == "number" and opts.width or nil
     frame._wordCut, frame._wordLead, frame._lead = false, 0, 0
 
@@ -7058,9 +6740,6 @@ end
 -- against the client's colour and that ground, because either can change.
 ctl.qualityInks = {}
 ctl.TEXT_FLOOR = 4.5
--- A list row's grounds, and the light added over them when it is selected or under the pointer.
-ctl.ROW_GROUNDS = { "bg.row", "bg.rowAlt" }
-ctl.ROW_WASHES = { "wash.row.select", "wash.row" }
 
 function ctl.linear(c)
     if c <= 0.04045 then return c / 12.92 end
@@ -7069,36 +6748,6 @@ end
 
 function ctl.luminance(r, g, b)
     return 0.2126 * ctl.linear(r) + 0.7152 * ctl.linear(g) + 0.0722 * ctl.linear(b)
-end
-
--- The theme's own answer, else each row ground under both washes, added as the client adds them,
--- and never darker than the opaque selection's ground.
-function ctl.rowLightest(theme)
-    if type(theme.rowLightest) == "function" then
-        local ok, r, g, b = pcall(theme.rowLightest)
-        if ok and type(r) == "number" and type(g) == "number" and type(b) == "number" then
-            return r, g, b
-        end
-    end
-    if type(theme.color) ~= "function" then return nil end
-    local lr, lg, lb = theme.color("bg.active")
-    local lightest = lr ~= nil and ctl.luminance(lr, lg, lb) or -1
-    for i = 1, #ctl.ROW_GROUNDS do
-        local r, g, b = theme.color(ctl.ROW_GROUNDS[i])
-        if r ~= nil then
-            for j = 1, #ctl.ROW_WASHES do
-                local wr, wg, wb, wa = theme.color(ctl.ROW_WASHES[j])
-                if wr ~= nil then
-                    wa = wa or 1
-                    r, g, b = math.min(1, r + wr * wa), math.min(1, g + wg * wa),
-                        math.min(1, b + wb * wa)
-                end
-            end
-            local lum = ctl.luminance(r, g, b)
-            if lum > lightest then lightest, lr, lg, lb = lum, r, g, b end
-        end
-    end
-    return lr, lg, lb
 end
 
 -- Mixes the colour toward white until text in it reads on the ground `gr, gg, gb`.
@@ -7129,7 +6778,7 @@ function ctl.qualityInk(quality)
     if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then return nil end
     local theme = themeTable()
     local gr, gg, gb
-    if theme then gr, gg, gb = ctl.rowLightest(theme) end
+    if theme then gr, gg, gb = theme.rowLightest() end
     local ink = ctl.qualityInks[quality]
     if ink ~= nil and ink.r == r and ink.g == g and ink.b == b and ink.gr == gr
         and ink.gg == gg and ink.gb == gb then
@@ -7167,7 +6816,7 @@ function ctl.inkName(cell, quality)
     cell._nameLow, cell._nameQuality = false, quality
     if cell._muted then return ctl.paintLowInk(cell, true) end
     cell._lowInk = false
-    cell._qualityName = (cell._quality and ctl.paintQuality(cell.text, quality)) == true
+    cell._qualityName = ctl.paintQuality(cell.text, quality) == true
     if not cell._qualityName then paintText(cell.text, "text.hi") end
 end
 
@@ -7500,7 +7149,6 @@ function UI.ItemCell(parent, opts)
     -- id.
     frame._placeholder = type(opts.placeholder) == "function" and opts.placeholder or nil
     frame._showName = opts.showName ~= false
-    frame._quality = opts.quality ~= false
     frame._iconSize = size
     frame._iconSlot = opts.iconSlot == "fit" and "fit" or "keep"
     frame._iconShown = false
@@ -7609,14 +7257,6 @@ function UI.ItemCell(parent, opts)
         placeName(self)
     end
 
-    function frame:SetIconSlot(mode)
-        local slot = mode == "fit" and "fit" or "keep"
-        if self._iconSlot == slot then return false end
-        self._iconSlot = slot
-        placeName(self)
-        return true
-    end
-
     -- `held`: the icon gives its room to the name, where a column is too narrow for both.
     function frame:SetIconHeld(held)
         held = held == true
@@ -7680,7 +7320,8 @@ function UI.ItemCell(parent, opts)
             return true
         end
         local name, link = itemInfo(id)
-        self._link = link
+        -- Kept here, because the client's data comes through this and not through SetItem.
+        self._link, self._resolved = link, name ~= nil
         if self.icon then
             local path = itemIcon(id)
             if path ~= nil then call(self.icon, "SetTexture", path) end
@@ -7738,8 +7379,8 @@ function UI.ItemCell(parent, opts)
             placeName(self)
         end
         self._itemId, self._itemQuality, self._fallbackName = id, quality, name
-        self._resolved = false
         if id == nil then
+            self._resolved = false
             -- The last item's link must not stay behind for the hover and the shift-click.
             self._link = nil
             showIcon(self, false)
@@ -7753,9 +7394,9 @@ function UI.ItemCell(parent, opts)
             end
             return false
         end
-        self._resolved = self:Invalidate()
-        if not self._resolved then awaitItem(self, id) end
-        return self._resolved
+        local named = self:Invalidate()
+        if not named then awaitItem(self, id) end
+        return named
     end
 
     -- Draws a name the caller has already read and asks for no item info, so that scrolling costs
@@ -7799,7 +7440,7 @@ function UI.ItemCell(parent, opts)
                 local fmt = type(id) == "number" and id == math.floor(id) and id >= 0
                     and id < ctl.COUNT_LIMIT and ctl.itemFallbackFormat() or nil
                 if not (fmt and applyFormatted(self.text, fmt, id)) then
-                    applyText(self.text, ctl.mutedGlyph())
+                    applyText(self.text, stateGlyph("muted"))
                 end
                 ctl.paintLowInk(self)
             elseif tail ~= nil then
@@ -7880,10 +7521,7 @@ function UI.ItemCell(parent, opts)
 
     -- No scripts at all: they could never fire, and a Button with scripts still reads as something
     -- the player can click.
-    if opts.mouse == false then
-        if opts.item ~= nil then frame:SetItem(opts.item, opts.itemQuality) end
-        return frame
-    end
+    if opts.mouse == false then return frame end
 
     call(frame, "SetScript", "OnClick", function(self, ...)
         -- A tooltip takes a version's item string, but the click router needs the whole link.
@@ -7917,7 +7555,6 @@ function UI.ItemCell(parent, opts)
         hideOurTooltip(self)
     end)
 
-    if opts.item ~= nil then frame:SetItem(opts.item, opts.itemQuality) end
     return frame
 end
 
@@ -8050,26 +7687,23 @@ function ctl.stateSpinner(view)
     return spinner
 end
 
--- The press in `view[slot]`: "action", or "alsoAction" beside it. `reason` greys it and says why on
--- hover; a model without one lifts only a reason that a model gave, never the surface's own.
--- `over(press)` tells a surface that lays its own press over this one, and gets nil once another
--- step takes the place.
-function ctl.statePress(view, slot, action)
-    local shownKey, reasonedKey = "_" .. slot .. "Shown", "_" .. slot .. "Reasoned"
-    local overKey = "_" .. slot .. "Over"
+-- The view's one press. `reason` greys it and says why on hover; a model without one lifts only a
+-- reason that a model gave, never the surface's own. `over(press)` tells a surface that lays its
+-- own press over this one, and gets nil once another step takes the place.
+function ctl.statePress(view, action)
     local over = type(action) == "table" and action.over or nil
-    if view[overKey] ~= nil and view[overKey] ~= over then pcall(view[overKey], nil) end
-    view[overKey] = over
+    if view._actionOver ~= nil and view._actionOver ~= over then pcall(view._actionOver, nil) end
+    view._actionOver = over
     if type(action) ~= "table" or type(action.onClick) ~= "function" then
-        view[shownKey] = false
-        if view[slot] then call(view[slot], "Hide") end
+        view._actionShown = false
+        if view.action then call(view.action, "Hide") end
         return false
     end
-    if not view[slot] then
-        view[slot] = UI.Button(view, { kind = "secondary", width = 140,
+    if not view.action then
+        view.action = UI.Button(view, { kind = "secondary", width = 140,
             size = view._control, fit = true, minWidth = 140 })
     end
-    local press = view[slot]
+    local press = view.action
     if not press then return false end
     if type(action.captionResolver) == "function" then
         press:SetWords(action.captionResolver)
@@ -8087,13 +7721,13 @@ function ctl.statePress(view, slot, action)
         pcall(action.onClick)
     end)
     if action.reason ~= nil then
-        view[reasonedKey] = true
+        view._actionReasoned = true
         press:SetReason(action.reason, action.reasonFallback)
-    elseif view[reasonedKey] then
-        view[reasonedKey] = nil
+    elseif view._actionReasoned then
+        view._actionReasoned = nil
         press:SetReason(nil)
     end
-    view[shownKey] = true
+    view._actionShown = true
     call(press, "Show")
     if over ~= nil then pcall(over, press) end
     return true
@@ -8213,7 +7847,7 @@ function UI.StateView(parent, opts)
         end
         local becauseLines = center and 3 or 2
         if self.because and self.because._lineCap ~= becauseLines then
-            capLines(self.because, becauseLines, "body")
+            capLines(self.because, becauseLines)
         end
         local becauseShown = hasText(self.because)
         local nextShown = hasText(self.nextStep)
@@ -8240,9 +7874,9 @@ function UI.StateView(parent, opts)
             local height = measured(self, "GetHeight") or tonumber(opts.height)
             local wide = UI.STATE_TOP_REASON_LINES
             if height ~= nil and wide > becauseLines then
-                capLines(self.because, wide, "body")
+                capLines(self.because, wide)
                 local fits = blockH + advance(self.because) + rest + 2 * inset <= height
-                if not fits then capLines(self.because, becauseLines, "body") end
+                if not fits then capLines(self.because, becauseLines) end
             end
         end
         if becauseShown then blockH = blockH + advance(self.because) end
@@ -8358,24 +7992,13 @@ function UI.StateView(parent, opts)
         end
         place(self, self.nextStep, y, center, nextW)
         if nextShown then y = y + advance(self.nextStep) end
-        local also = actionShown and self.alsoAction ~= nil and self._alsoActionShown == true
-        if self.alsoAction and not also then call(self.alsoAction, "Hide") end
-        local firstW = also and (self.action:FitWidth() or 140) or 0
-        local alsoW = also and (self.alsoAction:FitWidth() or 140) or 0
         if self.action then
             call(self.action, "ClearAllPoints")
-            if center and also then
-                call(self.action, "SetPoint", "TOPLEFT", self, "TOP",
-                    -math.floor((firstW + gap + alsoW) / 2), -(y + gap))
-            elseif center then
+            if center then
                 call(self.action, "SetPoint", "TOP", self, "TOP", 0, -(y + gap))
             else
                 call(self.action, "SetPoint", "TOPLEFT", self, "TOPLEFT", inset, -(y + gap))
             end
-        end
-        if also then
-            call(self.alsoAction, "ClearAllPoints")
-            call(self.alsoAction, "SetPoint", "TOPLEFT", self.action, "TOPRIGHT", gap, 0)
         end
         if self.actionNote then
             place(self, self.actionNote, y + gap + rowStep + gap, center, blockW)
@@ -8442,15 +8065,9 @@ function UI.StateView(parent, opts)
     end
 
     -- With nothing given the row is cleared, or it would keep the last variant's words.
-    local function setRow(region, resolver, key, fallback)
+    local function setRow(region, resolver)
         if region == nil then return end
-        if type(resolver) == "function" then
-            region:SetResolver(resolver)
-        elseif key ~= nil then
-            region:SetKey(key, fallback)
-        else
-            region:Clear()
-        end
+        if type(resolver) == "function" then region:SetResolver(resolver) else region:Clear() end
     end
 
     function frame:Set(variant, model)
@@ -8465,31 +8082,18 @@ function UI.StateView(parent, opts)
         end
         self._model = model
         paintVariant(self, variant)
-        setRow(self.title, model and model.titleResolver,
-            model and model.titleKey, model and model.titleFallback)
-        setRow(self.because, model and model.becauseResolver,
-            model and model.becauseKey, model and model.becauseFallback)
-        if variant == "unsupported" then
-            -- The client does not publish the call, so there is no next step to offer.
-            setRow(self.nextStep, nil, nil, nil)
-        else
-            setRow(self.nextStep, model and model.nextResolver,
-                model and model.nextKey, model and model.nextFallback)
-        end
+        setRow(self.title, model and model.titleResolver)
+        setRow(self.because, model and model.becauseResolver)
+        -- `unsupported`: the client does not publish the call, so there is no next step to offer.
+        setRow(self.nextStep, variant ~= "unsupported" and model and model.nextResolver or nil)
         self:ShowProgress(STATE_VARIANTS[variant].progress == true,
             model and type(model.progress) == "table" and model.progress.done or nil,
             model and type(model.progress) == "table" and model.progress.total or nil)
         self:SetAction(variant ~= "unsupported" and model and model.action or nil)
-        self:SetAlsoAction(variant ~= "unsupported" and model and model.alsoAction or nil)
-        -- An `indefinite` wait is on the player, who may be reading Blizzard's own confirmation
-        -- window. It has no deadline, so that it never reads as given up.
-        self._indefinite = variant == "loading" and model ~= nil and model.indefinite == true
-        if STATE_VARIANTS[variant].deadline and not self._indefinite then self:ArmDeadline() end
+        if STATE_VARIANTS[variant].deadline then self:ArmDeadline() end
         self:Layout()
         return true
     end
-
-    function frame:IsIndefinite() return self._indefinite == true end
 
     -- Made on first use. Answers whether the pair made a share.
     function frame:ShowProgress(shown, done, total)
@@ -8522,42 +8126,24 @@ function UI.StateView(parent, opts)
     end
 
     function frame:SetAction(action)
-        return ctl.statePress(self, "action", action)
+        return ctl.statePress(self, action)
     end
 
-    function frame:SetAlsoAction(action)
-        return ctl.statePress(self, "alsoAction", action)
-    end
-
-    -- The timed-out view uses UI.TimedOutTitle and UI.TimedOutNext, unless the loading model names
-    -- its own `timeoutTitle...`, `timeoutNext...` or `timeoutAction`.
+    -- The timed-out view says UI.TimedOutNext, unless the loading model names its own
+    -- `timeoutNextResolver`, and offers the model's `timeoutAction`.
     function frame:ArmDeadline()
-        local timer = _G.C_Timer
-        if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
         local generation = self._generation
-        return (pcall(timer.After, UI.STATE_LOADING_TIMEOUT, function()
+        _G.C_Timer.After(UI.STATE_LOADING_TIMEOUT, function()
             if self._generation ~= generation then return end
             if self._variant ~= "loading" then return end
             local model = self._model or {}
-            local titleResolver = model.timeoutTitleResolver
-            if type(titleResolver) ~= "function" and model.timeoutTitleKey == nil then
-                titleResolver = UI.TimedOutTitle
-            end
             local nextResolver = model.timeoutNextResolver
-            if type(nextResolver) ~= "function" and model.timeoutNextKey == nil then
-                nextResolver = UI.TimedOutNext
-            end
+            if type(nextResolver) ~= "function" then nextResolver = UI.TimedOutNext end
             self:Set("error", {
-                titleResolver = titleResolver,
-                titleKey = model.timeoutTitleKey,
-                titleFallback = model.timeoutTitleFallback,
-                becauseResolver = UI.TimedOutText,
-                nextResolver = nextResolver,
-                nextKey = model.timeoutNextKey,
-                nextFallback = model.timeoutNextFallback,
-                action = model.timeoutAction,
+                titleResolver = UI.TimedOutTitle, becauseResolver = UI.TimedOutText,
+                nextResolver = nextResolver, action = model.timeoutAction,
             })
-        end))
+        end)
     end
 
     function frame:Variant() return self._variant end
@@ -8598,7 +8184,6 @@ UI.SCROLLBAR_MIN_THUMB = 20
 UI.SCROLLBAR_THUMB_WIDTH = 8
 UI.SCROLLBAR_TRACK_WIDTH = 11
 
--- A theme with no drag token keeps the hover's.
 function ctl.paintThumb(bar)
     local token = (bar._thumbDrag and "thumb.drag") or (bar._thumbHover and "thumb.hover")
         or "thumb"
@@ -8610,11 +8195,7 @@ function ctl.paintThumb(bar)
             or nil)
         return
     end
-    local thumb = bar.thumb
-    if thumb == nil then return end
-    if not paintTexture(thumb, token) and token == "thumb.drag" then
-        paintTexture(thumb, "thumb.hover")
-    end
+    if bar.thumb ~= nil then paintTexture(bar.thumb, token) end
 end
 
 function ctl.thumbEnter(bar) bar._thumbHover = true; ctl.paintThumb(bar) end
@@ -8833,12 +8414,34 @@ function UI.ScrollBar(parent, opts)
     return frame
 end
 
+-- ── UI.DragBy — a window moved or sized with the mouse ──────────────────────
+
+--- Lets the left button move `frame` by `handle`, or size it from the corner `edge`. `begun` runs as the
+--- drag starts and `ended` once it is over, also where the frame is hidden in the middle of one: it may
+--- never hear that the button was let go, and would hang on the pointer when it is next shown.
+function UI.DragBy(handle, frame, ended, begun, edge)
+    local dragging = false
+    local function stop()
+        if not dragging then return end
+        dragging = false
+        call(frame, "StopMovingOrSizing")
+        ended()
+    end
+    call(handle, "RegisterForDrag", "LeftButton")
+    call(handle, "SetScript", "OnDragStart", function()
+        dragging = true
+        call(frame, edge and "StartSizing" or "StartMoving", edge)
+        if begun then begun() end
+    end)
+    call(handle, "SetScript", "OnDragStop", stop)
+    call(handle, type(handle.HookScript) == "function" and "HookScript" or "SetScript", "OnHide", stop)
+end
+
 -- ── UI.Stack — children placed from the top down ────────────────────────────
 --
 -- `stack:Add(child, spec)`, where `spec` has `height`; `measure`; `fill`, which takes the
--- remainder, or with `fit` only what child:NeedHeight() asks for; `min`; `gap`, the one before the
--- child; or `pin = "bottom"`, which puts it and all after it at the foot. A hidden child, or one
--- that measures zero, takes no space and no gap.
+-- remainder; `min`; or `gap`, the one before the child. A hidden child, or one that measures zero,
+-- takes no space and no gap.
 UI.STACK_WHEEL_ROWS = 3
 
 local function spaceValue(token, fallback)
@@ -8853,18 +8456,9 @@ local function isShownRegion(child)
     return shown ~= false
 end
 
--- nil where the child cannot say, and it then takes the whole remainder.
-function ctl.stackNeed(child)
-    if type(child.NeedHeight) ~= "function" then return nil end
-    local ok, need = pcall(child.NeedHeight, child)
-    need = ok and tonumber(need) or nil
-    if need == nil or need ~= need or need <= 0 then return nil end
-    return need
-end
-
 function UI.Stack(parent, opts)
     opts = options(opts) or {}
-    local frame = createFrame("Frame", parent, opts.template)
+    local frame = createFrame("Frame", parent)
     if not frame then return nil end
     frame._entries = {}
     frame._gap = spaceValue(opts.gap or "sm", 4)
@@ -8941,7 +8535,6 @@ function UI.Stack(parent, opts)
         self._entries[#self._entries + 1] = { child = child, spec = spec }
         -- Lets a child whose height moves on its own reflow its stack in the same call.
         child._stackOwner = self
-        child._stackFit = spec.fill == true and spec.fit == true or nil
         return true
     end
 
@@ -8950,7 +8543,6 @@ function UI.Stack(parent, opts)
             if self._entries[i].child == child then
                 table.remove(self._entries, i)
                 child._stackTop, child._stackHeight = nil, nil
-                child._stackFit, child._stackNeed = nil, nil
                 if child._stackOwner == self then child._stackOwner = nil end
                 return true
             end
@@ -8972,7 +8564,6 @@ function UI.Stack(parent, opts)
                 entry.child = other
                 table.insert(self._entries, i, entry)
                 other._stackOwner = self
-                other._stackFit = entry.spec.fill == true and entry.spec.fit == true or nil
                 return true
             end
         end
@@ -9069,32 +8660,14 @@ function UI.Stack(parent, opts)
                 entry.anchorOnly = h == 0 and child._stackAnchorEmpty == true or nil
             end
         end
-        local spare = 0
         if fillEntry ~= nil and fillEntry.h ~= nil then
             local floor = tonumber(fillEntry.spec.min) or 0
-            local remainder = height - 2 * padY - used - gaps
-            if remainder < floor then remainder = floor end
-            fillEntry.h = remainder
-            local need = fillEntry.spec.fit and ctl.stackNeed(fillEntry.child) or nil
-            if need ~= nil then
-                if need < floor then need = floor end
-                if need < remainder then
-                    spare = remainder - need
-                    fillEntry.h = need
-                end
-            end
-            fillEntry.child._stackNeed = need
+            fillEntry.h = math.max(floor, height - 2 * padY - used - gaps)
         end
-        -- The space a fitted child leaves goes above the first pinned child: a bar whose presses
-        -- move money must hold its place while the list above it grows and shrinks.
         local y, first = padY, true
         for i = 1, #entries do
             local entry = entries[i]
             local h = entry.h
-            if spare > 0 and entry.spec.pin == "bottom" and (h ~= nil or entry.anchorOnly) then
-                y = y + spare
-                spare = 0
-            end
             if h ~= nil then
                 if not first then y = y + gapBefore(self, entry.spec) end
                 first = false
@@ -9120,27 +8693,6 @@ function UI.Stack(parent, opts)
         if first then content = 0 end
         self._contentHeight = content
         return content
-    end
-
-    -- Compared after the `min` floor, as the pass stores it: a need that moves below the floor
-    -- changes nothing.
-    function frame:NeedChanged(child)
-        if type(child) ~= "table" or child._stackOwner ~= self or not child._stackFit then
-            return false
-        end
-        local need = ctl.stackNeed(child)
-        if need ~= nil then
-            for i = 1, #self._entries do
-                local entry = self._entries[i]
-                if entry.child == child then
-                    local floor = tonumber(entry.spec.min) or 0
-                    if need < floor then need = floor end
-                    break
-                end
-            end
-        end
-        if need == child._stackNeed then return false end
-        return self:ScheduleReflow()
     end
 
     local function setBand(self, band)
@@ -9307,16 +8859,8 @@ function UI.Stack(parent, opts)
     end
     function frame:ScheduleReflow()
         if self._reflowArmed then return true end
-        local timer = _G.C_Timer
-        if type(timer) ~= "table" or type(timer.After) ~= "function" then
-            self:Reflow()
-            return true
-        end
-        if not pcall(timer.After, 0, self._reflowFn) then
-            self:Reflow()
-            return true
-        end
         self._reflowArmed = true
+        _G.C_Timer.After(0, self._reflowFn)
         return true
     end
 
@@ -9438,7 +8982,7 @@ function UI.TextBlock(parent, opts)
         if cap > maxLines then cap = maxLines end
         if self._maxLines == cap then return false end
         self._maxLines = cap
-        capLines(self.text, cap, token)
+        capLines(self.text, cap)
         self:Fit()
         return true
     end
@@ -9456,9 +9000,7 @@ function UI.TextBlock(parent, opts)
         local wants = self:IsTruncated()
         if self._hover ~= wants then
             self._hover = wants
-            if not call(self, "SetMouseMotionEnabled", wants) then
-                call(self, "EnableMouse", wants)
-            end
+            call(self, "SetMouseMotionEnabled", wants)
         end
         return h
     end
@@ -9483,11 +9025,7 @@ function UI.TextBlock(parent, opts)
 
     -- Through the label's own Clear, or its latch would swallow the same sentence set again.
     function frame:Clear()
-        if type(self.text.Clear) == "function" then
-            self.text:Clear()
-        else
-            applyText(self.text, nil)
-        end
+        self.text:Clear()
         self:Fit()
         return true
     end
@@ -9523,22 +9061,17 @@ function UI.TextBlock(parent, opts)
     anchor(frame, opts.point)
     if type(opts.width) == "number" then frame:SetTextWidth(opts.width) end
     frame._hover = nil
-    if type(opts.resolver) == "function" then
-        frame:SetResolver(opts.resolver)
-    elseif opts.key ~= nil then
-        frame:SetKey(opts.key, opts.fallback)
-    else
-        frame:Fit()
-    end
+    frame:Fit()
     return frame
 end
 
 -- ── UI.ArmPriceRetraction — repaints a surface when its prices expire ───────
 --
--- The client sends no event when a price source's window ends, so one repaint per shown owner is
--- scheduled for BBB:PriceSurfaceExpiresAt(). Where that end is unknown or past, or ages keep
--- counting, it repaints every RETRACTION_TICK_SECONDS. `ownAges`: the surface moves its own ages.
--- Never repaints within the call, because the repaint calls it again.
+-- The client sends no event when a price source's window ends (BBB:PriceSurfaceExpiresAt) or its age
+-- reads differently (BBB:PriceAgesTurnAt), so one repaint per shown owner is scheduled for the next of
+-- these. Where the end is unknown or past, or each item has an age of its own, as on WoW Forever, it
+-- repaints every RETRACTION_TICK_SECONDS. `ownAges`: the surface moves its own ages. Never repaints
+-- within the call, because the repaint calls it again.
 UI.RETRACTION_TICK_SECONDS = 30
 
 local retractions = setmetatable({}, { __mode = "k" })
@@ -9627,7 +9160,7 @@ local function retractionState(owner)
             if owed.deadline == false or now == nil or now >= owed.deadline then
                 pcall(state.repaint)
             else
-                UI.ArmPriceRetraction(owner, state.repaint)
+                UI.ArmPriceRetraction(owner, state.repaint, state.ownAges)
             end
         end)
     end
@@ -9741,7 +9274,7 @@ end
 function UI.ArmPriceRetraction(owner, repaint, ownAges)
     if type(owner) ~= "table" or type(repaint) ~= "function" then return false end
     local state = retractionState(owner)
-    state.repaint = repaint
+    state.repaint, state.ownAges = repaint, ownAges
     state.owed = nil
     state.awaitingSource = nil
     local deadline, openEnded, anyOpen, counting
@@ -9780,6 +9313,10 @@ function UI.ArmPriceRetraction(owner, repaint, ownAges)
         standDownPending(state, now)
         return fallbackTick(owner, state, deadline)
     end
+    if deadline > now and not ages and ownAges ~= true and type(BBB.PriceAgesTurnAt) == "function" then
+        local ok, turn = pcall(BBB.PriceAgesTurnAt, BBB)
+        if ok and turn ~= nil and turn > now and turn < deadline then deadline = turn end
+    end
     local delay = deadline - now
     if delay ~= delay or delay <= 0 then
         -- Already past. The tick repaints, not this call, whose caller is in the middle of
@@ -9815,9 +9352,9 @@ end
 -- ── UI.MoneyInput — money the player types ──────────────────────────────────
 --
 -- An empty box is no amount (`GetCopper` answers nil) and an unreadable one is invalid, never zero.
--- opts: width, height, point, copper, onChange(copper, valid), onEnter(copper, valid), echoWidth,
--- inlineEcho (a short echo beside the field), goldDigits, and onMode(box, coins, late), run when
--- the field changes between one box and three (`late`: after the setting's own press).
+-- opts: width, height, point, onChange(copper, valid), onEnter(copper, valid), inlineEcho (a short
+-- echo beside the field), and onMode(box, coins, late), run when the field changes between one box
+-- and three (`late`: after the setting's own press).
 local MONEY_EXAMPLE_COPPER = 124005
 
 local function moneyExample()
@@ -9835,7 +9372,7 @@ function UI.MoneyInput(parent, opts)
     if not box then return nil end
     if box.placeholder then box.placeholder:SetResolver(moneyExample) end
     box.echo = UI.Label(opts.inlineEcho and parent or box, {
-        font = "body", color = "text.mid", width = opts.echoWidth,
+        font = "body", color = "text.mid",
         point = { "LEFT", box, "RIGHT", themeSpace("sm", 4), 0 },
     })
     if opts.inlineEcho then
@@ -9896,14 +9433,22 @@ function UI.MoneyInput(parent, opts)
         return true
     end
 
-    call(box, "SetScript", "OnTextChanged", function(self)
+    -- The client tells of a text that code set a frame later, with `userInput` false, when no flag
+    -- of that code stands any more. Only typing is a change for the caller.
+    call(box, "SetScript", "OnTextChanged", function(self, userInput)
         local c = self._coin
-        if c ~= nil and c.quiet then return end
-        -- Text set on the field itself, as the client's SetText does, goes into its coin boxes.
-        if c ~= nil and c.on and not c.forwarding then ctl.coinAdopt(self) end
+        if c ~= nil and c.on and not c.forwarding then
+            -- As three boxes the field's own text is empty, so words in it were set by code and go
+            -- into the boxes.
+            local _, own = call(self, "GetText")
+            if own == "" then return end
+            ctl.coinAdopt(self)
+        end
         self:UpdatePlaceholder()
         local copper, valid = self:Reparse()
-        if type(opts.onChange) == "function" then pcall(opts.onChange, copper, valid) end
+        if userInput ~= false and type(opts.onChange) == "function" then
+            pcall(opts.onChange, copper, valid)
+        end
         if c ~= nil and c.owed and not c.on then ctl.coinRemode(self) end
     end)
     call(box, "SetScript", "OnEnterPressed", function(self)
@@ -9911,11 +9456,27 @@ function UI.MoneyInput(parent, opts)
         if type(opts.onEnter) == "function" then pcall(opts.onEnter, copper, valid) end
         call(self, "ClearFocus")
     end)
+    -- Escape puts back what the keyboard found here. That is told as a change, because a surface
+    -- may have acted on every key.
+    if ctl.escapeRestores() then
+        ctl.hookScript(box, "OnEditFocusGained", ctl.moneyFound)
+        call(box, "SetScript", "OnEscapePressed", function(self)
+            local found = self._found
+            if found ~= nil and self:GetContents() ~= found then
+                self:SetContents(found)
+                local copper, valid = self:Reparse()
+                if type(opts.onChange) == "function" then pcall(opts.onChange, copper, valid) end
+            end
+            call(self, "ClearFocus")
+        end)
+    end
 
-    if opts.copper ~= nil then box:SetCopper(opts.copper) else box:Reparse() end
+    box:Reparse()
     if ctl.coinsOffered() then ctl.coinArm(box, opts) end
     return box
 end
+
+function ctl.moneyFound(box) box._found = box:GetContents() end
 
 -- FormatMoney's form without leading zero coins ("12s 0c", never "0g 12s 0c"), which the parser
 -- reads back to the same copper. nil for an amount FormatMoney refuses.
@@ -10020,8 +9581,7 @@ end
 function ctl.coinArm(box, opts)
     -- Armed again, coinKeep would wrap the field's own coinWire around itself.
     if rawget(box, "_coin") ~= nil then return end
-    box._coin = { on = false, saved = {}, native = {},
-        goldDigits = tonumber(opts.goldDigits) or ctl.COIN_GOLD_DIGITS, onMode = opts.onMode }
+    box._coin = { on = false, saved = {}, native = {}, onMode = opts.onMode }
     ctl.coinKeep(box)
     ctl.moneyFields[box] = true
     ctl.coinListen()
@@ -10089,7 +9649,7 @@ function ctl.coinBuild(box)
     local boxes, marks = {}, {}
     for _, key in ipairs(ctl.COIN_KEYS) do
         local sub = UI.EditBox(box, { width = 32, height = tonumber(height),
-            numeric = true, maxLetters = key == "gold" and c.goldDigits or 2 })
+            numeric = true, maxLetters = key == "gold" and ctl.COIN_GOLD_DIGITS or 2 })
         local mark = sub and createTexture(box, "ARTWORK")
         if not (sub and mark) then return false end
         sub._coinField, sub._coinKey = box, key
@@ -10113,7 +9673,10 @@ function ctl.coinBuild(box)
     }
     c.boxes, c.marks = boxes, marks
     c.probe = UI.Label(box, { font = "body", hideOnRefusal = false }) or false
-    if c.probe then call(c.probe, "Hide") end
+    if c.probe then
+        c.probe._ownCoins = true
+        call(c.probe, "Hide")
+    end
     return true
 end
 
@@ -10136,7 +9699,7 @@ end
 
 function ctl.coinLayout(box)
     local c = box._coin
-    local coin = UI.CoinSize()
+    local coin = ctl.coinSize(c.probe) or UI.CoinSize()
     local markGap, gap = themeSpace("xs", 2), themeSpace("md", 8)
     local x = 0
     for _, key in ipairs(ctl.COIN_KEYS) do
@@ -10146,7 +9709,7 @@ function ctl.coinLayout(box)
             call(mark, "Hide")
         else
             if x > 0 then x = x + gap end
-            local w = ctl.coinBoxWidth(box, key == "gold" and c.goldDigits or 2)
+            local w = ctl.coinBoxWidth(box, key == "gold" and ctl.COIN_GOLD_DIGITS or 2)
             call(sub, "ClearAllPoints")
             call(sub, "SetPoint", "TOPLEFT", box, "TOPLEFT", x, 0)
             call(sub, "SetPoint", "BOTTOMLEFT", box, "BOTTOMLEFT", x, 0)
@@ -10186,7 +9749,7 @@ function ctl.coinOn(box)
     end
     -- The field's own text, ground and mouse stand down under the boxes.
     ctl.coinFill(box, copper)
-    ctl.coinClear(box)
+    applyText(box, "")
     box._parsedText = nil
     box:Reparse()
     ctl.coinGround(box, false)
@@ -10216,10 +9779,8 @@ function ctl.coinOff(box)
     ctl.coinGround(box, true)
     call(box, "EnableMouse", not box._locked)
     if c.single ~= nil then call(box, "SetWidth", c.single) end
-    c.quiet = true
     box._parsedText = nil
     box:SetCopper(copper)
-    c.quiet = nil
     box:UpdatePlaceholder()
     return true
 end
@@ -10233,18 +9794,11 @@ function ctl.coinGround(box, shown)
     if shown then ctl.paintField(box) else ctl.paintBorder(box, "line.hard", 0) end
 end
 
-function ctl.coinClear(box)
-    local c = box._coin
-    c.quiet = true
-    applyText(box, "")
-    c.quiet = nil
-end
-
 -- The amount spelled as the one box would spell it; "" with all three empty.
 function ctl.coinText(box)
     local c = box._coin
     local _, raw = call(box, "GetText")
-    if type(raw) == "string" and raw ~= "" and not c.quiet then ctl.coinAdopt(box) end
+    if type(raw) == "string" and raw ~= "" then ctl.coinAdopt(box) end
     local any, total = false, 0
     for _, key in ipairs(ctl.COIN_KEYS) do
         local digits = c.boxes[key]:GetContents():gsub("%D", "")
@@ -10259,11 +9813,12 @@ function ctl.coinText(box)
     return ctl.moneySpelling(total) or ("%.0f"):format(total)
 end
 
--- Text the field itself was given: an amount fills the boxes, anything else empties them.
+-- Text the field itself was given: an amount fills the boxes, anything else empties them. Never for
+-- an empty text, which is how the field stands under its boxes.
 function ctl.coinAdopt(box)
     local _, raw = call(box, "GetText")
     ctl.coinFill(box, ctl.coinParse(raw))
-    if raw ~= "" then ctl.coinClear(box) end
+    applyText(box, "")
 end
 
 function ctl.coinParse(text)
@@ -10287,7 +9842,7 @@ function ctl.coinFill(box, copper)
     end
     c.sync = true
     -- An amount longer than the gold box's digits is written whole, never cut.
-    call(c.boxes.gold, "SetMaxLetters", math.max(c.goldDigits, #parts.gold))
+    call(c.boxes.gold, "SetMaxLetters", math.max(ctl.COIN_GOLD_DIGITS, #parts.gold))
     for _, key in ipairs(ctl.COIN_KEYS) do
         local sub = c.boxes[key]
         if sub:GetContents() ~= parts[key] then sub:SetContents(parts[key]) end
@@ -10336,7 +9891,11 @@ function ctl.coinWith(c, flag, fn, ...)
 end
 
 function ctl.coinGained(sub)
-    sub._coinField._coin.pending = nil
+    local box = sub._coinField
+    local c = box._coin
+    -- A move between the three, by a press or by Tab, finds nothing new.
+    if not (c.pending or c.moving) then ctl.moneyFound(box) end
+    c.pending = nil
 end
 
 -- The field loses the keyboard only if none of its three boxes is getting it.
@@ -10368,12 +9927,9 @@ end
 
 -- If the press took none of the three after all, the field's loss runs one frame late.
 function ctl.coinSettle(box)
-    local timer = _G.C_Timer
-    if type(timer) ~= "table" or type(timer.After) ~= "function" then return ctl.coinLeft(box) end
-    local ok = pcall(timer.After, 0, function()
+    _G.C_Timer.After(0, function()
         if box._coin.pending and ctl.coinFocused(box) == nil then ctl.coinLeft(box) end
     end)
-    if not ok then ctl.coinLeft(box) end
 end
 
 function ctl.coinMove(box, target)
@@ -10464,21 +10020,6 @@ function ctl.COIN_FACE.SetLocked(self, locked)
     return moved
 end
 
-function ctl.COIN_FACE.IsFocusLit(self)
-    for _, key in ipairs(ctl.COIN_KEYS) do
-        if self._coin.boxes[key]._focusLit == true then return true end
-    end
-    return false
-end
-
-function ctl.COIN_FACE.IsMouseEnabled(self)
-    for _, key in ipairs(ctl.coinOrder(self)) do
-        local _, on = call(self._coin.boxes[key], "IsMouseEnabled")
-        if on == true then return true end
-    end
-    return false
-end
-
 end
 -- ── UI.Stepper — a whole number with a minus and a plus ─────────────────────
 --
@@ -10492,8 +10033,9 @@ ctl.STEPPER_HOLD = { delay = 0.5, floor = 0.075, ramp = 3 }
 -- Room for the caret beside the last digit.
 ctl.STEPPER_CARET = 4
 
--- Only on Retail and WoW Forever do Escape and a hidden box put the committed value back.
-function ctl.stepperRestores()
+-- Only on Retail and WoW Forever does Escape put the earlier figure back, as a hidden number box
+-- does.
+function ctl.escapeRestores()
     return BBB.FIRST_OPEN == true
 end
 
@@ -10852,7 +10394,7 @@ function UI.Stepper(parent, opts)
         end
         local function commit(self)
             local _, visible = call(self, "IsVisible")
-            if visible == false and ctl.stepperRestores() then return restore() end
+            if visible == false and ctl.escapeRestores() then return restore() end
             frame:SetValue(self:GetContents())
         end
         call(frame.box, "SetScript", "OnEnterPressed", function(self)
@@ -10860,7 +10402,7 @@ function UI.Stepper(parent, opts)
             call(self, "ClearFocus")
         end)
         -- Elsewhere the box's own Escape lets go of the keyboard, which commits.
-        if ctl.stepperRestores() then
+        if ctl.escapeRestores() then
             call(frame.box, "SetScript", "OnEscapePressed", function(self)
                 restore()
                 call(self, "ClearFocus")
@@ -10881,8 +10423,7 @@ end
 --
 -- Takes an item dragged onto it (`ClearCursor()` puts that back in its slot), a shift-clicked link
 -- while it has the keyboard, or a pasted link. A surface whose list takes drops too calls
--- `TakeCursorItem()` from its own OnReceiveDrag. opts: width, height, point, placeholderKey,
--- placeholderFallback, onEnter, onItem(itemId, link).
+-- `TakeCursorItem()` from its own OnReceiveDrag. opts: width, height, point, onItem(itemId, link).
 local dropTargetFocus = nil
 local linkHooked = {}
 
@@ -10907,7 +10448,6 @@ end
 
 local function deliverItem(target, itemId, link)
     if type(itemId) ~= "number" or itemId <= 0 then return false end
-    target._itemId, target._link = itemId, link
     if type(target._onItem) == "function" then pcall(target._onItem, itemId, link) end
     return true
 end
@@ -10938,8 +10478,7 @@ end
 function ctl.handLink(box, link)
     local id, name = linkItemId(link), ctl.linkName(link)
     if id == nil or name == nil then return false end
-    -- Marked before the set too: the client's SetText fires OnTextChanged, which delivers at once
-    -- where there is no timer.
+    -- Marked before the set too, or a text told of at once would be delivered as typed.
     box._delivered = name
     name = box:SetContents(name)
     box._delivered = box:Query()
@@ -11108,12 +10647,9 @@ function UI.ItemDropTarget(parent, opts)
     local box = UI.EditBox(parent, {
         width = opts.width or 180, height = opts.height, point = opts.point,
         maxLetters = 255,
-        placeholderKey = opts.placeholderKey, placeholderFallback = opts.placeholderFallback,
     })
     if not box then return nil end
-    if box.placeholder and opts.placeholderKey == nil then
-        box.placeholder:SetResolver(UI.ItemDropPlaceholder)
-    end
+    if box.placeholder then box.placeholder:SetResolver(UI.ItemDropPlaceholder) end
     box._onItem = opts.onItem
 
     --- Answers the item id, or nil where the cursor held no item.
@@ -11124,21 +10660,12 @@ function UI.ItemDropTarget(parent, opts)
         return id
     end
 
-    function box:ItemId() return self._itemId end
-    function box:ItemLink() return self._link end
-
-    function box:Clear()
-        self._itemId, self._link = nil, nil
-        self:SetContents("")
-    end
+    function box:Clear() self:SetContents("") end
 
     call(box, "SetScript", "OnReceiveDrag", function(self) self:TakeCursorItem() end)
     call(box, "SetScript", "OnMouseUp", function(self) self:TakeCursorItem() end)
     -- The box takes items, not typing, so Enter gives the keyboard back.
-    call(box, "SetScript", "OnEnterPressed", function(self)
-        if type(opts.onEnter) == "function" then pcall(opts.onEnter, self:GetContents()) end
-        call(self, "ClearFocus")
-    end)
+    call(box, "SetScript", "OnEnterPressed", function(self) call(self, "ClearFocus") end)
     ctl.hookScript(box, "OnEditFocusGained", function(self)
         ctl.hookLinkInsert()
         dropTargetFocus = self
@@ -11272,7 +10799,6 @@ end
 -- Row 1 has the title, a status, the meta line and the search box; row 2 the tabs and the section's
 -- own presses; the hint comes under them. An empty row takes no room, unless `keepRow` holds row 1
 -- so that the list below does not jump. It stands outside the scroll frame, so that it stays put.
--- `compact`: no title, because the dock's tab names the surface.
 UI.SECTION_TITLE_ROW = 24
 UI.SECTION_SUB_ROW = 22
 UI.SECTION_SEARCH_WIDTH = 220
@@ -11293,7 +10819,6 @@ function UI.SectionHeader(parent, opts)
     if not frame then return nil end
     local md = themeSpace("md", 8)
     local sm = themeSpace("sm", 4)
-    frame._compact = opts.compact == true
     frame._keepRow = opts.keepRow == true
     -- A nested band (`titleFont`) has a group heading, not the page's title.
     local nested = type(opts.titleFont) == "string" and opts.titleFont ~= "title"
@@ -11312,11 +10837,6 @@ function UI.SectionHeader(parent, opts)
         status = UI.Frame(frame, { height = UI.SECTION_TITLE_ROW, width = 1 }),
     }
     frame._mounted = {}
-    if opts.rule then
-        frame.rule = UI.Divider(frame, { layer = "BORDER", point = {
-            { "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0 },
-            { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0 } } })
-    end
 
     local function hasText(region)
         if region == nil then return false end
@@ -11337,18 +10857,18 @@ function UI.SectionHeader(parent, opts)
         return nil
     end
 
+    local function searchRoom(self)
+        local ok, width = call(self.slots.search, "GetWidth")
+        return (ok and tonumber(width) or UI.SECTION_SEARCH_WIDTH) + md
+    end
+
     -- The meta's own width, cut to what the search and the title's reserve leave of row 1.
     local function boundMeta(self, titled, search)
         local natural = math.ceil(UI.TextWidth(self.meta, 0))
         local width = natural
         local band = bandWidth(self)
         if band then
-            local room = band
-            if search then
-                local okSlot, slotW = call(self.slots.search, "GetWidth")
-                slotW = okSlot and tonumber(slotW) or UI.SECTION_SEARCH_WIDTH
-                room = room - slotW - md
-            end
+            local room = search and band - searchRoom(self) or band
             if titled then
                 local own = math.ceil(UI.TextWidth(self.title, 0))
                 local reserve = math.min(own, UI.SECTION_TITLE_MIN)
@@ -11367,13 +10887,11 @@ function UI.SectionHeader(parent, opts)
         end
         if width < 1 then width = 1 end
         call(self.meta, "SetWidth", width)
-        self._metaWidth = width
-        return width
     end
 
     -- Answers the band's height. The stack the band sits in reflows when that moved.
     function frame:Layout()
-        local titled = not self._compact and hasText(self.title)
+        local titled = hasText(self.title)
         local meta = hasText(self.meta)
         local search = slotShown(self, "search")
         local tabs = slotShown(self, "tabs")
@@ -11381,7 +10899,6 @@ function UI.SectionHeader(parent, opts)
         local status = slotShown(self, "status")
         local slots = self.slots
         local y = 0
-        if self.title then call(self.title, self._compact and "Hide" or "Show") end
         if meta then boundMeta(self, titled, search) end
         local row1 = titled or meta or search or status or self._keepRow
         -- At a large text scale the title's line is taller than the row and would hang over the
@@ -11416,7 +10933,7 @@ function UI.SectionHeader(parent, opts)
                     local okRight, ownRight = call(rightEdge, "GetWidth")
                     ownRight = okRight and BBB.PlainValue(ownRight) or nil
                     edge = band - (type(ownRight) == "number" and ownRight or 0) - md
-                    if search and rightEdge == self.meta then edge = edge - UI.SECTION_SEARCH_WIDTH - md end
+                    if search and rightEdge == self.meta then edge = edge - searchRoom(self) end
                 end
                 local width = math.max(1, edge - from)
                 call(slots.status, "ClearAllPoints")
@@ -11484,7 +11001,6 @@ function UI.SectionHeader(parent, opts)
             call(self.hint, "SetPoint", "TOPRIGHT", self, "TOPRIGHT", 0, -y)
             if hinted then y = y + UI.TextHeight(self.hint, 0) end
         end
-        if self.rule and y > 0 then y = y + sm end
         local height = math.max(y, 1)
         local moved = self._height ~= height
         self._height = height
@@ -11515,22 +11031,6 @@ function UI.SectionHeader(parent, opts)
     end
 
     function frame:Height() return self._height or 0 end
-
-    function frame:SetKeepRow(keep)
-        keep = keep and true or false
-        if self._keepRow ~= keep then
-            self._keepRow = keep
-            self:Layout()
-        end
-        return keep
-    end
-
-    function frame:SetTitle(key, fallback)
-        if not self.title then return false end
-        self.title:SetKey(key, fallback)
-        self:Layout()
-        return true
-    end
 
     function frame:SetTitleResolver(fn)
         if not self.title then return false end
@@ -11602,36 +11102,21 @@ function UI.SectionHeader(parent, opts)
         return true
     end
 
-    function frame:Mounted(name) return self._mounted[name] end
-
     if type(opts.search) == "table" and type(UI.SearchBox) == "function" then
         local spec = opts.search
-        local width = tonumber(spec.width) or UI.SECTION_SEARCH_WIDTH
         frame.search = UI.SearchBox(frame.slots.search, {
-            width = width, height = UI.SECTION_SUB_ROW,
-            onChange = spec.onChange, onEnter = spec.onEnter,
+            width = UI.SECTION_SEARCH_WIDTH, height = UI.SECTION_SUB_ROW, onChange = spec.onChange,
             placeholderKey = spec.placeholderKey,
             placeholderFallback = spec.placeholderFallback,
         })
-        if frame.search then frame:Mount("search", frame.search, width) end
+        if frame.search then frame:Mount("search", frame.search, UI.SECTION_SEARCH_WIDTH) end
     end
 
-    if frame.title then
-        if type(opts.titleResolver) == "function" then
-            frame.title:SetResolver(opts.titleResolver)
-        elseif opts.titleKey ~= nil then
-            frame.title:SetKey(opts.titleKey, opts.titleFallback)
-        end
+    if frame.title and type(opts.titleResolver) == "function" then
+        frame.title:SetResolver(opts.titleResolver)
     end
-    if frame.meta and type(opts.metaResolver) == "function" then
-        frame.meta:SetResolver(opts.metaResolver)
-    end
-    if frame.hint then
-        if type(opts.hintResolver) == "function" then
-            frame.hint:SetResolver(opts.hintResolver)
-        elseif opts.hintKey ~= nil then
-            frame.hint:SetKey(opts.hintKey, opts.hintFallback)
-        end
+    if frame.hint and type(opts.hintResolver) == "function" then
+        frame.hint:SetResolver(opts.hintResolver)
     end
     frame:Layout()
 
@@ -11673,10 +11158,6 @@ function UI.FieldRows(parent, opts)
     frame._gap = spaceValue(opts.gap or "xs", 2)
     frame._fold = opts.foldSource == true
     frame._still = opts.still == true
-    -- `tight` forces the compact money form. Without it the grid is compact only where the spaced
-    -- form does not fit.
-    frame._forceTight = opts.tight == true or nil
-    frame._tight = frame._forceTight
     local md = themeSpace("md", 8)
     local sm = themeSpace("sm", 4)
 
@@ -11690,9 +11171,8 @@ function UI.FieldRows(parent, opts)
     end
 
     local function valueWidth()
-        if type(opts.valueWidth) == "number" then return opts.valueWidth end
         if type(UI.MoneyColumnWidth) == "function" then
-            local ok, w = pcall(UI.MoneyColumnWidth, frame._tight == true)
+            local ok, w = pcall(UI.MoneyColumnWidth, frame._tight == true, frame)
             if ok and type(w) == "number" then return w end
         end
         return UI.MONEY_COLUMN_FLOOR or 96
@@ -11711,8 +11191,6 @@ function UI.FieldRows(parent, opts)
             call(row.label, "SetWordWrap", false)
             if type(spec.labelResolver) == "function" then
                 row.label:SetResolver(spec.labelResolver)
-            elseif spec.labelKey ~= nil then
-                row.label:SetKey(spec.labelKey, spec.labelFallback)
             end
         end
         if kind == "money" then
@@ -11727,9 +11205,7 @@ function UI.FieldRows(parent, opts)
         end
         row.labelSpan, row.inColumn = tonumber(spec.labelSpan), spec.inColumn == true
         if spec.chip then
-            local still = self._still
-            if spec.still ~= nil then still = spec.still == true end
-            row.chip = UI.SourceAgeChip(self, { figure = spec.figure, still = still })
+            row.chip = UI.SourceAgeChip(self, { figure = spec.figure, still = self._still })
             if row.chip then call(row.chip, "SetWordWrap", false) end
         end
         self._rows[id] = row
@@ -11755,13 +11231,6 @@ function UI.FieldRows(parent, opts)
         if row == nil or row.kind ~= "text" or row.value == nil then return false end
         if text == nil then return row.value:Clear() end
         return row.value:SetResolver(function() return text end)
-    end
-
-    -- For a string from disk, which is sanitized.
-    function frame:SetUntrusted(id, text, maxBytes)
-        local row = self._rows[id]
-        if row == nil or row.kind ~= "text" or row.value == nil then return false end
-        return row.value:SetUntrusted(text, maxBytes)
     end
 
     function frame:SetQuote(id, quote, figure)
@@ -11826,16 +11295,6 @@ function UI.FieldRows(parent, opts)
         return true
     end
 
-    -- A host of fixed height turns folding off where the folded lines would not fit; a source is
-    -- then cut.
-    function frame:SetFoldSource(fold)
-        fold = fold == true
-        if self._fold == fold then return true end
-        self._fold = fold
-        self:Layout()
-        return true
-    end
-
     -- true forces the compact form; false or nil leaves it to the room there is.
     function frame:SetTight(tight)
         tight = tight == true or nil
@@ -11851,15 +11310,11 @@ function UI.FieldRows(parent, opts)
     -- nil, for the spaced form, while the grid's width is unknown.
     local function needsTight(self, valueX)
         if self._forceTight then return true end
-        local room = tonumber(opts.valueWidth)
-        if room == nil then
-            local gridW = gridWidth(self)
-            if gridW == nil then return nil end
-            room = gridW - valueX
-        end
-        local ok, spaced = pcall(UI.MoneyColumnWidth, false)
+        local gridW = gridWidth(self)
+        if gridW == nil then return nil end
+        local ok, spaced = pcall(UI.MoneyColumnWidth, false, self)
         if not ok or type(spaced) ~= "number" then return nil end
-        return spaced > room + 0.5 or nil
+        return spaced > gridW - valueX + 0.5 or nil
     end
 
     local function applyForm(self, tight)

@@ -10,8 +10,10 @@ BBB.Containers = Containers
 -- Bounds what the client may claim: another addon can set these globals, and a loop to 1e9 would
 -- freeze the game. Every bound is well above any real client's.
 local MAX_BAG_SLOTS = 20
--- The highest id in use is Retail's account bank tab 16. -1 is the main bank on Classic but the
--- keyring on Retail and WoW Forever, which the callers' own lists leave out.
+-- No bag of any client holds as many.
+local MAX_CONTAINER_SLOTS = 4000
+-- The highest id in use is 23, the ninth account bank tab of Retail and WoW Forever. -1 is the main
+-- bank on Classic but the keyring on those two, which the callers' own lists leave out.
 local MIN_CONTAINER_INDEX = -1
 local MAX_CONTAINER_INDEX = 32
 
@@ -98,8 +100,8 @@ local function bankWalk()
         -- An unknown layout reads no bank rather than the wrong containers.
         local first = containerIndex(bagIndex.CharacterBankTab_1)
         if not first then return banks end
-        -- Retail has six tabs, WoW Forever nine, so the count comes from the client. Despite its
-        -- name, `NumCharacterBankSlots` counts tabs.
+        -- How many tabs there are is the client's to say. Despite its name, `NumCharacterBankSlots`
+        -- counts tabs.
         local constants = _G.Constants
         local inventoryConstants =
             type(constants) == "table" and constants.InventoryConstants or nil
@@ -306,10 +308,19 @@ end
 function Containers.numSlots(bag)
     local C = _G.C_Container
     if type(C) == "table" and type(C.GetContainerNumSlots) == "function" then
-        return tonumber(C.GetContainerNumSlots(bag)) or 0
+        return tonumber((C.GetContainerNumSlots(bag))) or 0
     end
     local gNum = _G.GetContainerNumSlots
-    return (type(gNum) == "function" and tonumber(gNum(bag))) or 0
+    return (type(gNum) == "function" and tonumber((gNum(bag)))) or 0
+end
+
+-- Nil where the client does not say, which `numSlots` cannot tell from a bag without a slot.
+function Containers.sizeOf(bag)
+    local C = _G.C_Container
+    local fn = type(C) == "table" and C.GetContainerNumSlots or _G.GetContainerNumSlots
+    local n = tonumber((BBB.PlainValue(BBB.ClientCall(fn, bag))))
+    if not n or n ~= n or n < 0 or n > MAX_CONTAINER_SLOTS then return nil end
+    return math.floor(n)
 end
 
 -- Nil for a link the client marks secret, which addon code cannot compare.
@@ -439,6 +450,24 @@ function Containers.readSlot(api, bag, slot, into, quiet)
     record.bound = bound
     record.noValue = noValue
     return record
+end
+
+-- A slot of `bags` that holds something, as { bag, slot }, or nil. `last`, an earlier answer, is
+-- asked first, so that a burst of changes does not walk a whole bank each time.
+function Containers.occupiedSlot(bags, last)
+    local api = Containers.readApi()
+    if api == nil then return nil end
+    if last ~= nil and Containers.readSlot(api, last.bag, last.slot, nil, true) ~= nil then
+        return last
+    end
+    for _, bag in ipairs(bags) do
+        for slot = 1, Containers.slotCountOf(api, bag, nil, true) do
+            if Containers.readSlot(api, bag, slot, nil, true) ~= nil then
+                return { bag = bag, slot = slot }
+            end
+        end
+    end
+    return nil
 end
 
 -- ── The cursor ──────────────────────────────────────────────────────────────

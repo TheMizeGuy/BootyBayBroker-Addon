@@ -64,7 +64,7 @@ for b = 97, 122 do D.PLAIN[b] = true end
 -- Taken at load and cleared, so that no other addon can reach the delivered text.
 local bridge = rawget(BBB, "_farmDocumentsBridge")
 BBB._farmDocumentsBridge = nil
-if type(bridge) ~= "table" then bridge = { held = {}, refused = {}, live = {} } end
+if type(bridge) ~= "table" then bridge = { held = {}, refused = {} } end
 
 -- `status` holds for each document the copy in use, its date and the word it was refused with.
 local S = { status = {}, offRead = false, off = nil }
@@ -1174,17 +1174,26 @@ function D.generatedOf(text)
     return first ~= nil and first <= D.O.GENERATED_MAX and first + 86399 or nil
 end
 
---- `lastSync` is the desktop app's last write, and 0 before its first sync: then the document's own
---- stamp counts. Without a clock everything is stale. Do not cache the answer: a delivery can go
---- stale during a session.
+--- When the desktop app last wrote AppData.lua, as far as it says. `lastSync` is its last price write
+--- alone, and 0 before the first; `appAliveAt` is the day of its last write of any kind, which counts to
+--- its last second. nil where an app says neither.
+function D.written()
+    local info, last = rawget(BBB, "appInfo"), nil
+    if type(info) ~= "table" then return nil end
+    for key, rest in pairs({ lastSync = 0, appAliveAt = 86399 }) do
+        local at = rawget(info, key)
+        if type(at) == "number" and at > 0 and at < 2 ^ 53 and (last == nil or at + rest > last) then last = at + rest end
+    end
+    return last
+end
+
+--- Where the app does not say when it last wrote, the document's own stamp counts. Without a clock
+--- everything is stale. Do not cache the answer: a delivery can go stale during a session.
 function D.stale(text)
     local okNow, now = pcall(BBB.ServerNow, BBB)
     if not (okNow and type(now) == "number") then return true end
-    local info = rawget(BBB, "appInfo")
-    local last = type(info) == "table" and rawget(info, "lastSync") or nil
-    if type(last) == "number" and last > 0 and last < 2 ^ 53 then return now - last > D.STALE_SECONDS end
-    local made = D.generatedOf(text)
-    return made == nil or now - made > D.STALE_SECONDS
+    local last = D.written() or D.generatedOf(text)
+    return last == nil or now - last > D.STALE_SECONDS
 end
 
 -- Why a delivered document may not be used, asked before it is decoded. `draws` is false where
@@ -1541,8 +1550,6 @@ end
 function D.chestsWaiting()
     if bridge.held.CHEST_PLACES ~= nil then S.status.CHEST_PLACES = { copy = "none", word = "farms-off" } end
 end
-
-function D.liveRefused(dataType) return bridge.live[dataType] or 0 end
 
 -- ── /bbb status ─────────────────────────────────────────────────────────────
 

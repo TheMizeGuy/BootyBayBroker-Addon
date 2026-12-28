@@ -421,6 +421,7 @@ local MATERIALS = {
     } },
 }
 
+-- For the suites, so that no recipe escapes their checks.
 Theme.MATERIAL_NAMES = {}
 for name in pairs(MATERIALS) do Theme.MATERIAL_NAMES[#Theme.MATERIAL_NAMES + 1] = name end
 table.sort(Theme.MATERIAL_NAMES)
@@ -691,31 +692,7 @@ function Theme.HostTheme()
     }
 end
 
--- ── Colours the game supplies ──
--- Mixes a colour such as an item quality's toward white until it reads at `floor` (4.5 by default)
--- on `ground`, a token or an { r, g, b }. Returns white when no mix is enough, nil for a bad
--- argument.
-function Theme.liftInk(r, g, b, ground, floor)
-    local gr, gg, gb
-    if type(ground) == "table" then
-        gr, gg, gb = channel(ground[1]), channel(ground[2]), channel(ground[3])
-        if gg == nil or gb == nil then gr = nil end
-    else
-        gr, gg, gb = Theme.color(ground)
-    end
-    if gr == nil or type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then
-        return nil
-    end
-    local need = tonumber(floor) or 4.5
-    local base = luminanceOf(gr, gg, gb)
-    for step = 0, 100 do
-        local t = step / 100
-        local lr, lg, lb = r + (1 - r) * t, g + (1 - g) * t, b + (1 - b) * t
-        if contrastOf(luminanceOf(lr, lg, lb), base) >= need then return lr, lg, lb end
-    end
-    return 1, 1, 1
-end
-
+-- ── A list row's lightest ground ──
 -- The lightest a list row gets: the stripe under the selection's wash and the pointer's together,
 -- added as the client adds light.
 local ROW_LIGHTS = { "wash.row.select", "wash.row" }
@@ -866,8 +843,8 @@ end
 -- Font files the client could not load this session.
 local refusedFaces = {}
 
--- Cached, since `Theme.font` runs for every text at each repaint and the language cannot change
--- during a session.
+-- Cached, since every text asks for its font at each repaint and the language cannot change during
+-- a session.
 local cachedLocale = nil
 local function clientLocale()
     if cachedLocale ~= nil then return cachedLocale or nil end
@@ -995,18 +972,6 @@ local function physicalRatio()
     return height / REFERENCE_HEIGHT
 end
 
--- The size a token's own step has on this client, before `Theme.font` raises it to stay legible.
-function Theme.effectiveSize(token)
-    local entry = fontEntry(token)
-    return SIZES[entry.step] * uiScale() * clientScale()
-end
-
--- The same in physical pixels, the number compared with `MIN_LEGIBLE_PIXELS`.
-function Theme.physicalPixels(token)
-    local entry = fontEntry(token)
-    return SIZES[entry.step] * uiScale() * clientScale() * physicalRatio()
-end
-
 -- A tree of ours inside a game window (the auction pane) is drawn at that window's scale, not at
 -- the one set for our window, so its text is measured at the holder's scale.
 local scaleHolders = { frames = setmetatable({}, { __mode = "k" }), count = 0,
@@ -1061,7 +1026,7 @@ local function legibleStep(entry, scale, physical)
     return step
 end
 
--- The size `Theme.font` would give, without allocating anything.
+-- The size a token's text is drawn at outside every scale holder.
 function Theme.fontSize(token)
     local requested = (type(token) == "string" and FONTS[token]) and token
         or DEFAULT_FONT_TOKEN
@@ -1089,15 +1054,15 @@ local function faceOf(entry, clientFace)
     return path, path and "client" or nil
 end
 
--- A table for `SetFont`, since `CreateFont` would publish a global. `clientFace` asks for the
--- game's own font, for text in letters our font lacks, such as a Russian name on a Western client.
--- `scale` is that of the scale holder above the text, or nil.
-function Theme.font(token, clientFace, scale)
+-- What a token's text is drawn with, for the suites: the addon asks `Theme.fontSize`, which builds no
+-- table. `clientFace` asks for the game's own font, for text in letters our font lacks, such as a
+-- Russian name on a Western client.
+function Theme.font(token, clientFace)
     local requested = (type(token) == "string" and FONTS[token]) and token
         or DEFAULT_FONT_TOKEN
     local entry = FONTS[requested]
-    local step = legibleStep(entry, scale)
-    local object, objectName = probeObject(entry.objects)
+    local step = legibleStep(entry)
+    local _, objectName = probeObject(entry.objects)
     local path, face = faceOf(entry, clientFace)
     return {
         requested = requested,
@@ -1108,7 +1073,6 @@ function Theme.font(token, clientFace, scale)
         -- An empty string removes the outline that the game's number font carries, which reads as
         -- noise at this size. A host theme's flags go only with its own font.
         flags = face == "host" and host.flags or "",
-        object = object,
         objectName = objectName,
     }
 end
@@ -1151,7 +1115,7 @@ local lineHeld = setmetatable({}, { __mode = "k" })
 local function holdLine(region, token)
     local ok, height = pcall(function() return region:GetLineHeight() end)
     if not ok or type(height) ~= "number" or height <= 0 then
-        height = Theme.font(token).size * 1.2
+        height = Theme.fontSize(token) * 1.2
     end
     pcall(function() region:SetHeight(height) end)
 end
@@ -1260,7 +1224,7 @@ function Theme.control(size)
     return ROWS[row or CONTROLS[DEFAULT_CONTROL]]
 end
 
--- In units: the line under a chosen tab and the bar beside a chosen row.
+-- In physical pixels: the line along a chosen tab's top and the bar beside a chosen entry of a list or menu.
 local MARKS = { select = 2 }
 
 function Theme.mark(name)
@@ -1595,9 +1559,9 @@ local GLYPH_PATHS = GLYPH_STEM and {
     [16] = GLYPH_STEM .. "_16", [32] = GLYPH_STEM .. "_32", [64] = GLYPH_STEM .. "_64",
 } or nil
 
+-- For the suites, which hold it to the generator's order.
 Theme.GLYPH_NAMES = {}
 for i = 1, #GLYPH_ORDER do Theme.GLYPH_NAMES[i] = GLYPH_ORDER[i] end
-Theme.GLYPH_SHEETS = { GLYPH_SHEETS[1], GLYPH_SHEETS[2], GLYPH_SHEETS[3] }
 
 -- The smallest sheet whose cell is at least `pixels` wide; the largest when none is, or when
 -- `pixels` is not a positive number.
@@ -1691,11 +1655,12 @@ function UI.BroadcastThemeChange(kind)
         Theme.ResnapHairlines()
     end
     if normalized == nil or normalized == "colour" then Theme.RepaintHairlines() end
-    local reached = 0
-    for listener in pairs(themeListeners) do
-        if pcall(listener.OnThemeChanged, listener, normalized) then
-            reached = reached + 1
-        end
+    -- Copied first: a list told of a new row height builds rows, whose parts register too, and Lua
+    -- may pass over keys of a table that grows while it is walked.
+    local told, reached = {}, 0
+    for listener in pairs(themeListeners) do told[#told + 1] = listener end
+    for i = 1, #told do
+        if pcall(told[i].OnThemeChanged, told[i], normalized) then reached = reached + 1 end
     end
     return reached
 end

@@ -4,11 +4,12 @@
 -- the player's own reaches the one or passes the other: a delivery landing (a live slot, a
 -- paste, the login's), the player's own scan, or a listing the auction house showed
 -- (AHSeen.lua). The line under goes by the min buyout the item's page shows, a listing to buy;
--- the line over by the value rule. A guildmate's figure and one BootyBayBroker Data carried
--- never fire one, no timer judges but the login's, and a line fires once per crossing: the side
--- it last stood on is kept with it. An alert sounds as its toast comes up (AlertSounds.lua), or
--- without one where the player switched the toast off. ListAlerts.lua raises the same toast for a
--- max price typed on a list. Nothing here moves money, searches or prints.
+-- the line over by the value rule, and never by what one seller asks for a version. A guildmate's
+-- figure and one BootyBayBroker Data carried never fire one, no timer judges but the login's, and a
+-- line fires once per crossing: the side it last stood on is kept with it. An alert sounds as its
+-- toast comes up (AlertSounds.lua), or without one where the player switched the toast off.
+-- ListAlerts.lua raises the same toast for a max price typed on a list. Nothing here moves money,
+-- searches or prints.
 --
 --   BBB:AlertItemKey(itemId, variant) -> key       "<id>", or "<id>:<variant>" for a WoW
 --                                                   Forever price variant (a bonus list id,
@@ -16,21 +17,19 @@
 --                                                   for an id or a variant out of bounds
 --   BBB:IsStarred(key) -> boolean
 --   BBB:SetStarred(key, on) -> ok, why             on = false also clears the key's lines
---   BBB:StarredKeys() -> { key, ... }              this market's, in the order starred
 --   BBB:GetAlertLines(key) -> below, above         copper, or nil
 --   BBB:SetAlertLines(key, below, above) -> ok, why    nil clears a side; a line stars the key
---   BBB:AlertReached(key) -> "below", "above" or nil   the line the newest figure judged stands across
 --   BBB:AlertRows() -> { { key, itemId, variant, below, above, reached }, ... }   every star of this
---                                                   market in the order starred, in one read
+--                                                   market in the order starred; reached is "below" or
+--                                                   "above", the line the newest figure stands across
 --   BBB:AlertsUnseen() -> n                        keys a newer figure reached this session, not
 --                                                   seen since; none he set beside that price
 --   BBB:AlertsSeen()                               the player has seen them (the Market's Starred)
 --   BBB:RegisterAlertsChanged(owner, fn)           fn() with nothing after any change
---   BBB:UnregisterAlertsChanged(owner)
 --
 -- The store, `db.global.priceAlerts`, made on the first write: `{ v = 1, markets = {
--- [<Realm>-<Faction>] = { "<key>,<below>,<above>,<sides>,<at>", ... } } }`, one string a
--- starred key in the order starred; `sides` one letter a line (u never judged, n not across,
+-- [<Realm>-<Faction>] = { "<key>,<below>,<above>,<sides>,<at>", ... } } }`, one list an auction
+-- house and one string a starred key in the order starred; `sides` one letter a line (u never judged, n not across,
 -- c across) and `at` the instant of the newest figure judged. The player's own: never
 -- evicted, refused past its caps, and a string it cannot read is kept and skipped.
 
@@ -101,10 +100,10 @@ end
 
 -- ── The store ───────────────────────────────────────────────────────────────
 --
--- `markets[<Realm>-<Faction>]` holds "<key>,<below>,<above>,<sides>,<at>" strings in the order
--- starred. `sides` has one letter a line (u never judged, n not across, c across), and `at` is the
--- time of the newest figure judged. Nothing is ever evicted, and a string that cannot be read is
--- kept and skipped.
+-- `markets[<Realm>-<Faction>]` holds "<key>,<below>,<above>,<sides>,<at>" strings in the order starred:
+-- one list an auction house, under one of its names (A.nameIn). `sides` has one letter a line (u never
+-- judged, n not across, c across), and `at` is the time of the newest figure judged. Nothing is ever
+-- evicted, and a string that cannot be read is kept and skipped.
 
 function A.parse(raw)
     if type(raw) ~= "string" then return nil end
@@ -144,6 +143,65 @@ function A.market(self)
     return nil
 end
 
+-- The auction house that `market` (`<Realm>-<Faction>`) is a name of: on WoW Forever one side's, whose characters
+-- stand under several realm names, on Retail its realm's, which both factions share. The name itself for any other.
+A.houses = {}
+function A.house(self, market)
+    if A.houses[market] ~= nil or type(market) ~= "string" then return A.houses[market] or market end
+    local realm, faction = market:match("^(.+)%-(%a+)$")
+    if faction ~= "Alliance" and faction ~= "Horde" and faction ~= "Neutral" then return market end
+    local house = nil
+    if self:GetGameVersion() == "retail" then
+        house = realm
+    elseif A.callable(self.KnownCharacterKey) and A.callable(self.CharacterSide) then
+        local region = (self:KnownCharacterKey() or ""):match("^([^/]+)/")
+        house = region and select(2, self:CharacterSide(region .. "/" .. realm .. "/-", faction)) or nil
+    end
+    A.houses[market] = house
+    return house or market
+end
+
+-- The name that `markets` keeps this character's auction house under: `market`, its own, or the one another character
+-- there left. What stood under several names of the house comes together under one, `join(its, another's)`.
+A.names = setmetatable({}, { __mode = "k" })
+function A.nameIn(self, markets, market, join)
+    local house, known = A.house(self, market), A.names[markets]
+    if known ~= nil and known.market == market and known.house == house then return known.name end
+    local others = {}
+    for key in pairs(markets) do
+        if key ~= market and A.house(self, key) == house then others[#others + 1] = key end
+    end
+    table.sort(others)
+    local name = markets[market] == nil and others[1] or market
+    for _, key in ipairs(others) do
+        if key ~= name then markets[name], markets[key] = join(markets[name], markets[key]), nil end
+    end
+    A.names[markets] = { market = market, house = house, name = name }
+    return name
+end
+
+-- The stars of two lists of one house, `mine` first. An item on both keeps the lines it has there and takes the
+-- other's where it has none, as long as the one below stays under the one above.
+function A.join(mine, theirs)
+    if type(mine) ~= "table" or type(theirs) ~= "table" then return type(mine) == "table" and mine or theirs end
+    for _, raw in ipairs(theirs) do
+        local entry, held, index = A.parse(raw), nil, nil
+        if entry ~= nil then held, index = A.find(mine, entry.key) end
+        if held == nil then
+            mine[#mine + 1] = raw
+        elseif held.below == nil and held.above == nil then
+            mine[index] = raw
+        elseif held.below == nil or held.above == nil then
+            if held.below == nil then held.below, held.sb = entry.below, entry.sb end
+            if held.above == nil then held.above, held.sa = entry.above, entry.sa end
+            if held.below ~= nil and held.above ~= nil and held.below < held.above then
+                mine[index] = A.encode(held)
+            end
+        end
+    end
+    return mine
+end
+
 -- Never creates the store; nil where there is none or it cannot be read.
 function A.store(self)
     local db = self.db
@@ -159,7 +217,7 @@ end
 function A.list(self)
     local market = A.market(self)
     local store = market and A.store(self)
-    local list = store and store.markets[market]
+    local list = store and store.markets[A.nameIn(self, store.markets, market, A.join)]
     if type(list) ~= "table" then list = nil end
     return market, list
 end
@@ -210,6 +268,7 @@ function A.writable(self, make)
     if type(store) ~= "table" or store.v ~= A.VERSION or type(store.markets) ~= "table" then
         return nil, "store"
     end
+    market = A.nameIn(self, store.markets, market, A.join)
     local list = store.markets[market]
     if list == nil then
         if not make then return nil, nil end
@@ -353,22 +412,27 @@ function A.own(self, id, variant)
         local none = quote.ownBuyout == nil and quote.notListed and A.listing(self, quote) or nil
         return none, nil, none == nil and A.lacks(self, quote, variant) or nil
     end
-    local under = A.listing(self, quote)
-    return under, A.worth(quote, copper, basis), under == nil and A.lacks(self, quote, variant) or nil
+    local under, over = A.listing(self, quote), nil
+    -- What one seller asks for a version is a listing to buy, and proves no worth of it.
+    if variant == nil or basis == "market" or not self:QuoteOfOneSeller(quote) then
+        over = A.worth(quote, copper, basis)
+    end
+    return under, over, under == nil and A.lacks(self, quote, variant) or nil
 end
 
--- The same two from what the auction house showed this session. The line over skips a bait listing;
--- the line under takes it.
+-- The same two from what the auction house showed this session. The line over skips a bait listing,
+-- and a version's only one; the line under takes both.
 function A.seen(self, id, variant)
     local read = self.AHSeenPrice
     if not A.callable(read) then return nil end
-    local ok, unit, at, cheapest = pcall(read, self, id, variant)
+    local ok, unit, at, cheapest, single = pcall(read, self, id, variant)
     if not ok then return nil end
     unit, at = A.whole(unit, 1, A.STAMP_MAX - 1), A.stamp(at)
     if unit == nil or at == nil then return nil end
     cheapest = A.whole(cheapest, 1, A.STAMP_MAX - 1)
-    return { copper = cheapest or unit, at = at, basis = "buyout", seen = true, lone = cheapest ~= nil },
-        { copper = unit, at = at, basis = "buyout", seen = true }
+    local under = { copper = cheapest or unit, at = at, basis = "buyout", seen = true, lone = cheapest ~= nil }
+    if variant ~= nil and single == true then return under, nil end
+    return under, { copper = unit, at = at, basis = "buyout", seen = true }
 end
 
 -- The newest of the two readings for each line, and `A.lacks` as A.own answers it.
@@ -388,8 +452,12 @@ function A.side(line, figure, under)
     return figure.copper > line and "c" or "n"
 end
 
+-- When the entry's newest figure was read, or nil: a time ahead of the clock holds back no later one.
+function A.judgedAt(entry) return BBB:HasPassed(entry.at) and entry.at or nil end
+
 function A.fresh(entry, figure)
-    return figure ~= nil and (entry.at == nil or figure.at > entry.at)
+    local at = A.judgedAt(entry)
+    return figure ~= nil and (at == nil or figure.at > at)
 end
 
 -- Moves the entry's sides and answers the crossings, or nil where nothing moved. An unlisted item
@@ -397,7 +465,7 @@ end
 -- prices before it knows which are baits, both under one stamp; `A.before` lets its second word on
 -- the line over replace the first.
 function A.judge(entry, index, under, over)
-    local crossed, at = nil, entry.at
+    local crossed, at = nil, A.judgedAt(entry)
     for _, line in ipairs({ { "below", "sb", under }, { "above", "sa", over } }) do
         local side, held, figure = line[1], line[2], line[3]
         local now = entry[side] ~= nil and figure ~= nil
@@ -530,7 +598,7 @@ function A.saw(key, copper, at)
     if not A.live(BBB) or at == nil then return end
     local _, list = A.list(BBB)
     local entry, index = A.find(list, key)
-    if entry == nil or entry.below == nil or (entry.at ~= nil and at <= entry.at)
+    if entry == nil or entry.below == nil or (A.judgedAt(entry) ~= nil and at <= entry.at)
         or A.mixed(entry.id, entry.variant) then
         return
     end
@@ -546,16 +614,6 @@ function BBB:IsStarred(key)
     return A.find(list, key) ~= nil
 end
 
-function BBB:StarredKeys()
-    local out = {}
-    local _, list = A.list(self)
-    for _, raw in ipairs(list or {}) do
-        local entry = A.parse(raw)
-        if entry ~= nil then out[#out + 1] = entry.key end
-    end
-    return out
-end
-
 function BBB:GetAlertLines(key)
     local _, list = A.list(self)
     local entry = A.find(list, key)
@@ -565,15 +623,10 @@ end
 
 -- The side the note was raised on, kept until a newer figure stands back over the line.
 function A.reached(entry)
-    if entry == nil or A.mixed(entry.id, entry.variant) then return nil end
+    if A.mixed(entry.id, entry.variant) then return nil end
     if entry.below ~= nil and entry.sb == "c" then return "below" end
     if entry.above ~= nil and entry.sa == "c" then return "above" end
     return nil
-end
-
-function BBB:AlertReached(key)
-    local _, list = A.list(self)
-    return A.reached(A.find(list, key))
 end
 
 function BBB:AlertRows()
@@ -652,7 +705,7 @@ function BBB:SetAlertLines(key, below, above)
         entry, index = { key = key, id = id, variant = variant, sb = "u", sa = "u" }, #list + 1
     end
     -- A changed line starts from the newest figures held. A line under that is already reached
-    -- fires at once; a line over waits for the next figure.
+    -- fires at once; a line over already passed waits until a figure stands back under it.
     local under, over, reached
     if (below ~= nil and below ~= entry.below) or (above ~= nil and above ~= entry.above) then
         under, over = A.current(self, id, variant)
@@ -682,18 +735,6 @@ function BBB:RegisterAlertsChanged(owner, fn)
         A.changed.order[#A.changed.order + 1] = owner
     end
     A.changed.byOwner[owner] = fn
-    return true
-end
-
-function BBB:UnregisterAlertsChanged(owner)
-    if owner == nil or A.changed.byOwner[owner] == nil then return false end
-    A.changed.byOwner[owner] = nil
-    for i, held in ipairs(A.changed.order) do
-        if held == owner then
-            table.remove(A.changed.order, i)
-            break
-        end
-    end
     return true
 end
 

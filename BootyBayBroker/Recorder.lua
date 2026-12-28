@@ -32,6 +32,8 @@ local RET_UNOBSERVED = "unobserved"
 --
 -- The stored record points at `rows` itself, so later rows reach SavedVariables too.
 local rows = {}
+-- The row of the newest hooked call.
+local callRow = nil
 local dropped = 0
 local recording = false
 -- Tells "never started" from a session in which no hooked call was made, which is also an answer.
@@ -39,6 +41,8 @@ local sessionOpened = false
 local recordStore = nil
 local startedAt = nil
 local startedFrame = nil
+-- Set by `off`, so that a later dump ends where the recording did.
+local stoppedFrame = nil
 -- Hooks cannot be removed, so `off` only clears `recording`, which every hook checks first.
 local hooksInstalled = false
 local recorderFrame = nil
@@ -103,8 +107,8 @@ end
 
 --- Never translated, so that recordings from different runs and languages can be compared.
 local function token(value)
-    if value == nil then return "nil" end
     if isSecret(value) then return SECRET_TOKEN end
+    if value == nil then return "nil" end
     local kind = type(value)
     if kind == "boolean" then return value and "true" or "false" end
     if kind == "number" then
@@ -112,9 +116,9 @@ local function token(value)
         if value ~= value then return "nan" end
         if value == math.huge then return "inf" end
         if value == -math.huge then return "-inf" end
-        -- `%d` is a C cast in Lua 5.1, so only int32 values take it.
-        if value == math.floor(value) and value >= -2147483648 and value <= 2147483647 then
-            return ("%d"):format(value)
+        -- Never `%d`, which Windows cuts at 2^31: copper goes past it. Past 2^53 no number is exact.
+        if value == math.floor(value) and value > -2 ^ 53 and value < 2 ^ 53 then
+            return ("%.0f"):format(value)
         end
         return ("%.4g"):format(value)
     end
@@ -137,7 +141,7 @@ local function frameClock()
 end
 
 local function elapsed()
-    local now = frameClock()
+    local now = stoppedFrame or frameClock()
     if now == nil or startedFrame == nil then return 0 end
     return now - startedFrame
 end
@@ -234,6 +238,7 @@ local function recordCall(call, ...)
         ret = safe(RET_UNOBSERVED, MAX_RET_BYTES),
     }
     appendRow(row)
+    callRow = row
     return row
 end
 
@@ -254,7 +259,7 @@ end
 
 -- ── The event half ──────────────────────────────────────────────────────────
 --
--- Protection refusals are not listed: Probe.lua owns the session's one listener for them.
+-- Protection refusals are not listed: a dump prints them from Probe.lua's list.
 local WATCHED_EVENTS = {
     "AUCTION_HOUSE_AUCTION_CREATED",
     "AUCTION_MULTISELL_START",
@@ -319,9 +324,11 @@ local Loot = {
         CHAT_MSG_MONEY = true, CHAT_MSG_LOOT = true, BAG_UPDATE = true, PLAYER_MONEY = true,
         ENCOUNTER_LOOT_RECEIVED = true, SHOW_LOOT_TOAST = true },
     MAX_SLOTS = 64,
+    -- Each slot has room of its own, so that a full window keeps them all.
+    MAX_SLOT_BYTES = 64,
     -- Positions of the item id, the bonus count and the first bonus in an item link.
     ITEM_FIELD = 1, BONUS_COUNT_FIELD = 13, FIRST_BONUS_FIELD = 14,
-    -- The `call` of a loot session credit's row; no event stamps such a row.
+    -- The `call` of a loot session credit's row.
     CREDIT = "LS",
     armed = false,
     listening = false,
@@ -389,6 +396,13 @@ function Loot.itemOf(link)
         .. part(Loot.FIRST_BONUS_FIELD)
 end
 
+-- The kind of thing a GUID names, never which one.
+function Loot.guidType(guid)
+    if isSecret(guid) then return SECRET_TOKEN end
+    if type(guid) ~= "string" then return token(guid) end
+    return guid:match("^(%a+)%-") or "other"
+end
+
 function Loot.slot(slot)
     local kind = Loot.call("GetLootSlotType", slot)
     local link = Loot.call("GetLootSlotLink", slot)
@@ -401,12 +415,7 @@ function Loot.slot(slot)
         first = READ_RAISED
     else
         pairCount = math.floor(sources.n / 2)
-        local guid = sources[1]
-        if isSecret(guid) then
-            first = SECRET_TOKEN
-        elseif type(guid) == "string" then
-            first = guid:match("^(%a+)%-") or "other"
-        end
+        if type(sources[1]) ~= "nil" then first = Loot.guidType(sources[1]) end
         if pairCount > 0 then first = first .. ":" .. token(sources[2]) end
     end
     local info = Loot.call("GetLootSlotInfo", slot)
@@ -426,7 +435,9 @@ function Loot.reading()
     local n = count[1]
     if isSecret(n) or type(n) ~= "number" or n ~= n then return "loot:" .. token(n) end
     local cells = { "loot:" .. token(n) }
-    for slot = 1, math.min(math.floor(n), Loot.MAX_SLOTS) do cells[#cells + 1] = Loot.slot(slot) end
+    for slot = 1, math.min(math.floor(n), Loot.MAX_SLOTS) do
+        cells[#cells + 1] = safe(Loot.slot(slot), Loot.MAX_SLOT_BYTES)
+    end
     return table.concat(cells, " ")
 end
 
@@ -437,7 +448,6 @@ function Loot.place()
     local method = nil
     local modern = memberFunction(globalValue("C_PartyInfo"), "GetLootMethod")
     if modern then method = Loot.pack(pcall(modern)) end
-    if method == nil or method[1] == nil then method = Loot.call("GetLootMethod") or method end
     return "inst:" .. where .. " grp:" .. Loot.first(Loot.call("GetNumGroupMembers")) .. "/"
         .. (method and token(method[1]) or token(nil))
 end
@@ -451,6 +461,12 @@ end
 
 -- What an event's row keeps instead of its plain arguments.
 Loot.ARGS = {
+    UNIT_SPELLCAST_SUCCEEDED = function(unit, guid, ...)
+        return token(unit) .. "," .. Loot.guidType(guid) .. "," .. joinArgs(select("#", ...), ...)
+    end,
+    UNIT_LOOT = function(guid, ...)
+        return Loot.guidType(guid) .. "," .. joinArgs(select("#", ...), ...)
+    end,
     LOOT_READY = function(...)
         return joinArgs(select("#", ...), ...) .. " " .. Loot.place()
     end,
@@ -510,22 +526,21 @@ local function recordEvent(event, ...)
     local now = elapsed()
     local mailEvent = isMailEvent[event] == true
     local lootEvent = Loot.armed and Loot.OWN[event] == true
-    local newest = rows[#rows]
-    if not lootEvent and type(newest) == "table" and newest.call ~= Loot.CREDIT
-        and (newest.ev == nil or newest.ev == "") then
-        newest.ev = safe(token(event) .. "+" .. tenths(now - (newest.t or now)),
-            MAX_EVENT_BYTES)
-        if mailEvent then newest.evmail = mailReading(1) end
-        return
-    end
     local arity = select("#", ...)
     local args
-    local shape = lootEvent and Loot.ARGS[event] or nil
+    local shape = Loot.armed and Loot.ARGS[event] or nil
     if shape then
         local ok, text = pcall(shape, ...)
         args = safe(ok and type(text) == "string" and text or READ_RAISED, MAX_ARGS_BYTES)
     else
         args = joinArgs(arity, ...)
+    end
+    local newest = rows[#rows]
+    if not lootEvent and newest ~= nil and newest == callRow and newest.ev == nil then
+        local stamp = token(event) .. "+" .. tenths(now - newest.t)
+        newest.ev = safe(args == "" and stamp or stamp .. " " .. args, MAX_EVENT_BYTES)
+        if mailEvent then newest.evmail = mailReading(1) end
+        return
     end
     local row = {
         t = now,
@@ -537,8 +552,7 @@ local function recordEvent(event, ...)
     if mailEvent then row.mail = mailReading(1) end
     if lootEvent and Loot.READS[event] then
         local ok, reading = pcall(Loot.reading)
-        row.args = safe(row.args .. " " .. (ok and reading or ("loot:" .. READ_RAISED)),
-            MAX_ARGS_BYTES)
+        row.args = row.args .. " " .. (ok and reading or ("loot:" .. READ_RAISED))
     end
     appendRow(row)
 end
@@ -612,12 +626,6 @@ local function installLegacyAuctionHooks()
     if hookableGlobal("PlaceAuctionBid") then
         hooksecurefunc("PlaceAuctionBid", noteFor("PlaceAuctionBid"))
     end
-    if hookableGlobal("PlaceBid") then
-        hooksecurefunc("PlaceBid", noteFor("PlaceBid"))
-    end
-    if hookableGlobal("BuyoutAuction") then
-        hooksecurefunc("BuyoutAuction", noteFor("BuyoutAuction"))
-    end
     if hookableGlobal("CancelAuction") then
         hooksecurefunc("CancelAuction", noteFor("CancelAuction"))
     end
@@ -662,29 +670,6 @@ local function installModernAuctionHooks()
     if hookableMember(house, "QueryOwnedAuctions") then
         hooksecurefunc(house, "QueryOwnedAuctions", noteFor("C_AuctionHouse.QueryOwnedAuctions"))
     end
-    -- The bare global spellings too, because which auction house a client runs is known only at run
-    -- time.
-    if hookableGlobal("StartCommoditiesPurchase") then
-        hooksecurefunc("StartCommoditiesPurchase", noteFor("StartCommoditiesPurchase"))
-    end
-    if hookableGlobal("ConfirmCommoditiesPurchase") then
-        hooksecurefunc("ConfirmCommoditiesPurchase", noteFor("ConfirmCommoditiesPurchase"))
-    end
-    if hookableGlobal("CancelCommoditiesPurchase") then
-        hooksecurefunc("CancelCommoditiesPurchase", noteFor("CancelCommoditiesPurchase"))
-    end
-    if hookableGlobal("PostItem") then
-        hooksecurefunc("PostItem", noteFor("PostItem"))
-    end
-    if hookableGlobal("PostCommodity") then
-        hooksecurefunc("PostCommodity", noteFor("PostCommodity"))
-    end
-    if hookableGlobal("ConfirmPostItem") then
-        hooksecurefunc("ConfirmPostItem", noteFor("ConfirmPostItem"))
-    end
-    if hookableGlobal("ConfirmPostCommodity") then
-        hooksecurefunc("ConfirmPostCommodity", noteFor("ConfirmPostCommodity"))
-    end
 end
 
 local function installMailHooks()
@@ -715,9 +700,6 @@ local function installMerchantHooks()
     if hookableGlobal("BuyMerchantItem") then
         hooksecurefunc("BuyMerchantItem", noteFor("BuyMerchantItem"))
     end
-    if hookableGlobal("SellAllJunkItems") then
-        hooksecurefunc("SellAllJunkItems", noteFor("SellAllJunkItems"))
-    end
     local merchant = globalValue("C_MerchantFrame")
     if hookableMember(merchant, "SellAllJunkItems") then
         hooksecurefunc(merchant, "SellAllJunkItems", noteFor("C_MerchantFrame.SellAllJunkItems"))
@@ -725,15 +707,6 @@ local function installMerchantHooks()
 end
 
 local function installContainerHooks()
-    if hookableGlobal("UseContainerItem") then
-        hooksecurefunc("UseContainerItem", noteFor("UseContainerItem"))
-    end
-    if hookableGlobal("PickupContainerItem") then
-        hooksecurefunc("PickupContainerItem", noteFor("PickupContainerItem"))
-    end
-    if hookableGlobal("SplitContainerItem") then
-        hooksecurefunc("SplitContainerItem", noteFor("SplitContainerItem"))
-    end
     local container = globalValue("C_Container")
     if hookableMember(container, "UseContainerItem") then
         hooksecurefunc(container, "UseContainerItem", noteFor("C_Container.UseContainerItem"))
@@ -755,9 +728,6 @@ local function installTradeSkillHooks()
     if hookableGlobal("DoCraft") then
         hooksecurefunc("DoCraft", noteFor("DoCraft"))
     end
-    if hookableGlobal("CraftRecipe") then
-        hooksecurefunc("CraftRecipe", noteFor("CraftRecipe"))
-    end
     local trade = globalValue("C_TradeSkillUI")
     if hookableMember(trade, "CraftRecipe") then
         hooksecurefunc(trade, "CraftRecipe", noteFor("C_TradeSkillUI.CraftRecipe"))
@@ -772,11 +742,13 @@ local function installBankHooks()
     if hookableGlobal("QueryGuildBankTab") then
         hooksecurefunc("QueryGuildBankTab", noteFor("QueryGuildBankTab"))
     end
-    if hookableGlobal("PurchaseBankTab") then
-        hooksecurefunc("PurchaseBankTab", noteFor("PurchaseBankTab"))
+    local bank = globalValue("C_Bank")
+    if hookableMember(bank, "PurchaseBankTab") then
+        hooksecurefunc(bank, "PurchaseBankTab", noteFor("C_Bank.PurchaseBankTab"))
     end
-    if hookableGlobal("AutoDepositItemsIntoBank") then
-        hooksecurefunc("AutoDepositItemsIntoBank", noteFor("AutoDepositItemsIntoBank"))
+    if hookableMember(bank, "AutoDepositItemsIntoBank") then
+        hooksecurefunc(bank, "AutoDepositItemsIntoBank",
+            noteFor("C_Bank.AutoDepositItemsIntoBank"))
     end
 end
 
@@ -889,9 +861,12 @@ local function rowCells(row)
         "t=" .. tenths(row.t),
         "call=" .. tostring(row.call),
         "arity=" .. tostring(row.arity),
-        "args=" .. tostring(row.args),
-        "ret=" .. tostring(row.ret),
     }
+    local args = "args=" .. tostring(row.args)
+    -- A loot window's slots are cells of their own, so that the lines hold them all.
+    if Loot.READS[row.call] then args = args:gsub(" (s%d+:)", "\n%1") end
+    for cell in args:gmatch("[^\n]+") do cells[#cells + 1] = cell end
+    cells[#cells + 1] = "ret=" .. tostring(row.ret)
     if row.mail then cells[#cells + 1] = "mail=" .. row.mail end
     if row.ev then cells[#cells + 1] = "ev=" .. row.ev end
     if row.evmail then cells[#cells + 1] = "evmail=" .. row.evmail end
@@ -907,7 +882,7 @@ local function startRecording(self)
             "Unsupported: this client publishes no secure"
             .. " post-hook, so nothing can be recorded."))
         self:Print(BBB.LocaleLabel("RECORD_FALLBACK",
-            "Run the checklist's hand-typed /dump macro for this step instead."))
+            "Type a /dump by hand for this step instead."))
         return
     end
     if recording then
@@ -919,7 +894,7 @@ local function startRecording(self)
     rows = {}
     dropped = 0
     startedAt = guardedNumber(self, "ServerNow")
-    startedFrame = frameClock()
+    startedFrame, stoppedFrame = frameClock(), nil
     recording = true
     sessionOpened = true
 
@@ -942,6 +917,7 @@ local function startRecording(self)
 end
 
 local function stopRecording(self)
+    if recording then stoppedFrame = frameClock() end
     recording = false
     disarmEvents()
     self:Print(BBB.LocaleLabel("RECORD_OFF",
@@ -963,11 +939,11 @@ local function dumpRecording(self)
         emitRow(self, index, rowCells(row))
     end
 
-    -- Refusals from before this recording are left out. A full refusal list says it cannot tell
-    -- instead of claiming there was none.
+    -- Refusals from before or after this recording are left out. A refusal list that was full says it
+    -- cannot tell instead of claiming there was none.
     local refusal, full = nil, false
     if type(self.LastProtectionRefusal) == "function" then
-        local ok, seen, saturated = pcall(self.LastProtectionRefusal, self, startedFrame)
+        local ok, seen, saturated = pcall(self.LastProtectionRefusal, self, startedFrame, stoppedFrame)
         if ok and type(seen) == "table" then refusal = seen end
         if ok and saturated == true then full = true end
     end
@@ -987,8 +963,8 @@ local function dumpRecording(self)
     -- SavedVariables are written only on /reload, logout or exit.
     self:Print(recordStore
         and BBB.LocaleLabel("RECORD_STORED",
-            "Copy the lines above into the checklist step; /reload or"
-            .. " log out also writes them to SavedVariables.")
+            "Copy the lines above to report them; /reload or logging out"
+            .. " also saves them to SavedVariables.")
         or BBB.LocaleLabel("RECORD_NOT_STORED",
             "This client could not store the record, so the dump is the only copy."))
 end

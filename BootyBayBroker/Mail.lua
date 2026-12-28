@@ -32,6 +32,9 @@ local INVOICE_ARITY = 12
 local INVOICE_SEPARATOR = "\30"
 local INVOICE_ABSENT_COMPONENT = "nil"
 local INVOICE_BUCKET_SECONDS = 300
+-- How far apart two readings of one letter may name its expiry.
+local INVOICE_EXPIRY_SLACK_SECONDS = 5
+local LATE_TAKE_SECONDS = 5
 
 local MAX_INVOICE_TEXT_BYTES = 1024
 
@@ -66,7 +69,7 @@ local HELD = {
 local MAX_HELD_INVOICES = 200
 -- A longer sender or subject would not fit a stored identity.
 local MAX_HELD_TEXT_BYTES = 256
--- Refusals of the ledger that no later try can change: the row is dropped and counted.
+-- Refusals of the ledger that no later try can change: the row is dropped.
 HELD.FINAL = { unsupported_kind = true, invalid_basis = true, invalid_details = true }
 
 function HELD.live()
@@ -76,16 +79,6 @@ function HELD.live()
         return nil
     end
     return name
-end
-
--- Whose journal this is: "mine", "foreign", or "none" where it bears no name.
-function HELD.standing(store, live)
-    if type(BBB.KeptStanding) == "function" then
-        local ok, standing = pcall(BBB.KeptStanding, store.owner, live)
-        if ok then return standing end
-    end
-    if store.owner == nil then return "none" end
-    return store.owner == live and "mine" or "foreign"
 end
 
 -- This character's held invoices, or nil. A character file copied to another name brings its
@@ -99,12 +92,12 @@ function HELD.store(create)
     local db = makeDb(create)
     if type(db) ~= "table" then return nil end
     local store = db[HELD.KEY]
-    if type(store) == "table" and HELD.standing(store, live) == "foreign" then
+    if type(store) == "table" and BBB.KeptStanding(store.owner, live) == "foreign" then
         if not create then return nil end
         store = nil
     end
     if store == nil and create then
-        store = { v = HELD.SHAPE, owner = live, seq = 0, dropped = 0, rows = {} }
+        store = { v = HELD.SHAPE, owner = live, seq = 0, rows = {} }
         db[HELD.KEY] = store
     end
     if type(store) ~= "table" or store.v ~= HELD.SHAPE or type(store.rows) ~= "table" then
@@ -141,11 +134,12 @@ end
 
 -- All state of one character, in one table so that `claimStateFor` resets it whole.
 -- - `inboxVouched`: `MAIL_INBOX_UPDATE` has come since this visit's `MAIL_SHOW`
--- - `rescanArmed`: a sweep is owed
+-- - `rescanArmed`: a sweep is owed; `invoiceRead`: the invoices the last one read with a clock
 -- - `invoicePresent`: identities the last sweep held; `invoiceVisible`: those a mail held
--- - `invoiceRetired`: identities whose mail is gone; `invoiceTakes`: takes not yet matched to one
--- - `emptied`: the open inbox held no mail when a sweep was last put off
--- - `emptyUnsettled`: an empty reading that may only be the gap before the visit's list
+-- - `invoiceRetired`: identities whose mail is gone; "The player's own take" below says the others
+-- - `emptied`: how many mails the character had where the open list was empty as a sweep was last put off
+-- - `empty`: an empty reading of a visit that has listed no mail (`InboxStandsEmpty`)
+-- - `emptyUnsettled`: the same, for the invoices, which wait longer
 local function freshState(owner)
     return {
         owner = owner,
@@ -157,11 +151,20 @@ local function freshState(owner)
         invoiceRetired = {},
         invoiceRetiredOrder = {},
         invoiceVisible = nil,
+        invoiceRead = {},
         invoiceTakes = {},
+        invoiceAsked = {},
+        invoiceEmptied = {},
+        invoiceReach = 0,
+        invoiceLate = {},
+        invoiceShutAt = nil,
+        purse = nil,
+        untold = 0,
         goldReadAt = nil,
         goldReadWhole = false,
         listRead = false,
         emptied = false,
+        empty = {},
         emptyUnsettled = nil,
     }
 end
@@ -186,7 +189,7 @@ local function readCount(value)
 end
 
 local function readCopper(value)
-    local c = tonumber(value)
+    local c = tonumber((BBB.PlainValue(value)))
     if not c or c ~= c or c < 0 or c >= MAX_COPPER then return nil end
     if c ~= math.floor(c) then return nil end
     return c
@@ -202,7 +205,7 @@ local MAX_ATTACHMENT_SLOTS = 16
 local MAX_ITEM_CELL = 2147483647
 
 local function itemCell(value)
-    local n = tonumber(value)
+    local n = tonumber((BBB.PlainValue(value)))
     if not n or n ~= n or n < 1 or n > MAX_ITEM_CELL or n ~= math.floor(n) then return nil end
     return n
 end
@@ -461,49 +464,162 @@ local function invoiceExpiry(serverNow, rawDaysLeft)
     return epoch, math.floor(epoch / INVOICE_BUCKET_SECONDS)
 end
 
+-- The bucket another reading may have put a mail in that expires by the edge of its own, or nil.
+local function bucketBeside(epoch)
+    local into = epoch % INVOICE_BUCKET_SECONDS
+    local own = (epoch - into) / INVOICE_BUCKET_SECONDS
+    if into < INVOICE_EXPIRY_SLACK_SECONDS then return own - 1 end
+    if into >= INVOICE_BUCKET_SECONDS - INVOICE_EXPIRY_SLACK_SECONDS then return own + 1 end
+    return nil
+end
+
 -- ── The player's own take, as evidence ──────────────────────────────────────
--- The server may refuse a take, so it retires nothing by itself. It lets the next sweep read the
--- mail's absence as collected even where the inbox was not read whole.
+-- A proven take lets a sweep read its mail's absence as collected even where the inbox was not read
+-- whole. The server may refuse a take, and no event says which one it answers, so the proof is the
+-- letter itself, listed emptied after the player asked for it, or the purse just past the close.
+
+-- `invoiceTakes`: proven takes that no identity has answered for yet. `invoiceAsked`: takes without
+-- proof, none further down the list than `invoiceReach`. `invoiceEmptied`: the letters that stood
+-- emptied at the last look. `invoiceShows`: this client lists such letters. `invoiceLate`: what
+-- the close at `invoiceShutAt` left without proof. `purse`: the gold last read, which `untold` copper
+-- of other takes has not reached yet.
 local INVOICE_TAKE_CALLS = { "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem" }
 
 -- Hooked once, since a post-hook cannot be removed. An addon that copied a take call before this
 -- holds the unhooked one, and its takes are not seen.
 local invoiceTakesHooked = {}
 
--- Credits a take, whoever made it, to the mail's identity. The mail is read now, never taken from
--- the last sweep's index: the list moves between sweeps, and this post-hook runs before the inbox
--- changes. No more takes are credited than the last sweep showed such mails.
+-- Assigned below the sweep, which it runs.
+local readBeforeTake
+
+-- What tells a letter apart in its header alone, which outlives the invoice, and its expiry.
+local function headerKey(sender, subject)
+    local from = componentText(sender, MAX_INVOICE_TEXT_BYTES)
+    local about = componentText(subject, MAX_INVOICE_TEXT_BYTES)
+    return from and about and from .. INVOICE_SEPARATOR .. about or nil
+end
+
+-- One letter that stands emptied, or nil.
+local function emptiedLetter(serverNow, sender, subject, money, daysLeft, items)
+    if money == nil or readCopper(money) ~= 0 or not (items == nil or readCount(items) == 0) then return nil end
+    return { key = headerKey(sender, subject), epoch = invoiceExpiry(serverNow, daysLeft) }
+end
+
+-- Those the list shows, no further down than the last take asked for; `full` is known not to be one.
+local function readEmptied(serverNow, full)
+    local out = {}
+    for index = 1, math.min(readCount(BBB.ClientCall(_G.GetInboxNumItems)) or 0, state.invoiceReach) do
+        if index ~= full then
+            local ok, _, _, sender, subject, money, _, daysLeft, items =
+                BBB.ClientCallAll(_G.GetInboxHeaderInfo, index)
+            if ok then out[#out + 1] = emptiedLetter(serverNow, sender, subject, money, daysLeft, items) end
+        end
+    end
+    return out
+end
+
+-- Takes the letter nearest to `ask` in expiry out of `letters`; answers whether there was one.
+local function pullLike(ask, letters)
+    local at, off = nil, INVOICE_EXPIRY_SLACK_SECONDS
+    for i, letter in ipairs(letters) do
+        local far = letter.key == ask.key and letter.epoch and ask.epoch and math.abs(letter.epoch - ask.epoch)
+        if far and far <= off and (at == nil or far < off) then at, off = i, far end
+    end
+    return at ~= nil and table.remove(letters, at) ~= nil
+end
+
+local function creditInvoiceTake(tuple, bucket)
+    local credits = state.invoiceTakes[tuple] or {}
+    state.invoiceTakes[tuple] = credits
+    credits[bucket] = (credits[bucket] or 0) + 1
+end
+
+-- Credits the takes whose letters stand emptied now and did not at the last look, one take a letter:
+-- sales share a sender and a subject, and differ in their expiry. Every mail event looks, because the
+-- client deletes an emptied letter within the sweep's throttle. `stood` is what a sweep just read.
+local function proveInvoiceTakes(stood)
+    if #state.invoiceAsked == 0 then return end
+    local serverNow = identityClock()
+    if not serverNow then return end
+    stood = stood or readEmptied(serverNow)
+    local waiting, fresh, proven = {}, {}, {}
+    for i, letter in ipairs(stood) do fresh[i] = letter end
+    for _, letter in ipairs(state.invoiceEmptied) do pullLike(letter, fresh) end
+    state.invoiceEmptied = stood
+    -- An emptied letter shows no price, and sales that went at once share all else: a take that may have
+    -- been refused is the last to be proven by it, the newest first.
+    for turn = 1, 2 do
+        for i = 1, #state.invoiceAsked do
+            local ask = state.invoiceAsked[turn == 1 and i or #state.invoiceAsked + 1 - i]
+            if not proven[ask] and (turn == 2 or not ask.doubted) and pullLike(ask, fresh) then
+                creditInvoiceTake(ask.tuple, ask.bucket)
+                state.invoiceShows, state.untold, proven[ask] = true, state.untold + ask.money, true
+            end
+        end
+    end
+    for _, ask in ipairs(state.invoiceAsked) do
+        if not proven[ask] then waiting[#waiting + 1] = ask end
+    end
+    state.invoiceAsked = waiting
+end
+
+-- For a few seconds past the close the purse proves a take: it rises by just that gold, or by that of
+-- all that wait.
+local function proveLateTakes(rise)
+    local late = state.invoiceLate
+    if #late == 0 or nowSeconds() - state.invoiceShutAt > LATE_TAKE_SECONDS then return end
+    local sum, found = 0, nil
+    for i, ask in ipairs(late) do
+        sum = sum + ask.money
+        if ask.money == rise then
+            -- Two sales of the same gold that differ, if only in their expiry: it names neither.
+            if found and (late[found].tuple ~= ask.tuple or late[found].bucket ~= ask.bucket) then return end
+            found = found or i
+        end
+    end
+    if found then
+        local ask = table.remove(late, found)
+        creditInvoiceTake(ask.tuple, ask.bucket)
+    elseif sum == rise then
+        for _, ask in ipairs(late) do creditInvoiceTake(ask.tuple, ask.bucket) end
+        state.invoiceLate = {}
+    end
+end
+
+-- Notes a take, whoever made it. The mail is read now, never taken from the last sweep's index: the
+-- list moves between sweeps, and this post-hook runs before the inbox changes.
 local function noteInvoiceTake(index)
-    local shownSet = state.invoiceVisible
-    if not shownSet or next(shownSet) == nil then return end
-    local ok, _, _, sender, subject, _, _, rawDaysLeft =
+    local ok, _, _, sender, subject, money, _, rawDaysLeft, items =
         BBB.ClientCallAll(_G.GetInboxHeaderInfo, index)
     if not ok then return end
     local serverNow = identityClock()
-    if not serverNow then return end
-    local _, bucket = invoiceExpiry(serverNow, rawDaysLeft)
+    if not serverNow or emptiedLetter(serverNow, sender, subject, money, rawDaysLeft, items) then return end
+    local epoch, bucket = invoiceExpiry(serverNow, rawDaysLeft)
     if not bucket then return end
     local invoice = readInvoice(index)
-    if not invoice or (invoice.invoiceType ~= "buyer" and invoice.invoiceType ~= "seller") then
+    local cells = invoice and (invoice.invoiceType == "buyer" or invoice.invoiceType == "seller")
+        and invoiceCells(sender, subject, invoice)
+    if not cells then
+        state.untold = state.untold + (readCopper(money) or 0)
         return
     end
-    local cells = invoiceCells(sender, subject, invoice)
-    if not cells then return end
     local tuple = cells.tuple
-    local shown = 0
-    for _, mail in pairs(shownSet) do
-        if mail.tuple == tuple and math.abs(mail.bucket - bucket) <= 1 then shown = shown + 1 end
+    -- The take destroys an invoice that no sweep has read with a clock, so it is read now.
+    if state.mailOpen and not state.invoiceRead[tuple] then readBeforeTake() end
+    -- A second click before any answer is on the same gold.
+    local listed = readCount(BBB.ClientCall(_G.GetInboxNumItems))
+    for _, ask in ipairs(state.invoiceAsked) do
+        if ask.index == index and ask.tuple == tuple and ask.listed == listed
+            and math.abs(ask.epoch - epoch) <= INVOICE_EXPIRY_SLACK_SECONDS then return end
     end
-    local credits = state.invoiceTakes[tuple]
-    local taken = 0
-    for creditBucket, n in pairs(credits or {}) do
-        if math.abs(creditBucket - bucket) <= 1 then taken = taken + n end
-    end
-    if taken < shown then
-        credits = credits or {}
-        state.invoiceTakes[tuple] = credits
-        credits[bucket] = (credits[bucket] or 0) + 1
-    end
+    local ask = { index = index, listed = listed, tuple = tuple, bucket = bucket, epoch = epoch,
+        key = headerKey(sender, subject), money = readCopper(money) or 0 }
+    state.invoiceReach = math.max(state.invoiceReach, index)
+    local stood = readEmptied(serverNow, index)
+    proveInvoiceTakes(stood)
+    state.invoiceEmptied = stood
+    state.invoiceAsked[#state.invoiceAsked + 1] = ask
+    state.invoiceLate = {}
 end
 
 -- One by one, because `hooksecurefunc` raises on a name the client lacks. The hook is contained
@@ -674,6 +790,7 @@ local function considerInvoice(self, pass, invoice, serverNow)
     local candidate = {
         prefix = pass.prefix,
         suffix = cells.tuple,
+        emptied = invoice.emptied,
         bucket = bucket,
         claimed = claimed,
         details = details,
@@ -719,6 +836,8 @@ local function observeInvoice(self, pass, index, sender, subject, attachedMoney,
 
     invoice.sender, invoice.subject, invoice.money = sender, subject, attachedMoney
     invoice.daysLeft, invoice.walk = rawDaysLeft, index
+    invoice.emptied = pass.serverNow ~= nil
+        and emptiedLetter(pass.serverNow, sender, subject, attachedMoney, rawDaysLeft, rawItemCount) ~= nil
     considerInvoice(self, pass, invoice, pass.serverNow)
 end
 
@@ -727,7 +846,9 @@ end
 -- 1. a mail takes the lowest known identity of its own bucket that is free and not retired;
 -- 2. else one in a neighbouring bucket, since `daysLeft` is coarse, but only one the last sweep
 --    held;
--- 3. else it is a new sale and takes the lowest counter never used.
+-- 3. else it takes the identity it was booked under before the sign-in, whose row goes to the website
+--    too, or before the ledger forgot it (a new consent, another sign-in); or it is a new sale and
+--    takes the lowest counter never used.
 local function resolveInvoiceIdentities(self, pass)
     local held = {}
     for preImage in pairs(pass.preheld or {}) do held[preImage] = true end
@@ -783,7 +904,27 @@ local function resolveInvoiceIdentities(self, pass)
         return nil
     end
 
-    local candidates = pass.candidates
+    -- An emptied letter whose take has retired its identity was read before that. It is no new sale, and
+    -- must not hold the identity of a mail like it.
+    local function collected(candidate)
+        if not candidate.emptied then return false end
+        local buckets = { candidate.bucket, candidate.bucket - 1, candidate.bucket + 1 }
+        -- With its proof still unspent, the retired identity is another's.
+        local credits = state.invoiceTakes[candidate.suffix] or {}
+        for _, bucket in ipairs(buckets) do if credits[bucket] then return false end end
+        for _, bucket in ipairs(buckets) do
+            for occurrence = 1, MAX_INVOICE_OCCURRENCE do
+                local preImage = preImageOf(candidate, bucket, occurrence)
+                if retired(preImage) then return true end
+                if not seen(preImage) then break end
+            end
+        end
+        return false
+    end
+    local candidates = {}
+    for _, candidate in ipairs(pass.candidates) do
+        if not collected(candidate) then candidates[#candidates + 1] = candidate end
+    end
     for _, claimedTurn in ipairs({ false, true }) do
         for _, candidate in ipairs(candidates) do
             if candidate.claimed == claimedTurn then
@@ -809,34 +950,50 @@ local function resolveInvoiceIdentities(self, pass)
             end
         end
     end
+    local function lowestFree(candidate, bucket)
+        for occurrence = 1, MAX_INVOICE_OCCURRENCE do
+            local preImage = preImageOf(candidate, bucket, occurrence)
+            if not held[preImage] and not retired(preImage) and not seen(preImage) then
+                return preImage, occurrence
+            end
+        end
+        return nil
+    end
+    local function identityFor(candidate)
+        local own = candidate.bucket
+        for _, bucket in ipairs(journal and {} or { own, own - 1, own + 1 }) do
+            local preImage, occurrence = lowestFree(candidate, bucket)
+            if preImage and addonAnswer(self, "LedgerObservationBefore", preImage) then
+                return preImage, bucket, occurrence
+            end
+        end
+        local beside = not journal and bucketBeside(candidate.details.expiryEpoch) or nil
+        for _, bucket in ipairs(beside and { own, beside } or {}) do
+            local preImage, occurrence = lowestFree(candidate, bucket)
+            if preImage and addonAnswer(self, "LedgerObservationForgotten", preImage) then
+                return preImage, bucket, occurrence
+            end
+        end
+        local preImage, occurrence = lowestFree(candidate, own)
+        return preImage, own, occurrence
+    end
     for _, candidate in ipairs(candidates) do
-        if not candidate.holds then
-            if candidate.claimed then
-                -- `AHBuy.lua` has booked it.
-                bumpFault(self, "ledgerInvoicesClaimed")
+        -- `AHBuy.lua` has booked a claimed one.
+        if not candidate.holds and not candidate.claimed then
+            local preImage, bucket, occurrence = identityFor(candidate)
+            if preImage then
+                held[preImage] = true
+                candidate.holds = preImage
+                candidate.holdsBucket = bucket
+                local details = candidate.details
+                details.expiryBucket = bucket
+                details.occurrence = occurrence
+                details.preImage = preImage
+                pass.queued[#pass.queued + 1] = details
             else
-                local minted = false
-                for occurrence = 1, MAX_INVOICE_OCCURRENCE do
-                    local preImage = preImageOf(candidate, candidate.bucket, occurrence)
-                    if not held[preImage] and not retired(preImage) and not seen(preImage) then
-                        held[preImage] = true
-                        candidate.holds = preImage
-                        candidate.holdsBucket = candidate.bucket
-                        local details = candidate.details
-                        details.expiryBucket = candidate.bucket
-                        details.occurrence = occurrence
-                        details.preImage = preImage
-                        pass.queued[#pass.queued + 1] = details
-                        minted = true
-                        break
-                    end
-                end
-                if not minted then
-                    -- Every counter the store accepts is in use, so the mail is refused and
-                    -- counted.
-                    pass.partial = true
-                    bumpFault(self, "ledgerInvoiceRefusals")
-                end
+                -- Every counter the store accepts is in use, so the mail is refused and counted.
+                pass.partial = true
+                bumpFault(self, "ledgerInvoiceRefusals")
             end
         end
     end
@@ -844,7 +1001,7 @@ local function resolveInvoiceIdentities(self, pass)
     for _, candidate in ipairs(candidates) do
         if candidate.holds then
             visible[candidate.holds] = { tuple = candidate.suffix, bucket = candidate.holdsBucket,
-                claimed = candidate.claimed }
+                claimed = candidate.claimed, emptied = candidate.emptied }
         end
     end
     return held, visible
@@ -867,6 +1024,29 @@ local function retireInvoice(self, preImage)
     end
 end
 
+local function commandPending()
+    local ns = _G.C_Mail
+    return type(ns) == "table" and BBB.PlainValue(BBB.ClientCall(ns.IsCommandPending)) == true
+end
+
+-- Where the client takes an emptied letter off the list before it says anything, a take counts once
+-- a mail event finds no command pending: a sweep may run while the next take is on its way.
+local function noteAnswered()
+    if state.invoiceShows or #state.invoiceAsked == 0 or commandPending() then return end
+    for _, ask in ipairs(state.invoiceAsked) do ask.answered = ask.answered or not ask.doubted end
+end
+
+local function spendAsked(tuple, bucket, unanswered)
+    for i, ask in ipairs(state.invoiceAsked) do
+        if ask.tuple == tuple and ask.bucket == bucket and (unanswered or ask.answered) then
+            state.untold = state.untold + ask.money
+            table.remove(state.invoiceAsked, i)
+            return true
+        end
+    end
+    return false
+end
+
 local function spendInvoiceTake(takes, tuple, bucket)
     local credits = takes[tuple]
     local left = credits and credits[bucket]
@@ -880,6 +1060,30 @@ end
 -- matches it; otherwise it is carried forward, because retiring one too early books the sale twice.
 -- Held and booked identities cannot see each other's mails leave, so each kind settles only its
 -- own.
+-- A proof whose like no letter of the list and no identity carried on has left is of a letter that never
+-- had one, such as a purchase of our own press. Kept, it would retire the next letter like it.
+local function dropSpentTakes(visible)
+    local function stands(tuple, bucket)
+        for _, mail in pairs(visible) do
+            if mail.tuple == tuple and math.abs(mail.bucket - bucket) <= 1 then return true end
+        end
+        return false
+    end
+    for tuple, credits in pairs(state.invoiceTakes) do
+        for bucket in pairs(credits) do
+            if not stands(tuple, bucket) then credits[bucket] = nil end
+        end
+        if next(credits) == nil then state.invoiceTakes[tuple] = nil end
+    end
+    for i = #state.invoiceAsked, 1, -1 do
+        local ask = state.invoiceAsked[i]
+        if ask.answered and not stands(ask.tuple, ask.bucket) then
+            state.untold = state.untold + ask.money
+            table.remove(state.invoiceAsked, i)
+        end
+    end
+end
+
 local function settleInvoicePresence(self, held, visible, complete, hold)
     local previous = state.invoicePresent
     local shown = state.invoiceVisible
@@ -898,29 +1102,49 @@ local function settleInvoicePresence(self, held, visible, complete, hold)
         end
         table.sort(gone)
         local taken = {}
+        -- The proof of a letter that still stands emptied is for that one.
+        local standing = {}
+        for _, mail in pairs(visible) do
+            for _, reach in ipairs(mail.emptied and { 0, -1, 1 } or {}) do
+                if spendInvoiceTake(takes, mail.tuple, mail.bucket + reach) then
+                    standing[#standing + 1] = { mail.tuple, mail.bucket + reach }
+                    break
+                end
+            end
+        end
+        noteAnswered()
         for _, reach in ipairs({ 0, -1, 1 }) do
             for _, preImage in ipairs(gone) do
                 local mail = shown and shown[preImage]
                 if mail and not taken[preImage]
-                    and spendInvoiceTake(takes, mail.tuple, mail.bucket + reach) then
+                    and (spendInvoiceTake(takes, mail.tuple, mail.bucket + reach)
+                        or not state.invoiceShows and spendAsked(mail.tuple, mail.bucket + reach)) then
                     taken[preImage] = true
                 end
             end
         end
+        for _, credit in ipairs(standing) do creditInvoiceTake(credit[1], credit[2]) end
         for _, preImage in ipairs(gone) do
             if complete or taken[preImage] then
                 retireInvoice(self, preImage)
+                -- Its take is settled too, and must not retire another once the purse tells of it.
+                local mail = not taken[preImage] and shown and shown[preImage]
+                for _, reach in ipairs(mail and { 0, -1, 1 } or {}) do
+                    if spendAsked(mail.tuple, mail.bucket + reach, true) then break end
+                end
             else
                 held[preImage] = true
+                if shown then visible[preImage] = shown[preImage] end
             end
         end
     end
     state.invoicePresent = held
     state.invoiceVisible = visible
+    dropSpentTakes(visible)
 end
 
--- The oldest go first past the cap, and are counted.
-local function holdInvoices(pass, partial)
+-- The oldest go first past the cap, and count as refused: nothing will book them.
+local function holdInvoices(self, pass, partial)
     if #pass.queued == 0 then return end
     local store = HELD.store(true)
     if not store then return end
@@ -932,7 +1156,7 @@ local function holdInvoices(pass, partial)
     end
     while #store.rows > MAX_HELD_INVOICES do
         table.remove(store.rows, 1)
-        store.dropped = faultCount(store.dropped) + 1
+        bumpFault(self, "ledgerInvoiceRefusals")
     end
 end
 
@@ -940,8 +1164,10 @@ end
 -- settled, or the whole inbox would be retired. The client also answers an empty list between
 -- `MAIL_SHOW` and the real one, so an empty reading before the visit's first mail waits.
 local function flushInvoicePass(self, pass, truncated, empty)
+    state.invoiceRead = {}
     if pass.serverNow then
         local held, visible = resolveInvoiceIdentities(self, pass)
+        for _, candidate in ipairs(pass.candidates) do state.invoiceRead[candidate.suffix] = true end
         local complete = not truncated and not pass.partial and pass.readable
         if empty and not state.listRead then
             local first = state.emptyUnsettled
@@ -953,7 +1179,7 @@ local function flushInvoicePass(self, pass, truncated, empty)
         end
     end
     local partial = truncated or pass.partial
-    if pass.hold then return holdInvoices(pass, partial) end
+    if pass.hold then return holdInvoices(self, pass, partial) end
     for i = 1, #pass.queued do
         local details = pass.queued[i]
         details.inboxTruncated = partial
@@ -1027,7 +1253,6 @@ bookHeld = function(self, prefix)
         else
             bumpFault(self, "ledgerInvoiceRefusals")
             if ok and HELD.FINAL[why] then
-                store.dropped = faultCount(store.dropped) + 1
                 gone[details] = true
             else
                 refused[details] = true
@@ -1064,14 +1289,40 @@ local function writeMailGold(self, entry, copper, stamp, truncated)
     if self.RecordGoldSample then self:RecordGoldSample(entry.gold, entry.mailGoldAt, entry.mailGold, entry.mailGoldTruncated) end
 end
 
--- Longer than the list ever takes to follow `MAIL_SHOW`; an empty reading this old was the inbox's
--- real answer.
+--- Whether an answer that the client may have given too early has stood for `seconds`. `first.at` keeps when it came
+--- first; the caller clears it for another visit and for a better answer. `look` is called once the time is over.
+function BBB.AnswerStands(first, seconds, look)
+    local now = nowSeconds()
+    if first.at == nil then
+        first.at = now
+        BBB.ClientAfter(seconds, function()
+            if first.at ~= now then return end
+            -- The timer's word stands, however the clock rounds.
+            first.at = -math.huge
+            look()
+        end)
+    end
+    return now - first.at >= seconds
+end
+
+-- Until a visit's list is there the client may answer an empty one. `Bought.lua` waits as long.
+local EMPTY_LIST_SECONDS = 3
+
+--- Whether the empty list of a visit that has shown no letter yet is the mailbox's own by now.
+function BBB.InboxStandsEmpty(first, look)
+    return BBB.AnswerStands(first, EMPTY_LIST_SECONDS, look)
+end
+
+-- The invoices wait longer, or for the visit's end: a mail believed gone too early is booked twice.
 local EMPTY_READING_HOLD_SECONDS = 30
 
 local function settleEmptyReading(self)
     local empty = state.emptyUnsettled
     state.emptyUnsettled = nil
-    if empty then settleInvoicePresence(self, {}, {}, empty.complete, empty.hold) end
+    if not empty then return end
+    -- A visit can end before its list came, and then the empty answer is no evidence beside a take's own.
+    local stood = nowSeconds() - (empty.at or math.huge) >= EMPTY_READING_HOLD_SECONDS
+    settleInvoicePresence(self, {}, {}, empty.complete and stood, empty.hold)
 end
 
 -- Whether the game deletes this letter when it runs out instead of sending it back. Asked once a
@@ -1096,6 +1347,7 @@ local function sweepInbox(self, atClose)
     if not ok then return end
     local n = readCount(rawNum)
     if not n then return end
+    if atClose and n == 0 then rawTotal = state.emptied or rawTotal end
     -- No total is no sign of missing mails.
     local total = readCount(rawTotal) or n
     -- A zero from a mailbox that is not open is not an empty mailbox.
@@ -1122,19 +1374,21 @@ local function sweepInbox(self, atClose)
     local copper = 0
     local read, refused = 0, 0
     local letters = {}
+    local looked = invoices and #state.invoiceAsked > 0 and identityClock()
+    local stood = {}
     -- When a letter runs out, for `MailNotices.lua` and `MailOnWay.lua` (Retail and WoW Forever).
     local dated = type(self.MailEndsObserveInbox) == "function" and self:ServerNow() or nil
     for i = 1, walk do
         -- packageIcon, stationeryIcon, sender, subject, money, CODAmount, daysLeft, itemCount,
         -- wasRead, wasReturned, textCreated, canReply, isGM
-        local headerOk, _, _, rawSender, rawSubject, rawMoney, rawCod, rawDaysLeft,
-            rawItemCount, _, rawWasReturned, _, rawCanReply, rawIsGM =
-            BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
-        -- Some clients answer nil for no money; a value that is present but invalid is a refusal.
+        local headerOk, silent, _, _, rawSender, rawSubject, rawMoney, rawCod, rawDaysLeft,
+            rawItemCount, _, rawWasReturned, _, rawCanReply, rawIsGM = BBB.InboxHeader(i)
+        -- A sum left out counts as none here, though no client is known to leave one out. One that is present
+        -- but invalid is a refusal.
         local money = (rawMoney == nil) and 0 or readCopper(rawMoney)
         local cod = (rawCod == nil) and 0 or readCopper(rawCod)
         -- `headerOk and money and cod` would be a number, not a boolean.
-        local answered = headerOk and money ~= nil and cod ~= nil
+        local answered = headerOk and not silent and money ~= nil and cod ~= nil
         -- Only a header that answered something lets a missing count mean "nothing attached".
         local spoke = rawSender ~= nil or rawSubject ~= nil or rawMoney ~= nil or rawCod ~= nil
             or rawDaysLeft ~= nil
@@ -1151,8 +1405,12 @@ local function sweepInbox(self, atClose)
                 letter.lost = cod == 0 and (money > 0 or letter.count > 0) and deletedAtEnd(i, letter)
             end
         end
+        if answered and looked and i <= state.invoiceReach then
+            stood[#stood + 1] = emptiedLetter(looked, rawSender, rawSubject, money, rawDaysLeft, rawItemCount)
+        end
         if not answered then
             refused = refused + 1
+            if silent and attachments then observeAttachments(attachments, i, nil, { items = {} }, true, false) end
         elseif cod > 0 then
             -- A cash-on-delivery mail is not the player's until paid, so its gold and items do not
             -- count.
@@ -1167,7 +1425,7 @@ local function sweepInbox(self, atClose)
         if answered and invoices then
             observeInvoice(self, invoices, i, rawSender, rawSubject,
                 -- Absent, not 0, so that a ledger row can tell "never said" from no money.
-                (rawMoney == nil) and nil or money,
+                rawMoney ~= nil and money or nil,
                 rawDaysLeft, rawItemCount, rawWasReturned)
         end
     end
@@ -1177,17 +1435,28 @@ local function sweepInbox(self, atClose)
 
     -- Before the checks below, which guard the gold: an invoice left unread here may be lost for
     -- good.
+    if looked then proveInvoiceTakes(stood) end
     if invoices then flushInvoicePass(self, invoices, truncated, n == 0) end
-    if n > 0 then state.listRead, state.emptyUnsettled = true, nil end
+    if n > 0 then state.listRead, state.empty.at, state.emptyUnsettled = true, nil, nil end
+    local visit = state
+    local early = n == 0 and not visit.listRead and not BBB.InboxStandsEmpty(visit.empty, function()
+        if state == visit and visit.mailOpen then sweepInbox(self) end
+    end)
 
-    -- Only a walk over every mail the client holds may tell the history that a letter left.
+    -- Only a walk over every mail the client holds may tell the history that a letter left. An early
+    -- empty list goes to the history, which loses nothing by it, and to `Bought.lua`, which waits itself.
     local whole = refused == 0 and walk == n and state.mailOpen
     if whole then
         addonAnswer(self, "MailHistoryObserveInbox", letters, readCount(rawTotal))
-        addonAnswer(self, "MailEndsObserveInbox", letters)
+        if not early then addonAnswer(self, "MailEndsObserveInbox", letters) end
         addonAnswer(self, "MailOnWayReturned", letters)
-        addonAnswer(self, "GoldSourcesObserveInbox", letters, readCount(rawTotal))
+        if not early then addonAnswer(self, "GoldSourcesObserveInbox", letters, readCount(rawTotal)) end
         addonAnswer(self, "BoughtObserveInbox", letters, readCount(rawTotal))
+    end
+    -- Looked at again once it has stood, so no sweep is owed.
+    if early then
+        state.rescanArmed = false
+        return
     end
 
     -- The mailbox answered but no mail did, so the stored readings are the better ones.
@@ -1246,16 +1515,20 @@ end
 -- sweep still owed, or gold just taken could be missing from both the purse's and the mail's
 -- figure.
 local function rescanInboxThrottled(self)
+    noteAnswered()
     -- Never 0, which would remove the throttle.
     local throttle = math.max(0, BBB.StoredBound(BBB.MAIL_RESCAN_THROTTLE, 0.5))
     local last = state.rescanAt
-    if not last or (nowSeconds() - last) >= throttle then
+    -- Until the visit has shown a letter each update may be the list, and an empty one costs nothing.
+    if not last or not state.listRead or (nowSeconds() - last) >= throttle then
         state.rescanAt = nowSeconds()
         sweepInbox(self)
         return
     end
+    proveInvoiceTakes()
     -- What the open inbox says now, for a close before the sweep that is owed.
-    state.emptied = state.listRead and readCount(BBB.ClientCall(_G.GetInboxNumItems)) == 0
+    local listed, held = select(2, BBB.ClientCallAll(_G.GetInboxNumItems))
+    state.emptied = state.listRead and readCount(listed) == 0 and (readCount(held) or 0)
     if state.rescanArmed then return end
     state.rescanArmed = true
     -- Another character replaces `state`, so the callback checks that it is still the one it was
@@ -1273,6 +1546,12 @@ local function rescanInboxThrottled(self)
     end)
 end
 
+readBeforeTake = function()
+    if BBB.LEDGER_ENABLED == false then return end
+    state.rescanAt = nowSeconds()
+    sweepInbox(BBB)
+end
+
 -- ── The observer's wiring ───────────────────────────────────────────────────
 -- A frame of our own, because AceEvent keeps one callback per addon and event. `MAIL_SUCCESS` and
 -- `CLOSE_INBOX_ITEM` are heard because `MAIL_INBOX_UPDATE` can be late after a take, a return or a
@@ -1284,6 +1563,8 @@ local MAILBOX_EVENTS = {
     { event = "MAIL_INBOX_UPDATE", method = "OnMailInboxUpdate" },
     { event = "MAIL_SUCCESS", method = "OnMailInboxChanged" },
     { event = "CLOSE_INBOX_ITEM", method = "OnMailInboxChanged" },
+    { event = "MAIL_FAILED", method = "OnMailFailed" },
+    { event = "PLAYER_MONEY", method = "OnMailMoney" },
 }
 local MAILBOX_METHOD = {}
 for _, row in ipairs(MAILBOX_EVENTS) do MAILBOX_METHOD[row.event] = row.method end
@@ -1364,16 +1645,19 @@ function BBB:OnMailEnteringWorld()
     state.mailOpen = false
     state.inboxVouched = false
     state.listRead = false
-    state.invoiceTakes = {}
+    state.invoiceAsked, state.invoiceEmptied, state.invoiceReach, state.invoiceLate = {}, {}, 0, {}
 end
 
 function BBB:OnMailShow()
     claimStateFor(self:GetCharacterKey())
     state.mailOpen = true
+    state.purse = readCopper(BBB.ClientCall(_G.GetMoney))
+    if #state.invoiceLate == 0 then state.untold = 0 end
     -- `MAIL_SHOW` is only the request, which Blizzard's own window makes; `MAIL_INBOX_UPDATE` is
     -- the answer.
     state.inboxVouched = false
     state.listRead = false
+    state.empty.at = nil
     state.rescanAt = nil
     state.deletes = nil
     -- No sweep here: the inbox reads 0 mails until the answer comes, and that zero would be
@@ -1389,6 +1673,20 @@ function BBB:OnMailInboxUpdate()
     rescanInboxThrottled(self)
 end
 
+-- A refusal does not name its take, so none that waits counts without its proof any more.
+function BBB:OnMailFailed()
+    for _, ask in ipairs(state.invoiceAsked) do ask.doubted = true end
+end
+
+function BBB:OnMailMoney()
+    local was, now = state.purse, readCopper(BBB.ClientCall(_G.GetMoney))
+    state.purse = now
+    if not was or not now or now <= was then return end
+    local told = math.min(now - was, state.untold)
+    state.untold = state.untold - told
+    if now - was > told then proveLateTakes(now - was - told) end
+end
+
 -- A take, return or delete changed the inbox.
 function BBB:OnMailInboxChanged()
     claimStateFor(self:GetCharacterKey())
@@ -1402,13 +1700,16 @@ function BBB:OnMailClosed()
     -- Before `mailOpen` drops, while the inbox may still answer.
     if state.rescanArmed and state.mailOpen then sweepInbox(self, true) end
     settleEmptyReading(self)
+    -- An empty visit in between leaves the takes of the one before it waiting.
+    if #state.invoiceAsked > 0 then
+        state.invoiceLate, state.invoiceShutAt = state.invoiceAsked, nowSeconds()
+    end
+    state.invoiceAsked, state.invoiceEmptied, state.invoiceReach = {}, {}, 0
     addonAnswer(self, "MailHistoryClosed")
     state.rescanArmed = false
     state.mailOpen = false
     state.inboxVouched = false
     state.listRead = false
-    -- A take nothing answered must not retire a mail that the next visit merely stops showing.
-    state.invoiceTakes = {}
 end
 
 --- For a take no sweep saw: `copper` reached the purse at `at` (`GetTime`) after the mailbox
@@ -1445,15 +1746,16 @@ function BBB:BookHeldInvoices()
     return bookHeld(self, prefix)
 end
 
---- How many wait, how many the cap dropped, and whether a purchase is among them.
+--- How many wait, whether a purchase is among them, and whether they wait for the realm or the faction. A full
+--- ledger holds them too.
 function BBB:HeldInvoiceCount()
     local store = HELD.store(false)
-    if not store then return 0, 0, false end
+    if not store then return 0, false, false end
     local buyer = false
     for _, held in ipairs(store.rows) do
         if type(held) == "table" and held.t == "buyer" then buyer = true end
     end
-    return #store.rows, faultCount(store.dropped), buyer
+    return #store.rows, buyer, not addonAnswer(self, "GetUploadRealmName") or HELD.noFaction(self)
 end
 
 -- Counts for the Ledger's footer and `/bbb probe`; nothing here may name a sum or another player.
@@ -1461,16 +1763,11 @@ end
 function BBB:MailInvoiceState()
     return {
         api = type(self.ledgerInvoiceApi) == "string" and self.ledgerInvoiceApi or "unread",
-        wired = mailboxFrame ~= nil,
         arityFaults = faultCount(self.ledgerInvoiceArityFaults),
         tempInvoicesSeen = faultCount(self.ledgerTempInvoicesSeen),
         unkeyableNoServerClock = faultCount(self.ledgerUnkeyableObservations),
         returnsUnreconciled = faultCount(self.ledgerReturnsUnreconciled),
         rows = faultCount(self.ledgerInvoiceRows),
         refused = faultCount(self.ledgerInvoiceRefusals),
-        claimedByGuidedBuy = faultCount(self.ledgerInvoicesClaimed),
-        -- Stored, unlike the other counts, which last for the session.
-        held = (self:HeldInvoiceCount()),
-        heldDropped = select(2, self:HeldInvoiceCount()),
     }
 end

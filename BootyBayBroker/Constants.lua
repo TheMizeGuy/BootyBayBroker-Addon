@@ -3,8 +3,6 @@
 
 local ADDON_NAME, BBB = ...
 
-BBB.ADDON_NAME = ADDON_NAME
-
 local GetAddOnMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or _G.GetAddOnMetadata
 -- As the client read it when this session loaded.
 local manifestVersion = GetAddOnMetadata and GetAddOnMetadata(ADDON_NAME, "Version")
@@ -12,7 +10,7 @@ BBB.version = manifestVersion or "dev"
 
 -- ci.yml, the packager and test_toc.lua read this line as text and hold it equal to every TOC's `##
 -- Version:`.
-BBB.PACKAGE_VERSION = "0.101.1"
+BBB.PACKAGE_VERSION = "0.102.2"
 
 -- What each file hands to Introspect.lua, which loads last and takes this table.
 BBB._seams = {}
@@ -310,6 +308,33 @@ function BBB.SafeEcho(token, limit)
         token = token:sub(1, cut)
     end
     return token
+end
+
+-- In tenths of an average letter, so that sums stay whole. A Korean syllable is 0.85 of the font size
+-- wide in the game's Korean face, a small Latin letter 0.48; Chinese characters are a little wider.
+-- Both start with one of the bytes 227 to 237.
+local LETTER, WIDE = 10, 18
+
+-- How much of a line a text takes, in letters. Colour and link codes take nothing, an icon one letter.
+function BBB.LettersWide(text)
+    text = tostring(text):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    text = text:gsub("|T.-|t", "#"):gsub("|A.-|a", "#"):gsub("|H.-|h", ""):gsub("|h", "")
+    text = text:gsub("||", "|")
+    local _, all = text:gsub("[^\128-\191]", "")
+    local _, wide = text:gsub("[\227-\237]", "")
+    return ((all - wide) * LETTER + wide * WIDE) / LETTER
+end
+
+-- A plain text cut on a character's edge to `letters` letters, the ellipsis included.
+function BBB.ClipLetters(text, letters)
+    if BBB.LettersWide(text) <= letters then return text end
+    local room, out = math.floor(letters * LETTER + 0.5) - LETTER, {}
+    for char in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+        room = room - (char:find("^[\227-\237]") and WIDE or LETTER)
+        if room < 0 then break end
+        out[#out + 1] = char
+    end
+    return table.concat(out) .. "…"
 end
 
 -- For comparing names without case. `lower()` alone leaves accented and Cyrillic capitals.
@@ -685,10 +710,6 @@ local REGION_BY_ID = {
     [81] = "US", [82] = "KR", [83] = "EU", [84] = "TW", [85] = "CN",
 }
 
--- WoW Forever's beta answers region 90 on its US test portal. Before launch those players are the
--- whole population, so it counts as US.
-local FOREVER_TEST_REGION_BY_ID = { [90] = "US" }
-
 -- WoW Forever's own region ids. 91, labelled US, is left out: no client has been seen to answer it.
 local FOREVER_FAMILY_REGION_BY_ID = { [92] = "KR", [93] = "EU", [94] = "TW", [95] = "CN" }
 
@@ -696,6 +717,9 @@ local FOREVER_PTR_REGION_ID = 70
 
 -- Installed by Identity.lua, which only the Retail and WoW Forever TOC loads; nil elsewhere.
 local identityLadder
+
+-- Installed by ForeverRegion.lua, which only WoW Forever loads.
+local judgeRegion
 
 local foreverRowRegion, isPublicTestClient
 
@@ -706,22 +730,15 @@ local function ladderAnswer(read, self, ...)
     return nil
 end
 
--- WoW Forever's launch, 2026-11-04 23:00 UTC. From then on a beta or test client is a copy beside
--- the live game and must not upload.
-local FOREVER_BETA_UPLOAD_UNTIL = 1793833200
-
-local function foreverBetaWindowOpen()
-    local now = BBB:ServerNow()
-    return type(now) == "number" and now < FOREVER_BETA_UPLOAD_UNTIL
-end
-
 -- The region the desktop app read from the install, for when the client's own id is unknown. Looked
 -- up at call time because Bridge.lua loads later.
 local function helperClientRegion()
     local f = BBB.HelperClientRegion
     if type(f) ~= "function" then return nil end
     local ok, region = pcall(f, BBB)
-    if ok and (region == "US" or region == "EU") then return region end
+    if ok and (region == "US" or region == "EU" or region == "KR" or region == "TW") then
+        return region
+    end
     return nil
 end
 
@@ -747,6 +764,25 @@ local function foreverRegionAfterId(id, ptr)
     if g then return g, "realm" end
     if f and f ~= "EU" then return f, "family" end
     return nil, "none"
+end
+
+-- Looked up at call time because Bridge.lua loads later.
+local function foreverRegionOpen(region)
+    local f = BBB.ForeverRegionOpen
+    if type(f) ~= "function" then return false end
+    local ok, open = pcall(f, BBB, region)
+    return ok and open == true
+end
+
+-- Taiwan's client can call itself Korean, so ForeverRegion.lua judges a WoW Forever answer that names
+-- either of the two. Not on Hardcore (`prefix`), which shares nothing. The third result is false
+-- while the region is only supposed, and nil where nothing was judged.
+local function judgedRegion(code, via, prefix)
+    if judgeRegion == nil or prefix ~= "" or (code ~= "KR" and code ~= "TW")
+        or BBB:GetGameVersion() ~= "forever" then
+        return code, via
+    end
+    return judgeRegion(code, via)
 end
 
 -- When true, WoW Forever uploads stop while the client cannot say whether the character is
@@ -837,15 +873,13 @@ function BBB:GetRegionKey()
     -- Must resolve as `GetUploadRegionKey` does, or delivered prices are looked up under the wrong
     -- region.
     if not code and (ok or identityLadder) and BBB:GetGameVersion() == "forever" then
-        if foreverBetaWindowOpen() then code = FOREVER_TEST_REGION_BY_ID[id] end
-        if not code then
-            -- A guessed region only where the upload key would accept it too.
-            local found, via = foreverRegionAfterId(id, isPublicTestClient())
-            if via == "app" or (found and specialModePrefix() ~= nil) then code = found end
-        end
+        -- A guessed region only where the upload key would accept it too.
+        local found, via = foreverRegionAfterId(id, isPublicTestClient())
+        if via == "app" or (found and specialModePrefix() ~= nil) then code = found end
     end
     -- An unreadable ruleset still gives a name to show here.
-    return (specialModePrefix() or "") .. (code or "US")
+    local prefix = specialModePrefix() or ""
+    return prefix .. (judgedRegion(code, nil, prefix) or "US")
 end
 
 -- The desktop app also installs into test and beta clients, whose region ids look live. A client
@@ -862,15 +896,13 @@ function BBB:IsPublicTestClient()
     return isPublicTestClient()
 end
 
--- The upload region and what gave it: "id", "app", "realm", "family", "conflict" (the client's id
--- and its realm disagree) or "none".
+-- The upload region, what gave it and `judgedRegion`'s third answer. It came from "id", "app",
+-- "realm", "family", "conflict" (the client's id and its realm disagree) or "none", and in Korea
+-- and Taiwan also from "battlenet" or "language".
 local function resolveUploadRegion()
-    -- Test clients may not upload, except WoW Forever's beta before launch, which has no live
-    -- realms to be confused with.
+    -- A test client uploads nothing: its realms are copies beside the live game.
+    if isPublicTestClient() then return nil, "none" end
     local forever = BBB:GetGameVersion() == "forever"
-    local foreverBeta = forever and foreverBetaWindowOpen()
-    local ptr = isPublicTestClient()
-    if ptr and not foreverBeta then return nil, "none" end
     -- Until its build is read, a WoW Forever client that answers MAINLINE would upload as Retail.
     if identityLadder and BBB.INTERFACE == nil then return nil, "none" end
     local f, ok, id = _G.GetCurrentRegion, false, nil
@@ -880,17 +912,16 @@ local function resolveUploadRegion()
     end
     id = ok and BBB.PlainValue(id) or nil
     local code, via = id and REGION_BY_ID[id] or nil, "id"
-    if not code and foreverBeta then
-        code = FOREVER_TEST_REGION_BY_ID[id]
-    end
     if not code and forever then
-        code, via = foreverRegionAfterId(id, ptr)
+        code, via = foreverRegionAfterId(id)
     end
     if not code then return nil, via == "conflict" and via or "none" end
     -- Nil only under `FOREVER_RULESET_FAIL_CLOSED`.
     local prefix = specialModePrefix()
     if prefix == nil then return nil, "none" end
-    return prefix .. code, via
+    local settled
+    code, via, settled = judgedRegion(code, via, prefix)
+    return prefix .. code, via, settled
 end
 
 local function uploadRegionKey()
@@ -905,6 +936,21 @@ end
 function BBB:RegionVia()
     local _, via = resolveUploadRegion()
     return via
+end
+
+--- Whether the region is only supposed, or its market has no name yet, which only WoW Forever's
+--- Korea and Taiwan know. What is known then prices this game, and nothing is kept for upload.
+function BBB:RegionUnsettled()
+    local _, _, settled = resolveUploadRegion()
+    return settled == false
+end
+
+--- The `regionCertain` that stands beside `region` in what is saved for upload
+--- (docs/wire-contract.md): true in WoW Forever's Korea and Taiwan once the region is settled, nil
+--- everywhere else.
+function BBB:RegionCertain()
+    local _, _, settled = resolveUploadRegion()
+    return settled == true or nil
 end
 
 -- Call a client function that may be missing, replaced by another addon or raise. Returns false
@@ -923,6 +969,14 @@ end
 
 BBB.ClientCall = clientCall
 BBB.ClientCallAll = clientCallAll
+
+local function headerAnswer(ok, ...) return ok, ok and select("#", ...) < 2, ... end
+
+--- GetInboxHeaderInfo's answer behind two of ours: whether it did not raise, and whether it was silent. A
+--- header without a row says nothing, not even that its letter holds no gold.
+function BBB.InboxHeader(index)
+    return headerAnswer(clientCallAll(_G.GetInboxHeaderInfo, index))
+end
 
 --- A refusal by the client is remembered per build, since the next build may allow it.
 function BBB.ClientBuild()
@@ -983,7 +1037,8 @@ local function readPlayerName(self)
 end
 
 -- Rejects what a client answers for a character it cannot name yet, so nothing is saved under it.
-local CHARACTER_NAME_MAX_BYTES = 64
+-- A first name and a surname in Korean or Chinese letters, of three bytes each, take over 64.
+local CHARACTER_NAME_MAX_BYTES = 96
 
 local function characterNamed(name)
     if #name > CHARACTER_NAME_MAX_BYTES or name:find("%c") or name:find("^[%d%p%s]+$") then
@@ -1083,9 +1138,8 @@ function BBB:GetUploadFaction()
         end
         return nil
     end
-    if type(faction) == "string" then return faction end
     -- Any other type would raise when joined into a key.
-    if type(faction) == "number" and not identityLadder then return faction end
+    if type(faction) == "string" then return faction end
     return nil
 end
 
@@ -1201,27 +1255,6 @@ function BBB:RegionRealmId()
     return type(guid) == "string" and guidRealmId(guid) or heldRealmId
 end
 
--- The realm a WoW Forever GUID names, or nil where its region is not this client's. A found name is
--- kept for the session because every price read asks; a miss is not, so a late GUID still counts.
-local guidSeen, guidRealm
-local function foreverRealmByGuid(self)
-    if self:GetGameVersion() ~= "forever" then return nil end
-    local guid = BBB.PlainValue(clientCall(_G.UnitGUID, "player"))
-    if type(guid) ~= "string" or guid == guidSeen then return guidRealm end
-    local id = tonumber(guid:match("^Player%-(%d+)%-"))
-    if not id then return nil end
-    for region, rows in pairs(FOREVER_REALM_BY_GUID_ID) do
-        local name = rows[id]
-        if name then
-            local here = self:GetUploadRegionKey()
-            if type(here) ~= "string" or here:match("%u%u$") ~= region then return nil end
-            guidSeen, guidRealm = guid, name
-            return name
-        end
-    end
-    return nil
-end
-
 -- The normalized realm name, or nil for what is no name: digits only (a client has answered a realm
 -- id) or a placeholder word.
 local REALM_NAME_MAX_BYTES = 64
@@ -1240,9 +1273,12 @@ function BBB.PlausibleRealmName(v)
     return name
 end
 
--- Identity.lua takes this table when it loads.
+-- ForeverRegion.lua adds to this table, and Identity.lua takes it off `BBB` when it loads.
 BBB._identityShared = {
     rows = FOREVER_REALM_BY_GUID_ID,
+    realmId = realmIdNow,
+    regionOf = function(id) return REGION_BY_ID[id] or FOREVER_FAMILY_REGION_BY_ID[id] end,
+    judge = function(judge) judgeRegion = judge end,
     install = function(ladder) identityLadder = ladder end,
 }
 
@@ -1253,7 +1289,6 @@ function BBB:GetUploadRealmName()
     if identityLadder then return ladderAnswer("upload", self) end
     return nonEmptyString(BBB.PlainValue(clientCall(_G.GetNormalizedRealmName)))
         or normalizedRealmFrom(BBB.PlainValue(clientCall(_G.GetRealmName)))
-        or normalizedRealmFrom(foreverRealmByGuid(self))
 end
 
 -- May also be a realm remembered from before. For local keys and price lookups, never an upload.
@@ -1273,7 +1308,7 @@ function BBB:GetDisplayRealmName()
     if identityLadder then return ladderAnswer("display", self) end
     local name = BBB.PlainValue(clientCall(_G.GetRealmName))
     if type(name) == "string" and not name:match("^%s*$") then return name end
-    return foreverRealmByGuid(self)
+    return nil
 end
 
 local IDENTITY_PARTS = {
@@ -1295,7 +1330,7 @@ end
 --- - realm: "first-hand", "recalled", "conflict" or "unresolved"
 --- - source: "client", "guid", "client+guid", "witness" (saved record), "legacy" (older stores) or
 ---   nil
---- - note: "moved", "mismatch", "uncorroborated", "unnamed" or nil
+--- - note: "moved", "mismatch", "uncorroborated", "unnamed", "region" (only supposed) or nil
 --- - missing: which of realm, region, faction and name cannot key an upload
 function BBB:IdentityState(fresh)
     local state
@@ -1335,6 +1370,17 @@ end
 
 function BBB:ServerNow()
     return clockFrom(_G.GetServerTime) or clockFrom(_G.time)
+end
+
+-- The server's clock and the PC's, which `ServerNow` falls back to, may be some seconds apart.
+local CLOCKS_APART_SECONDS = 60
+
+-- Whether a kept time can be one that has been. `ServerNow` may have read a wrong PC clock when it was
+-- kept, and one ahead of the clock now would outrank everything that comes until then.
+function BBB:HasPassed(at)
+    if type(at) ~= "number" then return false end
+    local now = self:ServerNow()
+    return now == nil or at <= now + CLOCKS_APART_SECONDS
 end
 
 -- Uses `self` so a copy of the addon table can redirect it.
@@ -1400,9 +1446,9 @@ local function isCharacterRegion(region)
     return region == "US" or region == "EU" or region == "KR" or region == "TW"
 end
 
--- The website has WoW Forever for US and EU only.
+-- WoW Forever's lanes: US and EU, and KR and TW while the website has opened them.
 local function isForeverUploadRegion(region)
-    return isBaseRegion(region)
+    return isBaseRegion(region) or foreverRegionOpen(region)
 end
 
 function BBB:IsScanUploadSupported(region)
@@ -1441,16 +1487,28 @@ function BBB:ForeverRulesetHardcore()
     return foreverRulesetPrefix() == "HC-"
 end
 
--- Whether `key` fits the ruleset the client reports now. Ask before every saved write: a character
--- may turn out to be Hardcore after the session was keyed. The second result is true for a
--- contradiction and false for an unreadable ruleset.
+-- Whether `key` names the region that Korea and Taiwan are told apart by now. The one supposed when
+-- the key was made may have been the other.
+local function regionAgrees(key)
+    if judgeRegion == nil or not (foreverRegionOpen("KR") or foreverRegionOpen("TW")) then
+        return true
+    end
+    local keyed = key:match("^HC%-(%u%u)") or key:match("^(%u%u)")
+    if keyed ~= "KR" and keyed ~= "TW" then return true end
+    local here = baseCharacterRegion(uploadRegionKey())
+    return here == keyed or (here ~= "KR" and here ~= "TW")
+end
+
+-- Whether `key` fits the ruleset and the region the client reports now. Ask before every saved
+-- write: a character may turn out to be Hardcore, or Taiwanese, after the session was keyed. The
+-- second result is true for a contradiction and false for an unreadable ruleset.
 function BBB:RulesetAgrees(key)
     if clientCall(self.GetGameVersion, self) ~= "forever" then return true, false end
     local prefix = foreverRulesetPrefix()
     if prefix == nil then return false, false end
     if type(key) ~= "string" then return true, false end
     local keyed = key:find("^HC%-") ~= nil
-    if keyed == (prefix == "HC-") then return true, false end
+    if keyed == (prefix == "HC-") and regionAgrees(key) then return true, false end
     return false, true
 end
 
@@ -1466,7 +1524,7 @@ function BBB:IsCharacterUploadSupported(region)
     return version == "classic-era" and sodRegion ~= nil and isCharacterRegion(sodRegion)
 end
 
--- The Black Market came with Mists, so WoW Forever has none.
+-- WoW Forever's Black Market is not recorded: BlackMarket.lua does not load there.
 function BBB:IsBmahUploadSupported(region)
     local version = self:GetGameVersion()
     region = region or self:GetUploadRegionKey()
@@ -1498,9 +1556,9 @@ function BBB:CanReceivePriceDelivery(region)
 end
 
 -- Markets the website does not price, where the player's own scan still prices tooltips: plain and
--- Hardcore Era, WoW Forever in KR and TW, and WoW Forever Hardcore while the switch here is on.
--- Such a scan never leaves this PC. Era needs an interface number too, because a client that names
--- no build also reads as Era.
+-- Hardcore Era, WoW Forever in KR and TW until the website opens them, and WoW Forever Hardcore
+-- while the switch here is on. Such a scan never leaves this PC. Era needs an interface number too,
+-- because a client that names no build also reads as Era.
 if BBB.HARDCORE_OWN_SCAN_ENABLED == nil then BBB.HARDCORE_OWN_SCAN_ENABLED = true end
 function BBB:LocalSweepOnlyMarket(region)
     local version = self:GetGameVersion()
@@ -1511,7 +1569,7 @@ function BBB:LocalSweepOnlyMarket(region)
         if hardcore then
             return self.HARDCORE_OWN_SCAN_ENABLED == true and isCharacterRegion(hardcore)
         end
-        return region == "KR" or region == "TW"
+        return (region == "KR" or region == "TW") and not foreverRegionOpen(region)
     end
     if version ~= "classic-era" or not currentInterface() then return false end
     return isCharacterRegion(region:match("^HC%-(%u%u)$") or region)
@@ -1546,8 +1604,8 @@ function BBB:HasSweepLane(region)
     return ok and ownScan == true
 end
 
--- Set this to "price_moved" for a server that does not know "below_min".
-BBB.AH_SKIP_REASON_BELOW_MIN = BBB.AH_SKIP_REASON_BELOW_MIN or "below_min"
+-- Why a post under the min price is skipped, in the word the receipt carries to the website.
+BBB.AH_SKIP_REASON_BELOW_MIN = "below_min"
 
 -- Not translated: the locales may be missing too.
 BBB.LIBS_MISSING_MESSAGE = "|cffff5555BootyBayBroker:|r embedded libraries missing"
@@ -1606,8 +1664,8 @@ end
 
 -- ── Professions: limits ──
 --   Large enough for a maxed character with every expansion. Cutting a real account short would
---   make the website's craft queue change from login to login. Collectors.lua counts these against
---   the saved-variables budget.
+--   make the website's craft queue change from login to login. Change them only against the saved
+--   file's budget (Collectors.lua).
 BBB.PROFESSIONS_MAX_RECIPES_PER_CHARACTER = 2500
 BBB.PROFESSIONS_MAX_SKILL_LINES = 24
 -- Bytes: seven digits and a comma per recipe. On Classic clients and WoW Forever one line holds a
@@ -1703,23 +1761,6 @@ end
 
 -- ── Labels for the website's codes ──
 local WORKFLOW_ENUM_LABELS = {
-    duration = {
-        short = function() return BBB.LocaleLabel("CMD_TASKS_DURATION_SHORT", "short") end,
-        medium = function() return BBB.LocaleLabel("CMD_TASKS_DURATION_MEDIUM", "medium") end,
-        long = function() return BBB.LocaleLabel("CMD_TASKS_DURATION_LONG", "long") end,
-    },
-    cancel_rule = {
-        undercut = function()
-            return BBB.LocaleLabel("CMD_TASKS_CANCEL_RULE_UNDERCUT", "undercut")
-        end,
-        below_min = function()
-            return BBB.LocaleLabel("CMD_TASKS_CANCEL_RULE_BELOW_MIN", "below your min price")
-        end,
-        expiring = function()
-            return BBB.LocaleLabel("CMD_TASKS_CANCEL_RULE_EXPIRING", "expiring soon")
-        end,
-        all = function() return BBB.LocaleLabel("CMD_TASKS_CANCEL_RULE_ALL", "all listings") end,
-    },
     vendor_reason = {
         below_vendor = function()
             return BBB.LocaleLabel("CMD_TASKS_VENDOR_REASON_BELOW_VENDOR",
@@ -1747,10 +1788,6 @@ local WORKFLOW_ENUM_LABELS = {
                 "cheaper here than at the auction house")
         end,
     },
-    vendor_direction = {
-        sell = function() return BBB.LocaleLabel("CMD_TASKS_VENDOR_DIRECTION_SELL", "sell") end,
-        buy = function() return BBB.LocaleLabel("CMD_TASKS_VENDOR_DIRECTION_BUY", "buy") end,
-    },
     destroy_method = {
         mill = function() return BBB.LocaleLabel("CMD_TASKS_DESTROY_METHOD_MILL", "mill") end,
         prospect = function()
@@ -1770,54 +1807,7 @@ local WORKFLOW_ENUM_LABELS = {
             return BBB.LocaleLabel("CMD_TASKS_GATHER_VIA_BUY", "buy it at the auction house")
         end,
     },
-    invoice_type = {
-        buyer = function()
-            return BBB.LocaleLabel("CMD_TASKS_INVOICE_TYPE_BUYER", "you bought it")
-        end,
-        seller = function()
-            return BBB.LocaleLabel("CMD_TASKS_INVOICE_TYPE_SELLER", "you sold it")
-        end,
-    },
-    ledger_basis = {
-        client_event = function()
-            return BBB.LocaleLabel("CMD_TASKS_LEDGER_BASIS_CLIENT_EVENT",
-                "the game confirmed it")
-        end,
-        confirm_time_unverified = function()
-            return BBB.LocaleLabel("CMD_TASKS_LEDGER_BASIS_CONFIRM_TIME_UNVERIFIED",
-                "recorded at your click, unconfirmed")
-        end,
-        mail_invoice = function()
-            return BBB.LocaleLabel("CMD_TASKS_LEDGER_BASIS_MAIL_INVOICE",
-                "from the auction house invoice")
-        end,
-        bag_diff = function()
-            return BBB.LocaleLabel("CMD_TASKS_LEDGER_BASIS_BAG_DIFF",
-                "from what your bags changed by")
-        end,
-    },
-    coverage = {
-        observed = function() return BBB.LocaleLabel("CMD_TASKS_COVERAGE_OBSERVED", "seen") end,
-        partial = function()
-            return BBB.LocaleLabel("CMD_TASKS_COVERAGE_PARTIAL", "partly seen")
-        end,
-        not_observed = function()
-            return BBB.LocaleLabel("CMD_TASKS_COVERAGE_NOT_OBSERVED", "not seen yet")
-        end,
-        unsupported = function()
-            return BBB.LocaleLabel("CMD_TASKS_COVERAGE_UNSUPPORTED",
-                "the game does not offer it")
-        end,
-    },
 }
-
-BBB.WORKFLOW_ENUM_VOCABULARIES = {}
-for vocabulary, labels in pairs(WORKFLOW_ENUM_LABELS) do
-    local codes = {}
-    for code in pairs(labels) do codes[#codes + 1] = code end
-    table.sort(codes)
-    BBB.WORKFLOW_ENUM_VOCABULARIES[vocabulary] = codes
-end
 
 -- Nil for an unknown code, never the code itself.
 function BBB.WorkflowEnumLabel(vocabulary, code)
@@ -1875,8 +1865,7 @@ BBB.PROFESSIONS_MAX_IDS_SCANNED_PER_LINE = 4000
 -- Recipes sampled to see whether this client says which are learnt.
 BBB.PROFESSIONS_LEARNED_PROBE_ROWS = 16
 -- ── Item locations: limits ──
---   Here, not in Locations.lua, because Collectors.lua counts them on every edition, including
---   those that do not load that file.
+--   Change them only against the saved file's budget (Collectors.lua).
 
 -- Items per character. Past it the location is marked partial and truncated.
 BBB.LOCATIONS_MAX_KEYS_PER_CHARACTER = BBB.LOCATIONS_MAX_KEYS_PER_CHARACTER or 3000
@@ -1951,8 +1940,8 @@ BBB.CRAFT_AH_CUT_BPS = 500
 BBB.CRAFT_AH_CUT_NEUTRAL_BPS = 1500
 
 -- ── Limits of the stores the player owns ──
---   Kept on this PC and never uploaded; Collectors.lua counts them against the saved-variables
---   budget.
+--   Kept on this PC and never uploaded. Change them only against the saved file's budget
+--   (Collectors.lua).
 --   - what the player wrote (lists, rules, queues, history, settings) is never dropped: past the
 --     limit a new entry is refused, with a message
 --   - what the game can show again may be dropped
@@ -2033,7 +2022,7 @@ BBB.LEVELING_HELD_MAX_BYTES = 900
 -- view says so.
 BBB.VENDOR_HISTORY_MAX = 1500
 BBB.VENDOR_HISTORY_MAX_NAMES = 400
-BBB.VENDOR_HISTORY_MAX_MERCHANTS = 64
+BBB.VENDOR_HISTORY_MAX_MERCHANTS = 400
 
 -- WoW Forever: how old the last sighting of an unpriced variant may be and still raise the vendor
 -- warning; 0 turns that off.

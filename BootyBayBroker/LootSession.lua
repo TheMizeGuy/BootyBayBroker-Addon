@@ -293,8 +293,7 @@ end
 
 -- A new session's store; `prior`'s, where given, keeps the window on screen.
 function L.fresh(prior)
-    local store = { v = 1, at = L.sessionAt or L.serverNow(), clock = 0, coin = 0, items = {},
-        keys = 0, refused = 0 }
+    local store = { v = 1, clock = 0, coin = 0, items = {}, keys = 0, refused = 0 }
     if type(prior) == "table" and prior.open == true then store.open = true end
     return store
 end
@@ -360,7 +359,9 @@ function L.picks()
 end
 
 -- `key` counted `way` from now on ("auction", "vendor" or "out"), or by itself again (nil). The
--- newest stands last; past the cap the oldest goes.
+-- newest stands last. Past the cap the oldest goes whose item is not in this session, though the player
+-- made it: a choice is taken back only on the row of an item looted again, so a refusal would leave no
+-- way to make room.
 function L.setPick(key, way)
     if L.keyParts(key) == nil or (way ~= nil and L.LETTERS[way] == nil) then return false end
     local account = L.account(way ~= nil)
@@ -370,7 +371,18 @@ function L.setPick(key, way)
         if held:match("^([%d:]+)%a$") ~= tostring(key) then kept[#kept + 1] = held end
     end
     if way ~= nil then kept[#kept + 1] = tostring(key) .. L.LETTERS[way] end
-    while #kept > LOOT_WINDOW_MAX_PICKS do table.remove(kept, 1) end
+    local store = L.store(false)
+    while #kept > LOOT_WINDOW_MAX_PICKS do
+        local out = 1
+        for i, held in ipairs(kept) do
+            local own = held:match("^([%d:]+)%a$")
+            if store == nil or store.items[tonumber(own) or own] == nil then
+                out = i
+                break
+            end
+        end
+        table.remove(kept, out)
+    end
     account.picks = #kept > 0 and table.concat(kept, ",") or nil
     L.tell("worth")
     L.notify()
@@ -661,11 +673,16 @@ function BBB:LootSessionOn(map)
     return false
 end
 
+-- The time and the zones of a session that is over.
+function L.forgetTime()
+    L.runningSince, L.frac, L.zones = nil, 0, {}
+end
+
 function L.forget()
     L.window, L.pending, L.explained = nil, {}, {}
     L.held, L.signals = {}, {}
     L.coinWindow, L.itemWindowClosedAt = nil, nil
-    L.runningSince, L.frac, L.zones = nil, 0, {}
+    L.forgetTime()
 end
 
 -- ── Counters ────────────────────────────────────────────────────────────────
@@ -766,13 +783,15 @@ function L.otherWindow(w, n)
     return false
 end
 
--- `absorb` marks an opened container's or a salvage's window, whose items and coin are never loot.
+-- `absorb` marks an opened container's or a salvage's window, whose items and coin are never loot. A
+-- salvage's is the first window after its cast.
 function L.openWindow(now)
     local w = { kind = "window", open = true, slots = {}, before = {}, explainedAt = {},
         links = {}, credited = {}, coin = false, coinCap = 0, coinUnread = false,
         coinCredited = 0, coinCleared = 0, coinRises = 0, lines = {}, owed = 0, held = {},
         absorb = false, idle = L.paused(), deadline = math.huge }
     if L.salvageAt ~= nil and now - L.salvageAt <= L.SALVAGE_SECONDS then w.absorb = true end
+    L.salvageAt = nil
     w.fishing = L.plain(L.first(rawget(_G, "IsFishingLoot"))) == true
     L.window = w
     L.admit(w)
@@ -830,6 +849,8 @@ function L.onLoot(ready)
     local n = L.lootCount()
     local now = L.now()
     local w = L.window
+    -- Before anything is taken, and long after the balance came: a 0 is one now.
+    if ready and L.lastMoney == nil then L.lastMoney = L.money() end
     if ready and w ~= nil and L.otherWindow(w, n) then
         L.closeWindow()
         w = nil
@@ -955,12 +976,12 @@ function L.settle()
     end
     local credited, items = false, {}
     for _, e in ipairs(kept) do
-        local cap = e.absorb and nil or L.capOf(e)
+        local cap = L.capOf(e)
         for key, before in pairs(e.before) do
             local gain = (after[key] or 0) - before
                 - ((L.explained[key] or 0) - (e.explainedAt[key] or 0))
             if gain > 0 then
-                if cap == nil or busy or absorbing[key] then
+                if busy or absorbing[key] then
                     e.before[key] = before + gain
                 else
                     local credit = math.min(gain, (cap[key] or 0) - (e.credited[key] or 0))
@@ -1007,13 +1028,16 @@ function L.coinWindowAt(now)
     return nil
 end
 
--- Whether coin now comes from a counter, a quest or an opened container.
+-- Whether coin now comes from a counter, a quest or an opened container. A corpse's coin window that
+-- stood after the container's shut takes its own.
 function L.coinBlocked(now)
     if L.busy(now) then return true end
     local w = L.window
     if w ~= nil and w.absorb then return true end
     local closed = L.itemWindowClosedAt
-    return closed ~= nil and now - closed <= L.COIN_SIGNAL_SECONDS
+    if closed == nil or now - closed > L.COIN_SIGNAL_SECONDS then return false end
+    local coin = L.coinWindowAt(now)
+    return coin == nil or (coin.closedAt ~= nil and coin.closedAt <= closed)
 end
 
 function L.recent(list, now)
@@ -1134,7 +1158,6 @@ function L.newSession()
             L.int(left.market, 0, L.MAX_COPPER), (L.int(left.share, 0, L.SHARE_PARTS) or 0) / L.SHARE_PARTS)
     end
     L.forget()
-    L.sessionAt = L.serverNow()
     L.replace()
 end
 
@@ -1182,6 +1205,11 @@ function L.onEnterWorld(isInitialLogin, isReloadingUi)
     L.dirty, L.carried = true, nil
     L.away = L.readAway()
     L.lastMoney = L.baseline()
+    -- No window outlives a loading screen, and its own event may never say that it shut.
+    if next(L.counters) ~= nil then
+        L.counters, L.counterClosedAt = {}, L.now()
+        L.tell("counter", false)
+    end
     L.syncClock()
     local shown = L.shared.onEnterWorld
     if L.callable(shown) then pcall(shown) end
@@ -1261,8 +1289,9 @@ function BBB:LootSessionReset()
         end
         L.undo = { store = store, at = L.now(), zones = L.zones, run = run, out = out }
     end
-    L.forget()
-    L.sessionAt = L.serverNow()
+    -- What is still to be taken, from an open window or a roll, is looted in the session that begins now.
+    for _, entry in ipairs(L.pending) do entry.idle = false end
+    L.forgetTime()
     L.replace(true)
     L.lastMoney = L.baseline()
     if begun then L.tell("reset") end
@@ -1366,11 +1395,9 @@ function L.byWorth(a, b)
     return tostring(a.key) < tostring(b.key)
 end
 
--- A member of C_Item, or the bare global of its name on a client that has only that.
 function L.itemCall(name)
     local space = rawget(_G, "C_Item")
-    local fn = type(space) == "table" and space[name] or nil
-    return L.callable(fn) and fn or rawget(_G, name)
+    return type(space) == "table" and space[name] or nil
 end
 
 -- What a looted item is: "gear" (a weapon or armor piece), "grey" (poor quality) or "plain", kept

@@ -1,6 +1,7 @@
 -- The current step of the Leveling route on a small banner the player can move, for when the window
 -- is shut. WoW Forever only. It takes its shared table from LevelingView.lua, which must load
--- first. It starts no solve, reads no price and shows no money but a trainer's fee.
+-- first. It starts no solve and shows no money but a trainer's fee; where its presses need a current
+-- model, the route held is priced again (BBB:LevelingBannerRefresh).
 
 local _, BBB = ...
 
@@ -19,7 +20,7 @@ local F = { PAD = 8, HEADER = 26, LINE = 18, GAP = 4, PRESS_GAP = 6, ARROW = 20,
     HOME_X = -24, HOME_Y = -380, TALLEST = 188, PREF = "leveling.banner", LANE = "levelingBanner",
     -- Where the game's quest list usually stands, for when its frame has no place yet.
     QUESTS = { width = 260, top = 260 },
-    view = 1, where = {}, gen = 0 }
+    view = 1, where = {} }
 
 function F.callable(value) return type(value) == "function" end
 
@@ -252,7 +253,7 @@ F.TEXT = {
 function F.safe(text, bytes)
     text = BBB.PlainValue(text)
     if type(text) ~= "string" or text == "" then return nil end
-    if #text > bytes then text = text:sub(1, bytes) end
+    if #text > bytes then text = BBB.SafeEcho(text, bytes) end
     return text
 end
 
@@ -585,13 +586,8 @@ function F.mountCraft(frame)
         visible = function() return F.visible() and not F.craftAway end,
         repaint = function() F.requestPaint() end, soon = function() F.requestPaint() end,
         before = function() F.said, F.saidShop = nil, nil end }
+    -- After its own batch ends it is painted again (V.craftSettledIn), which builds the model for the next one.
     local hooks = shared.addPlace(F.P)
-    -- After its own batch ends, paint again to build the model for the next one.
-    local settled = hooks.settled
-    hooks.settled = function(...)
-        if F.callable(settled) then settled(...) end
-        F.requestPaint()
-    end
     if F.callable(BBB.CraftLocalPressHooks) then BBB:CraftLocalPressHooks(F.LANE, hooks) end
     if not BBB:CraftMountLocalConfirm(host, nil, F.LANE) then return end
     local press = host.craftLocal
@@ -683,6 +679,7 @@ function F.paintShown(frame, build)
         F.unsay()
     end
     F.batch = F.batchRuns()
+    if not F.batch and not F.inFight() then F.waitOver("held") end
     -- Keeps the model the Craft press uses current. Never during a batch, and only where that press
     -- exists.
     if build and line ~= nil and F.P ~= nil and not F.batch then
@@ -733,7 +730,7 @@ function F.paintShown(frame, build)
             F.setLine(F.P.missed and W.openByHand(route) or nil)
         else
             F.setLine(rank, "warn", true)
-            F.call(frame.page, "FitWidth")
+            F.offerPage()
         end
         shared.holdWhere(F.where, line, route or {}, nil)
         return
@@ -776,6 +773,15 @@ function F.shopCount(route)
     local vm = type(route) == "table" and route.vm or nil
     local shop = vm ~= nil and type(vm.shop) == "table" and vm.shop or {}
     return { short = tonumber(shop.short), buy = tonumber(shop.buy) }
+end
+
+-- Drops Shop missing's answer once what it waits for has come: the end of a fight or a batch ("held"), or
+-- prices.
+function F.waitOver(what)
+    local waits = F.saidWaits
+    if waits == nil or waits.what ~= what then return end
+    if F.said == waits.said then F.said, F.saidShop = nil, nil end
+    F.saidWaits = nil
 end
 
 -- Forget the last press's answer, but keep what a trainer refused until his window closes.
@@ -846,10 +852,16 @@ function F.onLearn()
     F.paint()
 end
 
+-- Greyed while the player hides that page in Settings. Answers whether it is offered.
+function F.offerPage()
+    F.call(F.frame.page, "FitWidth")
+    return UI.SectionPress(F.frame.page, "leveling")
+end
+
 function F.showPage()
     F.showCraft(false)
     F.pageStands = true
-    F.call(F.frame.page, "FitWidth")
+    F.offerPage()
 end
 
 -- Shows the Craft press for a current model, else the press that opens the profession's window when
@@ -976,8 +988,15 @@ function F.onShop()
     -- Build a current model first; without one the press writes nothing and says why.
     F.ask("LevelingBannerRefresh", route.line, true)
     local listId, code, said = shared.shopMissing(route, shared.listName(route), true)
-    if listId == nil and code == "no_route" and (F.inFight() or F.batchRuns()) then said = F.heldWhy() end
-    -- Kept until what is missing or its cost changes, or the first goods arrive (`F.onModel`).
+    F.saidWaits = nil
+    if listId == nil and code == "no_route" and (F.inFight() or F.batchRuns()) then
+        said = UI.OpenOnCapital(F.heldWhy())
+        F.saidWaits = { what = "held", said = said }
+    elseif listId == nil and code == "no_figures" then
+        F.saidWaits = { what = "prices", said = said }
+    end
+    -- Kept until what is missing or its cost changes, the first goods arrive (`F.onModel`) or what it waits
+    -- for has come (`F.waitOver`).
     F.said, F.saidShop = said, F.shopCount(F.ask("LevelingBannerRoute", route.line))
     F.paint()
 end
@@ -994,8 +1013,9 @@ function F.onStep(delta)
     F.paint()
 end
 
+-- The page may have been hidden since the last paint.
 function F.onPage()
-    shared.openPage(F.line)
+    if F.offerPage() then shared.openPage(F.line) end
 end
 
 -- Closing turns off the switch in Settings.
@@ -1090,8 +1110,7 @@ end
 
 -- ── Building ────────────────────────────────────────────────────────────────
 
-function F.onDragStop(frame)
-    F.call(frame, "StopMovingOrSizing")
+function F.onDragged(frame)
     F.call(frame, "SetUserPlaced", false)
     local _, left = F.call(frame, "GetLeft")
     local _, top = F.call(frame, "GetTop")
@@ -1105,9 +1124,7 @@ function F.buildHeader(frame)
     if header == nil then return nil end
     F.call(header, "EnableMouse", true)
     if F.call(frame, "SetMovable", true) and F.callable(header.RegisterForDrag) then
-        pcall(header.RegisterForDrag, header, "LeftButton")
-        F.call(header, "SetScript", "OnDragStart", function() F.call(frame, "StartMoving") end)
-        F.call(header, "SetScript", "OnDragStop", function() F.onDragStop(frame) end)
+        UI.DragBy(header, frame, function() F.onDragged(frame) end)
     end
     header.title = UI.Label(header, { font = "head", color = "text.head",
         point = { "LEFT", header, "LEFT", F.PAD, 0 } })
@@ -1290,6 +1307,7 @@ end
 -- Shop missing said.
 function F.onModel(reason)
     if reason == "bags" or reason == "recipes" then shared.forgetRows() end
+    if reason == "prices" then F.waitOver("prices") end
     if F.saidShop ~= nil and (reason == "bags" or reason == "coming") then F.said, F.saidShop = nil, nil end
     F.requestPaint()
 end

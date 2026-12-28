@@ -741,7 +741,7 @@ function C.missing(row, carried)
     for _, reagent in ipairs(row.reagents or {}) do
         if (reagent.missing or 0) > 0 then
             local held = 0
-            for _, place in ipairs(C.ask("CraftBomPrerequisites", reagent.itemKey) or {}) do
+            for _, place in ipairs(C.ask("CraftBomPrerequisites", reagent.itemKey, reagent.alternatives) or {}) do
                 if place.kind == "withdraw" and type(place.location) == "string"
                     and place.location:find("bank", 1, true) then
                     held = held + (tonumber(place.qty) or 0)

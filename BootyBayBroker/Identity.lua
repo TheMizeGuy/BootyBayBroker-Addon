@@ -12,6 +12,8 @@ local SHIPPED_ROWS = type(shared.rows) == "table" and shared.rows or {}
 local CHARACTER_GLOBAL = "BootyBayBrokerCharDB"
 local RECORD_SHAPE = 4
 local RECORD_TEXT_MAX_BYTES = 64
+-- As CHARACTER_NAME_MAX_BYTES in Constants.lua.
+local RECORD_NAME_MAX_BYTES = 96
 local DAY_SECONDS = 86400
 
 -- What each game version is called in the older stores (`Ledger.lua`'s market, the professions
@@ -19,6 +21,11 @@ local DAY_SECONDS = 86400
 local WIRE_FLAVOR = { retail = "mainline", forever = "forever" }
 local DISPUTE_ORIGINS = { client = true, guid = true, both = true }
 local EMPTY = {}
+
+-- From ForeverRegion.lua, which only WoW Forever loads: Korea's and Taiwan's markets by ruleset, and
+-- the one that fits the ruleset the game reports now.
+local MARKETS = type(shared.markets) == "table" and shared.markets or EMPTY
+local marketName = shared.marketName
 
 local function plausible(v)
     return BBB.PlausibleRealmName(v)
@@ -108,17 +115,24 @@ function rows.at(self, region, id)
 end
 
 function rows.candidate(self, live, id)
-    if live.version ~= "forever" or live.rowsOff or not (id and live.region) then return nil end
-    local display = rows.at(self, live.region, id)
+    if live.version ~= "forever" or not live.region then return nil end
+    local display = id and not live.rowsOff and rows.at(self, live.region, id) or nil
     local key = realmKey(display)
+    -- In Korea and Taiwan the ruleset names what no row does: each has one market for a ruleset.
+    local byRuleset = key == nil and live.market or nil
+    if byRuleset then display, key = byRuleset, realmKey(byRuleset) end
     if not key then return nil end
-    return { key = key, name = plausible(display), display = display }
+    return { key = key, name = plausible(display), display = display,
+        byRuleset = byRuleset ~= nil }
 end
 
 -- A shipped row counts even where a carried row spells its id differently: a carried row never
--- makes a known realm unknown.
-function rows.name(self, region, key, except)
+-- makes a known realm unknown. `switched` adds the names the rulesets of Korea and Taiwan give.
+function rows.name(self, region, key, except, switched)
     if not (region and key) then return false end
+    for _, name in pairs(switched and MARKETS[region] or EMPTY) do
+        if realmKey(name) == key then return true end
+    end
     local carried = clientCall(self.HelperRealmRowsOf, self, region)
     if type(carried) == "table" then
         for id, name in pairs(carried) do
@@ -539,7 +553,8 @@ end
 local function decide(self, inputs)
     local live = { region = baseRegion(inputs.regionKey), regionKey = inputs.regionKey,
         version = inputs.version, name = inputs.name, level = inputs.level,
-        rowsOff = inputs.rowsOff }
+        rowsOff = inputs.rowsOff, switched = inputs.switched, unsettled = inputs.unsettled,
+        market = inputs.market }
     local pair, single = read.client(inputs.n, inputs.d, live.version)
     local res = { clientNamed = false }
     if not (live.region and WIRE_FLAVOR[live.version]) then
@@ -569,16 +584,16 @@ local function decide(self, inputs)
             stores = legacy
         end
     end
-    -- A held id may uphold E but is no reading against it.
+    -- A held id may uphold E but is no reading against it. What the ruleset names needs no id.
     if heldId and not (E and ((G and G.key == E.key) or (not G and I == E.id))) then
-        I, G = nil, nil
+        I, G = nil, G and G.byRuleset and G or nil
     end
     if not began.set and began.armed and inputs.file and live.name then
         began.set, began.key = true, E and E.key or nil
     end
     local C, mismatch = pair, false
-    if C and live.version == "forever" and (G or (E and E.byG))
-        and not rows.name(self, live.region, C.key, nil) then
+    if C and live.version == "forever" and (G or (E and E.byG) or live.switched)
+        and not rows.name(self, live.region, C.key, nil, live.switched) then
         C, mismatch = nil, true
     end
     local now = clock.server(self)
@@ -597,6 +612,11 @@ local function decide(self, inputs)
         if res.realm == "first-hand" then res.realm = "unresolved" end
         if not (C and G and C.key == G.key) then known = E or known end
         res.note = "unnamed"
+    elseif live.unsettled then
+        -- The region is only supposed: the realm prices this game, keys no upload and is not saved.
+        upload = nil
+        if res.realm == "first-hand" then res.realm = "unresolved" end
+        res.note = "region"
     elseif res.realm == "recalled" and not upload then
         res.note = "uncorroborated"
     elseif upload and began.key and upload.key ~= began.key then
@@ -604,8 +624,11 @@ local function decide(self, inputs)
     elseif mismatch then
         res.note = "mismatch"
     end
-    res.scan = rule.scan(live, known, known ~= nil and known ~= unestablished, C, sessionId,
-        sessionG)
+    -- In a region only supposed, the scan goes by the id until the record names the realm: an id key
+    -- can still move to the other region.
+    local established = known ~= nil and known ~= unestablished
+        and (not live.unsettled or (E ~= nil and E.key == known.key))
+    res.scan = rule.scan(live, known, established, C, sessionId, sessionG)
     -- A scan stored under the id key moves to the upload realm only where the id names that realm.
     if res.scan and res.scan.id and upload then
         local agrees
@@ -625,7 +648,7 @@ local function decide(self, inputs)
     res.standIn = standIn or stores ~= nil
     res.due = clock.due(clock.due(nil, D, now), out.D, now)
     res.blind = now == nil and (D ~= nil or out.D ~= nil)
-    if live.name ~= nil and #live.name <= RECORD_TEXT_MAX_BYTES then
+    if live.name ~= nil and not live.unsettled and #live.name <= RECORD_NAME_MAX_BYTES then
         if not out.still and out.state ~= "recalled" then
             res.plan = { E = out.E, D = out.D, full = out.state == "first-hand", from = inputs.home,
                 kept = mine and parsed or nil }
@@ -733,7 +756,7 @@ end
 -- A miss is held for `MISS_HOLD_SECONDS` without reading the inputs.
 local MISS_HOLD_SECONDS = 1
 local INPUTS = { "regionKey", "version", "name", "level", "rowsOff", "carried", "n", "d", "guid",
-    "file", "home" }
+    "file", "home", "switched", "unsettled", "market" }
 local hold = { inputs = {} }
 local missHold = {}
 local inputPool = {}
@@ -748,6 +771,12 @@ function hold.frameClock()
     return nil
 end
 
+-- Korea or Taiwan, once the website has opened it.
+function hold.switched(self, region)
+    return MARKETS[region or ""] ~= nil
+        and clientCall(self.ForeverRegionOpen, self, region) == true
+end
+
 function hold.read(self, into)
     local level = tonumber(BBB.PlainValue(clientCall(_G.UnitLevel, "player")))
     if not finite(level) or level <= 0 then level = nil end
@@ -755,6 +784,9 @@ function hold.read(self, into)
     local regionKey = clientCall(self.GetUploadRegionKey, self)
     into.regionKey = type(regionKey) == "string" and regionKey or nil
     into.version = clientCall(self.GetGameVersion, self)
+    into.switched = hold.switched(self, into.regionKey)
+    into.unsettled = into.switched and clientCall(self.RegionUnsettled, self) == true
+    into.market = into.switched and clientCall(marketName, into.regionKey) or nil
     into.name = nonEmpty(clientCall(self.GetPlayerName, self))
     into.rowsOff = clientCall(self.HelperRealmRowsOff, self) == true
     into.carried = clientCall(self.HelperRealmRowsSource, self) or false
@@ -822,6 +854,8 @@ local function resolve(self, fresh)
         local regionKey = clientCall(self.GetUploadRegionKey, self)
         if type(regionKey) ~= "string" then regionKey = nil end
         if regionKey == missHold.live.regionKey and clock.holds(self, missHold.res.due)
+            and hold.switched(self, regionKey) == missHold.live.switched
+            and (not missHold.live.unsettled or clientCall(self.RegionUnsettled, self) == true)
             and (clientCall(self.HelperRealmRowsOff, self) == true) == missHold.live.rowsOff
             and (clientCall(self.HelperRealmRowsSource, self) or false) == missHold.carried then
             return missHold.res, missHold.live, true
@@ -881,13 +915,17 @@ end
 
 -- The realm that keys the player's own scan, which reading named it, and an id key to move under
 -- it. Without an upload realm it answers only where the player's own sweep is the only source of
--- prices.
+-- prices, and in a region only supposed. In Korea and Taiwan an id key can be left from before the
+-- website opened them.
 function ladder.scan(self, region)
     local res, live = resolve(self)
     if region ~= nil and region ~= live.regionKey then return nil end
     local scan = res.scan
-    local here = scan ~= nil and clientCall(self.LocalSweepOnlyMarket, self, live.regionKey) == true
-    if res.upload then return res.upload.name, "upload", here and scan.move or nil end
+    local here = scan ~= nil and (live.unsettled
+        or clientCall(self.LocalSweepOnlyMarket, self, live.regionKey) == true)
+    if res.upload then
+        return res.upload.name, "upload", scan and (here or live.switched) and scan.move or nil
+    end
     if not (here and scan.name) then return nil end
     return scan.name, scan.kind, nil
 end
@@ -902,7 +940,8 @@ local function missingParts(self, res, live)
 end
 
 -- May be asked every frame, so the parts missing are held with a held miss. `fresh` resolves past
--- one.
+-- one. No page reads `source`, `note` and `clientNamed`: they show a test, or a /dump, which reading
+-- named the realm.
 function ladder.state(self, fresh)
     local res, live, timed = resolve(self, fresh == true)
     local missing = timed and missHold.missing or nil

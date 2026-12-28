@@ -61,6 +61,9 @@ local SEND_ABORT_EVENTS = { "MAIL_CLOSED", "PLAYER_ENTERING_WORLD" }
 local SECURE_CONFIRM_EVENT = "SECURE_TRANSFER_CONFIRM_SEND_MAIL"
 local SECURE_CANCEL_EVENT = "SECURE_TRANSFER_CANCEL"
 
+-- `MAIL_SHOW` ends the wait for a mail given up on at an earlier visit.
+local OTHER_EVENTS = { SECURE_CONFIRM_EVENT, SECURE_CANCEL_EVENT, SEND_INFO_EVENT, "MAIL_SHOW" }
+
 -- Each word needs a sentence in `REASON_TEXT` and a row in `MAIL_SEND_WIRE_REASONS`.
 
 BBB.MAIL_SEND_REFUSALS = {
@@ -73,10 +76,8 @@ BBB.MAIL_SEND_REFUSALS = {
     "item_absent", "qty_short", "stack_unsplit", "variant_mismatch",
     "variant_unresolved", "player_locked", "cursor_stuck", "staging_refused",
     "staging_mismatch",
-    -- `inbox_busy` and `letter_unfinished` come from `localMail.waits`.
     "send_in_flight", "inbox_busy", "letter_unfinished", "revalidation_diff", "send_failed",
     "client_refused",
-    "action_blocked", "action_forbidden",
 }
 
 local REFUSAL_SET = {}
@@ -114,21 +115,11 @@ BBB.MAIL_SEND_WIRE_REASONS = {
     revalidation_diff = "revalidation_diff",
     send_failed = "client_refused",
     client_refused = "client_refused",
-    action_blocked = "action_blocked",
-    action_forbidden = "action_forbidden",
-}
-
-BBB.MAIL_SEND_STATES = {
-    "idle", "at_mailbox", "task_selected", "staging", "staged_verified",
-    "awaiting_confirm", "in_flight", "observed",
 }
 
 -- `unknown` means the client never answered; never report it as `failed`. `cancelled` means the
 -- player declined Blizzard's secure-transfer dialog.
 BBB.MAIL_SEND_OUTCOMES = { "confirmed", "failed", "cancelled", "unknown" }
-
--- `guided_manual`: the addon attaches and checks, and the player presses Blizzard's Send.
-BBB.MAIL_SEND_MODES = { "adapter", "guided_manual" }
 
 -- The locked item the last click refused over, for a caller that asks for the sentence by its word
 -- alone.
@@ -236,7 +227,7 @@ local REASON_TEXT = {
         if diff == nil then name = lockedName end
         local words = label("ITEM_LOCK_REASON", "Locked")
         if type(name) == "string" and name ~= "" then
-            words = BBB.FormatLabel("MAIL_SEND_BLOCK_LOCKED_ITEM", "Locked: %s", BBB.SafeEcho(name, 64))
+            words = BBB.FormatLabel("MAIL_SEND_BLOCK_LOCKED_ITEM", "Locked: %s", BBB.SafeEcho(name, 160))
         end
         return type(BBB.ItemLockMark) == "function" and BBB.ItemLockMark(words) or words
     end,
@@ -272,14 +263,6 @@ local REASON_TEXT = {
     end,
     client_refused = function()
         return label("MAIL_SEND_BLOCK_CLIENT_REFUSED", "the game refused this mail.")
-    end,
-    action_blocked = function()
-        return label("MAIL_SEND_BLOCK_ACTION_BLOCKED",
-            "the game blocked this action; it may not be allowed here.")
-    end,
-    action_forbidden = function()
-        return label("MAIL_SEND_BLOCK_ACTION_FORBIDDEN",
-            "the game makes you send this mail yourself.")
     end,
 }
 
@@ -447,7 +430,8 @@ local function guidedStore(self)
     return store
 end
 
---- `adapter` until the client refuses one send, then `guided_manual`, which is saved.
+--- `adapter` until the client refuses one send, then `guided_manual`, which is saved: the addon
+--- attaches and checks, and the player presses Blizzard's Send.
 function BBB:MailSendMode()
     local key = guidedKey(self)
     local store = guidedStore(self)
@@ -592,21 +576,26 @@ local function marketRows(store, scope)
     return rows
 end
 
--- Every market on the player's side, this one first. WoW Forever files one side's characters under
--- several realm names.
-local function sideMarkets(self, store)
+--- The keys of `store`, by market, that are on the player's side, this market first; empty while it
+--- is not known. WoW Forever files one side's characters under several realm names.
+function BBB:SideMarkets(store)
     local scope = allowScope(self)
     if scope == nil then return {} end
-    local _, region = pcall(self.GetUploadRegionKey, self)
+    local region, mine, others = nil, nil, {}
     local function sideOf(market)
         local realm, faction = tostring(market):match("^(.+)%-(%a+)$")
         if realm == nil or not callable(self.CharacterSide) then return nil end
         local ok, _, side = pcall(self.CharacterSide, self, tostring(region) .. "/" .. realm .. "/x", faction)
         return ok and side or nil
     end
-    local mine, others = sideOf(scope), {}
-    for market in pairs(mine and store or {}) do
-        if market ~= scope and sideOf(market) == mine then others[#others + 1] = market end
+    for market in pairs(type(store) == "table" and store or {}) do
+        if market ~= scope then
+            if region == nil then
+                region = select(2, pcall(self.GetUploadRegionKey, self)) or false
+                mine = sideOf(scope)
+            end
+            if mine ~= nil and sideOf(market) == mine then others[#others + 1] = market end
+        end
     end
     table.sort(others)
     table.insert(others, 1, scope)
@@ -617,7 +606,7 @@ local function allowRows(self, side)
     local store = allowStore(self)
     if not side then return marketRows(store, allowScope(self)) end
     local all = nil
-    for _, market in ipairs(sideMarkets(self, store)) do
+    for _, market in ipairs(self:SideMarkets(store)) do
         for key, value in pairs(marketRows(store, market) or {}) do
             all = all or {}
             if all[key] == nil then all[key] = value end
@@ -717,7 +706,7 @@ function BBB:ForgetMailRecipient(name)
     end
     -- Older builds stored a `Name-Realm` entry under its whole folded spelling.
     local store, legacy, stored = allowStore(self), foldName(name), false
-    for _, market in ipairs(sideMarkets(self, store)) do
+    for _, market in ipairs(self:SideMarkets(store)) do
         local rows = marketRows(store, market)
         if rows ~= nil and (rows[folded] ~= nil or (legacy ~= nil and rows[legacy] ~= nil)) then
             rows[folded], stored = nil, true
@@ -1098,11 +1087,29 @@ local function exactStacks(candidates, want)
     return picks
 end
 
+-- Whole stacks that add up to `want`, or nil, and all the units there are. The candidates' own order
+-- is the cheap answer for the usual bag; the search runs where that misses the total, or where `few`
+-- asks for as few stacks as it finds.
+local function pickFrom(candidates, want, few)
+    local picks, taken, total = {}, 0, 0
+    for _, pick in ipairs(candidates) do
+        total = total + pick.count
+        if pick.count > 0 and pick.count <= want - taken then
+            picks[#picks + 1] = pick
+            taken = taken + pick.count
+        end
+    end
+    if taken == want and not few then return picks, total end
+    local exact = total >= want and exactStacks(candidates, want) or nil
+    if exact ~= nil and (taken ~= want or #exact < #picks) then return exact, total end
+    return taken == want and picks or nil, total
+end
+
 -- Whole stacks only: this file never splits a stack, and the player can do it with one drag.
-local function stacksFor(itemId, variant, want)
+local function stacksFor(itemId, variant, want, few)
     local api = BBB.Containers.readApi()
     if not api then return nil, "item_absent" end
-    local candidates, picks, taken, total, heldTotal = {}, {}, 0, 0, 0
+    local candidates, last, heldTotal = {}, {}, 0
     local unreadable, unnamed, wrongVariant = false, false, false
     local scratch = {}
     for _, bag in ipairs(BBB.Containers.carriedBags()) do
@@ -1127,27 +1134,25 @@ local function stacksFor(itemId, variant, want)
                 elseif BBB.Containers.playerHeld(bag, slot) then
                     heldTotal = heldTotal + count
                 else
-                    total = total + count
-                    local pick = {
+                    -- The game takes no soulbound stack and none it has in use. An account-bound
+                    -- one it may take reads as bound too, so these are left for last and not out.
+                    local into = (held.locked or BBB.PlainValue(held.bound) ~= false) and last
+                        or candidates
+                    into[#into + 1] = {
                         bag = bag, slot = slot, count = count,
                         itemId = itemId, variant = variant, link = link,
                     }
-                    candidates[#candidates + 1] = pick
-                    -- The cheap answer for the usual bag; `exactStacks` runs only when it fails.
-                    if taken < want and count <= (want - taken) then
-                        picks[#picks + 1] = pick
-                        taken = taken + count
-                    end
                 end
             end
         end
     end
-    if taken == want then return picks end
-    if total >= want then
-        local exact = exactStacks(candidates, want)
-        if exact then return exact end
-        return nil, "stack_unsplit"
+    local picks, total = pickFrom(candidates, want, few)
+    if picks == nil and #last > 0 then
+        for _, pick in ipairs(last) do candidates[#candidates + 1] = pick end
+        picks, total = pickFrom(candidates, want, few)
     end
+    if picks ~= nil then return picks end
+    if total >= want then return nil, "stack_unsplit" end
     if heldTotal > 0 and total + heldTotal >= want then return nil, "player_locked", total end
     if total + heldTotal > 0 then return nil, "qty_short", total + heldTotal end
     if unreadable then return nil, "variant_unresolved" end
@@ -1219,6 +1224,51 @@ local function readItems(action)
     return out
 end
 
+-- ── The tasks whose mail went, kept across a reload ─────────────────────────
+--
+-- After a /reload the same list is still loaded, and a newer one may have been made before the
+-- website heard, so each mail the game confirmed is saved per character. One mail sends all of a
+-- task, so the task's revision is all there is to keep. A new revision starts again.
+local MAX_SENT_TASKS = 201 -- the 200 action tasks a plan may hold, and one more
+
+local function sentStore(create)
+    return ActionKit.progressStore("mailProgress", create)
+end
+
+local function keepSent(self, row)
+    local store = row.taskRevision ~= nil and sentStore(true) or nil
+    if store == nil then return end
+    store[row.taskUid] = row.taskRevision
+    local count, live = 0, { [row.taskUid] = true }
+    for _ in pairs(store) do count = count + 1 end
+    -- A task the list holds and cannot name now must still read as sent when it returns, so while
+    -- there is any, the others go only to make room.
+    local ok, tasks, hidden = pcall(self.WorkflowTasks, self)
+    if not ok or type(tasks) ~= "table" or (hidden ~= 0 and count <= MAX_SENT_TASKS) then return end
+    for _, task in ipairs(tasks) do live[task.taskUid] = true end
+    for uid in pairs(store) do
+        if not live[uid] then store[uid] = nil end
+    end
+end
+
+--- What a mail task has sent and what it asks for, in units over all its goods, or nil for a task the
+--- list does not hold. Works away from a mailbox.
+function BBB:MailSendProgress(taskUid)
+    local task = type(taskUid) == "string" and taskRecord(self, taskUid) or nil
+    if task == nil then return nil end
+    local ok, identity = pcall(self.WorkflowTaskIdentity, self, taskUid)
+    local asked = 0
+    for _, item in ipairs(ok and type(identity) == "table" and readItems(identity) or {}) do
+        asked = asked + item.qty
+    end
+    local store = sentStore(false)
+    if store ~= nil and store[taskUid] == task.revision then
+        return { qty = asked, requestedQty = asked }
+    end
+    local planned = type(task.progress) == "table" and positiveInt(task.progress.qty) or 0
+    return { qty = planned, requestedQty = asked }
+end
+
 -- What the confirmation shows, read again right before the call.
 local function confirmFacts(action, items)
     local cod = leafCopper(action.codCopper)
@@ -1265,17 +1315,21 @@ local function confirmDiff(was, now)
     return nil
 end
 
+-- Retail draws a quality mark inside a crafted reagent's name.
+local function linkName(link)
+    local name = type(link) == "string" and link:match("|h%[(.-)%]|h") or nil
+    if name == nil then return nil end
+    name = name:gsub("|A.-|a", ""):gsub("|T.-|t", ""):match("^%s*(.-)%s*$")
+    return name ~= "" and name or nil
+end
+
 local function stagedNames(staging)
     local names = {}
     if type(staging) ~= "table" then return names end
     for _, picks in ipairs(staging) do
         local pick = type(picks) == "table" and picks[1] or nil
-        local link = type(pick) == "table" and pick.link or nil
-        if pick ~= nil and pick.variant ~= nil and type(link) == "string" then
-            local name = link:match("|h%[(.-)%]|h")
-            if name ~= nil and name ~= "" then
-                names[variantKey(pick.itemId, pick.variant)] = name
-            end
+        if type(pick) == "table" and pick.variant ~= nil then
+            names[variantKey(pick.itemId, pick.variant)] = linkName(pick.link)
         end
     end
     return names
@@ -1375,7 +1429,12 @@ function BBB:MailSendPrepare(request)
     local items, itemReason = readItems(action)
     if not items then return refuse(itemReason or "validation_failed") end
     local skipped = ignoredItem(self, items)
-    if skipped then return refuse("item_ignored", { itemKey = skipped }) end
+    if skipped then return refuse("item_ignored", { itemKey = skipped, goods = #items }) end
+    -- The list names a mail that went until the next one arrives.
+    local progress = self:MailSendProgress(uid)
+    if progress ~= nil and progress.requestedQty > 0 and progress.qty >= progress.requestedQty then
+        return refuse("plan_stale")
+    end
     local cap = attachmentCap()
     if #items > cap then
         return refuse("attachments_over_cap", { have = cap, want = #items })
@@ -1406,16 +1465,20 @@ function BBB:MailSendPrepare(request)
         end
         group.qty = group.qty + item.qty
     end
-    local staging = {}
-    local slots = 0
-    for index, group in ipairs(order) do
-        local picks, reason, have, said = stacksFor(group.itemId, group.variant, group.qty)
-        if not picks then
-            return refuse(reason or "item_absent",
-                { itemKey = group.key, want = group.qty, have = have, sentence = said })
+    local staging, slots = {}, 0
+    for _, few in ipairs({ false, true }) do
+        staging, slots = {}, 0
+        for index, group in ipairs(order) do
+            local picks, reason, have, said = stacksFor(group.itemId, group.variant, group.qty, few)
+            if not picks then
+                return refuse(reason or "item_absent", { itemKey = group.key, goods = #order,
+                    want = group.qty, have = have, sentence = said })
+            end
+            staging[index] = picks
+            slots = slots + #picks
         end
-        staging[index] = picks
-        slots = slots + #picks
+        -- Small stacks ahead of the full ones can take more slots than a mail has.
+        if slots <= cap then break end
     end
     if slots > cap then
         return refuse("attachments_over_cap", { have = cap, want = slots })
@@ -1439,7 +1502,6 @@ function BBB:MailSendPrepare(request)
         attachmentCap = cap,
         confirm = confirm,
         mode = self:MailSendMode(),
-        armGeneration = nil,
     }
 end
 
@@ -1449,8 +1511,6 @@ local observeFrame = nil
 local observeArmed = false
 local listenerState = nil  -- { [event] = "armed" | "unknown" }
 local sendCalls = 0
-local lastRefusal = nil
-local machineState = "idle"
 -- Watches a task's mail that the player attaches and sends by hand. While an `attempt` stands, the
 -- mail events are about that instead.
 local watch = nil
@@ -1485,10 +1545,11 @@ end
 local localMail = {
     -- How long after a take the inbox may still be handing the next one over.
     TAKE_SECONDS = 1,
-    -- What the last press left on the game's Send tab, which keeps the attachments of a mail that
-    -- did not go: the stacks as `items`, their bag slots as `slots`.
+    -- What the last press left on the game's Send tab, which keeps the attachments of a mail the
+    -- game refused: the stacks as `items`, their bag slots as `slots`. A task's mail too.
     left = nil,
-    -- A mail that was given up on before the game answered; `MailLocalLate` may still settle it.
+    -- The last mail given up on before the game answered, a task's or the list's own. The answer
+    -- may still come (`localMail.answer`).
     late = nil,
 }
 
@@ -1511,7 +1572,9 @@ end
 
 function localMail.slotsOf(prepared)
     local slots = {}
-    for _, pick in ipairs(prepared.staging[1]) do slots[pick.bag .. "." .. pick.slot] = true end
+    for _, picks in ipairs(prepared.staging) do
+        for _, pick in ipairs(picks) do slots[pick.bag .. "." .. pick.slot] = true end
+    end
     return slots
 end
 
@@ -1523,17 +1586,24 @@ function localMail.attached()
     return localMail.left
 end
 
+-- The bag slots of what stands on the tab, which an earlier press may have attached.
+function localMail.slots(prepared)
+    return localMail.left and localMail.left.slots or localMail.slotsOf(prepared)
+end
+
 -- Takes our own attachments off the tab again; they never left their bag slots. A stack the player
 -- locked since comes off too, or the player's next letter would take it along; but a mail that
 -- itself names a locked stack touches nothing. Answers whether the tab is empty.
 function localMail.putBack(prepared, cap)
     if not prepared.tab then
-        for _, pick in ipairs(prepared.staging[1]) do
-            if BBB.Containers.playerHeld(pick.bag, pick.slot) then return false end
+        for _, picks in ipairs(prepared.staging) do
+            for _, pick in ipairs(picks) do
+                if BBB.Containers.playerHeld(pick.bag, pick.slot) then return false end
+            end
         end
         if localMail.attached() == nil then return false end
     end
-    local slots = localMail.left and localMail.left.slots or localMail.slotsOf(prepared)
+    local slots = localMail.slots(prepared)
     for index = sendSlotCount(cap), 1, -1 do guarded(_G.ClickSendMailItemButton, index, true) end
     local rows = stagedSlots(sendSlotCount(cap), true)
     local empty = rows ~= nil and #rows == 0
@@ -1554,10 +1624,11 @@ function localMail.verdict(self, recipient)
     return "unverified"
 end
 
-local function boxText(name)
+local function boxText(name, read)
     local box = rawget(_G, name)
-    if type(box) ~= "table" or not callable(box.GetText) then return nil end
-    local ok, value = pcall(box.GetText, box)
+    read = read or "GetText"
+    if type(box) ~= "table" or not callable(box[read]) then return nil end
+    local ok, value = pcall(box[read], box)
     value = ok and BBB.PlainValue(value) or nil
     return type(value) == "string" and value:find("%S") and value or nil
 end
@@ -1572,16 +1643,21 @@ local function moneyBoxCopper()
     return tonumber((BBB.PlainValue(value)))
 end
 
--- Whether the player began a letter on the Send tab, which the game empties after any mail leaves.
--- A subject the game wrote for an attached item does not count.
-function localMail.begun()
-    if boxText("SendMailNameEditBox") or boxText("SendMailBodyEditBox") then return true end
-    if (moneyBoxCopper() or 0) > 0 then return true end
-    local subject, frame = boxText("SendMailSubjectEditBox"), rawget(_G, "SendMailFrame")
-    if subject ~= nil
-        and subject ~= (type(frame) == "table" and BBB.PlainValue(rawget(frame, "previousItem")) or nil) then
+-- Whether the Send tab, which the game empties after any mail leaves, holds a text, gold or a
+-- subject of the player's. A subject the game wrote for an attached item does not count.
+function localMail.written()
+    if boxText("SendMailBodyEditBox") or boxText("MailEditBox", "GetInputText")
+        or (moneyBoxCopper() or 0) > 0 then
         return true
     end
+    local subject, frame = boxText("SendMailSubjectEditBox"), rawget(_G, "SendMailFrame")
+    return subject ~= nil
+        and subject ~= (type(frame) == "table" and BBB.PlainValue(rawget(frame, "previousItem")) or nil)
+end
+
+-- Whether the player began a letter there at all.
+function localMail.begun()
+    if boxText("SendMailNameEditBox") or localMail.written() then return true end
     local rows = stagedSlots(sendSlotCount(attachmentCap()), true)
     return rows ~= nil and #rows > 0 and localMail.attached() == nil
 end
@@ -1650,6 +1726,24 @@ function localMail.keyOf(itemId, variant)
     return "i:" .. itemId .. (variant and (":" .. variant) or "")
 end
 
+-- Names the stacks the game would not attach, or nil where no link names one.
+function localMail.notAttached(prepared, missing)
+    local wanted, names = {}, {}
+    for _, key in ipairs(missing) do wanted[key] = true end
+    for _, picks in ipairs(prepared.staging) do
+        for _, pick in ipairs(picks) do
+            local key = localMail.keyOf(pick.itemId, pick.variant)
+            local name = wanted[key] and linkName(pick.link) or nil
+            if name ~= nil then
+                wanted[key], names[#names + 1] = nil, BBB.SafeEcho(name, 160)
+            end
+        end
+    end
+    if #names == 0 then return nil end
+    return BBB.FormatLabel("MAIL_LOCAL_NOT_ATTACHED", "the game would not attach %s.",
+        table.concat(names, ", "))
+end
+
 -- Answers the record to commit, or nil and the refusal. The commit checks each stack again.
 function localMail.prepare(self, mail)
     local stacks = type(mail) == "table" and mail.stacks or nil
@@ -1697,22 +1791,14 @@ end
 function localMail.send(self, prepared)
     self:DescribeAction("mail")
     local token, word = self:ArmAction("mail", prepared)
-    if not token and word == "player_executes" then
-        -- The registry leaves mail to the player by default. For a mail of this list the call is
-        -- tried once, and handed over if the game refuses it.
-        self:UpgradeActionMechanism("mail")
-        self:DescribeAction("mail")
-        token, word = self:ArmAction("mail", prepared)
-    end
     if not token then return nil, word end
     local ran, answer = self:CommitAction("mail", token)
     if ran and type(answer) == "table" and answer.ok == true then return answer end
     local stop = ran and type(answer) == "table" and answer.refusal or nil
-    -- Left on the Send tab, these stacks would go with the next letter the player writes.
-    if prepared.tab and attempt == nil and not (stop and stop.reason == "send_failed") then
-        localMail.putBack(prepared, prepared.tab)
+    if not ran then
+        if prepared.tab and attempt == nil then localMail.putBack(prepared, prepared.tab) end
+        return nil, answer
     end
-    if not ran then return nil, answer end
     return nil, stop and stop.reason or "commit_failed", stop
 end
 
@@ -1724,10 +1810,20 @@ function BBB:MailLocalSend(mail)
     local prepared, refusal = localMail.prepare(self, mail)
     if prepared == nil then return nil, refusal and refusal.reason, refusal end
     mailbox.own = true
+    local calls = sendCalls
     local ok, answer, word, stop = pcall(localMail.send, self, prepared)
     mailbox.own = nil
-    if not ok then return nil, "commit_failed" end
-    return answer, word, stop
+    if not ok then
+        if callable(BBB.NoteFault) then BBB.NoteFault("event", answer, "press") end
+        word = "commit_failed"
+    end
+    if word ~= "commit_failed" then return answer, word, stop end
+    -- An error of ours. With the call made, the game's own word on the mail is still waited for, or the
+    -- player's Send where the game refused the call.
+    if sendCalls == calls then return nil, "arm_failed" end
+    local mode = attempt ~= nil and attempt.mode or "adapter"
+    return { ok = true, mode = mode,
+        sentence = mode == "guided_manual" and self:MailSendGuidedText(prepared.recipient) or nil }
 end
 
 function localMail.record(self, row)
@@ -1735,45 +1831,108 @@ function localMail.record(self, row)
     pcall(self.RecordMailSent, self, { recipient = row.recipient, subject = row.subject, items = row.items })
 end
 
---- An event after the last mail was given up on. `MAIL_SEND_SUCCESS` or `MAIL_FAILED`, with no send
---- since, settles it; any other event ends the wait unless a command is still with the server.
+-- Whether the player's own Send was seen to send this mail and no other.
+function localMail.pressed(row)
+    return row.sendSeen == true and not row.sendForeign
+end
+
+-- What an event says of the mail given up on, nil for nothing. `MAIL_SEND_SUCCESS` or `MAIL_FAILED`,
+-- with no send since, is its answer; the next visit or a loading screen ends the wait, unless a
+-- command is still with the server.
+function localMail.answer(event)
+    local row = localMail.late
+    if event == "MAIL_SHOW" or event == "PLAYER_ENTERING_WORLD" then
+        if commandPending() ~= true then localMail.late = nil end
+        return nil
+    end
+    if event ~= "MAIL_SEND_SUCCESS" and event ~= SEND_FAILED_EVENT then return nil end
+    if row.sends == nil or localMail.sendsMade() ~= row.sends then return nil end
+    if event == SEND_FAILED_EVENT and takenSince(row.takesAtSend) then
+        -- One failure answers one take.
+        row.takesAtSend = row.takesAtSend + 1
+        return nil
+    end
+    localMail.late = nil
+    return event == SEND_FAILED_EVENT and "failed" or "confirmed"
+end
+
+--- An event after the last mail of the page's own list was given up on.
 function BBB:MailLocalLate(event)
     local row = localMail.late
-    if row == nil then return end
-    if event == "MAIL_SEND_SUCCESS" or event == "MAIL_FAILED" then
-        if row.sends == nil or localMail.sendsMade() ~= row.sends then return end
-        if event == "MAIL_FAILED" and takenSince(row.takesAtSend) then
-            -- One failure answers one take.
-            row.takesAtSend = row.takesAtSend + 1
-            return
-        end
-        localMail.late = nil
-        if event == "MAIL_SEND_SUCCESS" then localMail.record(self, row) end
-        if callable(self.MailLocalSettled) then
-            pcall(self.MailLocalSettled, self, event == "MAIL_FAILED" and "failed" or "confirmed", row.recipient)
-        end
-    elseif commandPending() ~= true then
-        localMail.late = nil
-    end
+    if row == nil or not row.isLocal then return end
+    local outcome = localMail.answer(event)
+    if outcome == nil then return end
+    if outcome == "confirmed" then localMail.record(self, row) end
+    if callable(self.MailLocalSettled) then pcall(self.MailLocalSettled, self, outcome, row.recipient) end
 end
 
 local receipt = ActionKit.receipt
 
 -- Written whether or not the task receipt goes out: the player shares the two separately.
 local function ledgerRow(self, row)
-    if not callable(self.RecordLedgerObservation) then return false end
+    if not callable(self.RecordLedgerObservation) then return end
     local items = {}
     for index, item in ipairs(row.items) do
         items[index] = { itemId = item.itemId, qty = item.qty }
     end
-    local ok, stored = pcall(self.RecordLedgerObservation, self, "mail_sent_observed", {
-        basis = row.basis,
+    pcall(self.RecordLedgerObservation, self, "mail_sent_observed", {
+        basis = "client_event",
         items = items,
         itemName = row.itemName,
         codCopper = 0,
         moneyCopper = 0,
     })
-    return ok and stored == true
+end
+
+-- A task's mail that the game confirmed, whoever pressed Send.
+local function bookSent(self, row)
+    keepSent(self, row)
+    receipt(self, "action_result_observed", {
+        planSequence = row.planSequence,
+        taskUid = row.taskUid,
+        taskRevision = row.taskRevision,
+        deviceRef = row.deviceRef,
+        payload = { result = "confirmed", progress = { qty = row.qty } },
+    })
+    receipt(self, "task_completed", {
+        planSequence = row.planSequence,
+        taskUid = row.taskUid,
+        taskRevision = row.taskRevision,
+        deviceRef = row.deviceRef,
+    })
+    ledgerRow(self, row)
+    if callable(self.RecordMailSent) then
+        pcall(self.RecordMailSent, self, { recipient = row.recipient, subject = row.subject,
+            items = row.items })
+    end
+end
+
+-- Writes what became of a task's mail. Neither row names a family, or the family-wide dedupe would
+-- fold separate attempts.
+local function bookOutcome(self, row, outcome, wireReason)
+    if outcome == "confirmed" then return bookSent(self, row) end
+    -- A player's no is an answer, not a refusal, so it blocks no task. An unknown carries no
+    -- `progress`: a zero would claim that nothing left. Of a failure the result vocabulary knows only
+    -- `client_error`; the exact reason goes on the `task_blocked` row.
+    local reasonCode = nil
+    if outcome == "cancelled" then reasonCode = "player_cancelled" end
+    if outcome == "failed" then reasonCode = "client_error" end
+    receipt(self, "action_result_observed", {
+        planSequence = row.planSequence,
+        taskUid = row.taskUid,
+        taskRevision = row.taskRevision,
+        deviceRef = row.deviceRef,
+        payload = { result = outcome },
+        reasonCode = reasonCode,
+    })
+    if outcome ~= "failed" then return end
+    receipt(self, "task_blocked", {
+        planSequence = row.planSequence,
+        taskUid = row.taskUid,
+        taskRevision = row.taskRevision,
+        deviceRef = row.deviceRef,
+        reasonCode = wireReason,
+    })
 end
 
 local function disarmObserver()
@@ -1786,17 +1945,45 @@ local function disarmObserver()
         for _, event in ipairs(SEND_ABORT_EVENTS) do
             pcall(observeFrame.UnregisterEvent, observeFrame, event)
         end
-        pcall(observeFrame.UnregisterEvent, observeFrame, SECURE_CONFIRM_EVENT)
-        pcall(observeFrame.UnregisterEvent, observeFrame, SECURE_CANCEL_EVENT)
-        pcall(observeFrame.UnregisterEvent, observeFrame, SEND_INFO_EVENT)
+        for _, event in ipairs(OTHER_EVENTS) do
+            pcall(observeFrame.UnregisterEvent, observeFrame, event)
+        end
     end
     observeArmed = false
 end
 
--- The send events stay registered while an attempt still needs them.
+-- The events stay registered while a send, a watch or a task's late answer needs them.
+local function stopListening()
+    local late = localMail.late
+    if liveRow() == nil and (late == nil or late.isLocal) then disarmObserver() end
+end
+
+-- One whose Send was pressed may still be answered.
 local function dropWatch()
+    if watch ~= nil and not watch.done and localMail.pressed(watch) then localMail.late = watch end
     watch = nil
-    if attempt == nil or attempt.done then disarmObserver() end
+    stopListening()
+end
+
+-- Hands the event to a task's mail that was given up on. Answers whether it was that mail's answer.
+function localMail.taskAnswer(event)
+    local row = localMail.late
+    if row == nil or row.isLocal then return false end
+    local outcome = localMail.answer(event)
+    if outcome == nil then
+        stopListening()
+        return false
+    end
+    row.observedBy = event
+    if not row.watch then
+        bookOutcome(BBB, row, outcome, BBB.MAIL_SEND_WIRE_REASONS.send_failed)
+        lastOutcome = { outcome = outcome, taskUid = row.taskUid, observedBy = event }
+    elseif outcome == "confirmed" then
+        -- Its surface records it (`MailSendGuidedSettle`).
+        row.observed, row.done = "confirmed", true
+    end
+    stopListening()
+    return true
 end
 
 local function observeSeconds()
@@ -1874,12 +2061,12 @@ local pressHookedOn = nil
 -- Whether the player changed the items, read on each `MAIL_SEND_INFO_UPDATE` until the press. A
 -- frame that empties while a mail command is with the server is the send taking it, unless the
 -- press hook works and saw no press: then the command is a take and the player emptied the frame.
--- The reading from an earlier frame is kept too, because one from the press's own frame is the
--- send's.
+-- After a letter that went unseen (`localMail.unseen`) an empty frame is that letter's. The reading
+-- from an earlier frame is kept too, because one from the press's own frame is the send's.
 local function noteFrameChange(row)
     if row.mode ~= "guided_manual" or (row.sendSeen and not row.pressStale) then return end
     local verdict = frameVerdict(row)
-    if verdict == false then return end
+    if verdict == false or (verdict == "empty" and localMail.unseen(row)) then return end
     if verdict == "empty" and (row.sendSeen or pressHookedOn == nil) and commandPending() == true then
         return
     end
@@ -1893,7 +2080,7 @@ end
 
 -- Back to waiting, after a press sent some other mail and left the items where they were.
 local function awaitPress(row)
-    row.sendSeen = false
+    row.sendSeen, row.sendsBefore = false, localMail.sendsMade()
     row.pressStale = nil
     row.sendForeign = nil
     row.secureConfirm = false
@@ -1935,7 +2122,7 @@ local function notePress()
     row.pressStale = nil
     row.sendForeign = nil
     row.dialogGrace = nil
-    row.takesAtPress = takesMade()
+    row.takesAtSend, row.sends = takesMade(), localMail.sendsMade()
     -- Another name means another mail.
     if typed ~= nil then
         row.sendForeign = not sameRecipient(BBB, typed, row.recipient)
@@ -1964,7 +2151,8 @@ local function notePress()
     if not row.watch then armDeadline(row, observeSeconds()) end
 end
 
-local function installPressHook()
+local function installPressHook(row)
+    row.sendsBefore = row.sendsBefore or localMail.sendsMade()
     local button = _G.SendMailMailButton
     if type(button) ~= "table" or not callable(button.HookScript) then return end
     if pressHookedOn == button then return end
@@ -1974,11 +2162,35 @@ local function installPressHook()
     if ok then pressHookedOn = button end
 end
 
+-- Whether a letter went since the wait began, or since the last one judged, with no press seen: the
+-- gamepad's Send runs no script.
+function localMail.unseen(row)
+    local made = localMail.sendsMade()
+    return pressHookedOn ~= nil and not row.sendSeen and made ~= nil and row.sendsBefore ~= nil
+        and made ~= row.sendsBefore
+end
+
+-- Whether that letter is this mail: the frame's last reading was exactly the task's, and the mail
+-- history, which reads the frame inside the call, has just written its recipient and neither gold
+-- nor a charge. A row of it without items read an empty frame and proves nothing.
+function localMail.unseenIsThis(row)
+    if not localMail.unseen(row) then return false end
+    row.sendsBefore = localMail.sendsMade()
+    if row.frameChanged ~= false then return false end
+    local ok, letters = pcall(BBB.MailHistoryRows, BBB, { kind = "sent" })
+    local letter, now = ok and letters[1] or nil, ActionKit.serverNow(BBB)
+    return letter ~= nil and now ~= nil and now - letter.at <= 1 and letter.items ~= nil
+        and letter.money == 0 and letter.cod == 0
+        and sameRecipient(BBB, letter.party, row.recipient)
+end
+
 -- Whether a `MAIL_SEND_SUCCESS` is this mail: `confirmed`, `unknown` when the press sent something
 -- else and the items are gone, or nil to keep waiting.
 local function guidedSendEvidence(row)
     -- Where presses can be seen, one must have been.
-    if pressHookedOn ~= nil and not row.sendSeen then return nil end
+    if pressHookedOn ~= nil and not row.sendSeen then
+        return localMail.unseenIsThis(row) and "confirmed" or nil
+    end
     -- Here the player attached the items, so with no press seen the frame's last reading must have
     -- been exactly the task's.
     if row.watch and not row.sendSeen and row.frameChanged ~= false then return nil end
@@ -2004,13 +2216,14 @@ local function guidedAnswer(row, event)
     -- `MAIL_SUCCESS` is a take's answer.
     if event == "MAIL_SUCCESS" then return false end
     if event == SEND_FAILED_EVENT or event == SECURE_CANCEL_EVENT then
+        if not row.sendSeen then row.sendsBefore = localMail.sendsMade() end
         -- With no press seen, a failure is a take's.
         if event == SEND_FAILED_EVENT then
             if not row.sendSeen then return false end
             -- A take went out since the press, so this failure may be either's. One failure answers
             -- one take; the next with no take since is the send's.
-            if takenSince(row.takesAtPress) then
-                row.takesAtPress = row.takesAtPress + 1
+            if takenSince(row.takesAtSend) then
+                row.takesAtSend = row.takesAtSend + 1
                 row.pressStale = true
                 row.frameChanged = frameVerdict(row) ~= nil
                 row.frameChangedBefore = row.frameChanged
@@ -2048,6 +2261,7 @@ local function armObserver(self)
         if not ok or type(frame) ~= "table" then return end
         if not callable(frame.RegisterEvent) or not callable(frame.SetScript) then return end
         local function heard(event)
+            if localMail.taskAnswer(event) or event == "MAIL_SHOW" then return end
             local row = liveRow()
             if not row then return end
             if event == SECURE_CONFIRM_EVENT then
@@ -2119,7 +2333,7 @@ local function armObserver(self)
         local ok = pcall(observeFrame.RegisterEvent, observeFrame, event)
         listenerState[event] = ok and "armed" or "unknown"
     end
-    for _, event in ipairs({ SECURE_CONFIRM_EVENT, SECURE_CANCEL_EVENT, SEND_INFO_EVENT }) do
+    for _, event in ipairs(OTHER_EVENTS) do
         local ok = pcall(observeFrame.RegisterEvent, observeFrame, event)
         listenerState[event] = ok and "armed" or "unknown"
     end
@@ -2133,8 +2347,6 @@ settleAttempt = function(self)
         return lastOutcome and lastOutcome.outcome or nil
     end
     row.done = true
-    disarmObserver()
-    machineState = "observed"
 
     local outcome = row.observed or "unknown"
     local wireReason = nil
@@ -2150,70 +2362,18 @@ settleAttempt = function(self)
         wireReason = BBB.MAIL_SEND_WIRE_REASONS.send_failed
     end
 
-    local details = {
-        planSequence = row.planSequence,
-        taskUid = row.taskUid,
-        taskRevision = row.taskRevision,
-        deviceRef = row.deviceRef,
-    }
-
-    if row.isLocal then
-        if outcome == "confirmed" then localMail.record(self, row) end
-        if outcome == "unknown" and row.mode == "adapter" then localMail.late = row end
+    if outcome == "unknown" and (row.mode == "adapter" or localMail.pressed(row)) then
+        localMail.late = row
+    end
+    stopListening()
+    if not row.isLocal then
+        bookOutcome(self, row, outcome, wireReason)
     elseif outcome == "confirmed" then
-        details.payload = { result = "confirmed", progress = { qty = row.qty } }
-        receipt(self, "action_result_observed", details)
-        receipt(self, "task_completed", {
-            planSequence = row.planSequence,
-            taskUid = row.taskUid,
-            taskRevision = row.taskRevision,
-            deviceRef = row.deviceRef,
-        })
-        row.ledgered = ledgerRow(self, {
-            basis = "client_event",
-            items = row.items,
-            itemName = row.itemName,
-        })
-        if callable(self.RecordMailSent) then
-            pcall(self.RecordMailSent, self, { recipient = row.recipient, subject = row.subject,
-                items = row.items })
-        end
-    elseif outcome == "cancelled" then
-        -- A player's no is an answer, not a refusal: no `task_blocked` row, and the task stands.
-        details.payload = { result = "cancelled" }
-        details.reasonCode = "player_cancelled"
-        receipt(self, "action_result_observed", details)
-    elseif outcome == "failed" then
-        -- The result vocabulary has only `client_error`; the exact reason goes on the
-        -- `task_blocked` row. Neither names a family, or the family-wide dedupe would fold separate
-        -- attempts.
-        details.payload = { result = "failed" }
-        details.reasonCode = "client_error"
-        receipt(self, "action_result_observed", details)
-        receipt(self, "task_blocked", {
-            planSequence = row.planSequence,
-            taskUid = row.taskUid,
-            taskRevision = row.taskRevision,
-            deviceRef = row.deviceRef,
-            reasonCode = wireReason,
-        })
-    else
-        -- No `progress` at all: a zero would claim that nothing left.
-        details.payload = { result = "unknown" }
-        receipt(self, "action_result_observed", details)
+        localMail.record(self, row)
     end
 
-    lastOutcome = {
-        outcome = outcome,
-        taskUid = row.taskUid,
-        taskRevision = row.taskRevision,
-        mode = row.mode,
-        observedBy = row.observedBy,
-        reasonCode = wireReason,
-        ledgered = row.ledgered and true or false,
-    }
+    lastOutcome = { outcome = outcome, taskUid = row.taskUid, observedBy = row.observedBy }
     attempt = nil
-    machineState = "idle"
     if row.isLocal and callable(self.MailLocalSettled) then
         pcall(self.MailLocalSettled, self, outcome, row.recipient)
     end
@@ -2231,7 +2391,6 @@ local function result(prepared, refusalRecord, extra)
     }
     row.refusal = refusalRecord
     for key, value in pairs(extra or {}) do row[key] = value end
-    lastRefusal = refusalRecord
     return row
 end
 
@@ -2315,7 +2474,11 @@ local function commit(prepared)
     local function done(row)
         endBatch()
         if type(prepared) == "table" and prepared.tab then
-            localMail.left = localMail.onTab(localMail.slotsOf(prepared), prepared.tab)
+            localMail.left = localMail.onTab(localMail.slots(prepared), prepared.tab)
+            -- The stacks of a mail stopped here would go with the next letter the player writes.
+            if row.refusal ~= nil and row.refusal.reason ~= "send_failed" then
+                localMail.putBack(prepared, prepared.tab)
+            end
         end
         return row
     end
@@ -2349,8 +2512,6 @@ local function commit(prepared)
         return done(commitRefusal(prepared, "adapter_unsupported"))
     end
 
-    machineState = "staging"
-
     local fresh
     if prepared.isLocal then
         -- No task to read again: only the recipient and the mailbox can have changed, and the
@@ -2363,6 +2524,9 @@ local function commit(prepared)
         fresh = prepared.confirm
     elseif mailbox.modern() and not mailbox.guided() and localMail.taking() then
         return done(commitRefusal(prepared, "inbox_busy"))
+    elseif not mailbox.guided() and localMail.written() then
+        -- A name alone does not stop it: that is soon typed again.
+        return done(commitRefusal(prepared, "letter_unfinished"))
     else
         -- The task is read again and compared with what the confirmation showed.
         local action, reason, chokeDiff = freshAction(BBB, prepared.taskUid)
@@ -2427,15 +2591,13 @@ local function commit(prepared)
         return done(commitRefusal(prepared, "adapter_unsupported"))
     end
 
-    -- Already attached by the player or left by a refused send: used as it is.
+    -- Already attached by the player or left by a refused send: used as it is. What an earlier press
+    -- of ours left for another mail goes back first.
     local heldVerdict = #held > 0 and stagedVerdict(held, prepared.items) or nil
-    if prepared.isLocal then
-        -- `localMail.waits` lets through only stacks an earlier press attached; another mail's go
-        -- back first.
-        if heldVerdict ~= nil and localMail.putBack(prepared, cap) then held, heldVerdict = {}, nil end
-        -- From here on the tab holds stacks of this mail alone.
-        prepared.tab = heldVerdict == nil and cap or nil
-    end
+    if heldVerdict ~= nil and localMail.putBack(prepared, cap) then held, heldVerdict = {}, nil end
+    -- From here on the tab holds stacks of this mail alone, and none the player attached.
+    local ours = localMail.attached() ~= nil
+    prepared.tab = heldVerdict == nil and (#held == 0 or ours) and cap or nil
     if heldVerdict ~= nil then
         -- Something else is attached, or a version that cannot be read. Nothing is added, sent or
         -- removed for the player.
@@ -2532,16 +2694,17 @@ local function commit(prepared)
     end
     local setVerdict = stagedVerdict(verify, prepared.items)
     if setVerdict ~= nil then
+        local missing = prepared.tab and localMail.missing(verify, prepared.items) or {}
         return done(commitRefusal(prepared, setVerdict,
-            { staged = #verify, want = prepared.confirm.itemCount,
-              missing = prepared.isLocal and localMail.missing(verify, prepared.items) or nil }))
+            { staged = #verify, want = prepared.confirm.itemCount, missing = missing,
+              sentence = setVerdict == "staging_mismatch"
+                  and localMail.notAttached(prepared, missing) or nil }))
     end
     local heldAt = heldAttachment(verify, own, prepared.isLocal)
     if heldAt ~= nil then
         lockedName = heldAt.itemName
         return done(commitRefusal(prepared, "player_locked", heldAt))
     end
-    machineState = "staged_verified"
 
     -- Set again right before the call, in case the fields changed since.
     if not guarded(_G.SetSendMailCOD, 0) or not guarded(_G.SetSendMailMoney, 0) then
@@ -2595,10 +2758,9 @@ local function commit(prepared)
     watch = nil
     attempt, localMail.late = row, nil
     armObserver(BBB)
-    machineState = "in_flight"
 
     if guidedOnly then
-        installPressHook()
+        installPressHook(row)
         armDeadline(row, guidedSeconds())
         return done(result(prepared, nil, {
             call = nil,
@@ -2622,12 +2784,11 @@ local function commit(prepared)
         rememberGuided(BBB)
         row.mode = "guided_manual"
         row.token = nil
-        installPressHook()
+        installPressHook(row)
         armDeadline(row, guidedSeconds())
         return done(result(prepared, nil, {
             call = SEND_CALL,
             mode = "guided_manual",
-            refusedAs = verdict,
             sentence = byHand,
             outcome = "unknown",
         }))
@@ -2689,9 +2850,7 @@ function BBB:MailSendState()
     return {
         registered = callable(self.ActionAdapter)
             and self:ActionAdapter("mail") ~= nil or false,
-        state = machineState,
         latched = latched,
-        mode = self:MailSendMode(),
         sendCalls = sendCalls,
         inFlight = attempt ~= nil and not attempt.done,
         -- Blizzard's secure-transfer dialog holds the mail and the player has to answer it.
@@ -2700,11 +2859,20 @@ function BBB:MailSendState()
         listeners = listeners,
         outcome = lastOutcome and lastOutcome.outcome or nil,
         observedBy = lastOutcome and lastOutcome.observedBy or nil,
-        ledgered = lastOutcome and lastOutcome.ledgered or false,
-        lastRefusal = lastRefusal and lastRefusal.reason or nil,
         attachmentCap = attachmentCap(),
-        observeSeconds = math.max(0, tonumber(BBB.MAIL_SEND_OBSERVE_SECONDS) or 10),
     }
+end
+
+--- What became of a task's mail that was sent by the addon and given up on: its outcome once the
+--- game answered, "unknown" while it may, nil once no answer can come any more.
+function BBB:MailSendLateOutcome(taskUid)
+    for _, row in pairs({ attempt, localMail.late }) do
+        if row.taskUid == taskUid and not row.watch then return "unknown" end
+    end
+    if lastOutcome == nil or lastOutcome.taskUid ~= taskUid or lastOutcome.outcome == "unknown" then
+        return nil
+    end
+    return lastOutcome.outcome
 end
 
 -- ── A task's mail the player sends by hand ──────────────────────────────────
@@ -2746,7 +2914,8 @@ function BBB:MailSendGuidedArm(prepared, standing)
         return false
     end
     local held = type(standing) == "table" and standing.handoff or nil
-    if type(held) == "table" and not held.settled and watchesSameMail(held, prepared) then
+    if type(held) == "table" and not held.settled and held ~= localMail.late
+        and watchesSameMail(held, prepared) then
         prepared.handoff = held
     end
     local row = prepared.handoff
@@ -2781,19 +2950,23 @@ function BBB:MailSendGuidedArm(prepared, standing)
         prepared.handoff = row
     end
     watch = row
-    installPressHook()
+    installPressHook(row)
     armObserver(self)
     return true
 end
 
 --- `confirmed` once the mail was seen to leave, else `unknown` with `{ pending = true }` while a
---- press waits for its answer, `{ discard = true }` once the watch ended without one, or `{}`.
+--- press, or a letter that may be this one, waits for its answer, `{ discard = true }` once the watch
+--- ended without one, or `{}`. `late` beside `discard` says that the visit ended on the press and the
+--- answer may still come.
 function BBB:MailSendGuidedObserve(prepared)
     local row = type(prepared) == "table" and prepared.handoff or nil
     if type(row) ~= "table" then return "unknown", {} end
     if row.observed == "confirmed" then return "confirmed", {} end
-    if watch ~= row then return "unknown", { discard = true } end
-    if row.sendSeen then return "unknown", { pending = true } end
+    if watch ~= row then return "unknown", { discard = true, late = localMail.late == row } end
+    if row.sendSeen or (row.frameChanged == false and localMail.unseen(row)) then
+        return "unknown", { pending = true }
+    end
     return "unknown", {}
 end
 
@@ -2804,25 +2977,8 @@ function BBB:MailSendGuidedSettle(prepared)
     if type(row) ~= "table" then return "unknown" end
     if row.settled then return row.settled end
     if row.observed ~= "confirmed" then return "unknown" end
-    row.settled = "confirmed"
-    receipt(self, "action_result_observed", {
-        planSequence = row.planSequence,
-        taskUid = row.taskUid,
-        taskRevision = row.taskRevision,
-        deviceRef = row.deviceRef,
-        payload = { result = "confirmed", progress = { qty = row.qty } },
-    })
-    receipt(self, "task_completed", {
-        planSequence = row.planSequence,
-        taskUid = row.taskUid,
-        taskRevision = row.taskRevision,
-        deviceRef = row.deviceRef,
-    })
-    row.ledgered = ledgerRow(self, { basis = "client_event", items = row.items })
-    if callable(self.RecordMailSent) then
-        pcall(self.RecordMailSent, self, { recipient = row.recipient, subject = prepared.subject,
-            items = row.items })
-    end
+    row.settled, row.subject = "confirmed", prepared.subject
+    bookSent(self, row)
     if watch == row then dropWatch() end
     return "confirmed"
 end
@@ -2851,16 +3007,6 @@ ensureRegistered = function(self)
                 generation = capability.generation,
             }
         end,
-        -- Carries no figure and writes nothing: an idle panel shows it.
-        dryRun = function(task)
-            if type(task) ~= "table" then return "no_task" end
-            if not mailFrameOpen() then return "panel_not_opened" end
-            local capability = BBB:MailSendCapability()
-            if not capability.available then return "blocked_protection" end
-            if inCombat("closed") then return "blocked_protection" end
-            return "ready"
-        end,
-        prepare = function(request) return BBB:MailSendPrepare(request) end,
         -- No secure frame is involved. Arming only records the client's state for the commit to
         -- compare.
         arm = function(prepared)
@@ -2869,9 +3015,6 @@ ensureRegistered = function(self)
             return true
         end,
         commit = function(prepared) return commit(prepared) end,
-        observe = function()
-            return lastOutcome and lastOutcome.outcome or nil
-        end,
     })
 end
 

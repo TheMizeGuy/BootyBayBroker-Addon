@@ -247,9 +247,6 @@ end
 -- none, because the website never learns of it.
 local MAX_ACK_MARKS = 200
 
--- For display only.
-BBB.MAX_WORKFLOW_ACK_MARKS = MAX_ACK_MARKS
-
 local function residentTaskUids(self)
     if type(self.WorkflowTasks) ~= "function" then return nil end
     local ok, tasks = pcall(self.WorkflowTasks, self)
@@ -302,7 +299,7 @@ end
 -- nothing: a row is easier to send twice than to restore.
 local function uploadedStamp(self, store)
     if type(self.UploadedThrough) ~= "function" then return nil end
-    local ok, stamp = pcall(self.UploadedThrough, self, "receipts")
+    local ok, stamp = pcall(self.UploadedThrough, self)
     if not ok or type(stamp) ~= "table" then return nil end
     if stamp.generation ~= store.generation then return nil end
     return stamp
@@ -312,7 +309,7 @@ end
 -- queued for good.
 local function priorStamps(self, store)
     if type(self.UploadedThroughPriorRefs) ~= "function" then return nil end
-    local ok, stamps = pcall(self.UploadedThroughPriorRefs, self, "receipts")
+    local ok, stamps = pcall(self.UploadedThroughPriorRefs, self)
     if not ok or type(stamps) ~= "table" then return nil end
     local kept = {}
     for _, stamp in ipairs(stamps) do
@@ -580,12 +577,26 @@ local function admitRow(store, cap, row)
     return true
 end
 
+-- The account generation each list of this session came under, by device ref and sequence. An answer
+-- settles by the stamps of its press, and by then a live slot may have brought another generation,
+-- which must not get it. The ref alone does not tell: another choice of WoW accounts keeps it.
+local listGeneration = {}
+
+local function listKey(deviceRef, sequence) return ("%.0f:"):format(sequence) .. deviceRef end
+
+--- The account generation a list of this session came under, or nil. An attempt that is saved to be
+--- answered after a reload keeps it, and hands it back as `accountGeneration`.
+function BBB:WorkflowListGeneration(deviceRef, sequence)
+    if type(deviceRef) ~= "string" or not validSafeInteger(sequence) then return nil end
+    return listGeneration[listKey(deviceRef, sequence)]
+end
+
 -- ── Storing a receipt ───────────────────────────────────────────────────────
 --
 -- The only way in. Returns true, or false and the reason. `details` is `{ planSequence, deviceRef,
--- taskUid?, taskRevision?, reasonCode?, payload?, family? }`. `deviceRef` is the one the plan came
--- under, because it can change before the row is sent. A `family` stores the refusal once for all
--- its tasks.
+-- taskUid?, taskRevision?, reasonCode?, payload?, family?, accountGeneration? }`. `deviceRef` is the
+-- one the plan came under, because it can change before the row is sent. A `family` stores the
+-- refusal once for all its tasks.
 function BBB:StoreWorkflowReceipt(event, details)
     if not WORKFLOW_EMITTED_EVENTS[event] then return false, "unsupported_event" end
     if type(details) ~= "table" then return false, "invalid_details" end
@@ -617,6 +628,8 @@ function BBB:StoreWorkflowReceipt(event, details)
         or #deviceRef > MAX_WORKFLOW_DEVICE_REF_BYTES then
         return false, "invalid_device"
     end
+    local made = details.accountGeneration or self:WorkflowListGeneration(deviceRef, sequence)
+    if made ~= nil and made ~= self:CollectionGeneration() then return false, "generation" end
     local family = details.family
     if family ~= nil then
         if type(family) ~= "string" or #family == 0
@@ -688,6 +701,7 @@ local function onWorkflowPlanAccepted()
     if state.accountGeneration ~= self:CollectionGeneration() then return end
     local ref = state.deviceRef
     if type(ref) ~= "string" then return end
+    listGeneration[listKey(ref, sequence)] = state.accountGeneration
     if held and not pastWatermark(held.loadedRef, held.loadedSeq, ref, sequence) then
         return
     end
@@ -905,26 +919,21 @@ end
 local function revokedCapacity(self)
     local held = peekStore(self)
     local rows = held and type(held.rows) == "table" and #held.rows or 0
-    return { rows = rows, cap = queueCap(self), ceiling = MAX_WORKFLOW_RECEIPT_ROWS,
-        droppable = false, full = false }
+    return { rows = rows, cap = queueCap(self), full = false }
 end
 
 local function unreadableCapacity()
-    return { rows = 0, cap = 0, ceiling = MAX_WORKFLOW_RECEIPT_ROWS,
-        droppable = false, full = false }
+    return { rows = 0, cap = 0, full = false }
 end
 
 local function capacityOver(self, rows)
     local cap = queueCap(self)
     local held = #rows
-    local droppable = ladderVictim(rows) ~= nil
     return {
         rows = held,
         cap = cap,
-        ceiling = MAX_WORKFLOW_RECEIPT_ROWS,
-        droppable = droppable,
         -- A protected row would still fit, but a surface about to handle gold stops here.
-        full = held >= cap and not droppable,
+        full = held >= cap and ladderVictim(rows) == nil,
     }
 end
 

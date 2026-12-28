@@ -27,8 +27,10 @@ local function space(token, fallback)
     return fallback
 end
 
--- Columns whose zero is a value and not an absent cell.
-local ZERO_IS_A_VALUE = { numAuctions = true, valueFlags = true, confidence = true }
+-- Columns whose zero is a value and not an absent cell. A sales estimate is absent where all three of its cells
+-- are 0, which its readers see for themselves.
+local ZERO_IS_A_VALUE = { numAuctions = true, valueFlags = true, confidence = true,
+    soldPerDay = true, soldPerDayLow = true, soldPerDayHigh = true }
 
 -- Pack writes 0 for an absent cell and "" for a finite delivery, where the app's file writes
 -- nothing, so both go back to nil. `observedAt` is kept, so a pasted chunk is dated and arbitrated

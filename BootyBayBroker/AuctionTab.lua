@@ -16,12 +16,8 @@ local function label(key, fallback)
     return resolve(key, fallback)
 end
 
--- Without UI/Widgets.lua every helper falls back to the plain Blizzard look.
-local function toolkit()
-    local shell = BBB.UI
-    if type(shell) ~= "table" then return nil end
-    return shell
-end
+-- The widget kit, which every manifest that loads this file loads first.
+local function toolkit() return BBB.UI end
 
 -- Built on the first visit that can carry them, then kept: the client cannot destroy a frame.
 local tabButton = nil
@@ -416,14 +412,9 @@ local function keptLocally()
     return standalone() or grants(BBB.LocalSweepOnlyMarket, false)
 end
 
--- The scanner stands down at a neutral auction house that it does not keep as a market of its own,
--- so the panel offers no scan there.
-local function neutralKeyed()
-    return grants(BBB.NeutralHouseKeyed, false)
-end
-
+-- The scanner stands down at a neutral auction house, so the panel offers no scan there.
 local function neutralHouse()
-    return grants(BBB.IsNeutralAuctionHouse, false) and not neutralKeyed()
+    return grants(BBB.IsNeutralAuctionHouse, false)
 end
 
 local function neutralText()
@@ -478,8 +469,6 @@ local function verdictInk(state, literal, text)
     return "|cff" .. literal .. text .. "|r"
 end
 
--- Limits of the game version, region or realm, which the player cannot change.
-local LIMIT_RUNGS = { unsupported = true, forever_hardcore = true }
 -- Closed lanes the player can reopen from the desktop app.
 local REOPENABLE_RUNGS = { sharing_off = true, policy_unwritten = true }
 
@@ -506,7 +495,8 @@ local function verdictLine()
         end
         verdictNamesScanLane = true
     end
-    if closed and LIMIT_RUNGS[rung] then
+    -- A limit of the game version or region, which the player cannot change.
+    if closed and rung == "unsupported" then
         verdictBadgeState = "muted"
         return closed
     end
@@ -520,19 +510,9 @@ local function verdictLine()
         return label("AH_TAB_NEUTRAL", "Neutral auction house: its market is its own,"
             .. " so it is not scanned. Scan at your faction's auction house.")
     end
-    if neutralKeyed() then
-        verdictBadgeState = "muted"
-        return label("SCANMSG_NEUTRAL_HOUSE_KEYED", "This is a neutral auction house. Its scan is"
-            .. " saved separately from your faction's.")
-    end
     local own = standalone() and formatterAnswer(BBB.StandaloneStatusText, "string")
-    if own then return verdictInk("ok", "20ff20", own) end
-    if not standaloneWithoutLane then
-        return verdictInk("ok", "20ff20",
-            label("AH_TAB_STATE_SCANS_ON", "Auction scan sharing: on for this realm"))
-    end
     return verdictInk("ok", "20ff20",
-        label("AH_TAB_STATE_OK", "Collection is on for this realm"))
+        own or label("AH_TAB_STATE_SCANS_ON", "Auction scan sharing: on for this realm"))
 end
 
 -- The desktop app does not run on a Mac, so a standalone Mac is told that instead of the address.
@@ -573,21 +553,6 @@ end
 -- Where no scan can run, no switch is shown.
 local function autoscanIsAControl()
     return grants(BBB.HasSweepLane, false)
-end
-
-local function autoscanLine()
-    if not autoscanIsAControl() then return nil end
-    -- The box carries the state where it was built; this line is the fallback.
-    if panel and panel.autoscan then return nil end
-    local enabled = scannerEnabled()
-    if enabled == nil then return nil end
-    local line = formatterAnswer(BBB.AutoscanStateText, "string", enabled)
-        or (enabled and label("AH_TAB_AUTOSCAN_ON", "automatic auction scanning: on")
-        or label("AH_TAB_AUTOSCAN_OFF", "automatic auction scanning: off"))
-    if enabled and not grants(BBB.ScanSweepAllowed, true) then
-        line = line .. label("AH_TAB_AUTOSCAN_IDLE", " (nothing is scanned yet)")
-    end
-    return line
 end
 
 -- While scanning is not allowed, a ticked box would promise a scan that never comes, so the words
@@ -644,7 +609,7 @@ local function statusLines()
     local function add(entry) if entry then blocks[#blocks + 1] = entry end end
 
     add(block(verdictLine(), appSourceLine()))
-    add(block(lastScanLine(), autoscanLine(), tooltipLine()))
+    add(block(lastScanLine(), tooltipLine()))
     return table.concat(blocks, "\n\n")
 end
 
@@ -748,6 +713,12 @@ local function refreshHint(state)
     if hint.Show then hint:Show() end
 end
 
+-- 0 where the region cannot be measured.
+local function textHeight(region, lineBox)
+    local ok, measured = pcall(toolkit().TextHeight, region, lineBox)
+    return ok and type(measured) == "number" and measured or 0
+end
+
 -- One line under the band's top, or under the idle sentence where a translation folds it.
 local function placeHint()
     local hint, idle = panel and panel.hint, panel and panel.idle
@@ -758,16 +729,7 @@ local function placeHint()
     end
     local rows = 1
     if type(idle) == "table" and idle.IsShown and idle:IsShown() then
-        local height = 0
-        local shell = toolkit()
-        if shell and type(shell.TextHeight) == "function" then
-            local ok, measured = pcall(shell.TextHeight, idle, layout.lineBox)
-            if ok and type(measured) == "number" then height = measured end
-        elseif type(idle.GetStringHeight) == "function" then
-            local ok, measured = pcall(idle.GetStringHeight, idle)
-            if ok and type(measured) == "number" then height = measured end
-        end
-        rows = math.max(1, math.floor(height / layout.lineBox + 0.5))
+        rows = math.max(1, math.floor(textHeight(idle, layout.lineBox) / layout.lineBox + 0.5))
     end
     if panel._hintRows == rows then return end
     panel._hintRows = rows
@@ -783,26 +745,14 @@ local function placeHint()
 end
 
 local function fillBar(bar, fill)
-    if type(bar.SetProgress) == "function" then
-        pcall(bar.SetProgress, bar, fill, 1)
-        return
-    end
-    bar:SetValue(fill)
+    pcall(bar.SetProgress, bar, fill, 1)
 end
 
 local function offerPress(button, offered)
-    if type(button.SetUIEnabled) == "function" then
-        pcall(button.SetUIEnabled, button, offered and true or false)
-    elseif offered then
-        if button.Enable then button:Enable() end
-    elseif button.Disable then
-        button:Disable()
-    end
+    pcall(button.SetUIEnabled, button, offered and true or false)
 end
 
 -- While a scan runs, the caption says that the reload ends it.
-local sizeToCaption
-
 local function captionSync(button, running)
     if button._bbbRunningCaption == running then return end
     button._bbbRunningCaption = running
@@ -814,12 +764,7 @@ local function captionSync(button, running)
     else
         words = function() return label("AH_TAB_SYNC", "Sync now") end
     end
-    if type(button.SetWords) == "function" then
-        pcall(button.SetWords, button, words)
-    elseif button.SetText then
-        button:SetText(words())
-        sizeToCaption(button)
-    end
+    pcall(button.SetWords, button, words)
 end
 
 -- `pausing` is a pause that waits for the page in hand; the press still shows as Pause scan.
@@ -837,12 +782,7 @@ local function captionScan(button, pause)
     else
         words = function() return label("AH_TAB_SCAN", "Scan now") end
     end
-    if type(button.SetWords) == "function" then
-        pcall(button.SetWords, button, words)
-    elseif button.SetText then
-        button:SetText(words())
-        sizeToCaption(button)
-    end
+    pcall(button.SetWords, button, words)
 end
 
 local function refreshProgress(p, percent)
@@ -915,21 +855,7 @@ local statusHosted = false
 
 -- The dock's well has its own ground, so this one is down while docked.
 local function showStatusGround(host, shown)
-    if type(host) ~= "table" then return end
-    if type(host.SetGroundShown) == "function" then
-        pcall(host.SetGroundShown, host, shown)
-        return
-    end
-    local fill = host.bgTexture
-    if type(fill) == "table" then
-        local method = shown and fill.Show or fill.Hide
-        if type(method) == "function" then pcall(method, fill) end
-    end
-    local shell = toolkit()
-    local theme = shell and shell.Theme
-    if type(theme) == "table" and type(theme.paintBorder) == "function" then
-        pcall(theme.paintBorder, host, "line.hard", (not shown) and 0 or nil)
-    end
+    pcall(host.SetGroundShown, host, shown)
 end
 
 local function releaseStatus(host)
@@ -947,9 +873,7 @@ local function ensureStatusDocked()
     if not statusHosted then return end
     local host = panel and panel.status
     if type(host) ~= "table" or type(host.SetParent) ~= "function" then return end
-    local shell = toolkit()
-    if not shell or type(shell.AHDock) ~= "function" then return end
-    local ok, dock = pcall(shell.AHDock)
+    local ok, dock = pcall(toolkit().AHDock)
     if not ok or type(dock) ~= "table" then return end
     if type(dock.Mode) ~= "function" or type(dock.Content) ~= "function" then return end
     local modeRead, mode = pcall(dock.Mode, dock)
@@ -1016,16 +940,7 @@ local function placeBand(p)
     end
     if p and p.running and panel._bandTop ~= nil then return end
     local host = panel.status or panel
-    local height = 0
-    local shell = toolkit()
-    if shell and type(shell.TextHeight) == "function" then
-        local ok, measured = pcall(shell.TextHeight, body, layout.lineBox)
-        if ok and type(measured) == "number" then height = measured end
-    elseif type(body.GetStringHeight) == "function" then
-        local ok, measured = pcall(body.GetStringHeight, body)
-        if ok and type(measured) == "number" then height = measured end
-    end
-    local y = layout.bodyTop + height
+    local y = layout.bodyTop + textHeight(body, layout.lineBox)
     local box = panel.autoscan
     if type(box) == "table" and box.IsShown and box:IsShown() then
         y = y + layout.autoscanGap
@@ -1209,44 +1124,18 @@ local BODY_INDENT = BADGE_BOX + 4
 local function badgeTop(shell)
     local line = LINE_BOX
     local theme = type(shell) == "table" and shell.Theme or nil
-    if type(theme) == "table" and type(theme.font) == "function" then
-        local ok, descriptor = pcall(theme.font, "body")
-        if ok and type(descriptor) == "table" and type(descriptor.size) == "number"
-            and descriptor.size > 0 then
-            line = descriptor.size
-        end
+    if type(theme) == "table" and type(theme.fontSize) == "function" then
+        local ok, size = pcall(theme.fontSize, "body")
+        if ok and type(size) == "number" and size > 0 then line = size end
     end
     return BODY_TOP + line / 2 - (LINE_BOX + 2) / 2
 end
 
 -- Always created on `owner`, even if re-parented later: the tests' price checks walk the panel's
 -- own regions.
-local function cell(owner, opts, inherits)
-    local shell = toolkit()
-    if shell and type(shell.Label) == "function" then
-        local ok, region = pcall(shell.Label, owner, opts)
-        if ok and type(region) == "table" then return region end
-    end
-    if type(owner.CreateFontString) ~= "function" then return nil end
-    local made, region = pcall(owner.CreateFontString, owner, nil,
-        opts.layer or "ARTWORK", inherits)
-    if not made or type(region) ~= "table" then return nil end
-    -- What `UI.Label` would do, for a client without the widget kit.
-    if region.SetJustifyH then pcall(region.SetJustifyH, region, opts.justify or "LEFT") end
-    if type(opts.width) == "number" and region.SetWidth then
-        pcall(region.SetWidth, region, opts.width)
-    end
-    if region.SetWordWrap then
-        pcall(region.SetWordWrap, region, opts.wrap and true or false)
-    end
-    if opts.wrap and type(opts.maxLines) == "number" and region.SetMaxLines then
-        pcall(region.SetMaxLines, region, opts.maxLines)
-    end
-    if type(opts.point) == "table" and region.SetPoint then
-        pcall(region.SetPoint, region, opts.point[1], opts.point[2], opts.point[3],
-            opts.point[4], opts.point[5])
-    end
-    return region
+local function cell(owner, opts)
+    local ok, region = pcall(toolkit().Label, owner, opts)
+    return ok and type(region) == "table" and region or nil
 end
 
 -- False where the client refuses `SetParent`. The view is then never docked: a view its tab cannot
@@ -1259,17 +1148,6 @@ local function carry(region, host)
     return (pcall(region.SetParent, region, host))
 end
 
--- The palette's colour for `token`, else the one given.
-local function tipInk(token, r, g, b)
-    if type(BBB.PaletteRGB) == "function" then
-        local ok, pr, pg, pb = pcall(BBB.PaletteRGB, "token", token, r, g, b)
-        if ok and type(pr) == "number" and type(pg) == "number" and type(pb) == "number" then
-            return pr, pg, pb
-        end
-    end
-    return r, g, b
-end
-
 local function drawTooltip(tip, owner, caption, bodyKey, bodyText, reasonFn)
     tip:SetOwner(owner, "ANCHOR_RIGHT")
     -- A nil key is a body the caller already resolved.
@@ -1280,27 +1158,10 @@ local function drawTooltip(tip, owner, caption, bodyKey, bodyText, reasonFn)
     if type(why) ~= "string" or why == "" then why = nil end
     local read, enabled = pcall(function() return owner:IsEnabled() end)
     local refused = read and enabled == false
-    local line = BBB.UI and BBB.UI.TooltipLine
-    if type(line) == "function" then
-        line(tip, "title", caption)
-        line(tip, "line", body)
-        if why then line(tip, refused and "refusal" or "reason", why) end
-    else
-        -- The trailing `true` wraps the line.
-        local tr, tg, tb = tipInk("tip.body", 1, 1, 1)
-        tip:AddLine(caption, tr, tg, tb)
-        local lr, lg, lb = tipInk("tip.head", 1, 0.82, 0)
-        tip:AddLine(body, lr, lg, lb, true)
-        if why then
-            local rr, rg, rb
-            if refused then
-                rr, rg, rb = tipInk("tip.refusal", 1, 0.125, 0.125)
-            else
-                rr, rg, rb = tipInk("tip.reason", 1, 0.5, 0)
-            end
-            tip:AddLine(why, rr, rg, rb, true)
-        end
-    end
+    local line = toolkit().TooltipLine
+    line(tip, "title", caption)
+    line(tip, "line", body)
+    if why then line(tip, refused and "refusal" or "reason", why) end
     tip:Show()
 end
 
@@ -1340,59 +1201,11 @@ local function attachTooltip(button, caption, bodyKey, bodyText, reasonFn)
     end)
 end
 
--- The template does not bound its caption, so a longer translation would overflow the art. A modern
--- client answers `GetStringWidth` with the cut width of a bounded region, so the unbounded read
--- comes first.
-local CAPTION_WIDTH_READS = { "GetUnboundedStringWidth", "GetStringWidth" }
-
-local function captionInk(fs)
-    local measure = BBB.UI and BBB.UI.TextWidth
-    if type(measure) == "function" then
-        local ok, ink = pcall(measure, fs, 0)
-        -- `ink == ink` is false for NaN.
-        if ok and type(ink) == "number" and ink == ink then return ink end
-    end
-    for _, method in ipairs(CAPTION_WIDTH_READS) do
-        if type(fs[method]) == "function" then
-            local ok, ink = pcall(fs[method], fs)
-            if ok and type(ink) == "number" and ink == ink and ink >= 0 then return ink end
-        end
-    end
-    return nil
-end
-
-sizeToCaption = function(button)
-    local width = BUTTON_MIN_WIDTH
-    if type(button.GetFontString) == "function" then
-        local ok, fs = pcall(button.GetFontString, button)
-        if ok and type(fs) == "table" then
-            local ink = captionInk(fs)
-            if ink then width = math.max(width, math.floor(ink) + BUTTON_PADDING) end
-        end
-    end
-    if button.SetSize then button:SetSize(width, BUTTON_HEIGHT) end
-end
-
--- Named so that macros and `/framestack` can reach it. If the kit's build raised after publishing
--- the name, that frame is hidden before the template takes the name.
-local function bandPress(host, shell, name, kind, key, fallback)
-    if shell and type(shell.Button) == "function" then
-        local ok, made = pcall(shell.Button, host, {
-            name = name, kind = kind, fit = true, minWidth = BUTTON_MIN_WIDTH,
-            height = BUTTON_HEIGHT, key = key, fallback = fallback,
-        })
-        if ok and type(made) == "table" then return made end
-        local orphan = _G[name]
-        if type(orphan) == "table" and type(orphan.Hide) == "function" then
-            pcall(orphan.Hide, orphan)
-        end
-    end
-    local button = CreateFrame("Button", name, host, "UIPanelButtonTemplate")
-    if button then
-        if button.SetText then button:SetText(label(key, fallback)) end
-        sizeToCaption(button)
-    end
-    return button
+-- Named so that macros and `/framestack` can reach it. A press the client will not make fails the panel's build,
+-- and `ensureTab` then takes the tab away.
+local function bandPress(host, name, kind, key, fallback)
+    return assert(toolkit().Button(host, { name = name, kind = kind, fit = true, minWidth = BUTTON_MIN_WIDTH,
+        height = BUTTON_HEIGHT, key = key, fallback = fallback }), name)
 end
 
 local function buildPanel(af)
@@ -1413,28 +1226,17 @@ local function buildPanel(af)
     --
     -- Created before the dock's region: with one parent and one level, creation order makes the
     -- dock draw over it.
-    local status = nil
     local shell = toolkit()
-    local span = {
+    local built, status = pcall(shell.DockGround, frame, { foot = true, point = {
         { "TOPLEFT", frame, "TOPLEFT", 0, 0 },
         { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0 },
-    }
-    if shell and type(shell.DockGround) == "function" then
-        local built, made = pcall(shell.DockGround, frame, { foot = true, point = span })
-        if built and type(made) == "table" then status = made end
-    end
-    if status == nil and shell and type(shell.Panel) == "function" then
-        local built, made = pcall(shell.Panel, frame, {
-            bg = "bg.panel", border = "line.hard", point = span,
-        })
-        if built and type(made) == "table" then status = made end
-    end
+    } })
+    if not built or type(status) ~= "table" then status = nil end
     local host = status or frame
     frame.status = status
     statusHosted = status ~= nil
     statusDocked = false
-    local indent = (status and shell and type(shell.Badge) == "function")
-        and BODY_INDENT or 0
+    local indent = status and BODY_INDENT or 0
     local bandWidth = COLUMN_WIDTH - indent
 
     if frame.CreateFontString then
@@ -1444,7 +1246,7 @@ local function buildPanel(af)
             font = "head", color = "accent", layer = "ARTWORK",
             justify = "CENTER", width = TITLE_WIDTH, wrap = false,
             point = { "TOP", af, "TOP", 0, -18 },
-        }, "GameFontNormal")
+        })
         if title and title.SetText then title:SetText(label("AH_TAB_TITLE", "BootyBayBroker")) end
         -- A transparent frame around the title, so that it sits inside its parent for the layout
         -- checks.
@@ -1465,7 +1267,7 @@ local function buildPanel(af)
             font = "head", color = "text.head", layer = "ARTWORK",
             justify = "LEFT", width = COLUMN_WIDTH, wrap = false,
             point = { "TOPLEFT", host, "TOPLEFT", PANEL_INSET, -PANEL_INSET },
-        }, "GameFontDisableSmall")
+        })
         if headHouse then
             if headHouse.SetText then
                 headHouse:SetText(label("AH_TAB_HEAD_HOUSE", "This auction house"))
@@ -1477,7 +1279,7 @@ local function buildPanel(af)
             font = "head", color = "text.head", layer = "ARTWORK",
             justify = "LEFT", width = holdingsWidth, wrap = false,
             point = { "TOPLEFT", host, "TOPLEFT", holdingsX, -PANEL_INSET },
-        }, "GameFontDisableSmall")
+        })
         if headAccount then
             if headAccount.SetText then
                 headAccount:SetText(label("AH_TAB_HEAD_ACCOUNT", "Your account"))
@@ -1491,7 +1293,7 @@ local function buildPanel(af)
             justify = "LEFT", width = COLUMN_WIDTH - indent, wrap = true,
             maxLines = BODY_MAX_LINES,
             point = { "TOPLEFT", host, "TOPLEFT", PANEL_INSET + indent, -BODY_TOP },
-        }, "GameFontHighlightSmall")
+        })
         if body then
             if body.SetJustifyV then body:SetJustifyV("TOP") end
             if body.SetSpacing then body:SetSpacing(BODY_SPACING) end
@@ -1513,7 +1315,7 @@ local function buildPanel(af)
             justify = "LEFT", wrap = true, maxLines = HOLDINGS_MAX_LINES,
             width = holdingsWidth,
             point = { "TOPLEFT", host, "TOPLEFT", holdingsX, -BODY_TOP },
-        }, "GameFontHighlightSmall")
+        })
         if holdings then
             if holdings.SetJustifyV then holdings:SetJustifyV("TOP") end
             if holdings.SetSpacing then holdings:SetSpacing(BODY_SPACING) end
@@ -1528,7 +1330,7 @@ local function buildPanel(af)
                 - BUTTON_GUTTER - 2 * BUTTON_PADDING,
             point = { "RIGHT", host, "BOTTOMRIGHT", -PANEL_INSET,
                 PANEL_INSET + BUTTON_HEIGHT / 2 },
-        }, "GameFontDisableSmall")
+        })
         if signOff then
             if not carry(signOff, status) then statusHosted = false end
         end
@@ -1554,54 +1356,18 @@ local function buildPanel(af)
                 -- Bounded and truncated: a FontString with one anchor grows with its text, and
                 -- frames do not clip children. The bar or the hint always stands right below.
                 width = bandWidth, wrap = false,
-            }, "GameFontHighlightSmall")
+            })
             progress.text = text
         end
 
-        local bar = nil
-        if shell and type(shell.ProgressBar) == "function" then
-            local okKit, made = pcall(shell.ProgressBar, progress, {
-                width = bandWidth, height = BAR_HEIGHT,
-                point = { "TOPLEFT", progress, "TOPLEFT", 0, -(LINE_BOX + 4) },
-            })
-            if okKit and type(made) == "table" and type(made.SetProgress) == "function" then
-                bar = made
-                if bar.Hide then bar:Hide() end
-            end
+        local okBar, bar = pcall(shell.ProgressBar, progress, {
+            width = bandWidth, height = BAR_HEIGHT,
+            point = { "TOPLEFT", progress, "TOPLEFT", 0, -(LINE_BOX + 4) },
+        })
+        if okBar and type(bar) == "table" then
+            bar:Hide()
+            progress.bar = bar
         end
-        -- `CreateFrame` raises on an unknown frame type. A bar we cannot drive is worse than none.
-        local okBar = bar ~= nil
-        if not bar then okBar, bar = pcall(_G.CreateFrame, "StatusBar", nil, progress) end
-        if not (okBar and type(bar) == "table"
-            and (type(bar.SetProgress) == "function"
-                or (type(bar.SetMinMaxValues) == "function"
-                    and type(bar.SetValue) == "function"))) then
-            bar = nil
-        end
-        if bar and type(bar.SetProgress) ~= "function" then
-            if bar.SetPoint then
-                bar:SetPoint("TOPLEFT", progress, "TOPLEFT", 0, -(LINE_BOX + 4))
-            end
-            if bar.SetSize then bar:SetSize(bandWidth, BAR_HEIGHT) end
-            if bar.SetStatusBarTexture then
-                bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
-            end
-            if bar.SetStatusBarColor then bar:SetStatusBarColor(1, 0.82, 0) end
-            -- A fraction, so a total that moves mid-sweep needs no re-scale.
-            bar:SetMinMaxValues(0, 1)
-            bar:SetValue(0)
-            if bar.Hide then bar:Hide() end
-            if bar.CreateTexture then
-                -- On the bar, so that hiding the bar takes its track along.
-                local track = bar:CreateTexture(nil, "BACKGROUND")
-                if track and track.SetAllPoints and track.SetColorTexture then
-                    track:SetAllPoints(bar)
-                    track:SetColorTexture(0, 0, 0, 0.45)
-                end
-                bar.track = track
-            end
-        end
-        progress.bar = bar
     end
     frame.progress = progress
 
@@ -1613,7 +1379,7 @@ local function buildPanel(af)
             font = "body", color = "text.hi", layer = "ARTWORK",
             justify = "LEFT", width = bandWidth, wrap = true, maxLines = IDLE_MAX_LINES,
             point = { "TOPLEFT", progress, "TOPLEFT", 0, 0 },
-        }, "GameFontHighlightSmall")
+        })
         if idle then
             if idle.Hide then idle:Hide() end
             if not carry(idle, status) then statusHosted = false end
@@ -1624,7 +1390,7 @@ local function buildPanel(af)
             font = "body", color = "text.low", layer = "ARTWORK",
             justify = "LEFT", width = bandWidth, wrap = true, maxLines = IDLE_MAX_LINES - 1,
             point = { "TOPLEFT", progress, "TOPLEFT", 0, -(LINE_BOX + 4) },
-        }, "GameFontDisableSmall")
+        })
         if hint then
             if hint.Hide then hint:Hide() end
             if not carry(hint, status) then statusHosted = false end
@@ -1632,7 +1398,7 @@ local function buildPanel(af)
         frame.hint = hint
     end
 
-    local scan = bandPress(host, shell, PANEL_NAME .. "Scan", "primary",
+    local scan = bandPress(host, PANEL_NAME .. "Scan", "primary",
         "AH_TAB_SCAN", "Scan now")
     if scan then
         local caption = label("AH_TAB_SCAN", "Scan now")
@@ -1699,7 +1465,7 @@ local function buildPanel(af)
 
     -- Where scans never sync, the reload still saves them. Chosen once for the session.
     local saving = keptLocally()
-    local sync = bandPress(host, shell, PANEL_NAME .. "Sync", "secondary",
+    local sync = bandPress(host, PANEL_NAME .. "Sync", "secondary",
         saving and "AH_TAB_SAVE" or "AH_TAB_SYNC", saving and "Save now" or "Sync now")
     if sync then
         sync._bbbSaving = saving
@@ -1748,50 +1514,36 @@ local function buildPanel(af)
     -- ── The footer rule and the state badge ─────────────────────────────────
     --
     -- The rule is pinned at both ends of a host frame, so the host decides where it sits.
-    local theme = shell and type(shell.Theme) == "table" and shell.Theme or nil
-    local hairline = theme and type(theme.hairline) == "function" and theme.hairline or nil
-    local function rule(strip)
-        if hairline ~= nil then
-            local drawn, line = pcall(hairline, strip, {
-                layer = "OVERLAY", token = "line.soft", axis = "h",
-                points = { { "LEFT" }, { "RIGHT" } },
-            })
-            if drawn and type(line) == "table" then return line end
-        end
-        if type(shell.Divider) ~= "function" then return nil end
-        local drawn, line = pcall(shell.Divider, strip,
-            { orientation = "H", color = "line.soft" })
-        if drawn and type(line) == "table" then return line end
-        return nil
-    end
-    if status and shell and type(shell.Frame) == "function"
-        and (hairline ~= nil or type(shell.Divider) == "function") then
-        -- A horizontal divider lands on its host's vertical middle.
-        local footer = nil
-        local madeFooter, footerFrame = pcall(shell.Frame, status, {
+    if status then
+        local made, footer = pcall(shell.Frame, status, {
             height = 2,
             point = {
                 { "BOTTOMLEFT", status, "BOTTOMLEFT", PANEL_INSET, FOOTER_RULE_Y },
                 { "BOTTOMRIGHT", status, "BOTTOMRIGHT", -PANEL_INSET, FOOTER_RULE_Y },
             },
         })
-        if madeFooter and type(footerFrame) == "table" then footer = footerFrame end
-        if footer then footer.rule = rule(footer) end
-        frame.statusFooter = footer
+        if made and type(footer) == "table" then
+            local drawn, line = pcall(shell.Theme.hairline, footer, {
+                layer = "OVERLAY", token = "line.soft", axis = "h",
+                points = { { "LEFT" }, { "RIGHT" } },
+            })
+            footer.rule = drawn and type(line) == "table" and line or nil
+            frame.statusFooter = footer
+        end
     end
 
     -- Set by the body's refresh and not here, so it never shows an old state.
-    if status and shell and type(shell.Badge) == "function" then
-        local built, badge = pcall(shell.Badge, status, {
+    if status then
+        local made, badge = pcall(shell.Badge, status, {
             width = BADGE_BOX, height = LINE_BOX + 2,
             point = { "TOPLEFT", status, "TOPLEFT", PANEL_INSET, -badgeTop(shell) },
         })
-        if built and type(badge) == "table" then frame.stateBadge = badge end
+        if made and type(badge) == "table" then frame.stateBadge = badge end
     end
 
     -- Built on the status view, so the sub-tab hides it too.
-    if status and shell and type(shell.CheckBox) == "function" then
-        local built, box = pcall(shell.CheckBox, status, {
+    if status then
+        local made, box = pcall(shell.CheckBox, status, {
             row = true, width = COLUMN_WIDTH, font = "body", text = autoscanWords,
             checked = scannerEnabled() == true,
             point = { "TOPLEFT", status, "TOPLEFT", PANEL_INSET, -BODY_TOP },
@@ -1800,7 +1552,7 @@ local function buildPanel(af)
                 pcall(refreshPanel, nil, nil, true)
             end,
         })
-        if built and type(box) == "table" then
+        if made and type(box) == "table" then
             frame.autoscan = box
             pcall(box.Hide, box)
         end

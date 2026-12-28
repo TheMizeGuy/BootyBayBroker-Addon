@@ -23,6 +23,9 @@ function GetInboxInvoiceInfo(i)
     local m = inbox[i]
     return m.invoiceType, m.itemName, nil, m.bid, m.count, 0, 0, nil, nil, nil, m.count, false
 end
+local constants = {}
+assert(loadfile("BootyBayBroker/Constants.lua"))("BBB", constants)
+b.InboxHeader = constants.InboxHeader
 assert(loadfile("BootyBayBroker/Mail.lua"))("BBB", b)
 assert(loadfile("BootyBayBroker/AHBuy.lua"))("BBB", b)
 
@@ -97,5 +100,6 @@ function b:RecordLedgerObservation(kind, details)
     return true
 end
 b:CaptureMailGold()
-assert(b.ledgerInvoicesClaimed == 2 and #recorded == 1 and recorded[1] == "Coal")
+assert(#store.claims.booked == 0 and #store.claims.consumed == 2)
+assert(#recorded == 1 and recorded[1] == "Coal")
 print("Purchase checks passed")

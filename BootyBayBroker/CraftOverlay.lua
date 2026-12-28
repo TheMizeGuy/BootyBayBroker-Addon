@@ -173,9 +173,10 @@ local function fullMoney(copper)
     return nil
 end
 
---- `cause` is what `BBB:CraftNoFiguresCause` answers.
-function BBB:CraftOverlayNoFiguresText(cause)
-    if cause == nil and callable(self.CraftNoFiguresLapsedCause) then
+--- Why no figure shows, in words.
+function BBB:CraftOverlayNoFiguresText()
+    local cause = nil
+    if callable(self.CraftNoFiguresLapsedCause) then
         local ok, word = pcall(self.CraftNoFiguresLapsedCause, self)
         if ok then cause = word end
     end
@@ -198,7 +199,7 @@ function BBB:CraftOverlayNoFiguresText(cause)
         "No market prices here yet. Scan the auction house to see costs and profit.")
 end
 
--- The id stands in while the client has no name yet.
+-- "loading…" while the client has no name yet.
 local function itemName(itemId)
     if callable(BBB.CraftReagentName) then
         local ok, name = pcall(BBB.CraftReagentName, BBB, { itemId = itemId })
@@ -695,7 +696,7 @@ function Paint:PartLines(detail)
             source = source and (source .. BBB.JoinSeparator() .. unknown) or unknown
         end
         table.insert(detail.lines, at + offset, { kind = "part", label = part.label,
-            item = part.itemId,
+            item = part.pricedId,
             copper = part.copper, money = part.money, missing = part.missing,
             source = source, age = source, stamp = part.stamp,
             tone = part.missing and "muted" or "value", indent = true })
@@ -870,8 +871,6 @@ function Cell:Clear()
     self.shown = false
     self.model = nil
 end
-
-function Cell:Shown() return self.shown == true end
 
 function BBB:CraftOverlayRowCell(host, opts)
     if type(host) ~= "table" then return nil end
@@ -1693,8 +1692,6 @@ function Block:Clear()
     self.detail = nil
 end
 
-function Block:Height() return self.height or 0 end
-
 --- `ageInHeadline` puts the verdict's age on its own row, `switch` lays the basis switch and
 --- `settings` adds the cog.
 function BBB:CraftOverlayDetailBlock(host, opts)
@@ -1962,8 +1959,6 @@ function Strip:Clear()
     self.height = 0
 end
 
-function Strip:Shown() return (self.height or 0) > 0 end
-
 --- `opts.onPick(model)` hears a press on a line or on the recipes left to learn.
 function BBB:CraftOverlayBestStrip(host, opts)
     if type(host) ~= "table" then return nil end
@@ -2177,9 +2172,6 @@ function BBB:CraftKnownNudge()
             end
             return false
         end
-    elseif callable(self.CraftForeignWindow) then
-        local ok, foreign = pcall(self.CraftForeignWindow, self)
-        if ok and foreign == true then return false end
     end
     local open
     if callable(self.CraftOpenLine) then
@@ -2197,6 +2189,7 @@ function BBB:CraftKnownNudge()
         return false
     end
     nudged.line, nudged.at = open, at
+    if callable(self.OnTasksViewHostChanged) then self:OnTasksViewHostChanged("TRADE_SKILL_LIST_UPDATE") end
     local ok, answered = pcall(self.CraftKnownCapture, self, "TRADE_SKILL_LIST_UPDATE")
     -- The professions capture misses the same event. It checks the player's consent itself.
     if ok and answered == true and callable(self.CaptureProfessionsNudged) then

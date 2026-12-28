@@ -6,13 +6,13 @@
 -- a route counted one unit at it keeps as that press hands it over.
 --
 -- A purchase counts as coming from the client's confirmation, or where that was lost from the
--- invoice AHBuy.lua finds of it, until the bags grow by it at an open mailbox, a whole inbox read
--- there holds none of the item, or thirty days pass by the server's clock (the mail's own keep),
--- whichever is first. Auction purchases arrive only by mail, so the bags are marked when a
--- mailbox opens and read at every settle until it closes, and units used as soon as they arrive
--- still stop counting; growth anywhere else (a vein, a craft, the bank, a merchant) is none of
--- it. One entry an item, its units summed and the time of its oldest purchase kept; past the
--- cap the item whose oldest purchase is oldest goes.
+-- invoice AHBuy.lua finds of it, until the bags grow by it at a mailbox, a whole inbox read there
+-- that could hold its letter holds none of the item, or thirty days pass by the server's clock (the
+-- mail's own keep), whichever is first. Auction purchases arrive only by mail, so the bags are marked
+-- when a mailbox opens and read at every settle until the goods taken there are in, and units used as
+-- soon as they arrive still stop counting; growth anywhere else (a vein, a craft, the bank, a merchant)
+-- is none of it. One entry an item, its units summed and the time of its oldest purchase kept; past
+-- the cap the item whose oldest purchase is oldest goes.
 -- Kept in memory and, for a reload, in `BootyBayBrokerCharDB.bought`, each part one string
 -- under a count cap that holds every list two primary professions, Cooking and First Aid can
 -- have bought and written at once.
@@ -23,11 +23,21 @@ local BOUGHT_COMING_MAX = 160
 local BOUGHT_LINES_MAX = 160
 local BOUGHT_LEFT_MAX = 80
 local BOUGHT_COMING_SECONDS = 30 * 86400
+-- How long a whole inbox may lack the letter of a purchase: the client asks for a new list at most once a minute,
+-- and a letter takes some seconds.
+local BOUGHT_LETTER_SECONDS = 90
+-- How long an empty mailbox has to stand before it is believed: until a visit's list is there the client answers an
+-- empty one.
+local BOUGHT_EMPTY_SECONDS = 3
+-- How long goods taken as the mailbox closed may take to reach the bags.
+local BOUGHT_LATE_SECONDS = 3
 local STORE_VERSION = 1
 local INT_MAX = 2147483647
 local QTY_MAX = 99999
 
-local B = { watchers = {}, base = {}, confirmed = {}, visit = {} }
+-- `visit`: the open mailbox, or the last one, `{ listed, emptyAt, held }`: whether it showed a letter yet, since when
+-- it reads empty, and the units its last list held, by item. `recent`: purchases an inbox may not hold yet.
+local B = { watchers = {}, base = {}, confirmed = {}, visit = {}, recent = {} }
 -- Confirmed purchases still waiting for the client's answers. One older than AHBuy.lua's wait is
 -- dropped at the next confirm, or a later answer would be taken for it.
 local BOUGHT_CONFIRMED_MAX = 8
@@ -252,8 +262,41 @@ function B.note(item, qty, here)
         list[#list + 1] = { item = item, qty = qty > QTY_MAX and QTY_MAX or qty, at = at }
         while #list > BOUGHT_COMING_MAX do table.remove(list, 1) end
     end
-    if B.mailOpen and not here then B.visit[item] = (B.visit[item] or 0) + qty end
+    if not here then
+        B.unseen() -- lets go of the old ones
+        B.recent[#B.recent + 1] = { item = item, qty = qty, at = at, visit = B.mailOpen and B.visit or nil }
+    end
     B.settle(true)
+end
+
+-- The units of `item` that a whole inbox read now may lack: bought at this very mailbox, or a moment ago.
+function B.unseen(item)
+    local units, at = 0, now()
+    for i = #B.recent, 1, -1 do
+        local bought = B.recent[i]
+        if bought.visit ~= B.visit and (at == nil or at - bought.at >= BOUGHT_LETTER_SECONDS) then
+            table.remove(B.recent, i)
+        elseif bought.item == item then
+            units = units + bought.qty
+        end
+    end
+    return units
+end
+
+-- What is coming is at most what the inbox holds (`held`, units by item) and what it may lack.
+function B.bound(held)
+    local list, at, changed = B.entries(), now(), false
+    for i = #list, 1, -1 do
+        local entry = list[i]
+        local most = (held[entry.item] or 0) + B.unseen(entry.item)
+        -- After a /reload its oldest purchase alone says how long ago it was bought.
+        if entry.qty > most and at ~= nil and at - entry.at >= BOUGHT_LETTER_SECONDS then
+            entry.qty = most
+            changed = true
+            if most <= 0 then table.remove(list, i) end
+        end
+    end
+    B.settle(changed)
 end
 
 function B.consume(item, units)
@@ -276,35 +319,46 @@ function B.consume(item, units)
 end
 
 function B.opened()
-    B.mailOpen, B.base, B.visit = true, {}, {}
+    B.mailOpen, B.closedAt, B.base, B.visit = true, nil, {}, {}
     local bags = carried()
     if bags == nil then return end
     for _, entry in ipairs(B.entries()) do B.base[entry.item] = bags[entry.item] or 0 end
 end
 
--- A world entry closes the mailbox too.
-function B.closed()
-    if B.mailOpen then B.sweep() end
-    B.mailOpen, B.base, B.visit = false, {}, {}
+-- A world entry closes the mailbox too, and nothing taken there comes after it.
+function B.closed(entered)
+    if B.mailOpen then
+        B.sweep()
+        local at, since = now(), B.visit.emptyAt
+        if at ~= nil and since ~= nil and at - since >= BOUGHT_EMPTY_SECONDS then B.bound({}) end
+        B.mailOpen, B.closedAt = false, at
+    end
+    if entered then B.closedAt = nil end
 end
 
--- Auction purchases arrive only by mail, so bags are read only at an open mailbox. Growth past an
--- item's mark is that much received. A fall lowers the mark, so units received and used at once
--- still count, and only once.
+-- Auction purchases arrive only by mail, so bags are read only at an open mailbox and, for what its last list
+-- held, moments after it closed. Growth past an item's mark is that much received. A fall lowers the mark, so
+-- units received and used at once still count, and only once.
 function B.sweep()
-    if not B.mailOpen then return end
+    local at = not B.mailOpen and B.closedAt ~= nil and now() or nil
+    if not B.mailOpen and (at == nil or at - B.closedAt > BOUGHT_LATE_SECONDS) then return end
     local changed = B.expire()
     local list = B.entries()
     if #list > 0 then
         local bags = carried()
         if bags ~= nil then
-            local items = {}
+            local items, held = {}, B.visit.held or {}
             for _, entry in ipairs(list) do items[entry.item] = true end
             for item in pairs(items) do
                 local count = bags[item] or 0
                 local mark = B.base[item]
-                if mark ~= nil and count > mark then
-                    B.consume(item, count - mark)
+                local units = mark ~= nil and count - mark or 0
+                if not B.mailOpen then
+                    units = math.min(units, held[item] or 0)
+                    if units > 0 then held[item] = held[item] - units end
+                end
+                if units > 0 then
+                    B.consume(item, units)
                     changed = true
                 end
                 B.base[item] = count
@@ -405,6 +459,17 @@ function B.failed()
     B.pending = nil
 end
 
+--- Our own confirm that the client refused, however early it said so: no answer to it will come.
+function BBB:BoughtRefused(item, qty)
+    for i = #B.confirmed, 1, -1 do
+        local held = B.confirmed[i]
+        if not held.succeeded and not held.named and held.item == item and held.qty == qty then
+            table.remove(B.confirmed, i)
+            return
+        end
+    end
+end
+
 -- Once per namespace table. The start is noted as well, because the confirm's answer can arrive
 -- inside the confirm's own call, before its hook runs.
 function B.hook()
@@ -434,11 +499,30 @@ end
 
 -- ── Public ──────────────────────────────────────────────────────────────────
 
+--- The commodity purchases confirmed in any window that the game has not answered yet, as `{ item, qty }`.
+function BBB:BoughtUnanswered()
+    local out, at = {}, now()
+    for _, held in ipairs(B.confirmed) do
+        if not held.succeeded and not held.named and not (held.at ~= nil and at ~= nil
+            and at - held.at >= (tonumber(BBB.AH_BUY_OBSERVE_SECONDS) or 10)) then
+            out[#out + 1] = { item = held.item, qty = held.qty }
+        end
+    end
+    return out
+end
+
 function BBB:BoughtComing(itemId)
     local item = whole(itemId, 1, INT_MAX)
     if item == nil then return 0 end
     B.settle(B.expire())
     return B.countOf(item)
+end
+
+--- What a deleted character of this name had on its way never comes.
+function BBB:BoughtForget()
+    local held = store(false)
+    if held ~= nil then held.coming = nil end
+    B.list = nil
 end
 
 --- Bought with no answer from the game, as the invoice in the open mailbox proves.
@@ -469,32 +553,28 @@ function BBB:BoughtWatch(fn)
 end
 
 --- Mail.lua's read of the open inbox. Only a read of every letter with all its items proves an item
---- is no longer there.
+--- is no longer there, and an empty one only once the mailbox stood on it (B.closed) or had shown a letter.
 function BBB:BoughtObserveInbox(letters, total)
     if type(letters) ~= "table" then return end
     total = whole(total, 0)
-    if total == nil or total > #letters then return end
-    local held = {}
+    local held, all = {}, total ~= nil and total <= #letters
     for _, letter in ipairs(letters) do
-        if type(letter) ~= "table" or type(letter.items) ~= "table" or letter.partial then return end
+        if type(letter) ~= "table" or type(letter.items) ~= "table" then return end
+        all = all and not letter.partial
         for id, n in pairs(letter.items) do
             id, n = whole(id, 1), whole(n, 1)
             if id and n then held[id] = (held[id] or 0) + n end
         end
     end
-    -- The inbox bounds what is coming, plus what was bought while this mailbox stood open.
-    local list = B.entries()
-    local changed = false
-    for i = #list, 1, -1 do
-        local entry = list[i]
-        local most = (held[entry.item] or 0) + (B.mailOpen and B.visit[entry.item] or 0)
-        if entry.qty > most then
-            entry.qty = most
-            changed = true
-            if most <= 0 then table.remove(list, i) end
-        end
+    local visit = B.visit
+    visit.held = held
+    if #letters > 0 then
+        visit.listed, visit.emptyAt = true, nil
+    elseif B.mailOpen and not visit.listed then
+        visit.emptyAt = visit.emptyAt or now()
+        return
     end
-    B.settle(changed)
+    if all then B.bound(held) end
 end
 
 --- The shopping lines a press of ours wrote for this character and the revision each had after its
@@ -599,6 +679,14 @@ local function listNamed(self, listName)
     return nil
 end
 
+-- What is still to buy of a list line: less what the player took off it as held, which nobody buys.
+local function leftOf(self, entry)
+    local left = tonumber(entry.remaining) or tonumber(entry.qty) or 0
+    local ok, held = false, nil
+    if callable(self.ShoppingStockOffset) then ok, held = pcall(self.ShoppingStockOffset, self, entry.key) end
+    return math.max(0, left - (ok and tonumber(held) or 0))
+end
+
 --- What bringing the list to `want` (item -> count) would change. `adds` is worked out for `rows`
 --- only. `lowers` holds lines a press wrote that now want too much: `qty` is what the line keeps
 --- (nil: removed), `had` the player's own share. A line with a purchase not yet confirmed is never
@@ -613,8 +701,8 @@ function BBB:BoughtListPlan(listName, want, rows)
     local onList = {}
     for _, entry in ipairs(plan.lines) do
         local id = whole(entry.itemId, 1)
-        local left = tonumber(entry.remaining) or tonumber(entry.qty) or 0
-        if id ~= nil then onList[id] = (onList[id] or 0) + left end
+        entry.left = leftOf(self, entry)
+        if id ~= nil then onList[id] = (onList[id] or 0) + entry.left end
     end
     for _, row in ipairs(rows or {}) do
         local qty = row.qty - (onList[row.itemId] or 0)
@@ -629,7 +717,7 @@ function BBB:BoughtListPlan(listName, want, rows)
     end
     for _, entry in ipairs(plan.lines) do
         local ours, had = B.ours(plan.marks[entry.id], entry)
-        local left, bought = tonumber(entry.remaining) or 0, tonumber(entry.bought) or 0
+        local left, bought = entry.left, tonumber(entry.bought) or 0
         if ours ~= nil and not waiting[entry.key] then
             local others = (onList[entry.itemId] or 0) - left
             local keep = math.max(0, (want[entry.itemId] or 0) - others)
@@ -683,15 +771,22 @@ function BBB:BoughtListWrite(listName, want, rows, addOnly)
         local before = {}
         for _, entry in ipairs(plan.lines) do
             local _, had = B.ours(plan.marks[entry.id], entry)
-            before[entry.id] = { rev = entry.rev, had = had or entry.qty }
+            before[entry.id] = { rev = entry.rev, had = had or entry.qty,
+                covered = (tonumber(entry.remaining) or 0) - entry.left }
         end
         local ok, id, count, sentence = pcall(self.ShoppingLocalAddItems, self, listName, plan.adds, true)
         if not ok then return nil, "store_unreadable" end
         if id == nil then return nil, count, sentence end
         listId, added = id, count
-        local net = {}
-        for _, entry in ipairs(self:BoughtListPlan(listName, want).lines) do
+        local net, written = {}, listNamed(self, listName)
+        for _, entry in ipairs(written ~= nil and written.lines or {}) do
             local was = before[entry.id]
+            -- Another quantity ends what was taken off as held, so those units count as had from now on, or the
+            -- line would ask for them too.
+            if was ~= nil and was.covered > 0 and was.rev ~= entry.rev
+                and self:ShoppingLocalResetBought(entry.key, entry.remaining - was.covered) == true then
+                entry = self:ShoppingLocalLine(entry.key) or entry
+            end
             if entry.suffix == nil and (was == nil or was.rev ~= entry.rev) then
                 self:BoughtSetLineMark(entry.id, entry.itemId, entry.rev, entry.qty, was and was.had or 0)
                 net[entry.key] = entry.qty
@@ -838,7 +933,7 @@ do
             elseif event == "MAIL_SHOW" then
                 B.opened()
             elseif event == "MAIL_CLOSED" or event == "PLAYER_ENTERING_WORLD" then
-                B.closed()
+                B.closed(event == "PLAYER_ENTERING_WORLD")
             elseif event == "AUCTION_HOUSE_SHOW" then
                 B.hook()
             end

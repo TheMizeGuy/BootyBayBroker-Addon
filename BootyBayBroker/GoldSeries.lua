@@ -132,7 +132,7 @@ local function bucketIndex(scale, at)
     return math.floor(at / scale.seconds)
 end
 
--- The ledger's daily net uses this too, so both file an instant on the same day.
+-- Whatever counts by day asks this, so an instant falls on the same day everywhere.
 function BBB.LocalDayIndex(at)
     if type(at) ~= "number" or at ~= at or at == math.huge or at == -math.huge then
         return nil
@@ -262,23 +262,6 @@ local function readFlag(flags, j)
     return math.floor(flag)
 end
 
-local function pointsFor(entry, scale)
-    local values = entry and entry[scale.values]
-    local last = entry and entry[scale.last]
-    if type(values) ~= "table" or not validIndex(last) then return nil end
-    local n = #values
-    -- The store may hold more cells than the window.
-    local first = math.max(1, n - capFor(scale) + 1)
-    local points = {}
-    for j = first, n do
-        local value = values[j]
-        if validCopper(value) then
-            points[#points + 1] = { index = last - (n - j), value = value }
-        end
-    end
-    return points, last
-end
-
 -- ── The writer ──────────────────────────────────────────────────────────────
 
 -- How far past the realm's clock a reading may be stamped.
@@ -328,7 +311,6 @@ local function fileSample(self, field, value, flag, at)
     -- Only forward: a clock set back must not age a live character toward eviction.
     local stamped = BBB.NormalizeStamp(entry, "at")
     if at > stamped then entry.at = at end
-    entry.gv = self:GetGameVersion()
     BBB.EvictOldest(store.chars, characterCap(), "at", key)
     -- Contained, since this runs inside a bare timer.
     if type(self.NotifyDashboardSeries) == "function" then
@@ -371,9 +353,23 @@ function BBB:RecordUnkeyedGoldVisit(mailCopper, mailTruncated)
     return self:RecordGoldSample(copper, at, mailCopper, mailTruncated)
 end
 
+--- A character whose ruleset was read late takes what was filed under its other key to `to`, unless a
+--- history stands there already.
+function BBB:MoveGoldSeries(from, to)
+    if type(from) ~= "string" or from == to then return end
+    for _, field in ipairs({ "goldSeries", "valueSeries" }) do
+        local store = peekStore(field)
+        if store ~= nil and store.chars[from] ~= nil then
+            if type(to) == "string" and store.chars[to] == nil then store.chars[to] = store.chars[from] end
+            store.chars[from] = nil
+        end
+    end
+end
+
 -- ── The reads ───────────────────────────────────────────────────────────────
 
--- Answers a copy, so a caller cannot edit the saved data.
+-- A copy of the window's cells and their flags, so a caller cannot edit the saved data; the first is bucket
+-- `firstBucket`.
 local function readSeries(self, field, charKey, scale)
     scale = SCALE_BY_NAME[scale]
     if not scale then return nil end
@@ -383,23 +379,12 @@ local function readSeries(self, field, charKey, scale)
     if type(key) ~= "string" then return nil end
     local entry = store.chars[key]
     if type(entry) ~= "table" then return nil end
-    local points, last = pointsFor(entry, scale)
-    if not points then return nil end
-
-    local values, flags = entry[scale.values], entry[scale.flags]
-    local n = #values
+    local values, flags, last = entry[scale.values], entry[scale.flags], entry[scale.last]
     -- An empty array would give the chart an interval that runs backwards.
-    if n == 0 then return nil end
-    local first = math.max(1, n - capFor(scale) + 1)
-    local out = {
-        scale = scale.name, seconds = scale.seconds, lastBucket = last,
-        -- The day index is already local, so it is labelled in UTC.
-        labelUtc = scale.localDay or nil,
-        gameVersion = type(entry.gv) == "string" and entry.gv or nil,
-        at = BBB.NormalizeStamp(entry, "at"),
-        values = {}, flags = {},
-    }
-    for j = first, n do
+    if type(values) ~= "table" or #values == 0 or not validIndex(last) then return nil end
+    local out = { values = {}, flags = {} }
+    -- The store may hold more cells than the window.
+    for j = math.max(1, #values - capFor(scale) + 1), #values do
         local value = values[j]
         out.values[#out.values + 1] = validCopper(value) and value or GAP
         out.flags[#out.flags + 1] = readFlag(flags, j)

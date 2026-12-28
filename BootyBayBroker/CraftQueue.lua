@@ -19,7 +19,8 @@ local STORE_VERSION = 1
 
 -- `s:<spell id>` or `i:<result item id>`. A key made from a name (`n:`) is never stored.
 local MAX_KEY_ID = 2147483647
-local MAX_LINE_BYTES = 64
+-- 48 letters of two bytes, as many letters as Professions.lua takes of a line's name.
+local MAX_LINE_BYTES = 96
 local MAX_STORED_INT = 2 ^ 52
 
 -- The most each store is budgeted for in SavedVarsBudget.lua. The matching `BBB` field may lower
@@ -562,12 +563,17 @@ local function lineKeys(entry)
     return parsedLine(entry).all
 end
 
+local droppedLines
+
+--- The professions whose recipes are on record. The record keeps a dropped one until another window is
+--- walked, so that one is left out here.
 function BBB:CraftKnownLines()
     local out = {}
     local store = storedKnown()
     if store == nil then return out end
+    local dropped = droppedLines(store) or {}
     for line, entry in pairs(store) do
-        if validLine(line) and type(entry) == "table" then out[#out + 1] = line end
+        if validLine(line) and type(entry) == "table" and not dropped[line] then out[#out + 1] = line end
     end
     table.sort(out)
     return out
@@ -616,11 +622,11 @@ end
 local function heldProfessions()
     local list, info = rawget(_G, "GetProfessions"), rawget(_G, "GetProfessionInfo")
     if not callable(list) or not callable(info) then return nil end
-    -- Any of the six slots may be nil, so read them by position.
+    -- Any of the slots, seven on WoW Forever, may be nil, so read them by position.
     local slots = { pcall(list) }
     if not slots[1] then return nil end
     local held, any = {}, false
-    for slot = 2, 7 do
+    for slot = 2, 8 do
         if slots[slot] ~= nil then
             local ok, name = pcall(info, slots[slot])
             if not ok or not validLine(name) then return nil end
@@ -628,6 +634,13 @@ local function heldProfessions()
         end
     end
     return any and held or nil
+end
+
+-- What marks a line whose profession the client names (`held`): the language it does so in, because
+-- each has a name of its own for it. An older build wrote `true`.
+local function spoken()
+    local code = BBB.ClientCall(rawget(_G, "GetLocale"))
+    return type(code) == "string" and code or true
 end
 
 local typedListed, forgetUnlisted
@@ -700,7 +713,7 @@ function KNOWN_BY.copy()
     local names = {}
     for line, entry in pairs(known) do
         if validLine(line) and type(entry) == "table" and type(entry.keys) == "string"
-            and not (held ~= nil and entry.held == true and not held[line]) then
+            and not (held ~= nil and entry.held and not held[line]) then
             names[#names + 1] = line
         end
     end
@@ -840,9 +853,12 @@ function BBB:CraftKnownWrits(key)
     return type(text) == "string" and text or nil
 end
 
+--- A character's copy goes, and with the one playing its own index: another held it before.
 function BBB:DropKnownRecipes(key)
     local store = KNOWN_BY.store(false)
     if store ~= nil and type(store[key]) == "table" then store[key] = nil end
+    local db = key == KNOWN_BY.who() and charDb(false) or nil
+    if db ~= nil then db.craftKnown = nil end
 end
 
 --- Called once the game has named the character (IdentityRepair.lua). Answers how many copies it
@@ -850,6 +866,16 @@ end
 function BBB:CraftKnownMirror()
     local ok, wrote = pcall(KNOWN_BY.mirror)
     return (ok and wrote) and 1 or 0
+end
+
+-- The window that lists a queued recipe says whose it is. A saved row can hold the profession's name in
+-- another language of the game, or a wrong one from an older build, and would name that for good.
+local function refileQueued(line, read)
+    local store = storedQueue()
+    for index = 1, store and #store.rows or 0 do
+        local row = store.rows[index]
+        if type(row) == "table" and read[row.k] then row.line = line end
+    end
 end
 
 -- Record one line's keys. A `complete` walk replaces the line's index; any other only adds, because
@@ -950,14 +976,14 @@ local function writeKnown(line, rows, complete, child, heal)
     local db = charDb(true)
     if type(db.craftKnown) ~= "table" then db.craftKnown = {} end
     store = db.craftKnown
-    local wasHeld = type(store[line]) == "table" and store[line].held == true
+    local wasHeld = type(store[line]) == "table" and store[line].held or nil
     -- Drop a line only if the client once named its profession (`held`) and no longer does.
     -- Runeforging, Poisons and WoW Forever's First Aid may never be named, though the character has
     -- them.
-    local held = heldProfessions()
+    local held, tongue = heldProfessions(), spoken()
     local mark = wasHeld
-    if held ~= nil then mark = held[line] == true end
-    store[line] = { at = now(), keys = table.concat(parts, ","), held = mark or nil }
+    if held ~= nil then mark = held[line] and tongue or nil end
+    store[line] = { at = now(), keys = table.concat(parts, ","), held = mark }
     if heal then
         local claimed = {}
         for key in pairs(read) do
@@ -976,8 +1002,13 @@ local function writeKnown(line, rows, complete, child, heal)
         for name, entry in pairs(store) do
             if name ~= line and type(entry) == "table" then
                 if held[name] then
-                    entry.held = true
-                elseif entry.held == true then
+                    entry.held = tongue
+                elseif entry.held then
+                    -- Named in another language, the profession is not dropped, only not opened yet
+                    -- under its new name.
+                    if entry.held ~= true and entry.held ~= tongue then
+                        for _, key in ipairs(lineKeys(entry)) do spared[key] = true end
+                    end
                     store[name] = nil
                 end
             end
@@ -999,6 +1030,7 @@ local function writeKnown(line, rows, complete, child, heal)
         table.remove(lines, oldest)
     end
     forgetUnlisted(typedBefore, spared)
+    if complete then refileQueued(line, read) end
     pcall(KNOWN_BY.mirror)
     return true
 end
@@ -1074,7 +1106,7 @@ end
 --
 -- A legacy list is what the player's search, filters and closed headers leave, so its walk may
 -- replace the index only if nothing narrowed it from first read to last. `GetAllRecipeIDs` ignores
--- filters, so a modern walk is whole. A craft-window walk only adds.
+-- filters, so a modern walk is whole where it read every recipe. A craft-window walk only adds.
 local function legacyView(self)
     if not callable(self.ProfessionsLegacyViewSample) then return nil end
     local ok, sample = pcall(self.ProfessionsLegacyViewSample, self)
@@ -1083,8 +1115,9 @@ local function legacyView(self)
 end
 
 local function authoritative(self)
+    if live.viewUnknown then return false end
     if live.family == "modern" then return true end
-    if live.family ~= "legacy" or live.collapsed or live.viewUnknown then return false end
+    if live.family ~= "legacy" or live.collapsed then return false end
     local first, last = live.startView, legacyView(self)
     if first == nil or last == nil then return false end
     if not first.readable or not last.readable then return false end
@@ -1335,6 +1368,12 @@ local function readWindow(self)
     if result.family ~= nil and live.family ~= nil and result.family ~= live.family then
         live.viewUnknown = true
     end
+    -- One the client gives no details of, or no word on whether it is learned, may be known all the same.
+    local skipped = type(result.skipped) == "table" and result.skipped or {}
+    if live.family == "modern"
+        and (tonumber(skipped.unreadable) or 0) + (tonumber(skipped.unreadableLearned) or 0) > 0 then
+        live.viewUnknown = true
+    end
     if live.family == "legacy" then noteCollapsed(live.cursor, covered, result.rows) end
     live.cursor = live.cursor + covered
     -- Fewer than asked for means the end of the list. Unconfirmed first rows need one more read.
@@ -1382,9 +1421,18 @@ continueLive = function(self)
     if not scheduled then live.pending = false end
 end
 
+-- What the session read of a profession outlives its window, but not the profession.
+local function forgetDropped(self)
+    for line in pairs(droppedLines(storedKnown()) or {}) do
+        if line == self:CraftLiveLine() then live.rows = {} end
+        seen[line], seenUnlearned[line] = nil, nil
+    end
+end
+
 --- Walk the open profession window if it has not been walked yet, or again with `restart`. Answers
 --- the rows read so far; they outlive the window.
 function BBB:CraftEnsureLive(restart)
+    forgetDropped(self)
     if not callable(self.CraftReadFamily) then return live.rows end
     -- Another player's book is never walked; the last own window's rows stand.
     if self:CraftForeignWindow() then return live.rows end
@@ -2105,9 +2153,10 @@ end
 
 -- ── Typed prices ────────────────────────────────────────────────────────────
 --
--- `craftTyped[recipe key] = { [material id] = copper, p = the product's, t = last write }`. Only
--- the Recipes pane may read them (`recipe.typed`). They are the player's word: a full store refuses
--- the next price and never drops one of a recipe still known.
+-- `craftTyped[recipe key] = { [material id] = copper, p = the product's, t = last write }`. Only the
+-- profit of the Recipes pane may read them (`recipe.typed`), wherever it is repeated: never the queue, a
+-- shopping list or a max price. They are the player's word: a full store refuses the next price and
+-- never drops one of a recipe still known.
 
 local TYPED_COPPER_MAX = 99999999999
 
@@ -2343,7 +2392,7 @@ end
 --- Whether this character can break that item down, as CraftBreaksDown answers it: he knows Disenchant and the
 --- game does not refuse it. Only then does a craft count, or a leveling route give back, what BBB:CraftDust says.
 function BBB:CraftCanBreak(itemId)
-    if not callable(self.CanDisenchant) or self:CanDisenchant(itemId, "item:" .. itemId) ~= true then return false end
+    if not callable(self.CanDisenchant) or self:CanDisenchant() ~= true then return false end
     return self:CraftBreaksDown(itemId)
 end
 
@@ -2483,10 +2532,10 @@ end
 
 -- The lines of professions the character dropped: marked `held` once and no longer named by the
 -- client. Nil where there are none or the client cannot say.
-local function droppedLines(store)
+function droppedLines(store)
     local marked = false
     for line, entry in pairs(store or {}) do
-        if validLine(line) and type(entry) == "table" and entry.held == true then
+        if validLine(line) and type(entry) == "table" and entry.held then
             marked = true
             break
         end
@@ -2496,7 +2545,7 @@ local function droppedLines(store)
     if held == nil then return nil end
     local out = nil
     for line, entry in pairs(store) do
-        if validLine(line) and type(entry) == "table" and entry.held == true and not held[line] then
+        if validLine(line) and type(entry) == "table" and entry.held and not held[line] then
             out = out or {}
             out[line] = true
         end
@@ -2511,23 +2560,13 @@ local function sameLines(a, b)
     return true
 end
 
-local function schematicsGeneration()
-    if callable(BBB.CraftSchematicsChangedAt) then
-        local ok, at = pcall(BBB.CraftSchematicsChangedAt, BBB)
-        if ok then return at end
-    end
-    local db = BBB.db
-    local global = type(db) == "table" and db.global or nil
-    local section = type(global) == "table" and rawget(global, "professions") or nil
-    return type(section) == "table" and tonumber(rawget(section, "schematicsGeneration")) or nil
-end
-
 -- Compared in place, so an unchanged index costs a paint no new tables.
 local function makersStand(store, dropped)
     local read = makers.read
     if read == nil or read.epoch ~= live.epoch or read.done ~= live.done
         or read.rows ~= (type(live.rows) == "table" and #live.rows or 0)
-        or not sameLines(read.dropped, dropped) or read.generation ~= schematicsGeneration() then
+        or not sameLines(read.dropped, dropped)
+        or read.generation ~= BBB:CraftSchematicsChangedAt() then
         return false
     end
     local count = 0
@@ -2550,7 +2589,7 @@ local function makerIndex(self)
     if makersStand(store, dropped) then return makers.byItem end
     local read = { epoch = live.epoch, done = live.done, dropped = dropped,
         rows = type(live.rows) == "table" and #live.rows or 0, lines = {}, count = 0,
-        generation = schematicsGeneration() }
+        generation = BBB:CraftSchematicsChangedAt() }
     if store ~= nil then
         for line, entry in pairs(store) do
             if validLine(line) and type(entry) == "table" then
@@ -2575,7 +2614,7 @@ local function makerIndex(self)
     end
     if callable(self.CraftSchematicFor) then
         for _, known in ipairs(self:CraftKnownRecipes()) do
-            if not taken[known.key] and not (dropped ~= nil and dropped[known.line]) then
+            if not taken[known.key] then
                 local ok, decoded = pcall(self.CraftSchematicFor, self, known.key)
                 if ok then add(known.key, decoded) end
                 if not taken[known.key] then add(known.key, self:CraftBookRow(known.key)) end
@@ -2592,9 +2631,9 @@ function BBB:CraftMakersOf(itemId)
     return list ~= nil and list[1] ~= nil and list or nil
 end
 
---- What one `itemId` costs this character to make at today's prices, by the cheapest recipe it knows
---- (BBB:CraftMakersOf, so none with a cooldown) priced as the Recipes tab prices it, and when the
---- oldest price behind that was read; nil where none makes it or a material has no price.
+--- What one `itemId` costs this character to make at today's prices, by the cheapest recipe it knows, a
+--- transmute included, priced as the Recipes tab prices it, and when the oldest price behind that was
+--- read; nil where none makes it or a material has no price.
 function BBB:CraftCostEach(itemId)
     local least, stamp = nil, nil
     for _, known in ipairs(self:CraftMakersOf(itemId) or {}) do
@@ -2934,8 +2973,9 @@ function BBB:CraftMadeItems(sums)
 end
 
 --- What to shop for: the recipe's own row, and one for each made material the account does not hold
---- enough of. Stock is drawn on once however many branches take it. Also answers the made items,
---- whose own lines those crafts cover.
+--- enough of, with its `maker`. Stock, and what a craft makes past its branch's need, is drawn on once
+--- however many branches take it. Also answers
+--- the made items, whose own lines those crafts cover.
 function BBB:CraftMakeRows(recipe, crafts, sums, carried, stored)
     local rows, covered = { { recipe = recipe, crafts = crafts } }, {}
     local times = positiveInt(crafts)
@@ -2956,7 +2996,8 @@ function BBB:CraftMakeRows(recipe, crafts, sums, carried, stored)
         covered[id] = true
         if short <= 0 then return nil end
         local runs = math.ceil(short / part.figure.makes)
-        rows[#rows + 1] = { recipe = part.figure.recipe, crafts = runs }
+        held[id] = held[id] + runs * part.figure.makes - short
+        rows[#rows + 1] = { recipe = part.figure.recipe, crafts = runs, maker = part.figure.maker }
         return runs
     end)
     return rows, covered
@@ -3068,43 +3109,33 @@ end
 
 -- ── The queue's bill of materials ───────────────────────────────────────────
 
--- On a line counted in crafts, stock counts as the whole crafts it fills, in the priced tier's
--- units (`per`).
-local function heldUnits(line, per, id, units)
-    units = tonumber(units) or 0
-    if per == nil then return units end
-    local count = positiveInt(line.tierQty[id]) or line.qty
-    return math.floor(units / count) * per
-end
-
 -- `locked` is stock in stacks the player locked: it counts as held but cannot be crafted from.
 local HELD_PLACES = { "bags", "locked", "bank", "alts" }
 
--- One line against the stock the lines before it left: what each place holds for it (in
--- its own units, `per` as `heldUnits`), then what it takes, so a stack two lines name is
--- counted once. A line takes its own item first in every place, then its other tiers,
--- which may be another line's own item; a line counted in crafts takes whole crafts. `fetched`
--- takes the units it draws from the other characters, by item.
+-- One line against the stock the lines before it left: what each place holds for it, then what it
+-- takes, so a stack two lines name is counted once. A line takes its own item first in every place,
+-- then its other tiers, which may be another line's own item. A line counted in crafts takes whole
+-- crafts of one tier, from as many places as they lie in, and holds them in the priced tier's units
+-- (`per`), a craft in the place that completes it. `fetched` takes the units it draws from the other
+-- characters, by item.
 local function drawLine(line, per, heldOf, fetched)
     local held = { bags = 0, locked = 0, bank = 0, alts = 0 }
-    for _, id in ipairs(line.tiers) do
-        local stock = heldOf(id)
-        for _, place in ipairs(HELD_PLACES) do
-            held[place] = held[place] + heldUnits(line, per, id, stock[place])
-        end
-    end
     local left = per ~= nil and line.crafts or line.need
     for _, id in ipairs(line.tiers) do
         local stock = heldOf(id)
         local count = per ~= nil and (positiveInt(line.tierQty[id]) or line.qty) or 1
+        local units, crafts = 0, 0
         for _, place in ipairs(HELD_PLACES) do
-            local fill = math.floor(stock[place] / count)
-            if fill > left then fill = left end
-            if fill > 0 then
-                stock[place] = stock[place] - fill * count
-                left = left - fill
-                if place == "alts" then fetched[id] = (fetched[id] or 0) + fill * count end
-            end
+            units = units + stock[place]
+            local fills = math.floor(units / count)
+            held[place], crafts = held[place] + (fills - crafts) * (per or 1), fills
+        end
+        local fills = math.min(left, crafts)
+        left, units = left - fills, fills * count
+        for _, place in ipairs(HELD_PLACES) do
+            local take = math.min(stock[place], units)
+            stock[place], units = stock[place] - take, units - take
+            if place == "alts" and take > 0 then fetched[id] = (fetched[id] or 0) + take end
         end
     end
     return held
@@ -3181,10 +3212,10 @@ end
 
 --- What the queue needs against what the player holds. In `opts`: `rows` ({ recipe, crafts }),
 --- `carried`, `stored` ([itemId] = { bank, alts }), `made` (units the queue makes itself), `priced`
---- ([itemId] = a made part to price by, "bought", or false for no figure). `short` is what the
---- account holds nowhere; `left` is the stock no line took, and `fetched` what the lines take from
---- the other characters. Lines with one fixed count draw stock first, because their slot has no
---- other tier to fall back on.
+--- ([itemId] = a made part to price by; anything else is bought, as is what two rows count two ways).
+--- `short` is what the account holds nowhere; `left` is the stock no line took, and `fetched` what
+--- the lines take from the other characters. Lines with one fixed count draw stock first, because
+--- their slot has no other tier to fall back on.
 function BBB:CraftNeeds(opts)
     opts = type(opts) == "table" and opts or {}
     local memo = type(opts.memo) == "table" and opts.memo or self:CraftQuoteMemo()
@@ -3213,7 +3244,7 @@ function BBB:CraftNeeds(opts)
         local figure, pricedId, pricedQty = slotFigure(self, memo, { itemId = line.itemId,
             alternatives = { unpack(line.tiers, 2) }, tierQty = line.tierQty }, line.qty)
         local own = priced[line.itemId]
-        if own == false or (own ~= nil and own ~= "bought" and line.tierQty ~= nil) then
+        if type(own) == "table" and line.tierQty ~= nil then
             figure, pricedId, pricedQty = nil, nil, nil
         elseif type(own) == "table" then
             figure, pricedId = own.figure, own.pricedId or line.itemId
@@ -3289,16 +3320,6 @@ end
 
 local KEEP = { DEPTH = BBB.CRAFT_STOCK_DEPTH }
 
-function KEEP.makers(self, id, count)
-    if callable(self.CraftMakers) then return self:CraftMakers(id, count) end
-    count.makers = count.makers or makerIndex(self)
-    local out = {}
-    for _, entry in ipairs(count.makers[id] or {}) do
-        if not makerCooled(self, entry, count) then out[#out + 1] = entry end
-    end
-    return out
-end
-
 -- How often the line must be filled, and how many of tier `id` fill it once.
 function KEEP.fill(line, id)
     if line.tierQty == nil then return line.need, 1 end
@@ -3322,7 +3343,7 @@ end
 function KEEP.making(self, id, units, depth, path, count)
     local most, inside = {}, { [id] = true }
     for item in pairs(path) do inside[item] = true end
-    for _, maker in ipairs(KEEP.makers(self, id, count)) do
+    for _, maker in ipairs(self:CraftMakers(id, count)) do
         if not makerLoops(maker, inside) then
             local takes = {}
             count.own.keys[maker.key] = true
@@ -3346,7 +3367,7 @@ function KEEP.take(self, lines, depth, path, out, count)
         for _, id in ipairs(line.tiers) do
             local times, per = KEEP.fill(line, id)
             out[id] = (out[id] or 0) + times * per
-            if depth > 0 and not line.bought and not above[id] and #KEEP.makers(self, id, count) > 0 then
+            if depth > 0 and not line.bought and not above[id] and #self:CraftMakers(id, count) > 0 then
                 parts[#parts + 1] = id
             end
         end
@@ -3418,8 +3439,7 @@ end
 --- stands, bags aside.
 function BBB:CraftQueueSerial()
     local store = storedQueue()
-    local recipes = callable(self.CraftSchematicsChangedAt) and self:CraftSchematicsChangedAt() or nil
-    return queueMark, recipes, store and store.rows
+    return queueMark, self:CraftSchematicsChangedAt(), store and store.rows
 end
 
 -- ── Handing the shortfall to a shopping list ────────────────────────────────

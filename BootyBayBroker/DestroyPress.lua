@@ -11,12 +11,10 @@ if BBB.DESTROY_PRESS_ENABLED == nil then BBB.DESTROY_PRESS_ENABLED = true end
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 
 BBB.DESTROY_PRESS_REFUSALS = { "disabled", "paused", "latched", "in_combat", "in_flight",
-    "outcome_unknown", "cursor_busy", "cursor_unreadable", "dwell", "no_target", "spell_unknown",
+    "outcome_unknown", "cursor_busy", "cursor_unreadable", "no_target", "spell_unknown",
     "item_absent", "slot_changed", "count_changed", "locked", "player_locked", "identity_unreadable",
     "left_out",
     "price_changed", "bags_full", "proof_stale", "template_absent", "action_forbidden", "action_blocked" }
-
-BBB.DESTROY_PRESS_OUTCOMES = { "confirmed", "failed", "unknown" }
 
 local REFUSAL_SET = {}
 for _, word in ipairs(BBB.DESTROY_PRESS_REFUSALS) do REFUSAL_SET[word] = true end
@@ -36,10 +34,11 @@ P = S.new({
     built = function() return P.listen() end,
 })
 
--- Only Disenchant's row of the page's table, which `DestroyLocal.lua` loads first.
+-- Only Disenchant's row of the page's table, which `DestroyLocal.lua` loads first. It takes one
+-- piece a cast, and the page lists none that is part of a stack.
 P.METHOD_SPELLS = {}
 for _, entry in ipairs(type(BBB.DestroyLocal) == "table" and BBB.DestroyLocal.METHODS or {}) do
-    if entry.method == "disenchant" then P.METHOD_SPELLS[entry.spellId] = entry.minStack end
+    if entry.method == "disenchant" then P.METHOD_SPELLS[entry.spellId] = true end
 end
 
 -- `COUNTER_EVENTS` open windows through which a stack can leave the bags another way, so its
@@ -189,8 +188,7 @@ function P.stackAt(bag, slot)
     local ok, record = pcall(containers.readSlot, api, bag, slot)
     if not ok then return nil, true end
     if record == nil then return nil, false end
-    local stack = { link = record.link, count = record.count, locked = record.locked,
-        itemId = record.itemId }
+    local stack = { link = record.link, count = record.count, locked = record.locked }
     local location = rawget(_G, "ItemLocation")
     local item = rawget(_G, "C_Item")
     if type(location) ~= "table" or not P.callable(rawget(location, "CreateFromBagAndSlot"))
@@ -208,7 +206,7 @@ end
 
 function P.identity(target)
     if not P.carriedBag(target.bag) or not P.whole(target.slot) or target.slot < 1
-        or P.METHOD_SPELLS[target.spellId] == nil or type(target.guid) ~= "string" then
+        or not P.METHOD_SPELLS[target.spellId] or type(target.guid) ~= "string" then
         return "slot_changed"
     end
     local now, unreadable = P.stackAt(target.bag, target.slot)
@@ -245,9 +243,7 @@ function P.check(target)
         or fresh.guid ~= target.guid or fresh.spellId ~= target.spellId then
         return nil, "slot_changed"
     end
-    return { bag = target.bag, slot = target.slot, guid = target.guid, link = target.link,
-        key = target.key, itemId = target.itemId, count = target.count,
-        spellId = target.spellId, minStack = P.METHOD_SPELLS[target.spellId] }
+    return { bag = target.bag, slot = target.slot, guid = target.guid, spellId = target.spellId }
 end
 
 function P.room(target)
@@ -291,9 +287,8 @@ end
 
 function P.openFlight(armed)
     local target = armed.target
-    P.flight = { guid = target.guid, bag = target.bag, slot = target.slot, key = target.key,
-        link = target.link, itemId = target.itemId, count = target.count,
-        spellId = target.spellId, minStack = target.minStack, castGuid = armed.castGuid,
+    P.flight = { guid = target.guid, bag = target.bag, slot = target.slot,
+        spellId = target.spellId, castGuid = armed.castGuid,
         stopped = armed.stopped, token = armed.token,
         at = ActionKit.serverNow(BBB), atFrame = armed.at, reported = false,
         counterOpened = false, aborted = false }
@@ -302,8 +297,7 @@ end
 -- Nothing proves when this click ran, so no later press acts until the stack's fate is read.
 function P.unproved(armed)
     local target = armed.target
-    P.hold = { guid = target.guid, bag = target.bag, slot = target.slot,
-        count = target.count, minStack = target.minStack, heard = false }
+    P.hold = { guid = target.guid, bag = target.bag, slot = target.slot, heard = false }
 end
 
 function P.cast(armed)
@@ -344,26 +338,16 @@ function P.inInventory(guid)
     return nil
 end
 
--- "consumed" is a stack of several that lost one cast's count. nil means a read cannot say.
+-- "gone", or "untouched": a piece still carried was not broken down, whichever slot it lies in now.
+-- nil means a read cannot say, or that the client still holds the piece.
 function P.fate(record)
     local carried = P.inInventory(record.guid)
     if carried == nil then return nil end
-    if carried == false then
-        if record.count == record.minStack then return "gone" end
-        return "changed"
-    end
+    if carried == false then return "gone" end
     local now, unreadable = P.stackAt(record.bag, record.slot)
     if unreadable and (now == nil or now.guid == nil) then return nil end
-    -- A single piece still carried was not broken down, whichever slot it lies in now.
-    if now == nil or now.guid ~= record.guid then
-        return record.count == record.minStack and "untouched" or "changed"
-    end
-    if now.locked then return nil end
-    if now.count == record.count then return "untouched" end
-    if record.minStack > 1 and now.count == record.count - record.minStack then
-        return "consumed"
-    end
-    return "changed"
+    if now ~= nil and now.guid == record.guid and now.locked then return nil end
+    return "untouched"
 end
 
 function P.settleTimePassed(flight)
@@ -378,7 +362,7 @@ end
 function P.observe(flight)
     if flight.aborted or flight.counterOpened then return "unknown" end
     local fate = P.fate(flight)
-    if fate == "gone" or fate == "consumed" then return "confirmed" end
+    if fate == "gone" then return "confirmed" end
     -- What the cast gave still lies in the loot window, however long the player takes.
     if P.looting() then return nil end
     if flight.stopped and fate == "untouched" then return "failed" end
@@ -397,7 +381,7 @@ function P.holdStanding()
     local hold = P.hold
     if hold == nil then return false end
     local fate = P.fate(hold)
-    if fate == "gone" or fate == "consumed" then return P.liftHold() end
+    if fate == "gone" then return P.liftHold() end
     if fate == "untouched" and hold.heard then return P.liftHold() end
     return true
 end
@@ -510,7 +494,7 @@ end
 --- Whether a click could act now, whatever stack it would take.
 function BBB:DestroyPressReady()
     P.sync()
-    if P.press == nil and P.switchesOn() then
+    if P.press == nil and P.switchesOn() and not P.paused() then
         return false, P.latch.word ~= nil and "latched" or "template_absent"
     end
     local word = P.gate()
@@ -577,8 +561,7 @@ function BBB:DestroyPressSettle()
     P.flight = nil
     S.disarm(flight.token)
     if outcome == "unknown" then
-        P.hold = { guid = flight.guid, bag = flight.bag, slot = flight.slot,
-            count = flight.count, minStack = flight.minStack, heard = false }
+        P.hold = { guid = flight.guid, bag = flight.bag, slot = flight.slot, heard = false }
     end
     return outcome, flight.guid
 end

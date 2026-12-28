@@ -1,11 +1,12 @@
 -- Records the Black Market's listings while its window is open. Retail and MoP Classic only: TBC
--- and Era have the API but no Black Market NPC.
+-- and Era have the API but no Black Market NPC, and nobody here has opened WoW Forever's.
 
 local _, BBB = ...
 
 BBB.BMAH_MAX_LISTINGS = BBB.BMAH_MAX_LISTINGS or 50
 
--- An empty read replaces a stocked snapshot only once that snapshot is this old.
+-- An empty read says nothing of a stocked snapshot younger than this: the client clears the list as
+-- the window closes.
 BBB.BMAH_EMPTY_SUPPRESS_SECONDS = BBB.BMAH_EMPTY_SUPPRESS_SECONDS or 3600
 
 -- Seconds of server time between the first empty read and the one that confirms it. One visit alone
@@ -78,8 +79,7 @@ local function migrateLegacyRealmKey(self, bmah, region, key)
     bmah[legacyKey] = nil
 end
 
--- Lets the desktop app name items that may be seen nowhere else. By id only: a listing's own name
--- can be a caged pet's species, and `RecordItemName` would trust it.
+-- Lets the desktop app name items that may be seen nowhere else.
 local function recordListingNames(self, listings)
     if type(self.RecordItemName) ~= "function" then return end
     local seen = {}
@@ -187,7 +187,8 @@ function BBB:OnBlackMarketItemUpdate()
     migrateLegacyRealmKey(self, bmah, region, key)
     -- An empty read can mean the listings have not arrived, the window is closing, or the market is
     -- empty. So it replaces a stocked snapshot only when two such reads in a row are far enough
-    -- apart and the snapshot is old. The streak does not lean on `BLACK_MARKET_OPEN`, which is
+    -- apart, both of them over an old one: the read at the end of the visit that stocked it must not
+    -- count beside the first of the next. The streak does not lean on `BLACK_MARKET_OPEN`, which is
     -- unverified on Retail.
     local streaks = self._bmahEmptyStreak
     if type(streaks) ~= "table" then
@@ -195,13 +196,6 @@ function BBB:OnBlackMarketItemUpdate()
         self._bmahEmptyStreak = streaks
     end
     if #listings == 0 then
-        -- `n` empty reads in a row, the first at server time `firstAt`.
-        local streak = streaks[key]
-        if type(streak) ~= "table" then
-            streak = { n = 0, firstAt = scannedAt }
-            streaks[key] = streak
-        end
-        streak.n = streak.n + 1
         local prior = bmah[key]
         if type(prior) == "table" and type(prior.listings) == "table"
             and #prior.listings > 0 then
@@ -209,22 +203,22 @@ function BBB:OnBlackMarketItemUpdate()
             local separation = BBB.StoredBound(BBB.BMAH_EMPTY_MIN_SEPARATION, 10)
             -- A clock that moved backwards keeps the stocked snapshot too. A corrupt stored time
             -- counts as the oldest, so it cannot keep the snapshot forever.
-            if streak.n < 2
-                or (scannedAt - streak.firstAt) < separation
-                or (scannedAt - BBB.NormalizeStamp(prior, "scannedAt")) < window then
-                return
+            if (scannedAt - BBB.NormalizeStamp(prior, "scannedAt")) < window then return end
+            -- `n` empty reads in a row, the first at server time `firstAt`.
+            local streak = streaks[key]
+            if type(streak) ~= "table" then
+                streak = { n = 0, firstAt = scannedAt }
+                streaks[key] = streak
             end
+            streak.n = streak.n + 1
+            if streak.n < 2 or (scannedAt - streak.firstAt) < separation then return end
         end
     else
         streaks[key] = nil
     end
-    local realm = self:GetRealmDisplayName()
-    -- How many listings the client reported, so a partial read can be told from a smaller market.
-    local advertised = (num == num and num >= 0 and num < math.huge
-        and num == math.floor(num)) and num or nil
     bmah[key] = {
         region = region,
-        realm = realm,
+        realm = self:GetRealmDisplayName(),
         gameVersion = self:GetGameVersion(), -- pool slug: 'retail' | 'mists'
         addonVersion = BBB.version,
         -- Names the shape of the rows, which the desktop app reads by position and exact length.
@@ -232,11 +226,6 @@ function BBB:OnBlackMarketItemUpdate()
         collectionGeneration = self:CollectionGeneration(),
         scannedAt = scannedAt,
         listings = listings,
-        -- Stays on this computer: the upload's format refuses fields it does not know.
-        listingsTotal = advertised,
-        -- Also true at exactly the cap: it may report a cut that did not happen, never hide one.
-        truncated = (#listings >= cap)
-            or (advertised ~= nil and #listings < advertised),
     }
     self:PruneBmahKeys(key)
     -- Once a session for each market, because the event fires again on every bid.
