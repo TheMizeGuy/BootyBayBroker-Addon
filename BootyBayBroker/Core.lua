@@ -863,11 +863,10 @@ function BBB:LiveSlotsCanLoad()
     return liveSlotsLoad(self) == true
 end
 
--- Whether the app on this computer was never signed in. It brings no prices then, so nothing may
--- say they are coming.
-local function appNeverSignedIn(self)
+-- A Retail sign-out can end deliveries even though the app has written a policy.
+local function appCannotDeliver(self)
     local ok, unsigned = pcall(self.AppNotSignedIn, self)
-    return ok and unsigned == true
+    return (ok and unsigned == true) or (BBB.IS_RETAIL and not self:PricesDeliveredWithoutScan())
 end
 
 local function emptyDeliveryText(self)
@@ -2191,7 +2190,7 @@ function loginNote.appText(self)
     if not (BBB.IN_GAME_PRICE_DELIVERY_ENABLED and okLane and lane == true) then
         return BBB.LocaleLabel("LOGIN_NOTE_WINDOW", "Type /bbb to open the window.")
     end
-    if appNeverSignedIn(self) then return loginNote.scanText(self) end
+    if appCannotDeliver(self) then return loginNote.scanText(self) end
     if liveSlotsLoad(self) then
         return BBB.LocaleLabel("LOGIN_NOTE_APP_LIVE", "Prices load within minutes while the"
             .. " desktop app runs. /bbb opens the window.")
@@ -2829,6 +2828,16 @@ end
 -- which the line after an update says at once. `settings` = { tab, group } makes the line a button
 -- that opens that group. An entry past the ten lines the page draws can go.
 BBB.WHATS_NEW = {
+    { version = "0.104.0", lines = {
+        { forever = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_SHARED_SERVICES",
+                "With the desktop app, find trainers and vendors before you visit.")
+        end },
+        { retail = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_RETAIL_FARMS",
+                "In Farm routes, hover over loot to see item details.")
+        end },
+    } },
     { version = "0.103.1", lines = {
         { retail = true, text = function()
             return BBB.LocaleLabel("WHATS_NEW_RETAIL_CRAFT",
@@ -3412,15 +3421,15 @@ function slash.statusReport(self)
                         displayRealmKey(self), scanWindow))
             elseif peerText then
                 prices[#prices + 1] = preferenceQualifier(peerText)
-            elseif not window and not continuousDelivery then
+            elseif (not window and not continuousDelivery)
+                or (window and not windowHasRows and BBB.IS_RETAIL and appCannotDeliver(self)) then
                 -- Why there are none, and what brings them. An app that delivers without a scan
                 -- needs a `/reload`, because AppData.lua is read only at load. Elsewhere the
                 -- player's own scan prices the realm at once, and is named only where it may run;
-                -- otherwise the verdict above has the fix. On Retail the app delivers whatever the
-                -- scan does, unless there is no app or it was never signed in.
+                -- otherwise the verdict above has the fix.
                 local scanner = self.StartScan and self:GetGameVersion() ~= "retail"
                 local alone = slash.standalone(self)
-                local unsigned = not scanner and appNeverSignedIn(self)
+                local unsigned = not scanner and appCannotDeliver(self)
                 local earnable = scannable and self.StartScan and (scanner or alone or unsigned)
                     and self.ScanSweepAllowed and self:ScanSweepAllowed()
                 local delivers = scanner and self:PricesDeliveredWithoutScan()

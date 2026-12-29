@@ -3274,10 +3274,9 @@ local function contextFor(self, view, row, prepared, family)
             end
             note = BBB.FormatLabel("LOGISTICS_NOTE_SELL", "sell · %d of %d done",
                 sold, qty or 0)
-        else
-            -- With the lot's figures on the line there is no room for the note, and the state line
-            -- says what is left to buy.
-            local progress = unit == nil and ask(self, "VendorBuyProgress", row.taskUid) or nil
+        elseif unit == nil then
+            -- Beside the lot's figures there is no note: the state line says what is left to buy.
+            local progress = ask(self, "VendorBuyProgress", row.taskUid)
             local want = type(progress) == "table" and tonumber(progress.requestedQty) or 0
             if want > 0 then
                 local left = math.max(0, want - (tonumber(progress.qty) or 0))
@@ -5676,7 +5675,8 @@ local function buildSection(self, sectionId, container, win)
         view.note = container.note
     end
 
-    container.bar = UI.ActionBar(planParent, { family = familyOf(sectionId, nil) })
+    container.bar = UI.ActionBar(planParent, { family = familyOf(sectionId, nil),
+        coinRoom = sectionId == "vendor" and BBB.FIRST_OPEN and UI.LIST_FIGURES_COIN_ROOM or nil })
     view.bar = container.bar
     if view.bar ~= nil then
         call(view.bar, "SetPrimaryFamily", S.PRIMARY_FAMILY[sectionId])

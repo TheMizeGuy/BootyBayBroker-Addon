@@ -1470,14 +1470,8 @@ function BBB:ProfileTable(name)
     return nil
 end
 
--- Is this an install whose prices the desktop app delivers with no scan? Only one it writes
--- (IsStandalone false) whose app says it delivers that way (HelperDeliveryWithoutScan), or
--- on WoW Forever and Retail, whose delivery never needed a scan under any desktop app;
--- never on a market only the player's own sweep prices (LocalSweepOnlyMarket); and on WoW
--- Forever only while a fresh delivery for this realm is held (FreshDeliveryHeld), since an
--- app that is not signed in, or whose file an addon manager replaced, delivers nothing. An
--- unreadable install answers false. The second answer is true off those two editions, where
--- the app delivers only while the player shares their scans.
+-- Whether this install gets prices without a scan, then whether that needs market sharing.
+-- WoW Forever's prices never expire, so only a fresh delivery speaks for the app there.
 local function appDelivers(self)
     local okVersion, version = pcall(self.GetGameVersion, self)
     if not okVersion then return false end
@@ -1491,14 +1485,22 @@ local function appDelivers(self)
         local okHeld, held = pcall(self.FreshDeliveryHeld, self)
         return okHeld and held == true
     end
-    return true, not always
+    if version == "retail" then
+        -- The app can withhold its Retail scan fields even where it delivers prices.
+        local p = policy(self)
+        local app = p and p.appVersion
+        if type(app) == "string" and #app <= 32 then
+            local major, minor = app:match("^(%d+)%.(%d+)%.%d+$")
+            if major then
+                return true, tonumber(major) > 1 or (tonumber(major) == 1 and tonumber(minor) >= 62)
+            end
+        end
+        return true, p ~= nil and hasRetailPolicyFields(p)
+    end
+    return true, true
 end
 
--- Do prices reach this install with no scan now? The one rule behind every sentence that
--- tells the player the app delivers their prices, /bbb status's included: an install the app
--- delivers (appDelivers), which on a Classic realm a sign-out ends (MarketCollectionConsented);
--- elsewhere the player's own scan prices the realm, and on an older app's Classic install it
--- still earns the window. Read at call time.
+-- Read at call time: signing out can stop the next delivery while a held price still shows.
 function BBB:PricesDeliveredWithoutScan()
     local delivers, whileShared = appDelivers(self)
     return delivers and (not whileShared or self:MarketCollectionConsented())

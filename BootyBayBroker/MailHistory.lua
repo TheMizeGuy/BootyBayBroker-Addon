@@ -33,8 +33,7 @@ local PRESS_SECONDS = 5
 -- How long after a take a nameless failure may still be its own.
 local DOUBT_SECONDS = 10
 local SEP = "\30"
--- Stands for the time of its ledger row (`b`) on one of several letters of a purchase of ours, from its
--- opening on: no row has its count, and none was booked then.
+-- One of several letters for a purchase already booked in full. No row has this letter's quantity.
 local PART_MARK = 1
 
 local KINDS = { sale = true, won = true, returned = true, player = true, system = true }
@@ -204,6 +203,8 @@ local function readRow(row, index, since)
     local count = 0
     for _, item in ipairs(items or {}) do count = count + item.count end
     if items == nil then count = whole(row.n, 0, MAX_SLOTS) or 0 end
+    local quantity = kind == "opened" and row.t == "won" and items and #items == 1
+        and whole(row.q, count + 1, MAX_COUNT) or nil
     return {
         index = index, kind = kind, at = at, party = party, subject = subject,
         money = whole(row.c, 0, MAX_COPPER - 1) or 0,
@@ -212,6 +213,7 @@ local function readRow(row, index, since)
         made = kind == "sent" and row.t == "list" or nil,
         counted = kind == "sent" and at >= (whole(since, 1, 2 ^ 40) or math.huge) or nil,
         items = items, itemCount = count,
+        invoiceCount = quantity, beforeTake = quantity and whole(row.u, count, quantity) or nil,
         -- Set by `R.mark`: when the ledger row that accounts for this mail was booked, and whether
         -- a row was rebuilt from it.
         bookedAt = whole(row.b, 1, 2 ^ 40), rebuilt = row.r == true or nil,
@@ -286,6 +288,10 @@ local function paint(state)
     else
         row.i, row.n = nil, math.min(count + countOf(items), MAX_SLOTS)
     end
+    -- Keep the original quantity only while the player has taken less than the invoice.
+    local units = countOf(items)
+    row.q = known and not row.b and whole(state.invoiceCount, units + 1, MAX_COUNT) or nil
+    row.u = row.q and whole(state.beforeTake, units, row.q) or nil
     moves = moves + 1
 end
 
@@ -465,7 +471,7 @@ end
 
 -- Books what a take handed over, once a take. `held` is the row of the letter it was on: a second
 -- take on one letter joins its row, while one on an identical letter gets its own.
-local function confirm(self, stage, content, held)
+local function confirm(self, stage, content, held, before)
     local gold = content.money - content.cod
     if gold > 0 then
         visit.answered[#visit.answered + 1] = gold
@@ -475,11 +481,15 @@ local function confirm(self, stage, content, held)
     local state = held
     if state == nil then
         if emptyContent(content) then return end
+        local listed = before or stage.letter
         state = { parts = {}, kind = stage.kind, row = append({ k = "o", at = serverNow(self) or 1,
             who = stage.sender, sub = stage.subject, t = stage.kind, c = 0, cod = 0, b = stage.booked }) }
+        state.beforeTake = listed and listed.items and countOf(listed.items)
+            or (stage.empties and content.items and countOf(content.items)) or nil
         visit.opened[#visit.opened + 1] = state
     end
     stage.state = state
+    state.invoiceCount = state.invoiceCount or stage.invoiceCount
     state.parts[stage] = content
     visit.movedAt = frameNow()
     tellNotices("MailVisitMoved")
@@ -514,14 +524,19 @@ local function readSlot(index, slot)
     return "item", id, n
 end
 
-local function readHeader(index)
+local function readHeader(index, requireGold)
     local fn = rawget(_G, "GetInboxHeaderInfo")
     if not callable(fn) then return nil end
     local ok, _, _, sender, subject, money, cod, _, count, _, returned, _, canReply, isGM =
         pcall(fn, index)
     if not ok then return nil end
+    local plain = BBB.PlainValue
+    sender, subject, money = plain(sender), plain(subject), plain(money)
+    if requireGold and (not readable(sender) or not readable(subject)
+        or whole(money, 0, MAX_COPPER - 1) == nil) then return nil end
     return normalize({ index = index, sender = sender, subject = subject, money = money,
-        cod = cod, count = count, returned = returned, canReply = canReply, isGM = isGM })
+        cod = plain(cod), count = plain(count), returned = plain(returned), canReply = plain(canReply),
+        isGM = plain(isGM) })
 end
 
 -- The client's mail counts, which move once a take is answered; nil where unreadable.
@@ -532,7 +547,7 @@ local function inboxCounts()
     if not ok then return nil end
     listed, held = BBB.PlainValue(listed), BBB.PlainValue(held)
     if listed == nil or held == nil then return nil end
-    return tostring(listed) .. "/" .. tostring(held)
+    return tostring(listed) .. "/" .. tostring(held), whole(listed, 0, 1000), listed == held
 end
 
 local function onTake(call, index, slot)
@@ -577,21 +592,111 @@ local function onTake(call, index, slot)
     end
     local stage = newStage(letter, kindOf(index, letter), content, snapshotLetter(letter, index))
     if stage.kind == "won" and callable(BBB.AHBuyOwnsLetter) then
-        local ok, claim = pcall(BBB.AHBuyOwnsLetter, BBB, index)
+        local listedAt = stage.letter and stage.letter.index == index and visit.listedAt or nil
+        local ok, claim, quantity = pcall(BBB.AHBuyOwnsLetter, BBB, index, listedAt)
         stage.claim = ok and type(claim) == "table" and claim or nil
-        stage.booked = stage.claim and PART_MARK or nil
+        stage.booked = stage.claim and stage.claim.part and PART_MARK or nil
+        stage.invoiceCount = ok and whole(quantity, 1, MAX_COUNT) or nil
     end
     visit.movedAt = frameNow()
     stage.fromPlayer = letter.canReply or letter.returned
     stage.after = identityOf(left)
     stage.empties = left.money == 0 and left.cod == 0 and left.count == 0
-    stage.index, stage.results, stage.counts = index, visit.results, inboxCounts()
+    stage.index, stage.results = index, visit.results
+    stage.counts, stage.listed, stage.complete = inboxCounts()
     stage.failures = visit.failures
     local asking = visit.asking
     visit.asking = nil
     if asking ~= nil and content.money > 0 and stage.fromPlayer
         and (asking == true or asking == frameNow()) then
         stage.held = true
+    end
+end
+
+-- A client can remove the sole pending sale before reporting success. Match the whole remainder.
+local function saleLeftFirst(stage, listed, slots)
+    local before = visit.snapshot
+    if not stage.complete or visit.cut or not before or #before ~= visit.total
+        or #before ~= stage.listed or #before > MAX_STAGES
+        or stage.results + 1 ~= visit.results or not stage.letter or stage.letter ~= before[stage.index]
+        or stage.letter.identity ~= stage.identity then return false end
+    for _, other in ipairs(visit.stages) do
+        if other ~= stage and not other.confirmed and not other.walkSeen then return false end
+    end
+    local mail = rawget(_G, "C_Mail")
+    if type(mail) ~= "table" or BBB.PlainValue(BBB.ClientCall(mail.IsCommandPending)) ~= false then
+        return false
+    end
+    for i = 1, listed do
+        local prior = before[i < stage.index and i or i + 1]
+        local current = slots[i] or readHeader(i, true)
+        if not current or current.identity ~= prior.identity then return false end
+    end
+    return true
+end
+
+-- Whether this is a second click on gold whose first click has been answered: the server refuses it.
+local function repeatsAnswered(stage)
+    for _, first in ipairs(visit.stages) do
+        if first == stage then return false end
+        if (first.confirmed or first.walkSeen) and first.identity == stage.identity and first.index == stage.index
+            and first.results == stage.results and first.counts == stage.counts then return true end
+    end
+    return false
+end
+
+-- Whether no letter like this one has emptied since the last walk: then it was another that left the list, and the
+-- empty copy above is an earlier take's. A list cut short tells nothing, because the next like it moves up.
+local function standsFull(stage, listed, slots)
+    local before, now = 0, 0
+    for _, prior in ipairs(visit.snapshot or {}) do
+        if prior.identity == stage.identity then before = before + 1 end
+    end
+    for _, other in ipairs(visit.stages) do
+        if other.recent and (other.emptiedAt or other.departed) and other.identity == stage.identity then
+            before = before - 1
+        end
+    end
+    for i = 1, listed do
+        if slots[i] == nil then slots[i] = readHeader(i, true) or false end
+        if slots[i] and slots[i].identity == stage.identity then now = now + 1 end
+    end
+    return now >= before
+end
+
+--- The client has answered a take. A sale can empty and leave between walks, so `Mail.lua` tells of each answer
+--- with the `letters` of the list that it has read for it.
+function BBB:MailHistoryAnswered(letters)
+    if visit.lateUntil then return end
+    local listed, complete, slots, seen = nil, nil, {}, {}
+    for _, raw in ipairs(letters) do slots[raw.index] = normalize(raw) end
+    for _, stage in ipairs(visit.stages) do
+        if stage.emptiedAt then
+            seen[stage.after] = stage.emptiedAt
+        elseif stage.kind == "sale" and stage.empties and stage.content.money > 0 and stage.listed
+            and not stage.fromPlayer and not stage.confirmed and not stage.walkSeen and not stage.departed then
+            if listed == nil then
+                listed, complete = select(2, inboxCounts())
+                if not listed or listed == 0 then return end
+            end
+            local moved = math.max(0, stage.listed - listed)
+            local index = math.max(1, stage.index - moved)
+            if slots[index] == nil then slots[index] = readHeader(index, true) or false end
+            local letter = slots[index]
+            -- A walk since the click can already have paid this empty slot to an earlier take.
+            local walked = not stage.recent and visit.snapshot and visit.snapshot[index]
+            if letter and complete and moved == 1 and saleLeftFirst(stage, listed, slots) then
+                stage.departed = true
+            elseif letter and letter.identity == stage.identity then
+                stage.fullAt = visit.results
+            elseif letter and letter.identity == stage.after
+                and not (walked and walked.state and walked.identity == stage.after)
+                and (stage.fullAt or stage.results) >= (seen[stage.after] or 0) and not repeatsAnswered(stage)
+                and not (moved > 0 and complete and stage.recent and standsFull(stage, listed, slots)) then
+                -- Another click needs to have seen gold since the last empty copy.
+                stage.emptiedAt, seen[stage.after] = visit.results, visit.results
+            end
+        end
     end
 end
 
@@ -634,18 +739,18 @@ local function coverRepeats(stage)
 end
 
 -- A letter of this header has left with a take behind it. Two with one header may differ in their price
--- alone, so AHBuy.lua looks which of those taken is not listed. Where it was one of several of a purchase
--- of ours, its claim ends there, and its row is marked, whichever take it was credited to.
+-- alone, so AHBuy.lua looks which of those emptied is not listed. Its claim ends there, and a part
+-- of a purchase keeps its mark, whichever take it was credited to.
 local function letterLeft(family, state)
     local claims = {}
     for _, stage in ipairs(visit.stages) do
-        if stage.family == family then claims[#claims + 1] = stage.claim end
+        if stage.family == family and stage.empties then claims[#claims + 1] = stage.claim end
     end
     if #claims == 0 or not callable(BBB.AHBuyLetterLeft) then return end
     local ok, left = pcall(BBB.AHBuyLetterLeft, BBB, claims)
     if not ok or left == nil then return end
     for _, stage in ipairs(visit.stages) do if stage.claim == left then stage.claim = nil end end
-    if state ~= nil and state.row ~= nil then state.row.b = state.row.b or PART_MARK end
+    if left.part and state ~= nil and state.row ~= nil then state.row.b = state.row.b or PART_MARK end
 end
 
 local function file(into, letter)
@@ -768,6 +873,7 @@ function BBB:MailHistoryObserveInbox(letters, total)
     end
     local was = visit.snapshot
     visit.snapshot = now
+    visit.listedAt = serverNow(self)
     total = whole(total, 0, MAX_COUNT)
     visit.cut = visit.cut or total ~= nil and #now < total
     if total ~= nil then
@@ -835,7 +941,7 @@ function BBB:MailHistoryObserveInbox(letters, total)
                     stage.walkSeen = true
                     -- The changed letter's own row, not the one read at the take's index: the list
                     -- moves between a take and this walk.
-                    confirm(self, stage, content, p.state)
+                    confirm(self, stage, content, p.state, p)
                     if c == nil or (c.count == 0 and c.money == 0 and c.cod == 0) then
                         letterLeft(p.family, stage.state)
                     end
@@ -874,14 +980,55 @@ local function purseNow()
     return whole(BBB.PlainValue(value), 0, MAX_COPPER - 1)
 end
 
+-- A single purse update can cover several visits. Each keeps its own deadline.
+local function openVisit()
+    local now, purse, earlier = frameNow(), purseNow(), {}
+    if now and visit.lateUntil and now <= visit.lateUntil and purse and purse == visit.purse
+        and visit.gained == 0 and not visit.spent then
+        for _, prior in ipairs(visit.earlier or {}) do
+            if now <= prior.deadline then earlier[#earlier + 1] = prior end
+        end
+        local gold = 0
+        for _, stage in ipairs(visit.stages) do
+            local seen = stage.emptiedAt or stage.departed
+            if stage.confirmed then
+                -- Repeated clicks share a row, but only the paid one has a part in it.
+                local part = stage.state and stage.state.parts[stage]
+                if part and stage.kind == "sale" and not stage.fromPlayer and (seen or not visit.cut) then
+                    gold = gold + part.money
+                end
+            elseif seen then
+                gold = gold + stage.content.money
+            end
+        end
+        if gold > 0 then
+            if #earlier == MAX_STAGES then table.remove(earlier, 1) end
+            earlier[#earlier + 1] = { gold = gold, deadline = visit.lateUntil }
+        end
+    end
+    resetVisit()
+    visit.purse, visit.earlier = purse, earlier
+end
+
 local function noteRise()
     local now = purseNow()
     if now == nil then return end
     local was = visit.purse
     visit.purse = now
-    if was == nil or now <= was then return end
-    local rises = visit.rises
-    rises[#rises + 1] = { gold = now - was, at = frameNow() }
+    if was == nil or now <= was then
+        -- A payment may have come in one sum with gold that this visit or the last one was owed.
+        if was ~= nil and now < was then visit.spent, visit.earlier = true, nil end
+        return
+    end
+    local rises, at, earlier = visit.rises, frameNow(), visit.earlier
+    visit.earlier = nil
+    for i = earlier and #earlier or 0, 1, -1 do
+        local prior = earlier[i]
+        if at and at <= prior.deadline and now - was >= prior.gold then
+            table.insert(visit.answered, 1, prior.gold)
+        end
+    end
+    rises[#rises + 1] = { gold = now - was, at = at }
     visit.gained = visit.gained + (now - was)
     -- A dropped rise takes the takes it answered with it.
     while #rises > MAX_STAGES * 2 do
@@ -916,14 +1063,14 @@ local function onTakeMoneyAsked()
     visit.asking = frameNow() or true
 end
 
--- Whether a success is taken for this one's although a failure followed. It may have been another's,
--- so not while more letters of the same gold wait, refused or not, than the purse has gold for.
+-- A later click cannot have caused a sale already seen empty.
 local function vouched(stage)
-    if not stage.granted then return false end
+    if not stage.granted and not stage.emptiedAt then return false end
     local gold, counted, risen = stage.content.money, {}, 0
     for _, rise in ipairs((unclaimedRises())) do risen = risen + rise.gold end
     for _, other in ipairs(visit.stages) do
         if other.after ~= nil and not other.confirmed and not other.walkSeen
+            and (not stage.emptiedAt or other.results < stage.emptiedAt)
             and other.content.money == gold and not counted[other.identity] then
             counted[other.identity], risen = true, risen - gold
         end
@@ -1134,14 +1281,30 @@ local function doubtUnsent()
 end
 
 -- A failure naming an item is a refused take of it: it handed nothing over, so the take is dropped.
--- One naming no item may be a waiting send's, and is counted for `mayBeRefused`.
+-- One naming no item answers a click on an emptied letter first, which the server always refuses. It may
+-- also be a waiting send's, and is counted for `mayBeRefused`.
+-- Whether an earlier click emptied the letter of this one. Only then is its refusal sure to come.
+local function emptiedBefore(at)
+    for i = 1, at - 1 do
+        if visit.stages[i].after == visit.stages[at].identity then return true end
+    end
+    return false
+end
+
 local function onMailFailed(itemID)
     local id = whole(itemID, 1, MAX_COUNT)
+    local stages = visit.stages
     if id == nil then
+        for i, stage in ipairs(stages) do
+            if stage.after ~= nil and not stage.walkSeen and not stage.confirmed and emptyContent(stage.content)
+                and emptiedBefore(i) then
+                table.remove(stages, i)
+                return doubtUnsent()
+            end
+        end
         visit.failures = visit.failures + 1
         return doubtUnsent()
     end
-    local stages = visit.stages
     for i = #stages, 1, -1 do
         local stage = stages[i]
         local items = stage.content.items
@@ -1288,7 +1451,7 @@ function R.books(self, native, mail)
             and (buyer or native.money == nil or native.money == mail.money)
     end
     local name, count, itemId = R.itemOf(self, mail)
-    if not buyer or native.qty ~= count then return false end
+    if not buyer or native.qty ~= (mail.invoiceCount or count) then return false end
     if itemId and native.itemId then return native.itemId == itemId end
     return name ~= nil and native.itemName == name
 end
@@ -1308,18 +1471,35 @@ function R.keysOf(self, mail)
     return keys
 end
 
--- The latest unused row that fits. For a sale, one that names the money comes first: a row that
--- names none fits any sale of its subject and may be a later mail's only row.
+-- A letter can have several history rows across logins. Only another part of the same size
+-- invoice can use the balance. A complete letter always needs its own ledger row.
+function R.fits(part, mail)
+    return part == nil or (part ~= true and mail.invoiceCount == part.whole
+        and mail.items[1].itemId == part.id and mail.subject == part.subject
+        and (not mail.beforeTake or mail.beforeTake == part.left)
+        and mail.itemCount <= part.left)
+end
+
+function R.reserve(used, i, mail)
+    if not mail.invoiceCount then used[i] = true return end
+    local part = used[i] or { whole = mail.invoiceCount, left = mail.beforeTake or mail.invoiceCount,
+        id = mail.items[1].itemId, subject = mail.subject }
+    part.left = part.left - mail.itemCount
+    used[i] = part.left == 0 or part
+end
+
+-- Complete a partly matched letter first. For a sale, a row naming the money comes first:
+-- one that names none fits any sale of its subject and may be a later mail's only row.
 function R.pick(self, index, natives, used, mail, eligible)
-    local best, bestNamed = nil, false
+    local best, preferred = nil, false
     for _, key in ipairs(R.keysOf(self, mail)) do
         for _, i in ipairs(index[key] or {}) do
             local native = natives[i]
-            if not used[i] and eligible(native) and R.books(self, native, mail) then
-                local named = mail.letterKind ~= "won" and native.money ~= nil
-                if best == nil or (named and not bestNamed)
-                    or (named == bestNamed and native.at > natives[best].at) then
-                    best, bestNamed = i, named
+            if R.fits(used[i], mail) and eligible(native) and R.books(self, native, mail) then
+                local first = used[i] ~= nil or (mail.letterKind ~= "won" and native.money ~= nil)
+                if best == nil or (first and not preferred)
+                    or (first == preferred and native.at > natives[best].at) then
+                    best, preferred = i, first
                 end
             end
         end
@@ -1352,7 +1532,7 @@ function R.unaccounted(self, natives, mails, from)
             local i = R.pick(self, index, natives, used, mail, function(native)
                 return native.at == mail.bookedAt
             end)
-            if i then used[i] = true end
+            if i then R.reserve(used, i, mail) end
         end
     end
     for _, mail in ipairs(mails) do
@@ -1364,7 +1544,7 @@ function R.unaccounted(self, natives, mails, from)
                     or (mail.at - native.at <= R.BOOKING_REACH and R.exact(native, mail))
             end)
             if i then
-                used[i] = true
+                R.reserve(used, i, mail)
                 mail.pairedAt = natives[i].at
             else
                 out[#out + 1] = mail
@@ -1498,13 +1678,20 @@ function BBB:MailHistoryMarked(native)
     if type(native) ~= "table" or type(native.at) ~= "number" then return 0 end
     local store = historyStore(false)
     if store == nil then return 0 end
-    local count = 0
+    local count, parts = 0, {}
     for index, raw in ipairs(store.rows) do
         if type(raw) == "table" and raw.b == native.at then
             local row = readRow(raw, index)
             if row and (row.letterKind == "sale" or row.letterKind == "won")
                 and R.books(self, native, row) then
-                count = count + 1
+                if row.invoiceCount then
+                    local key = row.items[1].itemId .. SEP .. row.invoiceCount .. SEP .. row.subject
+                    local units = (parts[key] or 0) + row.itemCount
+                    count = count + math.floor(units / row.invoiceCount)
+                    parts[key] = units % row.invoiceCount
+                else
+                    count = count + 1
+                end
             end
         end
     end
@@ -1542,9 +1729,8 @@ end
 
 local HANDLERS = {
     MAIL_SHOW = function()
-        resetVisit()
+        openVisit()
         installHooks()
-        visit.purse = purseNow()
     end,
     PLAYER_MONEY = function()
         if visit.purse == nil then return end

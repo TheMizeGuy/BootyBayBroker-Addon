@@ -202,14 +202,22 @@ local function provider(rewards, run)
             end
         end
     end
+    function p:hoverItem(i)
+        local row = self.rows[i]
+        if not row or not model.current() then return end
+        local item = rewards and row or leading(row)
+        return item and item.id
+    end
     function p:hoverHead(i) return self.cache:Get(i, "name") end
     function p:hoverLines(i, _, write)
         local row = self.rows[i]
         if not row or not model.current() then return end
         if rewards then
+            if row.variant then write:Text(self.cache:Get(i, "name")) end
             if row.id then write:Text("#" .. row.id .. SEP .. basis(row) .. SEP .. units(row.units)) end
             write:Pair(gold(run), paid(row.copper))
         else
+            if row.items[1] then write:Head(self.cache:Get(i, "name")) end
             write:Text(groupName(row))
             write:Text(sample(row) .. SEP .. duration(row.elapsed))
             write:Pair(gold(run), paid(row.total))
@@ -516,7 +524,7 @@ local function build(c)
         return V.row and groupName(V.row) or nil
     end })
     stack:Add(c.controls, { height = 24 })
-    c.list = UI.List(host, { sectionId = "routes", selectionMode = "single", itemHover = false,
+    c.list = UI.List(host, { sectionId = "routes", selectionMode = "single", itemHover = "bare",
         keepsPick = function() return true end,
         onSelectionChanged = function(list)
             if V.painting or not V.open then return end
@@ -549,7 +557,7 @@ local function build(c)
         return label("RF_PIN_HINT", "Moves your map pin to this spot, then selects the next one.")
     end })
     stack:Add(c.track, { height = 24 })
-    c.items = UI.List(host, { sectionId = "routes", selectionMode = "none", itemHover = false,
+    c.items = UI.List(host, { sectionId = "routes", selectionMode = "none", itemHover = "bare",
         headerOpensUp = true })
     stack:Add(c.items, { fill = true, min = 42 })
     c:HookScript("OnSizeChanged", resize)

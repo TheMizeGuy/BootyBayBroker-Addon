@@ -1909,18 +1909,6 @@ function BBB:AHPostTermsMarketKey()
     return (market:gsub("%-[^%-]*$", "")) .. "-Neutral"
 end
 
--- Whether a task's scope names this character's market, in any of three spellings: realm and
--- faction, the realm key (which drops the faction on Retail), or the realm as the client displays
--- it. BBB:WorkflowActionTask must accept the same three.
-local function scopeMatches(self, scopeValue)
-    if type(scopeValue) ~= "string" then return false end
-    if scopeValue == self:AHPostMarketKey() then return true end
-    local ok, realmKey = pcall(self.GetRealmKey, self)
-    if ok and scopeValue == realmKey then return true end
-    local displayOk, displayMatched = pcall(self.MatchesDisplayRealmScope, self, scopeValue)
-    return displayOk and displayMatched == true
-end
-
 -- ── The pricing rule ────────────────────────────────────────────────────────
 
 -- The unit price a row would post at, or nil and the word that stopped it. A query that never ran
@@ -8924,9 +8912,10 @@ function steps.checkStamps(self, row, opts, press)
     return true
 end
 
+-- Check the market on the offer the player saw, even if a newer task has replaced it.
 function steps.checkMarket(self, row, opts, press)
-    if row.scopeKind == "realm_faction" and self:AHPostMarketKey() ~= nil
-        and not scopeMatches(self, row.scopeValue) then
+    if row.scopeKind == "realm_faction"
+        and BBB.ClientCall(self.MatchesWorkflowScope, self, row.scopeKind, row.scopeValue) ~= true then
         return false, "wrong_realm"
     end
     return true

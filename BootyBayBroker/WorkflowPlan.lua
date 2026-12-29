@@ -125,6 +125,15 @@ local function installWorkflowPlan(plan, actionBlocks, payload)
     acceptedWorkflowPayload = payload
     workflowActionBlocks = actionBlocks
     workflowActionVerdicts = {}
+    if plan and plan.planSequence and type(BBB.AddEventListener) == "function" then
+        for _, action in pairs(actionBlocks) do
+            if action.kind == "buy" or (action.kind == "vendor" and action.direction == "buy") then
+                plan.purchases = true
+                pcall(BBB.AddEventListener, BBB, "PLAYER_LOGOUT", "OnWorkflowPurse")
+                break
+            end
+        end
+    end
 end
 
 local workflowPlanAcceptObserver = nil
@@ -939,6 +948,10 @@ end
 -- Called once SavedVariables are open, after `ResolveAppInfoPolicy`, which settles the account
 -- generation.
 function BBB:ResolveWorkflowPlans()
+    local db = type(BBB.CharacterDb) == "function" and BBB.CharacterDb()
+    if db and db.workflowPurse ~= nil and type(self.AddEventListener) == "function" then
+        pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD", "OnWorkflowPurse")
+    end
     if pendingWorkflowPlans == nil then return end
     local queue = pendingWorkflowPlans
     pendingWorkflowPlans = nil
@@ -1686,13 +1699,6 @@ local function displayMarketKey(self)
     return realm .. "-" .. faction
 end
 
---- Whether `scopeValue` is this character's market in the website's spelling. `AHPost.lua` must
---- accept the same spellings as the check of a task does.
-function BBB:MatchesDisplayRealmScope(scopeValue)
-    if type(scopeValue) ~= "string" or scopeValue == "" then return false end
-    return displayMarketKey(self) == scopeValue
-end
-
 -- Our own key with only its realm respelled, so a character the client cannot identify is still
 -- refused.
 local function displayCharacterKey(self, normalized)
@@ -1719,9 +1725,22 @@ end
 
 -- ── Whom a task is for ──────────────────────────────────────────────────────
 
+local SCOPE_REGIONS = { US = true, EU = true, KR = true, TW = true }
+
+-- A region good enough to show prices can still be a guess. Only a settled match may act.
+local function scopeRegionMatches(self, region)
+    return SCOPE_REGIONS[region] == true and BBB.ClientCall(self.GetCharacterRegion, self) == region
+        and BBB.ClientCall(self.RegionUnsettled, self) == false
+end
+
 -- `value` may be the market key, the data key (the bare realm on Retail) or the website's spelling.
 local function realmFactionScopeMatches(self, value)
     if type(value) ~= "string" or value == "" then return false end
+    if value:find(":", 1, true) then
+        local region, market = value:match("^(%u%u):([^:]+)$")
+        if not scopeRegionMatches(self, region) then return false end
+        value = market
+    end
     -- While the realm is unknown, the `Known` keys answer nil. The others answer a placeholder's
     -- key, which must not match.
     local marketOf = type(self.KnownMarketKey) == "function" and self.KnownMarketKey
@@ -1736,7 +1755,6 @@ local function realmFactionScopeMatches(self, value)
     return displayKey ~= nil and displayKey == value
 end
 
-local CHARACTER_SCOPE_REGIONS = { US = true, EU = true, KR = true, TW = true }
 local CHARACTER_SCOPE_FACTIONS = { Alliance = true, Horde = true, Neutral = true }
 
 -- Splits `<REGION>:<Name>-<Realm>-<Faction>`. A name holds no hyphen but a realm may, so the name
@@ -1745,8 +1763,8 @@ local CHARACTER_SCOPE_FACTIONS = { Alliance = true, Horde = true, Neutral = true
 local function parseCharacterScope(value)
     if type(value) ~= "string" then return nil end
     local region, rest = value:match("^(%u%u):(.+)$")
-    if not region or not CHARACTER_SCOPE_REGIONS[region] then return nil end
-    local name, realmFaction = rest:match("^([^%-]+)%-(.+)$")
+    if not region then return nil end
+    local name, realmFaction = rest:match("^([^%-]+)%-([^:]+)$")
     if not name then return nil end
     local realm, faction = realmFaction:match("^(.+)%-(%a+)$")
     if not realm or not CHARACTER_SCOPE_FACTIONS[faction] then return nil end
@@ -1756,11 +1774,7 @@ end
 -- true, or false and what differs: `realm` (also for a value we cannot read) or `character`.
 local function characterScopeMatches(self, value)
     local region, name, realmFaction = parseCharacterScope(value)
-    if not region then return false, "realm" end
-    -- The upload region, never the display fallback: a client that cannot tell its region must
-    -- refuse.
-    local regionOk, own = pcall(self.GetCharacterRegion, self)
-    if not regionOk or own ~= region then return false, "realm" end
+    if not scopeRegionMatches(self, region) then return false, "realm" end
     if not realmFactionScopeMatches(self, realmFaction) then return false, "realm" end
     local nameOk, player = pcall(self.GetPlayerName, self)
     if not nameOk or type(player) ~= "string" or player ~= name then
@@ -1831,6 +1845,59 @@ local function workflowTaskEntry(plan, taskUid)
         if candidate.taskUid == taskUid then return block, candidate end
     end
     return block, nil
+end
+
+-- A crash loses the whole session, including its receipts. Compare only at the first world entry:
+-- a later loading screen would mistake this session's spending for a lost purchase.
+local purse = {}
+
+-- Whether a purchase of this list still waits for its answer.
+function purse.open(self)
+    for uid, action in pairs(workflowActionBlocks) do
+        local family = action.kind == "buy" and "buy" or action.direction == "buy" and "vendor_buy" or nil
+        if family and self:WorkflowPurchaseReview(uid, family) then return true end
+    end
+    return false
+end
+
+function BBB:OnWorkflowPurse(event)
+    if event == "PLAYER_ENTERING_WORLD" then
+        if purse.entered then return end
+        purse.entered = true
+        local db = BBB.CharacterDb()
+        local last = db and db.workflowPurse
+        if db then db.workflowPurse = nil end
+        if type(last) ~= "table" or not workflowCount(last.copper) or not validSafeInteger(last.planSequence)
+            or type(last.owner) ~= "string" or last.owner ~= self:GetCharacterKey()
+            or last.accountGeneration ~= self:CollectionGeneration() then return end
+        local gold = BBB.ClientCall(self.LocalGoldNow, self)
+        if workflowCount(gold) and gold ~= last.copper then purse.last, purse.checked = last, {} end
+    elseif event == "PLAYER_LOGOUT" then
+        local plan = currentWorkflowPlan(self)
+        if not plan or not plan.purchases then return end
+        local owner, gold = self:GetCharacterKey(), BBB.ClientCall(self.LocalGoldNow, self, true)
+        if not owner or not workflowCount(gold) then return end
+        if purse.open(self) then
+            BBB.CharacterDb(true).workflowPurse = purse.last
+            return
+        end
+        BBB.CharacterDb(true).workflowPurse = { owner = owner, copper = gold, deviceRef = plan.deviceRef,
+            accountGeneration = plan.accountGeneration, planSequence = plan.planSequence }
+    end
+end
+
+-- The revision to ask about, or nil. Only a press over its own question answers it.
+function BBB:WorkflowPurchaseReview(taskUid, family, answered)
+    local last = purse.last
+    if not last or (family ~= "buy" and family ~= "vendor_buy") then return nil end
+    local plan = currentWorkflowPlan(self)
+    if not plan or plan.planSequence ~= last.planSequence or plan.deviceRef ~= last.deviceRef
+        or plan.accountGeneration ~= last.accountGeneration or self:GetCharacterKey() ~= last.owner then return nil end
+    local block, task = workflowTaskEntry(plan, taskUid)
+    if not task or not block or workflowActionFamily(self, task.kind, block) ~= family then return nil end
+    if answered == task.revision then purse.checked[taskUid] = answered end
+    if purse.checked[taskUid] ~= task.revision then return task.revision end
+    return nil
 end
 
 local function workflowActionShapeOk(plan, record, block, taskUid)

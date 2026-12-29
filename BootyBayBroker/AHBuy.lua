@@ -1448,6 +1448,10 @@ planInputs = function(self, request, uid)
         local why = type(action.blocked) == "table" and action.blocked.reason or nil
         return nil, "not_buyable", { field = "blocked", blocked = why }
     end
+    -- "I have enough" closes this revision without changing its bought count.
+    local read, skipped = guarded(self.ShoppingIsSkipped, self, task)
+    if not read then return nil, "client_error" end
+    if skipped then return nil, "not_buyable", { field = "blocked", blocked = "already_done" } end
 
     -- Must come before check 7, which would read a stack for a finished task as an over-delivery
     -- that the player could accept.
@@ -4434,15 +4438,16 @@ end
 
 -- Whether the ledger already booked this mail as a purchase; confirming an attempt from it would
 -- book it twice.
-local function ledgerHoldsMail(self, itemName, count, paid, expiry)
+local function ledgerHoldsMail(self, itemName, count, paid, expiry, before, nearerThan)
     if not callable(self.LedgerHoldsBuyerInvoice) then return false end
+    local tolerance = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
     local ok, held = pcall(self.LedgerHoldsBuyerInvoice, self, {
         itemName = itemName,
         count = count,
         bidCopper = paid,
         expiryEpoch = expiry,
-        expiryTolerance = math.max(0,
-            BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600)),
+        bookedBefore = before,
+        expiryTolerance = nearerThan and math.min(tolerance, nearerThan - 1) or tolerance,
     })
     return ok and held == true
 end
@@ -4715,7 +4720,9 @@ function stand.claimed(self, read, cells)
             end
         end
     end
-    bindNearest(read, options, function(option) read.used[option.row] = true end)
+    bindNearest(read, options, function(option)
+        read.used[option.row], option.entry.claim = true, option.row
+    end)
 
     pruneClaims(booked, cells.now)
     -- One purchase may have several letters alike, and a pass gives it one of them.
@@ -4734,6 +4741,15 @@ function stand.claimed(self, read, cells)
             end
         end
         bindNearest(read, options, function(option)
+            -- A hand purchase can leave before our letter arrives. Keep our booking for another
+            -- pass if the older letter's own receipt fits its send time better.
+            local entry, at = option.entry, tonumber(option.row.at)
+            if entry.expiry and at and entry.expiry - lifetime < at
+                and ledgerHoldsMail(self, cells.itemName, cells.count, cells.paid,
+                    entry.expiry, at, option.gap) then
+                read.assigned[entry.index], more = false, true
+                return
+            end
             local rest, part = stand.spend(booked, option.row, cells)
             more = more or rest
             stand.taken(self, read, cells, option.entry, option.row.at, part)
@@ -4753,7 +4769,7 @@ end
 
 function stand.taken(self, read, cells, entry, boughtAt, part)
     local row = markConsumed(self, stand.mail(cells, entry), cells.now, boughtAt, part)
-    if row then read.used[row] = true end
+    if row then read.used[row], entry.claim = true, row end
     read.assigned[entry.index] = true
 end
 
@@ -4930,6 +4946,9 @@ local function claimInvoice(self, invoiceType, sender, subject, itemName, count,
     end
     if entry then
         if read.assigned[entry.index] == nil then assignTwins(self, read, cells) end
+        -- claimsLast orders indistinguishable invoices for the ledger. A take names the actual
+        -- letter, which may precede an empty twin still listed under the same header.
+        if index then return entry.claim ~= nil, entry.claim end
         return read.assigned[entry.index] == true
     end
     return claimMail(self, {}, cells, expiry)
@@ -4947,26 +4966,32 @@ function BBB:AHBuyClaimsInvoice(invoice)
     return ok and claimed == true
 end
 
---- The words by which `AHBuyLetterLeft` knows the letter at `index` of the open inbox, where it is one of
---- several of a purchase of ours, else nil. MailHistory.lua asks as it is opened, which may be before the
---- mail code has read it, so it is claimed here.
-function BBB:AHBuyOwnsLetter(index)
+--- The claim to retire when this letter leaves, and the invoice quantity, even for a purchase
+--- made by hand. The player may take only some of its stacks this visit.
+function BBB:AHBuyOwnsLetter(index, listedAt)
     local ok, _, _, sender, subject, _, _, daysLeft = BBB.ClientCallAll(_G.GetInboxHeaderInfo, index)
     local invoiceType, itemName, count, paid = readInvoice(index)
     count, paid = tonumber(count), tonumber(paid)
     if not ok or invoiceType ~= "buyer" or not count or not paid then return nil end
-    local claimed, ours = pcall(claimInvoice, self, invoiceType, sender, subject, itemName, count, paid,
+    local claimed, ours, mark = pcall(claimInvoice, self, invoiceType, sender, subject, itemName, count, paid,
         daysLeft, index)
-    if not claimed or ours ~= true then return nil end
-    local realmKey, unnamed = stand.key(self)
+    if not claimed or not ours then return nil, count end
     local okNow, now = guarded(self.ServerNow, self)
     now = (okNow and type(now) == "number" and now > 0) and math.floor(now) or nil
+    local expiry = invoiceExpiry(now, daysLeft)
+    local realmKey, unnamed = stand.key(self)
     local who = BBB:GetPlayerName()
     local letter = { digest = digestOf(invoiceKey(sender, subject, itemName, count, paid)),
-        expiry = invoiceExpiry(now, daysLeft), realmKey = unnamed and stand.anywhere or realmKey,
+        expiry = expiry, realmKey = unnamed and stand.anywhere or realmKey,
         character = type(who) == "string" and who or nil }
-    local mark = consumedMark(self, letter, {}, true)
-    return mark ~= nil and mark.part and letter or nil
+    mark = mark or consumedMark(self, letter, {}, true)
+    if not mark then return nil, count end
+    -- The client can leave daysLeft unchanged while the mailbox stands open. A letter listed
+    -- before the purchase cannot retire its claim, even when that stale clock now matches it.
+    local bought = tonumber(mark.boughtAt)
+    if listedAt and bought and listedAt < bought then return nil, count end
+    letter.part = mark.part
+    return letter, count
 end
 
 --- Which of the letters `AHBuyOwnsLetter` told of has left, or nil: the open inbox lists fewer like it,
@@ -4978,6 +5003,9 @@ function BBB:AHBuyLetterLeft(letters)
     if type(letters) ~= "table" or not consumed then return nil end
     -- Read anew, because this frame's reading may be older than the take.
     local census = inboxCensus() or {}
+    -- A cut list can hide a letter that a whole purchase's claim still answers for.
+    local counted, shown, total = BBB.ClientCallAll(_G.GetInboxNumItems)
+    local cut = counted and (tonumber(total) or 0) > (tonumber(shown) or 0)
     local tolerance = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
     for _, letter in ipairs(letters) do
         local listed, claims = 0, 0
@@ -4985,10 +5013,10 @@ function BBB:AHBuyLetterLeft(letters)
             if entry.digest == letter.digest and not entry.empty then listed = listed + 1 end
         end
         for _, row in ipairs(consumed) do
-            if row.part and markAnswers(row, letter, tolerance) then claims = claims + 1 end
+            if markAnswers(row, letter, tolerance) then claims = claims + 1 end
         end
         local mark = listed < claims and consumedMark(self, letter, {}, true) or nil
-        if mark ~= nil and mark.part then
+        if mark ~= nil and (mark.part or not cut) then
             mark.gone = true
             return letter
         end

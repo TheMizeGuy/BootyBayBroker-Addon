@@ -1264,6 +1264,8 @@ L["UI_DIFF_TITLE_TIME_LEFT"] = "Time left changed"
 L["UI_DIFF_TITLE_PRICE_UNREADABLE"] = "Price not read"
 -- For a sale to a vendor, stopped because the item's auction price moved.
 L["UI_DIFF_TITLE_AUCTION_PRICE"] = "Auction price changed"
+-- A task may already have spent gold before the game closed without saving.
+L["UI_DIFF_TITLE_ALREADY_BOUGHT"] = "Already bought this?"
 -- One task ran out while the task list itself is still current.
 L["UI_DIFF_TITLE_TASK_EXPIRED"] = "This task expired"
 -- After that title. Do not suggest a reload: it does not bring the task back.
@@ -7173,6 +7175,10 @@ L["CMD_HELP_MEANING_NEW"] = "what recent versions added"
 L["UI_SETTINGS_NEWS"] = "What's new"
 -- What recent versions added. Name every section, tab and press by the translation it has on the
 -- screen.
+-- WoW Forever. The app brings a list of where other players met them.
+L["WHATS_NEW_SHARED_SERVICES"] = "With the desktop app, find trainers and vendors before you visit."
+-- Retail. "Farm routes" is UI_NAV_FARM_ROUTES.
+L["WHATS_NEW_RETAIL_FARMS"] = "In Farm routes, hover over loot to see item details."
 L["WHATS_NEW_RETAIL_CRAFT"] = "Choose reagent grades and check Concentration before you craft."
 L["WHATS_NEW_RETAIL_MARKET"] = "Market prices gear by item level and caged pets by breed."
 L["WHATS_NEW_HARDCORE"] = "Hardcore realms open on February 4, with prices of their own."

@@ -1336,10 +1336,10 @@ function BBB:LedgerObservationRetired(preImage)
     return signedIn == true or before == true or signedIn or before
 end
 
---- The mail of this identity, which a list had left out, is listed again.
-function BBB:ReviveLedgerObservation(preImage)
+--- The mail of this identity, which a list had left out, is listed again. `passed`: it had passed for collected.
+function BBB:ReviveLedgerObservation(preImage, passed)
     for _, store in pairs({ (readableStore(self)), (peekLocal(true)) }) do
-        if type(store.retired) == "table" and store.retired[preImage] == false then
+        if type(store.retired) == "table" and (passed or store.retired[preImage] == false) then
             store.retired[preImage] = nil
         end
     end
@@ -2370,22 +2370,26 @@ end
 
 --- Whether a buyer's invoice with this name, count and price is already booked, with an expiry
 --- within `expiryTolerance` where both are known. AHBuy.lua asks before it confirms a purchase from
---- an invoice, so that one purchase is not booked twice.
+--- an invoice. A check for an older twin also needs a dated invoice booked before the purchase.
 function BBB:LedgerHoldsBuyerInvoice(invoice)
     if type(invoice) ~= "table" or type(invoice.itemName) ~= "string" then return false end
     local count, paid = tonumber(invoice.count), tonumber(invoice.bidCopper)
     if count == nil or paid == nil then return false end
     local expiry = tonumber(invoice.expiryEpoch)
+    local bookedBefore = tonumber(invoice.bookedBefore)
     local tolerance = math.max(0, tonumber(invoice.expiryTolerance) or 0)
     local function holds(store, rows)
         for i = 1, rows and #rows or 0 do
-            local ordinal, _, kind, _, _, itemName = decodeRow(store, rows[i])
+            local ordinal, at, kind, _, _, itemName = decodeRow(store, rows[i])
             local held = decoded[12]
             if ordinal ~= nil and kind == "sale_invoice_observed"
                 and math.floor((tonumber(decoded[11]) or 0) / LEDGER_FLAG_BUYER) % 2 == 1
                 and itemName == invoice.itemName
                 and decoded[6] == count and decoded[7] == paid
-                and (expiry == nil or held == nil or math.abs(held - expiry) <= tolerance) then
+                and (expiry == nil or held == nil or math.abs(held - expiry) <= tolerance)
+                and (not bookedBefore or (at and at < bookedBefore and expiry and held
+                    and not self:LedgerObservationRetired(rows == store.rows and store.keys[ordinal]
+                        or rows[i][4]))) then
                 return true
             end
         end

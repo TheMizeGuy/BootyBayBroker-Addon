@@ -244,6 +244,7 @@ do
         auction_price_changed = function()
             return label("UI_DIFF_TITLE_AUCTION_PRICE", "Auction price changed")
         end,
+        already_bought = function() return label("UI_DIFF_TITLE_ALREADY_BOUGHT", "Already bought this?") end,
     }
 
     function UI.DiffReasonTitle(reason, taskUid)
@@ -4832,6 +4833,17 @@ function confirmKit.finish(button, st, stage, event, ...)
     return "done"
 end
 
+-- A website purchase that may already have gone through needs a deliberate answer. A hidden or
+-- stale question is no answer, and a key press cannot click through a review.
+function confirmKit.purchaseReview(st, ctx)
+    if (st.family ~= "buy" and st.family ~= "vendor_buy") or st.stageIndex ~= 1
+        or type(BBB.WorkflowPurchaseReview) ~= "function"
+        or (type(ctx.request) == "table" and ctx.request.lane == "local") then return nil end
+    local shown = st.phase == "review" and st.reviewDiff
+    local answered = shown and shown.reason == "already_bought" and shown.revision or nil
+    return BBB:WorkflowPurchaseReview(ctx.taskUid, st.family, answered)
+end
+
 -- The one place `perform` is called; test_ui_confirm holds it to that. The whole path must run
 -- inside this call, with no timer, yield or event between: the client's hardware event lasts only
 -- for the handler it was delivered to.
@@ -4925,12 +4937,17 @@ local function onConfirmClick(button)
     end
 
     -- 5. The re-check. Raising counts as a no.
+    local revision = confirmKit.purchaseReview(st, ctx)
     local safe, verdict, diff = confirmKit.noted(pcall(st.revalidate, ctx))
     if not safe then verdict, diff = false, { reason = "revalidation_raised" } end
 
     -- 6. Anything moved: stop.
     if verdict == false or verdict == nil then
         enterReview(button, st, diff)
+        return false
+    end
+    if revision then
+        enterReview(button, st, { reason = "already_bought", revision = revision })
         return false
     end
 

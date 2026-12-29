@@ -2092,7 +2092,7 @@ local function relayoutTabs(bar, hidden)
     return shown
 end
 
-local paintPanelTitle
+local paintPanelTitle, placeCog
 
 -- Which ground stands under the tabs and the panes. The theme's own panel already is one.
 local function groundsFor(dock)
@@ -2246,7 +2246,8 @@ end
 function UI.SetDockTabWord(id, words, widest)
     if type(id) ~= "string" then return false end
     local told = PANE.words[id]
-    if told == nil then
+    local first = told == nil
+    if first then
         if type(widest) ~= "function" then return false end
         told = {}
         PANE.words[id] = told
@@ -2256,6 +2257,8 @@ function UI.SetDockTabWord(id, words, widest)
     local bar = PANE.bar()
     if bar == nil then return true end
     local ok, took = pcall(bar.SetTabWords, bar, id, words, told.widest, id == "scan")
+    -- The first word reserves its width and lays the tabs out again. Later changes only repaint.
+    if first and ok and took ~= false then placeCog(docks.auction) end
     return ok and took ~= false
 end
 
@@ -2346,7 +2349,7 @@ local function buildCog(dock, row, inset)
         size = tabHeight(), point = { "RIGHT", row, "RIGHT", -(inset or 0), 0 } })
 end
 
-local function placeCog(dock)
+placeCog = function(dock)
     local bar = dock.content.tabBar
     local cog = bar ~= nil and dock.content.settings or nil
     if cog == nil then return end

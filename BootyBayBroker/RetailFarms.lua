@@ -42,11 +42,12 @@ local function header(nextLine)
     local patch = nextLine():match("^patch=([%d.]+)$")
     local major, minor, fix = (patch or ""):match("^(%d+)%.(%d+)%.(%d+)$")
     local generated = number(nextLine():match("^generated=(%d+)$"), 1, 4102444800)
-    local speed = nextLine():match("^speed=(%l+)$")
+    -- A delivery schedule can reveal the player's plan. Discard it wherever supplied.
+    local floor = nextLine()
+    if floor == "speed=daily" or floor == "speed=hourly" then floor = nextLine() end
     if not region or not realm or not number(major, 1, 999) or not number(minor, 0, 999)
-        or not number(fix, 0, 999) or not generated or (speed ~= "daily" and speed ~= "hourly")
-        or nextLine() ~= "floor=3" then return end
-    return { region = region, realm = realm, patch = patch, generated = generated, speed = speed,
+        or not number(fix, 0, 999) or not generated or floor ~= "floor=3" then return end
+    return { region = region, realm = realm, patch = patch, generated = generated,
         groups = {}, zones = {}, gives = {} }
 end
 

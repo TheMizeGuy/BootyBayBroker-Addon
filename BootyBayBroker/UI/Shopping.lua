@@ -1951,6 +1951,9 @@ end
 -- row. `refusal` is the word AHBuy.lua uses.
 function own.planBlock(task, action)
     if type(action) ~= "table" or isLocal(task) then return nil end
+    if BBB:ShoppingIsSkipped(task) then
+        return { "SHOP_SKIPPED", TEXT.skipped(), refusal = "not_buyable" }
+    end
     if action.blocked ~= nil then
         local why = type(action.blocked) == "table" and action.blocked.reason or nil
         local block
@@ -4655,6 +4658,11 @@ function BBB:ShoppingAlreadyStocked(taskUid)
         marks[key] = { mark = "skipped", at = writeStamp() }
         pruneStore(marks, key, BBB.StoredBound(BBB.SHOPPING_MARKS_MAX, 500))
     end
+    if task.source == "plan" then
+        abandonReviews(task.taskUid)
+        own.releaseStanding(nil, task.taskUid)
+        if selected == task.taskUid then dropSnapshot() end
+    end
     local details = planStamps(task.taskUid)
     local stored = false
     if details ~= nil and type(BBB.StoreWorkflowReceipt) == "function" then
@@ -4666,8 +4674,9 @@ function BBB:ShoppingAlreadyStocked(taskUid)
     return stored
 end
 
-function BBB:ShoppingIsSkipped(taskUid)
-    local task = taskByUid(taskUid or selected)
+-- The last check passes the plan's own record, since a view may still hold an earlier revision.
+function BBB:ShoppingIsSkipped(taskOrUid)
+    local task = type(taskOrUid) == "table" and taskOrUid or taskByUid(taskOrUid or selected)
     if task == nil then return false end
     -- A read, as ShoppingStockOffset's: a mark nobody pressed is no table to create.
     local store = shoppingStore()
@@ -4816,9 +4825,8 @@ local function statusToken(task)
     if ask("ActionFamilyReleaseOff", "buy") == true then return "paused" end
     if state ~= nil then
         -- Asked only for the selected row, since each answer costs a read of the plan.
-        if not isLocal(task) and own.planBlock(task, (BBB:ShoppingAction(task.taskUid))) then
-            return "blocked"
-        end
+        local block = not isLocal(task) and own.planBlock(task, (BBB:ShoppingAction(task.taskUid)))
+        if block then return block[1] == "SHOP_SKIPPED" and "skipped" or "blocked" end
         if state == "active" then return "searched" end
     end
     if BBB:ShoppingIsSkipped(task.taskUid) then return "skipped" end
@@ -5396,9 +5404,8 @@ end
 -- Retail and WoW Forever. The newer press behaviour stays off the Classic clients.
 own.updatedClient = updatedClient
 
--- Cancels a client purchase that waits on a press for any task but `keep`, since no press there
--- could finish it. Never cancel one the game is already confirming.
-function own.releaseStanding(keep)
+-- Cancel an unpaid quote for any task but `keep`, or just the task `only` the player closed.
+function own.releaseStanding(keep, only)
     eachButton(function(view, button)
         local stage, phase = call(button, "Stage"), call(button, "Phase")
         if type(stage) ~= "number" then return end
@@ -5406,7 +5413,7 @@ function own.releaseStanding(keep)
         if not asking and (stage <= 1 or phase ~= "armed") then return end
         local ctx = call(button, "Context")
         local owner = type(ctx) == "table" and ctx.taskUid or nil
-        if owner == keep then return end
+        if owner == keep or (only ~= nil and owner ~= only) then return end
         -- The client holds only one purchase, and it may be another view's.
         local quote = ask("AHBuyQuote")
         if type(quote) == "table" and quote.taskUid == owner then ask("AHBuyCancelPurchase") end
@@ -6822,7 +6829,11 @@ mountBuyConfirm = function(view)
             end
         end
         local prepared, reason, refusal = ask("AHBuyRevalidate", request)
-        if prepared ~= nil then return true end
+        if prepared ~= nil then
+            -- A resolved stop must not cover the question the confirmation bar may now ask.
+            if request.lane ~= "local" and stop ~= nil and stop.taskUid == ctx.taskUid then stop = nil end
+            return true
+        end
         local uid = ctx and ctx.taskUid
         stop = { taskUid = uid, reason = reason, detail = refusal }
         if reason == "list_changed" and type(request) == "table" and request.lane == "local" then
