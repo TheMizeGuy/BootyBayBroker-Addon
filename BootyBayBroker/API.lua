@@ -5,11 +5,15 @@
 local _, BBB = ...
 
 -- Bound at load, so replacing a global, or setfenv on a published call, reaches nothing behind the
--- table. Client calls go through BBB, so no function here holds the global table.
+-- table. Client calls go through BBB, so no published call holds the global table.
 local type, tonumber, rawget, rawequal = type, tonumber, rawget, rawequal
 local pcall, xpcall, error, setmetatable = pcall, xpcall, error, setmetatable
 local floor, min, huge = math.floor, math.min, math.huge
-local find, match, remove = string.find, string.match, table.remove
+local find, match, gsub, remove = string.find, string.match, string.gsub, table.remove
+
+-- A link's fields that name a version in WoW Forever: the suffix, and the number of marks behind the link.
+local SUFFIX = "item:%d+:[^:|]*:[^:|]*:[^:|]*:[^:|]*:[^:|]*:[^:|0]"
+local MARKS = "item:%d+" .. (":[^:|]*"):rep(11) .. ":[^:|0]"
 
 -- Other addons compare against these words, so they must not change. "delivered" is a price the
 -- desktop app put in the game. "scan" is a reading of this realm's auction house taken in this
@@ -39,32 +43,49 @@ local function ageOf(at)
 end
 
 -- The whole string must be one item string or link, because the readers in Containers find "item:"
--- anywhere in a text.
+-- anywhere in a text. A link's fields may hold letters: a crafted item's names its crafter, and a patch
+-- can add one.
 local function wholeItemText(text)
+    text = gsub(text, ":Player%-%d+%-%x+", ":", 1)
     if find(text, "^item:%d+[%d:%-]*$") then return true end
-    local body = match(text, "^|c%x%x%x%x%x%x%x%x(.*)$") or match(text, "^|cn[%w_]*:(.*)$") or text
-    local closing = match(body, "^|Hitem:%d+[%d:%-]*|h%[.-%]|h(.*)$")
+    -- The colour in front, in whatever form this patch writes it.
+    local body = match(text, "^|c[^|%s]*(|H.*)$") or text
+    local closing = match(body, "^|Hitem:%d+[^|%[%]]*|h%[.-%]|h(.*)$")
     return closing == "" or closing == "|r"
 end
 
--- The item id, then the WoW Forever version a link names.
+-- The item id, then the version a link names: a WoW Forever suffix, or a Retail piece's level, quality
+-- and stats. `false` marks a piece whose version cannot be read.
 local function itemOf(item)
     item = BBB.PlainValue(item)
-    if type(item) == "string" and find(item, "^%d+$") then item = tonumber(item) end
-    if type(item) == "number" then
+    local kind = type(item)
+    if kind == "string" then
+        local bare = tonumber(match(item, "^item:(%d+)$") or match(item, "^%d+$"))
+        if bare then item, kind = bare, "number" end
+    end
+    if kind == "number" then
         if item >= 1 and item < MAX_ITEM_ID and item == floor(item) then return item end
         return nil
     end
-    local containers = BBB.Containers
-    if type(item) ~= "string" or type(containers) ~= "table"
-        or type(containers.ParseItemLink) ~= "function" or not wholeItemText(item) then
-        return nil
+    if kind ~= "string" or not wholeItemText(item) then return nil end
+    local id = tonumber(match(item, "item:(%d+)"))
+    if id < 1 or id >= MAX_ITEM_ID then return nil end
+    if type(BBB.RetailRequiresVariant) == "function" then
+        if BBB.RetailRequiresVariant(id) == false then return id end
+        local key, keyId = BBB.RetailVariantKey(item)
+        if key ~= nil and keyId == id then return id, key end
+        pcall(BBB.AwaitItemData, id)
+        return id, false
     end
-    local id = containers.ParseItemLink(item)
-    if type(id) ~= "number" then return nil end
-    if type(containers.PriceVariantOf) == "function" then
+    local containers = BBB.Containers
+    if type(containers) == "table" and type(containers.PriceVariantOf) == "function" then
         local variant, linkId = containers.PriceVariantOf(item)
         if variant ~= nil and linkId == id then return id, variant end
+        -- Gear a patch added: its link names a version, and our list does not know the item yet.
+        if (find(item, SUFFIX) or find(item, MARKS)) and type(BBB.ItemVersionKind) == "function"
+            and BBB:ItemVersionKind(id) == "plain" then
+            return id, false
+        end
     end
     return id
 end
@@ -96,35 +117,63 @@ end
 local scratch = {}
 
 local MAX_OWNERS, MAX_OWNER_BYTES = 64, 64
-local COMBAT_WAIT, DEADLINE_MAX = 1, 8 * 24 * 60 * 60
+local COMBAT_WAIT, ITEM_DATA_WAIT, DEADLINE_MAX = 1, 0.3, 8 * 24 * 60 * 60
 
 -- Bridge.lua's hand-off: it says when a price source moved and when the player's own price windows
 -- next close.
 local bridge = rawget(BBB, "_apiBridge")
 BBB._apiBridge = nil
 
--- Whether an answer now stands until the next update call. It only asks whether this realm's prices
--- were read; reading them here would report a chunk that does not load.
-local function settled()
-    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return true end
+-- It only asks whether this realm's prices were read; reading them here would report a chunk that does
+-- not load.
+local function wereRead()
     if type(rawget(BBB, "db")) ~= "table" then return false end
     return type(BBB.PricesSettled) == "function" and BBB:PricesSettled() == true
 end
 
+-- Whether an answer now stands until the next update call.
+local function settled()
+    return not BBB.IN_GAME_PRICE_DELIVERY_ENABLED or wereRead()
+end
+
+-- For the day a price of ours is wrong: a name in the website's list of switches (Actions.lua) takes our prices
+-- out of other addons and leaves ours and the lock call alone. The switch that stops our own sales to a merchant
+-- does it too, because a wrong price does its harm there and every desktop app can send that name.
+local paused = false
+
+-- Returns copper, source and age, and for `scopeOf` the item id and the version asked for.
 local function answer(item)
-    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED or not settled() then return nil end
+    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED or paused or not wereRead() then return nil end
     local itemId, variant = itemOf(item)
-    if itemId == nil then return nil end
+    if itemId == nil or variant == false then return nil end
     local copper, basis, quote = BBB:ItemUnitValue(itemId, scratch, variant)
     if type(quote) ~= "table" then return nil end
-    -- A link that names one version gets that version's own figure or nothing.
-    if variant ~= nil and quote.variantExact ~= true then return nil end
+    -- A link that names one version gets that version's own figure or nothing, and what a single
+    -- auction of the player's scan asks for a version is no figure (`QuoteOfOneSeller`).
+    if variant ~= nil and (quote.variantExact ~= true or BBB:QuoteOfOneSeller(quote)) then
+        return nil
+    end
     local figure, source, at = ownFigure(copper, basis, quote)
     if type(figure) ~= "number" or figure < 1 or figure >= 2 ^ 53
         or figure ~= floor(figure) or source == nil then
         return nil
     end
-    return figure, source, ageOf(at)
+    return figure, source, ageOf(at), itemId, variant
+end
+
+-- Whose price `answer` gave. An item id of a Retail weapon or armor, or of a WoW Forever green, names no
+-- version.
+local function scopeOf(item)
+    local figure, _, _, itemId, variant = answer(item)
+    if figure == nil then return nil end
+    if variant ~= nil then return "version" end
+    local several = false
+    if type(BBB.RetailRequiresVariant) == "function" then
+        several = BBB.RetailRequiresVariant(itemId) ~= false
+    elseif type(BBB.ItemRollsSuffixes) == "function" then
+        several = BBB:ItemRollsSuffixes(itemId) == true
+    end
+    return several and "any" or "item"
 end
 
 local signal = { order = {}, byOwner = {}, count = 0, run = {}, wired = false,
@@ -151,7 +200,15 @@ function signal.trigger()
     signal.arm(0)
 end
 
--- Runs on a timer's own turn and waits out combat, where a callback's protected action would be
+--- Bridge.lua, at each policy that can have changed the switches and before it settles prices.
+function BBB:PublicPricesPolicyChanged()
+    local off = BBB:HelperActionFamilyDisabled("public_prices") == true or BBB:HelperActionFamilyDisabled("vendor_sell") == true
+    if off == paused then return end
+    paused = off
+    signal.trigger()
+end
+
+-- Runs on a timer's own turn and waits out combat, where a callback's protected action could be
 -- blamed on this addon.
 function signal.flush()
     signal.armed = false
@@ -167,13 +224,21 @@ function signal.flush()
     local n = #order
     for i = 1, n do run[i] = order[i] end
     for i = 1, n do
+        signal.running = run[i]
         local callback = byOwner[run[i]]
         run[i] = nil
         if callback then xpcall(callback, signal.report) end
+        signal.running = nil
     end
     signal.flushing = false
     pcall(signal.armDeadline)
     if signal.owed then signal.arm(0) end
+end
+
+--- The name another addon registered its running price update under, or nil. A call the game blocks there
+--- is that addon's, whichever of the two the game names.
+function BBB.PriceUpdateRunning()
+    return signal.running
 end
 
 -- One timer for the next moment one of the player's own price windows closes, set again whenever
@@ -255,6 +320,32 @@ local function unregister(owner)
     return true
 end
 
+-- Retail reads a piece's level from item data the client may still have to load. Each item is waited for
+-- once a session, and its data tells the callers to ask again.
+local awaited = {}
+
+function BBB.AwaitItemData(id)
+    local items = rawget(_G, "C_Item")
+    if awaited[id] ~= nil or signal.count == 0 or type(items) ~= "table"
+        or type(items.IsItemDataCachedByID) ~= "function"
+        or BBB.PlainValue(items.IsItemDataCachedByID(id)) ~= false then
+        return
+    end
+    awaited[id] = true
+    BBB:AddEventListener("ITEM_DATA_LOAD_RESULT", "OnAwaitedItemData")
+    BBB:AddEventListener("GET_ITEM_INFO_RECEIVED", "OnAwaitedItemData")
+    items.RequestLoadItemDataByID(id)
+end
+
+function BBB:OnAwaitedItemData(_, id, loaded)
+    id = BBB.PlainValue(id)
+    if type(id) ~= "number" or awaited[id] ~= true or BBB.PlainValue(loaded) == false then return end
+    awaited[id] = false
+    -- A full bag loads piece by piece, so one call tells of all that came in this while.
+    signal.owed = true
+    signal.arm(ITEM_DATA_WAIT)
+end
+
 local function whole(value)
     return type(value) == "number" and value == floor(value)
         and value ~= huge and value ~= -huge
@@ -265,9 +356,7 @@ local function lockedAt(bag, slot)
     bag, slot = BBB.PlainValue(bag), BBB.PlainValue(slot)
     if not whole(bag) or not whole(slot) then return false end
     local containers = BBB.Containers
-    if type(containers) ~= "table" or type(containers.playerHeldAskedLean) ~= "function" then
-        return false
-    end
+    if type(containers) ~= "table" or type(containers.playerHeldAskedLean) ~= "function" then return true end
     return containers.playerHeldAskedLean(bag, slot) == true
 end
 
@@ -282,6 +371,26 @@ function API.GetItemPrice(item)
     local ok, copper, source, age = pcall(answer, item)
     if not ok or copper == nil then return nil end
     return copper, source, age
+end
+
+--- BootyBayBrokerAPI.GetItemPriceScope(item) -> "version", "any", "item" or nil
+--- Whose price GetItemPrice gives for `item`: the version its link names, any version of an item that
+--- comes in versions, or an item with one price. Nil where GetItemPrice answers nil.
+function API.GetItemPriceScope(item)
+    local ok, scope = pcall(scopeOf, item)
+    if not ok then return nil end
+    return scope
+end
+
+local function holds()
+    return type(bridge) == "table" and type(bridge.holds) == "function" and bridge.holds(BBB) == true and not paused
+end
+
+--- BootyBayBrokerAPI.HasPrices() -> boolean
+--- Whether any price is held for this character's auction house that GetItemPrice could give.
+function API.HasPrices()
+    local ok, any = pcall(holds)
+    return ok and any == true
 end
 
 --- BootyBayBrokerAPI.PricesReady() -> boolean
@@ -316,3 +425,22 @@ local function refuse()
 end
 
 _G.BootyBayBrokerAPI = setmetatable(proxy, { __index = API, __metatable = false, __newindex = refuse })
+
+--- Puts the table back where another addon took its place, such as one its author tested with: every
+--- caller would read that addon's prices, and its "not locked", under our name. The report names it.
+function BBB.KeepPublicTable()
+    local planted = next(proxy)
+    if rawequal(rawget(_G, "BootyBayBrokerAPI"), proxy) and planted == nil then return end
+    local writer
+    if type(rawget(_G, "issecurevariable")) == "function" then
+        local ok, _, name = pcall(_G.issecurevariable, planted ~= nil and proxy or _G, planted or "BootyBayBrokerAPI")
+        writer = ok and BBB.PlainValue(name) or nil
+    end
+    for key in pairs(proxy) do rawset(proxy, key, nil) end
+    _G.BootyBayBrokerAPI = proxy
+    signal.trigger()
+    if type(BBB.NoteFault) == "function" then
+        BBB.NoteFault("startup", "put back after " .. tostring(writer or "another addon") .. " replaced it",
+            "BootyBayBrokerAPI")
+    end
+end

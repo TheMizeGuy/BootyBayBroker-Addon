@@ -621,6 +621,11 @@ function BBB:OnEnable()
     -- Not before OnEnable: only here does the client name its realm the way the price keys spell
     -- it.
     step(self, "prices", self.SettlePrices)
+    -- Once every addon has loaded, and once more after their own login handlers.
+    step(self, "public table", self.KeepPublicTable)  -- API.lua
+    if self.KeepPublicTable and type(self.AddEventListener) == "function" then
+        pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD", "KeepPublicTable")
+    end
     step(self, "collectors", self.WireVersionGatedCollectors)
     -- Not behind the scan consent: the panel says what is switched off.
     if BBB.IS_CLASSIC then
@@ -2828,6 +2833,7 @@ end
 -- which the line after an update says at once. `settings` = { tab, group } makes the line a button
 -- that opens that group. An entry past the ten lines the page draws can go.
 BBB.WHATS_NEW = {
+    { version = "0.105.0", lines = {} },
     { version = "0.104.0", lines = {
         { forever = true, text = function()
             return BBB.LocaleLabel("WHATS_NEW_SHARED_SERVICES",

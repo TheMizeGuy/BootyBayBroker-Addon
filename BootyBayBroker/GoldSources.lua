@@ -223,7 +223,9 @@ local function houseKind(letter)
     -- The client's words for an item it has not loaded stand where the subject names one: a sale has an invoice.
     local subject = BBB.PlainValue(letter.subject)
     if subject == nil or subject ~= BBB.PlainValue(rawget(_G, "RETRIEVING_DATA")) then return nil end
-    return callable(BBB.ReadInboxInvoice) and BBB.ReadInboxInvoice(letter.index) ~= nil and "sale" or "returned"
+    if not callable(BBB.ReadInboxInvoice) then return "returned" end
+    local invoice, fault = BBB.ReadInboxInvoice(letter.index)
+    return (invoice ~= nil or fault == "unreadable") and "sale" or "returned"
 end
 
 -- The mailbox holds `letters`, of `total` the character has.

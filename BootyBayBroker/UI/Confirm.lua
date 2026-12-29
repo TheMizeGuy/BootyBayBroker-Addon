@@ -3773,7 +3773,8 @@ local function frameNow()
     local fn = _G.GetTime
     if type(fn) ~= "function" then return nil end
     local ok, value = pcall(fn)
-    if not ok or type(value) ~= "number" then return nil end
+    value = ok and BBB.PlainValue(value)
+    if type(value) ~= "number" or not (value >= 0 and value < math.huge) then return nil end
     return value
 end
 
@@ -3789,11 +3790,22 @@ function confirmKit.dwell(st)
     if type(confirmKit.armSettleDraw) == "function" then confirmKit.armSettleDraw(st) end
 end
 
+function confirmKit.purchaseQuestion(st)
+    local shown = st.phase == "review" and st.reviewDiff
+    return shown and shown.reason == "already_bought" and shown.revision or nil
+end
+
 function confirmKit.dwelling(st)
     local heldAt = st.heldAt
-    if heldAt == nil then return false end
+    local question = confirmKit.purchaseQuestion(st)
+    if heldAt == nil and not question then return false end
     local at = frameNow()
-    return at ~= nil and confirmKit.settling(heldAt, at)
+    local early = heldAt and at and confirmKit.settling(heldAt, at)
+    if not question then return early end
+    -- A question needs a measured pause since the last click in the burst.
+    if heldAt and at and not early then return false end
+    st.heldAt = at
+    return true
 end
 
 -- `revalidate` reads its whole input live, so the context's age proves nothing: set for the press,
@@ -4186,6 +4198,8 @@ function UI.NotReadyText(family)
 end
 
 function confirmKit.drawsSettle(st)
+    -- Disabling the button would hide clicks that must restart the pause.
+    if confirmKit.purchaseQuestion(st) then return false end
     local own = st.drawSettle
     if type(own) == "function" then
         local ok, on = pcall(own)
@@ -4839,9 +4853,7 @@ function confirmKit.purchaseReview(st, ctx)
     if (st.family ~= "buy" and st.family ~= "vendor_buy") or st.stageIndex ~= 1
         or type(BBB.WorkflowPurchaseReview) ~= "function"
         or (type(ctx.request) == "table" and ctx.request.lane == "local") then return nil end
-    local shown = st.phase == "review" and st.reviewDiff
-    local answered = shown and shown.reason == "already_bought" and shown.revision or nil
-    return BBB:WorkflowPurchaseReview(ctx.taskUid, st.family, answered)
+    return BBB:WorkflowPurchaseReview(ctx.taskUid, st.family, confirmKit.purchaseQuestion(st))
 end
 
 -- The one place `perform` is called; test_ui_confirm holds it to that. The whole path must run
@@ -5348,6 +5360,8 @@ function UI.ConfirmButton(parent, opts)
         on = on and true or nil
         if st.notReady == on then return false end
         st.notReady = on
+        -- A greyed press hears no clicks, so a question's pause starts again as it wakes.
+        if not on and confirmKit.purchaseQuestion(st) then confirmKit.dwell(st) end
         confirmKit.applyReady(self, st)
         return true
     end

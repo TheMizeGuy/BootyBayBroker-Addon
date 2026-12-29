@@ -10,7 +10,7 @@ BBB.version = manifestVersion or "dev"
 
 -- ci.yml, the packager and test_toc.lua read this line as text and hold it equal to every TOC's `##
 -- Version:`.
-BBB.PACKAGE_VERSION = "0.104.0"
+BBB.PACKAGE_VERSION = "0.105.0"
 
 -- What each file hands to Introspect.lua, which loads last and takes this table.
 BBB._seams = {}
@@ -958,10 +958,25 @@ end
 BBB.ClientCall = clientCall
 BBB.ClientCallAll = clientCallAll
 
-local function headerAnswer(ok, ...) return ok, ok and select("#", ...) < 2, ... end
+-- An absent amount can mean zero. An amount the client keeps secret cannot.
+function BBB.MailFieldsReadable(...)
+    for i = 1, select("#", ...) do
+        local value = select(i, ...)
+        if BBB.PlainValue(value) == nil and type(value) ~= "nil" then return false end
+    end
+    return true
+end
 
---- GetInboxHeaderInfo's answer behind two of ours: whether it did not raise, and whether it was silent. A
---- header without a row says nothing, not even that its letter holds no gold.
+local function headerAnswer(ok, ...)
+    if not ok then return false, false end
+    local icon, paper, sender, subject, money, cod, days, items, read, returned, written, reply, gm = ...
+    if not BBB.MailFieldsReadable(sender, subject, money, cod, items, returned, reply, gm) then return false, false end
+    local left = BBB.PlainValue(days)
+    return true, select("#", ...) < 2, BBB.PlainValue(icon), BBB.PlainValue(paper), sender, subject, money, cod, left,
+        items, BBB.PlainValue(read), returned, BBB.PlainValue(written), reply, gm, left == nil and type(days) ~= "nil"
+end
+
+-- The last flag distinguishes a concealed date from an ordinary missing date.
 function BBB.InboxHeader(index)
     return headerAnswer(clientCallAll(_G.GetInboxHeaderInfo, index))
 end

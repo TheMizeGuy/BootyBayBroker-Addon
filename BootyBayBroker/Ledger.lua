@@ -2260,6 +2260,13 @@ function BBB:RecordLedgerObservation(kind, details)
     -- First, so that a row past the age limit makes room for this one.
     if isLocal then maintainLocal(self, store) else maintain(self, store) end
     if recovered and RC.holds(store, preImage) then return true, "held" end
+    -- An emptied letter still needs its identity for retirement, but its old payment stays in its own ledger.
+    if kind == "sale_invoice_observed" and details.invoiceType == "seller" and details.attachedMoneyCopper == 0
+        and (RC.holds(store, preImage) or GONE.find(store, preImage)
+            or not isLocal and RC.holds(peekLocal(false), preImage)) then
+        rememberObservation(store, preImage, at)
+        return true, "held"
+    end
 
     local charIdx = intern(store.chars, character, MAX_LEDGER_CHARACTERS)
     if not charIdx then return false, "store_unreadable" end

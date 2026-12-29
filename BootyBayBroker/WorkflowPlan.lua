@@ -949,8 +949,14 @@ end
 -- generation.
 function BBB:ResolveWorkflowPlans()
     local db = type(BBB.CharacterDb) == "function" and BBB.CharacterDb()
-    if db and db.workflowPurse ~= nil and type(self.AddEventListener) == "function" then
-        pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD", "OnWorkflowPurse")
+    if type(self.AddEventListener) == "function" then
+        if db and db.workflowPurse ~= nil then
+            pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD", "OnWorkflowPurse")
+        end
+        -- The first list may arrive in the session that crashes.
+        if self:TaskSyncAllowed() then
+            pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnWorkflowPurse")
+        end
     end
     if pendingWorkflowPlans == nil then return end
     local queue = pendingWorkflowPlans
@@ -1867,23 +1873,44 @@ function BBB:OnWorkflowPurse(event)
         local db = BBB.CharacterDb()
         local last = db and db.workflowPurse
         if db then db.workflowPurse = nil end
-        if type(last) ~= "table" or not workflowCount(last.copper) or not validSafeInteger(last.planSequence)
+        purse.saved = last
+        if type(last) ~= "table" or not workflowCount(last.copper) or not workflowCount(last.planSequence)
             or type(last.owner) ~= "string" or last.owner ~= self:GetCharacterKey()
             or last.accountGeneration ~= self:CollectionGeneration() then return end
         local gold = BBB.ClientCall(self.LocalGoldNow, self)
-        if workflowCount(gold) and gold ~= last.copper then purse.last, purse.checked = last, {} end
+        if workflowCount(gold) and (gold ~= last.copper or last.pending == true) then
+            purse.last, purse.checked = last, {}
+            if gold ~= last.copper then purse.loginAt = self:ServerNow() end
+        end
     elseif event == "PLAYER_LOGOUT" then
-        local plan = currentWorkflowPlan(self)
-        if not plan or not plan.purchases then return end
+        local generation, plan = self:CollectionGeneration(), currentWorkflowPlan(self)
+        if not generation or not (plan and plan.purchases or self:TaskSyncAllowed()) then return end
         local owner, gold = self:GetCharacterKey(), BBB.ClientCall(self.LocalGoldNow, self, true)
-        if not owner or not workflowCount(gold) then return end
-        if purse.open(self) then
-            BBB.CharacterDb(true).workflowPurse = purse.last
+        if not owner or not workflowCount(gold) then
+            -- There is no balance to compare with, so the earlier one stays.
+            BBB.CharacterDb(true).workflowPurse = purse.saved
             return
         end
-        BBB.CharacterDb(true).workflowPurse = { owner = owner, copper = gold, deviceRef = plan.deviceRef,
-            accountGeneration = plan.accountGeneration, planSequence = plan.planSequence }
+        local stamp = { owner = owner, copper = gold, accountGeneration = generation, planSequence = 0 }
+        if plan and plan.planSequence then
+            stamp.deviceRef, stamp.planSequence = plan.deviceRef, plan.planSequence
+            if plan.purchases and purse.open(self) then stamp.pending = true end
+        end
+        BBB.CharacterDb(true).workflowPurse = stamp
     end
+end
+
+-- A higher number than the saved one came into the game after the save, so the lost session may have had it.
+function purse.matches(plan, last)
+    if last.planSequence == 0 then
+        if last.deviceRef ~= nil then return false end
+    elseif last.deviceRef ~= plan.deviceRef then
+        return false
+    elseif last.planSequence == plan.planSequence then
+        return true
+    end
+    return plan.planSequence > last.planSequence and validExpiry(purse.loginAt)
+        and plan.generatedAt <= purse.loginAt
 end
 
 -- The revision to ask about, or nil. Only a press over its own question answers it.
@@ -1891,7 +1918,7 @@ function BBB:WorkflowPurchaseReview(taskUid, family, answered)
     local last = purse.last
     if not last or (family ~= "buy" and family ~= "vendor_buy") then return nil end
     local plan = currentWorkflowPlan(self)
-    if not plan or plan.planSequence ~= last.planSequence or plan.deviceRef ~= last.deviceRef
+    if not plan or not plan.purchases or not purse.matches(plan, last)
         or plan.accountGeneration ~= last.accountGeneration or self:GetCharacterKey() ~= last.owner then return nil end
     local block, task = workflowTaskEntry(plan, taskUid)
     if not task or not block or workflowActionFamily(self, task.kind, block) ~= family then return nil end

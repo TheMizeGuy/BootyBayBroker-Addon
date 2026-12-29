@@ -634,7 +634,7 @@ local function appInfoAccepted(self)
     if g then g.appDataReplacedSaid = nil end
     for _, name in ipairs({ "ItemFlowPolicyChanged", "SightingsPolicyChanged",
         "RetailSightingsPolicyChanged", "WorldFactsPolicyChanged", "ReplicateLaneMoved", "BrowseWalkLaneMoved",
-        "ScanLaneMoved" }) do
+        "ScanLaneMoved", "PublicPricesPolicyChanged" }) do
         local changed = self[name]
         if type(changed) == "function" then pcall(changed, self) end
     end
@@ -1024,9 +1024,11 @@ function BBB:EndLiveReceive(discard)
         planBridge.restorePlanFault(held.priorPlanFault)
         if accepted then carryOutPolicy(self, moved) end
         local shell = self.UI
-        if familiesOff.added > held.priorFamiliesOff and type(shell) == "table"
-            and type(shell.RepaintOpenSection) == "function" then
-            pcall(shell.RepaintOpenSection)
+        if familiesOff.added > held.priorFamiliesOff then
+            if type(self.PublicPricesPolicyChanged) == "function" then pcall(self.PublicPricesPolicyChanged, self) end
+            if type(shell) == "table" and type(shell.RepaintOpenSection) == "function" then
+                pcall(shell.RepaintOpenSection)
+            end
         end
         local empty = not discard and #held.APP_INFO == 0 and #held.WORKFLOW_PLAN == 0
             and next(held.prices) == nil and next(held.unreadable) == nil
@@ -2145,9 +2147,13 @@ end
 
 -- Take the old price down even where the corrected region's folder is missing.
 function packagedPrices.recheck(self)
-    local before = snapshotKey
+    local before, waiting = snapshotKey, not self:PricesSettled()
     packagedPrices.settle(self, sessionDataKey)
-    if before ~= snapshotKey and packagedPrices.bucket ~= nil then self:NotifyPriceSourcesChanged() end
+    if before ~= snapshotKey and packagedPrices.bucket ~= nil then
+        self:NotifyPriceSourcesChanged()
+    elseif waiting and self:PricesSettled() then
+        live.api.tell()
+    end
 end
 
 -- Reported once a session. `FAULT` is a table, so no name from AppData.lua can take its place.
@@ -2493,14 +2499,17 @@ end
 -- Decode this realm's prices and release every other realm's. Core.lua calls it at PLAYER_LOGIN,
 -- the first moment the key can match the desktop app's.
 function BBB:SettlePrices()
+    if type(self.PublicPricesPolicyChanged) == "function" then pcall(self.PublicPricesPolicyChanged, self) end
+    local waiting = not self:PricesSettled()
     local key = primeDataKey(self)
     resolvePending(self, key or dataKey(self))
     pcall(packagedPrices.settle, self, key)
+    pricesSettled = true
+    -- It looks again on the next frame: the player's own scan is read later in this login, and can be all
+    -- that names the market.
+    if waiting then live.api.tell() end
     -- Until then the key matches nothing, and releasing would discard every chunk for the session.
     if not key then return end
-    local first = not pricesSettled
-    pricesSettled = true
-    if first then live.api.tell() end
     -- WoW Forever may correct its ruleset after login and settle again under the other key, so keep
     -- that one's chunk.
     local held, login
@@ -2514,9 +2523,23 @@ function BBB:SettlePrices()
 end
 
 --- Whether reading a price now decodes nothing. API.lua asks, so another addon's call never
---- triggers the decode.
+--- triggers the decode. A market without a session key has nothing pending; a price file can still name
+--- it, or the player's own scan be open there.
 function BBB:PricesSettled()
-    return pricesSettled and sessionDataKey ~= nil and pendingPrices[sessionDataKey] == nil
+    if not pricesSettled then return false end
+    if sessionDataKey == nil then return snapshotKey ~= nil or scanSourceState(self) == true end
+    return pendingPrices[sessionDataKey] == nil
+end
+
+-- Whether the public price table holds any price for this realm. A shared scan does not count: the
+-- table never answers from one.
+function live.api.holds(self)
+    if not priceDeliveryEnabled(self) or not self:PricesSettled() then return false end
+    local bucket, now = currentBucket(self)
+    if bucket ~= nil and next(bucket.rows) ~= nil or scanSourceState(self) == true then return true end
+    if not retailBook then return false end
+    local pieces = bucket ~= nil and retailBook.open(self, bucket, now) or nil
+    return pieces ~= nil and next(pieces) ~= nil or retailBook.localBook(self) ~= nil
 end
 
 -- When the public price table's prices next expire, or nil. A shared scan does not count: the table
@@ -2530,8 +2553,16 @@ function live.api.endsAt(self)
         local ceiling = packagedPrices.builtAt + horizon
         if earliest == nil or ceiling < earliest then earliest = ceiling end
     end
-    local scanned = scanWindowEnd(self)
-    if scanned and (earliest == nil or scanned < earliest) then earliest = scanned end
+    local function sooner(at)
+        if at and (earliest == nil or at < earliest) then earliest = at end
+    end
+    sooner(scanWindowEnd(self))
+    if retailBook then
+        local bucket, now = currentBucket(self)
+        local pieces = bucket ~= nil and retailBook.open(self, bucket, now) or nil
+        sooner(pieces and retailBook.deadline(pieces, bucket, now))
+        sooner((select(3, retailBook.localBook(self))))
+    end
     return earliest
 end
 
@@ -3761,6 +3792,7 @@ function BBB:PriceQuoteHeldVerdict(quote, unitCopper)
     return figure < unit and "undercut" or "lowest", figure, at
 end
 
+--- Other addons call this too, so its first answer stays copper. A new one asks BootyBayBrokerAPI (API.md).
 --- What one of this item is worth: the buyout, else the market value, skipping any the row's
 --- verdict rejects; `basis` "market" reverses the order. Every value shown must use this copper and
 --- never the quote's `buyout`, which may be a bargain or an implausible listing. Returns copper,

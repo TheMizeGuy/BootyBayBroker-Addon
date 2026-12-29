@@ -4552,27 +4552,38 @@ local function freshRead(key)
 end
 
 local function currentRead()
-    local frame = BBB.ClientCall(_G.GetTime)
+    local frame = BBB.PlainValue(BBB.ClientCall(_G.GetTime))
     local ok, size = BBB.ClientCallAll(_G.GetInboxNumItems)
-    local key = tostring(frame) .. INVOICE_KEY_SEPARATOR .. tostring(ok and size or nil)
+    local key = tostring(frame) .. INVOICE_KEY_SEPARATOR .. tostring(ok and BBB.PlainValue(size) or nil)
     if inboxRead.key ~= key then inboxRead = freshRead(key) end
     return inboxRead
 end
 
--- Every buyer invoice in the open inbox, in walk order, up to the limit Mail.lua uses too.
--- `mailCells` are the fields Mail.lua's identity has beyond the digest's.
-local function inboxCensus(now)
-    local ok, rawNum = BBB.ClientCallAll(_G.GetInboxNumItems)
-    local n = ok and tonumber(rawNum) or nil
-    if not n or n ~= n or n < 1 then return nil end
+function stand.invoiceHeader(index)
+    local ok, silent, _, _, sender, subject, _, _, days, count, _, _, _, _, _, hidden = BBB.InboxHeader(index)
+    return ok and not silent and not hidden, sender, subject, days, count
+end
+
+-- A take settles one sender and subject. A missing price on an unrelated letter says nothing about it.
+local function inboxCensus(now, family)
+    local ok, rawNum, total = BBB.ClientCallAll(_G.GetInboxNumItems)
+    local n = ok and tonumber(BBB.PlainValue(rawNum)) or nil
+    if not n or n < 0 or n ~= math.floor(n) or n == math.huge then return nil, false end
+    local cut = (tonumber(BBB.PlainValue(total)) or n) > n
+    local readable = BBB.MailFieldsReadable(total)
+    if n == 0 then return nil, readable, cut end
     local walk = math.min(math.floor(n),
         math.max(0, BBB.StoredBound(BBB.MAIL_MAX_MAILS, 100)))
     local census = {}
     for i = 1, walk do
-        local headerOk, _, _, sender, subject, _, _, daysLeft, attached =
-            BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
-        local invoice = headerOk and callable(BBB.ReadInboxInvoice)
-            and BBB.ReadInboxInvoice(i) or nil
+        local headerOk, sender, subject, daysLeft, attached = stand.invoiceHeader(i)
+        local relevant = not family or type(sender) ~= "string" or type(subject) ~= "string" or sender == "" or subject == ""
+            or family == digestOf(sender .. INVOICE_KEY_SEPARATOR .. subject)
+        local invoice, fault
+        if relevant and headerOk and callable(BBB.ReadInboxInvoice) then
+            invoice, fault = BBB.ReadInboxInvoice(i)
+        end
+        if relevant and not invoice and fault ~= "no_invoice" then readable = false end
         if type(invoice) == "table" and invoice.invoiceType == "buyer" then
             local count, paid = tonumber(invoice.count), tonumber(invoice.bid)
             local key = count and paid
@@ -4581,14 +4592,16 @@ local function inboxCensus(now)
                 local S = INVOICE_KEY_SEPARATOR
                 census[#census + 1] = { index = i, digest = digestOf(key),
                     itemName = invoice.itemName, count = count, paid = paid,
-                    empty = (tonumber(BBB.PlainValue(attached)) or 0) < 1,
+                    empty = (tonumber(attached) or 0) < 1,
                     reading = tonumber(daysLeft), expiry = invoiceExpiry(now, daysLeft),
                     mailCells = tostring(invoice.buyout) .. S .. tostring(invoice.deposit)
                         .. S .. tostring(invoice.consignment) }
+            else
+                readable = false
             end
         end
     end
-    return census
+    return census, readable and walk == n, cut
 end
 
 -- Mail.lua's question carries no index. Identical mails are handed out in inbox order, each after
@@ -4659,15 +4672,13 @@ local function bindNearest(read, options, take)
     return taken
 end
 
--- Mail.lua cannot tell apart identical mails in one of its 300-second buckets. A claimed one walked
--- first would take the identity its twin was booked under, and the twin would be booked again. So
--- the claims go to the last of them.
+-- Only invoices with the same expiry are interchangeable to the ledger.
 local function claimsLast(read, digest)
     local groups, keys = {}, {}
     for _, entry in ipairs(read.census) do
         if entry.digest == digest and entry.expiry then
             local key = entry.mailCells .. INVOICE_KEY_SEPARATOR
-                .. tostring(math.floor(entry.expiry / 300))
+                .. tostring(entry.expiry)
             if not groups[key] then
                 groups[key] = {}
                 keys[#keys + 1] = key
@@ -4968,8 +4979,8 @@ end
 
 --- The claim to retire when this letter leaves, and the invoice quantity, even for a purchase
 --- made by hand. The player may take only some of its stacks this visit.
-function BBB:AHBuyOwnsLetter(index, listedAt)
-    local ok, _, _, sender, subject, _, _, daysLeft = BBB.ClientCallAll(_G.GetInboxHeaderInfo, index)
+function BBB:AHBuyOwnsLetter(index, listedAt, listedRemaining)
+    local ok, sender, subject, daysLeft = stand.invoiceHeader(index)
     local invoiceType, itemName, count, paid = readInvoice(index)
     count, paid = tonumber(count), tonumber(paid)
     if not ok or invoiceType ~= "buyer" or not count or not paid then return nil end
@@ -4982,43 +4993,71 @@ function BBB:AHBuyOwnsLetter(index, listedAt)
     local realmKey, unnamed = stand.key(self)
     local who = BBB:GetPlayerName()
     local letter = { digest = digestOf(invoiceKey(sender, subject, itemName, count, paid)),
-        expiry = expiry, realmKey = unnamed and stand.anywhere or realmKey,
+        family = digestOf(sender .. INVOICE_KEY_SEPARATOR .. subject),
+        expiry = expiry, at = now, realmKey = unnamed and stand.anywhere or realmKey,
         character = type(who) == "string" and who or nil }
     mark = mark or consumedMark(self, letter, {}, true)
     if not mark then return nil, count end
-    -- The client can leave daysLeft unchanged while the mailbox stands open. A letter listed
-    -- before the purchase cannot retire its claim, even when that stale clock now matches it.
+    -- A frozen countdown can mimic a later purchase, but only a replacement gains time.
     local bought = tonumber(mark.boughtAt)
-    if listedAt and bought and listedAt < bought then return nil, count end
+    if listedAt and bought and listedAt < bought then
+        if not listedRemaining or not expiry or expiry - now <= listedRemaining + 1 then return nil, count end
+    end
     letter.part = mark.part
+    -- A matching hand purchase can stay visible after the claimed part has left.
+    if mark.part then letter.visible = stand.alike(inboxRead.census, letter, now) end
     return letter, count
 end
 
---- Which of the letters `AHBuyOwnsLetter` told of has left, or nil: the open inbox lists fewer like it,
---- with goods in them, than there are claims. One such claim then answers no later letter like it, since
+-- How many listed letters with goods in them read like this one, and with `now`, the time of the list, expire with it
+-- too. Two readings of one expiry differ by up to five seconds, and a countdown can stand still in an open mailbox.
+function stand.alike(census, letter, now)
+    local n = 0
+    for _, entry in ipairs(census or {}) do
+        local off = now and letter.at and entry.expiry and letter.expiry and entry.expiry - letter.expiry
+        if entry.digest == letter.digest and not entry.empty
+            and (not off or math.abs(off) <= 5 or math.abs(off - (now - letter.at)) <= 1) then n = n + 1 end
+    end
+    return n
+end
+
+--- Which of the letters `AHBuyOwnsLetter` told of has left, or nil: the open inbox lists fewer like it, with
+--- goods in them, than there are claims, or than expired with it at the click. Its claim then answers no later one, since
 --- a second purchase soon after the first has the same words. One alone, because one letter has left and
 --- the list may leave others out.
 function BBB:AHBuyLetterLeft(letters)
     local consumed = claimTables(self)
     if type(letters) ~= "table" or not consumed then return nil end
     -- Read anew, because this frame's reading may be older than the take.
-    local census = inboxCensus() or {}
-    -- A cut list can hide a letter that a whole purchase's claim still answers for.
-    local counted, shown, total = BBB.ClientCallAll(_G.GetInboxNumItems)
-    local cut = counted and (tonumber(total) or 0) > (tonumber(shown) or 0)
+    local okNow, now = guarded(self.ServerNow, self)
+    now = (okNow and type(now) == "number" and now > 0) and math.floor(now) or nil
+    local census, readable, cut = inboxCensus(now, letters[1] and letters[1].family)
+    if not readable then return nil end
     local tolerance = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
-    for _, letter in ipairs(letters) do
-        local listed, claims = 0, 0
-        for _, entry in ipairs(census) do
-            if entry.digest == letter.digest and not entry.empty then listed = listed + 1 end
-        end
-        for _, row in ipairs(consumed) do
-            if markAnswers(row, letter, tolerance) then claims = claims + 1 end
-        end
-        local mark = listed < claims and consumedMark(self, letter, {}, true) or nil
-        if mark ~= nil and (mark.part or not cut) then
-            mark.gone = true
-            return letter
+    -- One whose own date shows fewer comes first: another purchase at the same price stands in the same count.
+    for turn = 1, 2 do
+        for _, letter in ipairs(letters) do
+            local claims = 0
+            for _, row in ipairs(turn == 2 and consumed or {}) do
+                if markAnswers(row, letter, tolerance) then claims = claims + 1 end
+            end
+            local missing
+            if turn == 1 then
+                missing = stand.alike(census, letter, now) < (letter.visible or 0)
+            else
+                missing = stand.alike(census, letter) < claims
+            end
+            local mark = missing and consumedMark(self, letter, {}, true) or nil
+            if mark ~= nil and (mark.part or not cut) then
+                mark.gone = true
+                -- The others clicked beside it stand with one less. A later click may have counted without it already.
+                for _, other in ipairs(letters) do
+                    if other ~= letter and other.visible and stand.alike({ letter }, other, letter.at) > 0 then
+                        other.visible = math.max(other.visible, letter.visible or 0) - 1
+                    end
+                end
+                return letter
+            end
         end
     end
     return nil
@@ -5085,7 +5124,7 @@ local function sweepInvoices(self)
 
     local ok, rawNum = BBB.ClientCallAll(_G.GetInboxNumItems)
     if not ok then return end
-    local n = tonumber(rawNum)
+    local n = tonumber(BBB.PlainValue(rawNum))
     if not n or n ~= n or n < 1 then return end
     -- The same limit and fallback as Mail.lua, so both walks cover the same mails.
     local cap = math.max(0, BBB.StoredBound(BBB.MAIL_MAX_MAILS, 100))
@@ -5094,8 +5133,7 @@ local function sweepInvoices(self)
     for i = 1, walk do
         if #rows == 0 then return end
         invoiceReads = invoiceReads + 1
-        local headerOk, _, _, sender, subject, _, _, daysLeft =
-            BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
+        local headerOk, sender, subject, daysLeft = stand.invoiceHeader(i)
         local invoiceType, itemName, count, paid = readInvoice(i)
         -- Never `seller_temp_invoice` or a sale: only `buyer` is a purchase.
         if headerOk and invoiceType == "buyer" then

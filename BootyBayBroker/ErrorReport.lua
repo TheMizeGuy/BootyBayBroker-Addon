@@ -399,10 +399,11 @@ function BBB:PrintErrorLog(arg)
 end
 
 -- Whether the call the game just refused is answered for elsewhere: a press of ours says so on its
--- page (it makes each call under a pending-action token, WorkflowPlan.lua), and the item lock takes the
--- refusals of its own calls. The refusal is heard inside the call, so the lock's file stands in the chain.
+-- page (it makes each call under a pending-action token, WorkflowPlan.lua), the item lock takes the
+-- refusals of its own calls, and another addon's price update answers for what it calls. The refusal is
+-- heard inside the call, so the lock's file stands in the chain.
 local function answered()
-    if ask("WorkflowActionJustMade") == true then return true end
+    if ask("WorkflowActionJustMade") == true or ask("PriceUpdateRunning") ~= nil then return true end
     local stack = rawget(_G, "debugstack")
     if not callable(stack) then return false end
     local ok, chain = pcall(stack, 1, 40, 40)

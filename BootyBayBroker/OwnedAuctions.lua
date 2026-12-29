@@ -416,6 +416,7 @@ local function resetAsker(open)
     asker.activeAt, asker.foreignAt, asker.multisellForeign = nil, nil, nil
     asker.foreignUnread = false
     asker.restOwed, asker.restArmed = false, false
+    asker.depositSince, asker.depositSeen = nil, nil
 end
 
 local function frameNow()
@@ -429,12 +430,52 @@ local function frameNow()
     return value
 end
 
--- Only a plain `false` is shut; a missing or raising gate reads as open.
+local function visibleHousePage(name)
+    local house = _G.AuctionHouseFrame
+    local page = type(house) == "table" and rawget(house, name) or nil
+    if type(page) ~= "table" or type(page.IsVisible) ~= "function" then return nil end
+    local ok, shown = pcall(page.IsVisible, page)
+    if ok and BBB.PlainValue(shown) == true then return page end
+end
+
+-- A throttled send makes Blizzard's Sell tab compare the deposit with the player's money.
+local function missingDeposit(page, name)
+    if name == "ItemSellFrame" and BBB.PlainValue(page.multisellInProgress) then return false end
+    local item = BBB.PlainValue(page:GetItem())
+    return type(item) == "table" and BBB.PlainValue(item:IsValid()) == true
+        and BBB.PlainValue(page:GetDepositAmount()) == nil
+end
+
+local function waitingForDeposit(name)
+    local page = visibleHousePage(name)
+    if not page or type(page.GetDepositAmount) ~= "function" then return false end
+    local ok, missing = pcall(missingDeposit, page, name)
+    return ok and missing == true
+end
+
+-- The game's own searches compare a deposit that stays missing too, so a longer wait would only cost the list.
+local DEPOSIT_WAIT_SECONDS = 3
+
+local function depositHeld()
+    local now = frameNow()
+    if not now or not (waitingForDeposit("ItemSellFrame") or waitingForDeposit("CommoditiesSellFrame")) then
+        return false
+    end
+    -- One that nobody asked about for two seconds is over, and the next has its own time.
+    if not asker.depositSeen or now - asker.depositSeen > 2 then asker.depositSince = now end
+    asker.depositSeen = now
+    return now - asker.depositSince < DEPOSIT_WAIT_SECONDS
+end
+
+-- Whether a send has to wait, and whether only for the deposit.
 local function gateShut()
     local ready = auctionHouseMember("IsThrottledMessageSystemReady")
-    if ready == nil then return false end
-    local ok, open = pcall(ready)
-    return ok and open == false
+    if ready then
+        local ok, open = pcall(ready)
+        if ok and BBB.PlainValue(open) == false then return true, false end
+    end
+    local held = depositHeld()
+    return held, held
 end
 
 -- The deadline timer decides while it is armed, the clock otherwise. With neither, nothing is held.
@@ -613,7 +654,12 @@ end
 -- On the next frame, so that modules woken by the same event each re-read the gate instead of all
 -- sending at once.
 local function resumeParked(self)
-    if not asker.parked or not asker.houseOpen or gateShut() then return end
+    if not asker.parked or not asker.houseOpen then return end
+    local shut, deposit = gateShut()
+    if shut then
+        if deposit then asker.rechecks = 0 armRecheck(self) end
+        return
+    end
     local gen = asker.gen
     local function go()
         if gen ~= asker.gen or not asker.parked then return end
@@ -692,19 +738,6 @@ local function heldForRest(self)
     return true
 end
 
-local function housePageShown(...)
-    local house = _G.AuctionHouseFrame
-    if type(house) ~= "table" then return false end
-    for index = 1, select("#", ...) do
-        local page = rawget(house, (select(index, ...)))
-        if type(page) == "table" and type(page.IsVisible) == "function" then
-            local ok, shown = pcall(page.IsVisible, page)
-            if ok and BBB.PlainValue(shown) == true then return true end
-        end
-    end
-    return false
-end
-
 -- Whether a reported post or cancel is another addon's (Retail and WoW Forever): nothing of ours
 -- accounts for it, and the game's own page for it is not on screen.
 local function foreignChange(self, event, id)
@@ -716,7 +749,7 @@ local function foreignChange(self, event, id)
     end
     if answers("AHPostRetailOrForever") ~= true then return false end
     if event == "AUCTION_CANCELED" then
-        return answers("AHCancelRecent") ~= true and not housePageShown("AuctionsFrame")
+        return answers("AHCancelRecent") ~= true and not visibleHousePage("AuctionsFrame")
     end
     if type(self.AHPostCreatedIsOwn) == "function" then
         local ok, own, counted = pcall(self.AHPostCreatedIsOwn, self, id)
@@ -725,7 +758,7 @@ local function foreignChange(self, event, id)
     local lane = answers("AHPostQueueState")
     return not (type(lane) == "table" and lane.observing == true)
         and answers("AHPostListingItem") == nil
-        and not housePageShown("ItemSellFrame", "CommoditiesSellFrame")
+        and not visibleHousePage("ItemSellFrame") and not visibleHousePage("CommoditiesSellFrame")
 end
 
 local function restsForeign(self, event, id)

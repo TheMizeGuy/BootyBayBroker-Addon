@@ -9,7 +9,8 @@ https://bootybaybroker.com/privacy.
 
 You may install this addon and use it with your own World of Warcraft
 accounts, and you may read its code. You may not sell, sublicense or
-redistribute it.
+redistribute it. API.md, in this folder, is the exception: it says what
+you may copy and share.
 
 World of Warcraft, Battle.net and Blizzard are trademarks or registered
 trademarks of Blizzard Entertainment, Inc. in the U.S. and/or other countries.

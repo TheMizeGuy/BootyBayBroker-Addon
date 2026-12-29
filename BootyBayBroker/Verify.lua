@@ -223,8 +223,9 @@ local recording = false
 local function noteRefusal(_, event, addon, action)
     addon, action = BBB.PlainValue(addon), BBB.PlainValue(action)
     if addon == ADDON_NAME then
+        local caller = callable(BBB.PriceUpdateRunning) and BBB.PriceUpdateRunning() or nil
         BBB.NoteFault(event == "ADDON_ACTION_FORBIDDEN" and "forbidden" or "blocked",
-            action == nil and "?" or action)
+            (action == nil and "?" or action) .. (caller and " in the price update of " .. caller or ""))
         if callable(BBB.SayActionBlocked) then pcall(BBB.SayActionBlocked, BBB) end
     end
     if not recording then return end

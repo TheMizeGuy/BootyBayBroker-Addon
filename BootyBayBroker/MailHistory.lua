@@ -304,7 +304,8 @@ end
 local function freshVisit()
     return { snapshot = nil, stages = {}, total = nil, owed = 0, purse = nil, rises = {},
         gained = 0, answered = {}, claimedGold = 0, lateUntil = nil, results = 0, failures = 0,
-        opened = {}, movedAt = nil }
+        opened = {}, movedAt = nil, successes = 0, deletes = 0, leaving = {}, lost = 0, others = 0,
+        othersTold = 0, ownLeft = 0, unanswered = 0 }
 end
 
 local visit = freshVisit()
@@ -364,7 +365,7 @@ end
 local function normalize(raw)
     if type(raw) ~= "table" then return nil end
     local letter = {
-        index = whole(raw.index, 1, 1000),
+        index = whole(raw.index, 1, 1000), ends = whole(raw.ends, 1, MAX_COPPER - 1),
         sender = text(raw.sender, PARTY_BYTES) or "",
         subject = text(raw.subject, SUBJECT_BYTES) or "",
         money = copper(raw.money), cod = copper(raw.cod),
@@ -451,7 +452,7 @@ local function newStage(letter, kind, content, link)
     local stage = {
         identity = letter.identity, family = letter.family, sender = letter.sender,
         subject = letter.subject, kind = kind, content = content, letter = link,
-        confirmed = false, walkSeen = false,
+        confirmed = false, walkSeen = false, beforeGold = visit.gained, dated = letter.ends,
         -- Made since the last walk.
         recent = true,
     }
@@ -461,12 +462,37 @@ local function newStage(letter, kind, content, link)
     return stage
 end
 
--- The oldest take on such a letter that no walk has answered.
-local function stageFor(identity)
+local function sameExpiry(a, b, slack)
+    return not a.ends or not b.ends or math.abs(a.ends - b.ends) <= (slack or 5)
+end
+
+-- A shifted click can see another sale at the same price. Prefer this letter's date and the earlier grant.
+local function stageFor(letter, emptied)
+    local first, best = nil, -1
     for _, stage in ipairs(visit.stages) do
-        if stage.identity == identity and not stage.walkSeen then return stage end
+        if stage.identity == letter.identity and not stage.walkSeen then
+            local rank
+            if stage.kind == "sale" then
+                rank = stage.granted and 2 or (stage.emptiedAt or stage.departed) and 1 or 0
+                local current = visit.snapshot[stage.slot]
+                local same = sameExpiry(stage, letter)
+                if (emptied or not same) and stage.fullAt == visit.results and not stage.emptiedAt
+                    and current and current.identity == stage.identity and sameExpiry(stage, current) then
+                    -- Another letter answered this request or went missing. This slot still holds its gold.
+                    rank = -1
+                elseif same then
+                    rank = rank + 3
+                end
+            else
+                local far = stage.dated and letter.ends and math.abs(stage.dated - letter.ends) or math.huge
+                rank = far <= 5 and 12 - far or 0
+            end
+            -- Of clicks on one letter the answered one was paid.
+            if stage.answered then rank = rank + (stage.kind == "sale" and 2.5 or 6) end
+            if rank > best then first, best = stage, rank end
+        end
     end
-    return nil
+    return first
 end
 
 -- Books what a take handed over, once a take. `held` is the row of the letter it was on: a second
@@ -474,7 +500,7 @@ end
 local function confirm(self, stage, content, held, before)
     local gold = content.money - content.cod
     if gold > 0 then
-        visit.answered[#visit.answered + 1] = gold
+        visit.answered[#visit.answered + 1] = { gold = gold, before = stage.beforeGold, bundled = stage.bundled }
         visit.claimedGold = visit.claimedGold + gold
     end
     stage.confirmed = true
@@ -527,14 +553,17 @@ end
 local function readHeader(index, requireGold)
     local fn = rawget(_G, "GetInboxHeaderInfo")
     if not callable(fn) then return nil end
-    local ok, _, _, sender, subject, money, cod, _, count, _, returned, _, canReply, isGM =
+    local ok, _, _, sender, subject, money, cod, rawDays, count, _, returned, _, canReply, isGM =
         pcall(fn, index)
     if not ok then return nil end
     local plain = BBB.PlainValue
     sender, subject, money = plain(sender), plain(subject), plain(money)
     if requireGold and (not readable(sender) or not readable(subject)
         or whole(money, 0, MAX_COPPER - 1) == nil) then return nil end
+    local days = tonumber((plain(rawDays)))
+    local now = days and days >= 0 and days < 1000 and serverNow(BBB)
     return normalize({ index = index, sender = sender, subject = subject, money = money,
+        ends = now and math.floor(now + days * 86400) or nil,
         cod = plain(cod), count = plain(count), returned = plain(returned), canReply = plain(canReply),
         isGM = plain(isGM) })
 end
@@ -547,7 +576,103 @@ local function inboxCounts()
     if not ok then return nil end
     listed, held = BBB.PlainValue(listed), BBB.PlainValue(held)
     if listed == nil or held == nil then return nil end
-    return tostring(listed) .. "/" .. tostring(held), whole(listed, 0, 1000), listed == held
+    return tostring(listed) .. "/" .. tostring(held), whole(listed, 0, 1000), listed == held, whole(held, 0, MAX_COUNT)
+end
+
+-- How far a listed letter is from a clicked one, in seconds of expiry. Another letter is endlessly far.
+local function farFrom(stage, letter)
+    if not letter or letter.identity ~= stage.identity and letter.identity ~= stage.after then return math.huge end
+    local far = stage.dated and letter.ends and math.abs(stage.dated - letter.ends) or 0
+    -- Of two alike, the one that stands as this click's letter should.
+    return far + (letter.identity == (stage.emptiedAt and stage.after or stage.identity) and 0 or 0.5)
+end
+
+-- Whether the last walk listed another letter that reads like this one.
+local function hasTwin(stage)
+    local alike = 0
+    for _, letter in ipairs(visit.snapshot or {}) do
+        if letter.identity == stage.identity and farFrom(stage, letter) <= 5.5 then alike = alike + 1 end
+    end
+    return alike > 1
+end
+
+-- The letter that a take emptied has been deleted, and those below it moved up.
+local function letterDeleted()
+    local from = table.remove(visit.leaving, 1).slot
+    visit.ownLeft = visit.ownLeft + 1
+    for _, stage in ipairs(from and visit.stages or {}) do
+        if stage.slot == from then
+            stage.slot = nil
+        elseif stage.slot and stage.slot > from then
+            stage.slot = stage.slot - 1
+        end
+    end
+end
+
+-- How many letters have left the list, besides those told before since the last walk, whose loss pays no click: of a
+-- kind that none was on, or emptied already.
+local function lostOthers(listed, read)
+    local clicked, missing, lost = {}, {}, 0
+    for _, stage in ipairs(visit.stages) do
+        clicked[stage.identity] = true
+        if stage.after and not stage.empties then clicked[stage.after] = true end
+    end
+    for _, prior in ipairs(visit.snapshot or {}) do
+        if not clicked[prior.identity] then missing[prior.identity] = (missing[prior.identity] or 0) + 1 end
+    end
+    for i = 1, listed do
+        if read[i] == nil then read[i] = readHeader(i, true) or false end
+        local left = read[i] and missing[read[i].identity] or 0
+        if left > 0 then missing[read[i].identity] = left - 1 end
+    end
+    for _, left in pairs(missing) do lost = lost + left end
+    -- A letter that a click of this visit emptied has its own reason to leave.
+    local new = math.max(0, lost - visit.othersTold - visit.ownLeft)
+    visit.othersTold = visit.othersTold + new
+    return new
+end
+
+-- Keeps `slot`, the place of each clicked letter, as the list changes. The client deletes the letters that takes
+-- emptied in the order of the answers. Where the list lost or gained others, the dates tell which place is whose,
+-- but not between letters alike. A list that is empty for no known reason has not come yet.
+local function followList(listed)
+    if not listed or listed == 0 and #visit.leaving < (visit.shown or 0) then return end
+    local change, unknown = listed - (visit.shown or listed), 0
+    visit.shown = listed
+    for _ = 1, -change do
+        if visit.leaving[1] then
+            letterDeleted()
+            visit.deletes = visit.deletes + 1
+        else
+            unknown = unknown + 1
+        end
+    end
+    visit.lost = visit.lost + unknown
+    if change <= 0 and unknown == 0 then return end
+    local read, twins = {}, false
+    for _, stage in ipairs(visit.stages) do
+        if stage.slot and hasTwin(stage) then
+            stage.slot, stage.unsure, twins = math.max(1, stage.slot - unknown), true, true
+        elseif stage.slot then
+            local place, off = nil, math.huge
+            for slot = math.max(1, stage.slot - unknown), math.min(listed, stage.slot + math.max(0, change)) do
+                if read[slot] == nil then read[slot] = readHeader(slot, true) or false end
+                local far = farFrom(stage, read[slot])
+                if far < off or far == off and slot == stage.slot then place, off = slot, far end
+            end
+            -- One that no place fits is out of sight, and is looked for where it stood.
+            stage.slot = off < math.huge and place or math.max(1, stage.slot - unknown)
+        end
+    end
+    if twins and unknown > 0 then visit.others = visit.others + math.min(unknown, lostOthers(listed, read)) end
+end
+
+-- Whether a take before this one emptied its letter.
+local function emptiedBefore(stage)
+    for _, other in ipairs(visit.stages) do
+        if other ~= stage and other.after == stage.identity then return true end
+    end
+    return false
 end
 
 local function onTake(call, index, slot)
@@ -591,9 +716,30 @@ local function onTake(call, index, slot)
         left.money, left.cod, left.count = 0, 0, 0
     end
     local stage = newStage(letter, kindOf(index, letter), content, snapshotLetter(letter, index))
+    if stage.kind == "sale" then
+        stage.ends = letter.ends
+        if stage.letter and stage.ends and stage.letter.ends then
+            local closest = math.abs(stage.ends - stage.letter.ends)
+            local matched = stage.letter
+            for _, old in ipairs(visit.snapshot) do
+                if closest == 0 then break end
+                if old.identity == stage.identity and old.ends and sameExpiry(stage, old) then
+                    local distance = math.abs(stage.ends - old.ends)
+                    if distance < closest then matched, closest = old, distance end
+                end
+            end
+            -- A closer date inside the client's drift rules out a certain move, but cannot prove one.
+            if matched ~= stage.letter then
+                if sameExpiry(stage, stage.letter) then stage.ambiguous = true
+                else stage.letter, stage.movedByDate = matched, true end
+            end
+        end
+    end
     if stage.kind == "won" and callable(BBB.AHBuyOwnsLetter) then
-        local listedAt = stage.letter and stage.letter.index == index and visit.listedAt or nil
-        local ok, claim, quantity = pcall(BBB.AHBuyOwnsLetter, BBB, index, listedAt)
+        local prior = stage.letter and stage.letter.index == index and stage.letter
+        local firstListed = prior and (prior.first or visit.listedAt) or nil
+        local remaining = prior and prior.ends and visit.listedAt and prior.ends - visit.listedAt or nil
+        local ok, claim, quantity = pcall(BBB.AHBuyOwnsLetter, BBB, index, firstListed, remaining)
         stage.claim = ok and type(claim) == "table" and claim or nil
         stage.booked = stage.claim and stage.claim.part and PART_MARK or nil
         stage.invoiceCount = ok and whole(quantity, 1, MAX_COUNT) or nil
@@ -604,7 +750,16 @@ local function onTake(call, index, slot)
     stage.empties = left.money == 0 and left.cod == 0 and left.count == 0
     stage.index, stage.results = index, visit.results
     stage.counts, stage.listed, stage.complete = inboxCounts()
-    stage.failures = visit.failures
+    followList(stage.listed)
+    stage.slot = index
+    -- The client may never answer a take of nothing.
+    stage.answered = emptyContent(content) and not emptiedBefore(stage) or nil
+    if stage.kind == "sale" and stage.complete and not visit.cut and stage.letter
+        and stage.letter.index == index and stage.letter.identity == stage.identity then
+        stage.letter.payment = stage.letter.payment or {}
+        stage.payment = stage.letter.payment
+    end
+    stage.failures, stage.successes = visit.failures, visit.successes
     local asking = visit.asking
     visit.asking = nil
     if asking ~= nil and content.money > 0 and stage.fromPlayer
@@ -635,12 +790,48 @@ local function saleLeftFirst(stage, listed, slots)
     return true
 end
 
--- Whether this is a second click on gold whose first click has been answered: the server refuses it.
+-- A delivery can move a funded letter between clicks before either has an answer.
+local function sameClick(first, stage)
+    if first.identity ~= stage.identity or not sameExpiry(first, stage) then return false end
+    if first.slot ~= stage.slot and not first.unsure and not stage.unsure then return false end
+    local sameSlot = first.index == stage.index and first.counts == stage.counts
+    if first.results == stage.results then
+        return sameSlot or first.index ~= stage.index and first.payment and first.payment == stage.payment
+    end
+    -- Only a confirmed payment covers a retry. A refused click cannot outvote the next refusal.
+    if not first.confirmed or not first.ends or not stage.ends then return false end
+    local prior, retry = first, stage
+    if prior.results > retry.results then prior, retry = retry, prior end
+    if prior.index == retry.index and prior.fullAt == retry.results and prior.failures < visit.failures
+        and (prior.failures < retry.failures or prior.emptiedAt)
+        and (prior.emptiedAt or math.huge) > retry.results then return true end
+    local shared = first.letter and first.letter == stage.letter
+        and (first.index == stage.index or first.movedByDate and not stage.ambiguous
+            or stage.movedByDate and not first.ambiguous)
+    return (sameSlot or shared)
+        and first.successes == stage.successes
+end
+
+-- With only one sale waiting, even a repeated click has to wait for the pending command.
+local function pendingSale()
+    local first
+    for _, stage in ipairs(visit.stages) do
+        if not stage.confirmed and not stage.walkSeen then
+            if stage.kind ~= "sale" or stage.content.money <= 0 or stage.results ~= visit.results then return end
+            if first and not sameClick(first, stage) then return end
+            first = first or stage
+        end
+    end
+    local mail = rawget(_G, "C_Mail")
+    if first and type(mail) == "table" and BBB.PlainValue(BBB.ClientCall(mail.IsCommandPending)) == true then
+        return first
+    end
+end
+
 local function repeatsAnswered(stage)
     for _, first in ipairs(visit.stages) do
         if first == stage then return false end
-        if (first.confirmed or first.walkSeen) and first.identity == stage.identity and first.index == stage.index
-            and first.results == stage.results and first.counts == stage.counts then return true end
+        if (first.confirmed or first.walkSeen) and sameClick(first, stage) then return true end
     end
     return false
 end
@@ -664,6 +855,69 @@ local function standsFull(stage, listed, slots)
     return now >= before
 end
 
+local function seenPaid(stage)
+    return stage.emptiedAt or stage.departed or stage.covered or stage.state and stage.state.parts[stage]
+end
+
+-- Whether the letter of a click is listed now as `identity`: as its take leaves it, or as it was.
+local function standsAs(identity, stage, slots)
+    local slot = stage.slot
+    if not slot or stage.after == stage.identity then return false end
+    if slots[slot] == nil then slots[slot] = readHeader(slot, true) or false end
+    local letter = slots[slot]
+    return letter and letter.identity == identity
+        and (not stage.dated or not letter.ends or math.abs(stage.dated - letter.ends) <= 5)
+end
+
+-- The server answers in the order of the clicks, as far as anyone has seen. A success belongs to the oldest open click
+-- whose letter does not still hold what it held: if that letter was seen to empty or leave, or else if no emptied
+-- letter has just been deleted, which the client reports alike.
+local function settleSuccess(slots)
+    if visit.succeededAt ~= visit.results or visit.settledAt == visit.results then return end
+    visit.settledAt, slots = visit.results, slots or {}
+    local due, seen
+    for _, stage in ipairs(visit.stages) do
+        -- Nothing is left to hand over on a letter that an earlier take had emptied.
+        if stage.after ~= nil and not stage.answered and not seen and not emptyContent(stage.content) then
+            if seenPaid(stage) then due, seen = stage, true end
+            local stands
+            if not stage.unsure then
+                stands = standsAs(stage.identity, stage, slots)
+            else
+                -- In a list cut short the next letter moves up, so counting the full ones tells nothing.
+                stands = visit.others > 0 or not visit.partial and standsFull(stage, visit.shown or 0, slots)
+            end
+            due = due or not stage.confirmed and not stands and stage
+        end
+    end
+    if due and not seen and standsAs(due.after, due, slots) then
+        seen = true
+        for _, other in ipairs(visit.leaving) do if other.slot == due.slot then seen = false end end
+    end
+    if not seen and visit.deletes > 0 then
+        visit.deletes = visit.deletes - 1
+    elseif not seen and visit.leaving[1] and not standsAs(visit.leaving[1].after, visit.leaving[1], slots) then
+        -- A refill took the deleted letter's place at once.
+        letterDeleted()
+    elseif due and (seen or visit.unanswered == 0) then
+        due.answered, visit.deletes = true, 0
+        if due.empties and standsAs(due.after, due, slots) then visit.leaving[#visit.leaving + 1] = due end
+    elseif visit.lost > 0 then
+        -- The delete of a letter that no click of this visit was on.
+        visit.lost, visit.others = visit.lost - 1, math.max(0, visit.others - 1)
+    elseif visit.unanswered > 0 and (visit.shown or 0) > 0 then
+        visit.unanswered = visit.unanswered - 1
+    end
+end
+
+--- `Mail.lua` tells how many letters each update of the list shows, of how many, before it tells of an answer or a walk.
+function BBB:MailHistoryListed(listed, total)
+    -- A delete is reported right after the update that shows it.
+    visit.deletes, visit.lost, visit.others = 0, 0, 0
+    visit.partial = listed ~= nil and total ~= nil and listed < total
+    if not visit.lateUntil and (#visit.stages > 0 or visit.unanswered > 0) then followList(listed) end
+end
+
 --- The client has answered a take. A sale can empty and leave between walks, so `Mail.lua` tells of each answer
 --- with the `letters` of the list that it has read for it.
 function BBB:MailHistoryAnswered(letters)
@@ -674,30 +928,38 @@ function BBB:MailHistoryAnswered(letters)
         if stage.emptiedAt then
             seen[stage.after] = stage.emptiedAt
         elseif stage.kind == "sale" and stage.empties and stage.content.money > 0 and stage.listed
-            and not stage.fromPlayer and not stage.confirmed and not stage.walkSeen and not stage.departed then
+            and not stage.fromPlayer and not stage.confirmed and not stage.walkSeen and not stage.departed
+            and stage.slot then
             if listed == nil then
-                listed, complete = select(2, inboxCounts())
+                local total
+                listed, complete, total = select(2, inboxCounts())
+                if total then visit.peak = math.max(visit.peak or 0, total) end
                 if not listed or listed == 0 then return end
             end
             local moved = math.max(0, stage.listed - listed)
-            local index = math.max(1, stage.index - moved)
+            local index = stage.slot
             if slots[index] == nil then slots[index] = readHeader(index, true) or false end
             local letter = slots[index]
+            local anchored = stage.results + 1 == visit.results and stage.letter and stage.letter.index == stage.index
+                and stage.letter.identity == stage.identity and stage.ends and sameExpiry(stage, stage.letter)
+            if anchored and moved == 1 then stage.shorter = true end
             -- A walk since the click can already have paid this empty slot to an earlier take.
-            local walked = not stage.recent and visit.snapshot and visit.snapshot[index]
+            local walked = not stage.recent and visit.snapshot and visit.snapshot[stage.walkSlot]
             if letter and complete and moved == 1 and saleLeftFirst(stage, listed, slots) then
                 stage.departed = true
-            elseif letter and letter.identity == stage.identity then
+            elseif letter and letter.identity == stage.identity and sameExpiry(stage, letter) then
                 stage.fullAt = visit.results
-            elseif letter and letter.identity == stage.after
+            elseif letter and letter.identity == stage.after and sameExpiry(stage, letter)
                 and not (walked and walked.state and walked.identity == stage.after)
                 and (stage.fullAt or stage.results) >= (seen[stage.after] or 0) and not repeatsAnswered(stage)
                 and not (moved > 0 and complete and stage.recent and standsFull(stage, listed, slots)) then
                 -- Another click needs to have seen gold since the last empty copy.
                 stage.emptiedAt, seen[stage.after] = visit.results, visit.results
+                stage.stood = anchored and moved == 0 and letter.ends ~= nil
             end
         end
     end
+    settleSuccess(slots)
 end
 
 -- One walk may cover several takes on a letter. The later ones, down to the letter as it now reads
@@ -715,17 +977,18 @@ local function coverFollowing(stage, upTo)
         end
         if following == nil then return end
         following.confirmed, following.walkSeen, following.state = true, true, stage.state
+        -- It took what the first had left. A click on an emptied letter took nothing.
+        following.covered = not emptyContent(following.content)
         at = following.after
     end
 end
 
--- A second click on the same gold before any answer: no mail result came and the client's counts
--- did not move. A letter's gold leaves once, so the walk that saw it go answers them all.
+-- A second click on the same gold (`sameClick`). A letter's gold leaves once, so the walk that saw it go
+-- answers them all.
 -- `carrying` also counts takes of the gold with its items; only `mayBeRefused` asks for that.
 local function waitingRepeat(stage, other, carrying)
     return other ~= stage and stage.index ~= nil and other.after ~= nil and not other.confirmed
-        and not other.walkSeen and other.identity == stage.identity and other.index == stage.index
-        and other.results == stage.results and other.counts == stage.counts
+        and not other.walkSeen and sameClick(stage, other)
         and other.content.money == stage.content.money
         and (carrying or other.content.count == 0 and next(other.content.items or {}) == nil)
 end
@@ -744,7 +1007,10 @@ end
 local function letterLeft(family, state)
     local claims = {}
     for _, stage in ipairs(visit.stages) do
-        if stage.family == family and stage.empties then claims[#claims + 1] = stage.claim end
+        if stage.family == family and stage.empties and stage.claim then
+            if stage.failures ~= visit.failures then stage.claim.visible = nil end
+            claims[#claims + 1] = stage.claim
+        end
     end
     if #claims == 0 or not callable(BBB.AHBuyLetterLeft) then return end
     local ok, left = pcall(BBB.AHBuyLetterLeft, BBB, claims)
@@ -795,20 +1061,41 @@ local function answerUnseen(self, stage, kept, fresh)
         if earlier ~= nil then held = answerUnseen(self, earlier, kept, fresh) end
     end
     confirm(self, stage, stage.content, held)
+    if stage.content.money > 0 then coverRepeats(stage) end
     if stage.empties then letterLeft(stage.family, stage.state) end
     return stage.state
 end
 
+-- Another sale observed full after this one emptied cannot have been the same payment.
+local function separatePayment(stage)
+    if not stage.emptiedAt then return false end
+    if stage.granted and stage.letter and not sameExpiry(stage, stage.letter) then return true end
+    for _, other in ipairs(visit.stages) do
+        if other.identity == stage.identity and other.index ~= stage.index and other.granted
+            and other.state and other.state.parts[other] and other.emptiedAt then
+            if other.fullAt and other.fullAt >= stage.emptiedAt and other.emptiedAt > stage.emptiedAt then
+                return true
+            end
+            if stage.granted and stage.results == other.results and stage.counts == other.counts
+                and stage.fullAt and stage.fullAt >= other.emptiedAt and stage.emptiedAt > other.emptiedAt then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 -- For takes hidden from the walk because an identical letter arrived in the same interval, as when
 -- the client refills a full mailbox's list. A take needs one more witness than its hook: the letter
--- as the take left it, or, when it emptied the letter, a departure that only the mail total
--- counted. A take the server refused waits for good, so older takes on letters no longer listed
+-- as the take left it, a departure that only the mail total counted, or gold that no other take
+-- explains. One the server refused may wait for good, so older takes on letters no longer listed
 -- come last.
-local function answerMasked(self, kept, fresh, listed)
-    for _, likely in ipairs({ true, false }) do
+local function answerMasked(self, kept, fresh, listed, extra)
+    for turn = 1, 3 do
         for _, stage in ipairs(visit.stages) do
+            local rank = (stage.emptiedAt or stage.departed) and 1 or (listed[stage.identity] or stage.recent) and 2 or 3
             if stage.after ~= nil and not stage.confirmed and not stage.walkSeen
-                and (listed[stage.identity] or stage.recent or false) == likely then
+                and rank == turn then
                 local lighter = fresh[stage.after]
                 local landed = lighter and table.remove(lighter, 1) or nil
                 if landed ~= nil then
@@ -817,24 +1104,30 @@ local function answerMasked(self, kept, fresh, listed)
                 elseif stage.empties and visit.owed > 0 then
                     visit.owed = visit.owed - 1
                     answerUnseen(self, stage, kept, fresh)
+                elseif extra > 0 and visit.claimedGold + stage.content.money <= visit.gained
+                    and separatePayment(stage) then
+                    extra = extra - 1
+                    answerUnseen(self, stage, kept, fresh)
                 end
             end
         end
     end
 end
 
--- Where the takes stand in `golds` that brought a rise of `gold`: one of just that, else the first
--- neighbours that make it up.
-local function broughtBy(golds, gold)
+-- Match an exact take first, then neighbours. A rise before the click cannot pay it.
+local function broughtBy(golds, rise)
     for i = 1, #golds do
-        if golds[i] == gold then return i, i end
+        if golds[i].bundled == rise then return i, i end
+        if golds[i].gold == rise.gold and golds[i].before <= rise.before then return i, i end
     end
     for first = 1, #golds do
-        local sum = golds[first]
-        for last = first + 1, #golds do
-            sum = sum + golds[last]
-            if sum == gold then return first, last end
-            if sum > gold then break end
+        local sum = 0
+        for last = first, #golds do
+            local take = golds[last]
+            if take.before > rise.before then break end
+            sum = sum + take.gold
+            if sum == rise.gold then return first, last end
+            if sum > rise.gold then break end
         end
     end
     return nil
@@ -845,11 +1138,17 @@ end
 local function unclaimedRises()
     local golds = {}
     for i, gold in ipairs(visit.answered) do golds[i] = gold end
+    local latest = 0
+    for _, stage in ipairs(visit.stages) do
+        if not stage.confirmed and stage.kind == "sale" then latest = math.max(latest, stage.beforeGold) end
+    end
     local function claim(rises, several)
         local rest = {}
         for _, rise in ipairs(rises) do
-            local first, last = broughtBy(golds, rise.gold)
-            if first and (several or first == last) then
+            local first, last = broughtBy(golds, rise)
+            -- A later click cannot undo a combined rise that covered every answered take made before it.
+            if first and (several or first == last or rise.before < latest and first == 1
+                and (last == #golds or golds[last + 1].before > rise.before)) then
                 for _ = first, last do table.remove(golds, first) end
             else
                 rest[#rest + 1] = rise
@@ -866,15 +1165,19 @@ end
 --- count (nil where unknown). A letter that shrank or left with a take behind it is an opened one.
 function BBB:MailHistoryObserveInbox(letters, total)
     if type(letters) ~= "table" then return end
+    if #letters == 0 and visit.snapshot and pendingSale() then return end
     local now = {}
     for _, raw in ipairs(letters) do
         local letter = normalize(raw)
         if letter then now[#now + 1] = letter end
     end
-    local was = visit.snapshot
-    visit.snapshot = now
+    local was, listedAt = visit.snapshot, visit.listedAt
+    visit.snapshot, visit.othersTold, visit.ownLeft = now, 0, 0
     visit.listedAt = serverNow(self)
     total = whole(total, 0, MAX_COUNT)
+    -- A refill seen only at the server's answer can hide a departure from both walks.
+    local extra = total and visit.total and math.max(0, (visit.peak or 0) - math.max(visit.total, total)) or 0
+    visit.peak = nil
     visit.cut = visit.cut or total ~= nil and #now < total
     if total ~= nil then
         if visit.total ~= nil and total < visit.total then
@@ -900,28 +1203,46 @@ function BBB:MailHistoryObserveInbox(letters, total)
         end
         list[#list + 1] = letter
     end
-    local kept, fresh, listed = {}, {}, {}
+    local kept, fresh, listed, emptied = {}, {}, {}, {}
     for _, letter in ipairs(now) do listed[letter.identity] = true end
+    for _, stage in ipairs(visit.stages) do
+        -- A click that a walk has settled answers for no other letter.
+        if stage.emptiedAt == visit.results and not stage.confirmed and not stage.walkSeen then
+            emptied[stage.identity] = true
+        end
+    end
     for _, family in ipairs(order) do
         local after = byFamily[family] or {}
-        local claimed, changed = {}, {}
-        -- Unchanged letters first, or a lightened letter could be matched to its twin.
-        for _, p in ipairs(before[family]) do
-            local hit = nil
-            for j, c in ipairs(after) do
-                if not claimed[j] and c.identity == p.identity and sameItems(p, c) then
-                    hit = j
-                    break
+        local claimed, changed = {}, before[family]
+        -- Match unchanged payments by the nearest expiry first so a spent twin cannot take a funded one's place.
+        for turn = 1, 3 do
+            local left = {}
+            for _, p in ipairs(changed) do
+                local hit
+                for j, c in ipairs(after) do
+                    if not claimed[j] and c.identity == p.identity and sameItems(p, c)
+                        and (turn == 3 or p.money == 0 or sameExpiry(p, c, turn == 1 and 1)) then
+                        hit = j
+                        break
+                    end
+                end
+                if hit then
+                    claimed[hit] = true
+                    local same = after[hit]
+                    if same.index == p.index and same.ends and p.ends and visit.listedAt and listedAt
+                        and same.ends - visit.listedAt <= p.ends - listedAt + 1 then
+                        same.first = p.first or listedAt
+                    end
+                    if #before[family] == 1 and #after == 1 then same.payment = p.payment end
+                    same.state = same.state or p.state
+                    same.unchanged = true
+                    file(kept, same)
+                else
+                    left[#left + 1] = p
                 end
             end
-            if hit then
-                claimed[hit] = true
-                after[hit].state = after[hit].state or p.state
-                after[hit].unchanged = true
-                file(kept, after[hit])
-            else
-                changed[#changed + 1] = p
-            end
+            changed = left
+            if #changed == 0 then break end
         end
         for _, p in ipairs(changed) do
             local c = nil
@@ -936,7 +1257,7 @@ function BBB:MailHistoryObserveInbox(letters, total)
             local content = leftBetween(p, c)
             if not emptyContent(content) then
                 -- A letter that left without a take was returned, deleted or expired.
-                local stage = stageFor(p.identity)
+                local stage = stageFor(p, emptied[p.identity])
                 if stage ~= nil then
                     stage.walkSeen = true
                     -- The changed letter's own row, not the one read at the take's index: the list
@@ -959,8 +1280,8 @@ function BBB:MailHistoryObserveInbox(letters, total)
             if not claimed[j] then file(fresh, c) end
         end
     end
-    answerMasked(self, kept, fresh, listed)
-    for _, stage in ipairs(visit.stages) do stage.recent = nil end
+    answerMasked(self, kept, fresh, listed, extra)
+    for _, stage in ipairs(visit.stages) do stage.recent, stage.walkSlot = nil, stage.slot end
     -- A departure no waiting take explains must not answer a later one.
     if visit.owed > 0 then visit.owed = 0 end
 end
@@ -982,7 +1303,14 @@ end
 
 -- A single purse update can cover several visits. Each keeps its own deadline.
 local function openVisit()
+    settleSuccess()
     local now, purse, earlier = frameNow(), purseNow(), {}
+    local pending = #visit.stages == 1 and visit.stages[1] or visit.paymentPending
+    local answered = pending and pending.failures == visit.failures and (pending.emptiedAt or pending.departed
+        or pending.granted and pending.shorter and pending.beforeGold == visit.gained)
+    local carry = pending and not pending.confirmed and now and visit.lateUntil and now <= visit.lateUntil
+        and (answered or pending == visit.paymentPending and pending.results == visit.results)
+        and { stage = pending, deadline = visit.lateUntil, answered = answered }
     if now and visit.lateUntil and now <= visit.lateUntil and purse and purse == visit.purse
         and visit.gained == 0 and not visit.spent then
         for _, prior in ipairs(visit.earlier or {}) do
@@ -1004,10 +1332,18 @@ local function openVisit()
         if gold > 0 then
             if #earlier == MAX_STAGES then table.remove(earlier, 1) end
             earlier[#earlier + 1] = { gold = gold, deadline = visit.lateUntil }
+            if carry then carry.reservation = earlier[#earlier] end
         end
     end
+    -- The server still owes these clicks an answer, and gives it before any to a click of the new visit.
+    local unanswered = now and visit.lateUntil and now <= visit.lateUntil and visit.unanswered
+    for _, stage in ipairs(unanswered and visit.stages or {}) do
+        if stage.after ~= nil and not stage.answered then unanswered = unanswered + 1 end
+    end
     resetVisit()
-    visit.purse, visit.earlier = purse, earlier
+    visit.unanswered = unanswered or 0
+    if carry then carry.stage.beforeGold = 0 end
+    visit.purse, visit.earlier, visit.carried = purse, earlier, carry
 end
 
 local function noteRise()
@@ -1022,17 +1358,37 @@ local function noteRise()
     end
     local rises, at, earlier = visit.rises, frameNow(), visit.earlier
     visit.earlier = nil
+    local carried = visit.carried
+    local paid = carried and carried.answered and #visit.stages == 0 and at and at <= carried.deadline
+        and now - was == carried.stage.content.money
     for i = earlier and #earlier or 0, 1, -1 do
         local prior = earlier[i]
-        if at and at <= prior.deadline and now - was >= prior.gold then
-            table.insert(visit.answered, 1, prior.gold)
+        if at and at <= prior.deadline and now - was >= prior.gold and not (paid and prior == carried.reservation) then
+            table.insert(visit.answered, 1, { gold = prior.gold, before = 0 })
         end
     end
-    rises[#rises + 1] = { gold = now - was, at = at }
+    rises[#rises + 1] = { gold = now - was, at = at, before = visit.gained }
+    -- A sole grant reported with other gold must not consume the exact payment for a later click.
+    local sole = #visit.stages == 1 and visit.stages[1]
+    if sole and sole.kind == "sale" and sole.granted and not sole.confirmed and not sole.bundled
+        and sole.results + 1 == visit.results and sole.beforeGold == visit.gained
+        and now - was > sole.content.money and not carried and not (earlier and earlier[1]) then
+        sole.bundled = rises[#rises]
+    end
     visit.gained = visit.gained + (now - was)
+    if paid then
+        visit.carried = nil
+        confirm(BBB, carried.stage, carried.stage.content, nil)
+        -- Until the new list arrives the previous reading still includes this payment.
+        local listed = carried.stage.letter
+        if listed and listed.identity == carried.stage.identity and (not visit.snapshot or #visit.snapshot == 0)
+            and callable(BBB.MailGoldLeft) then
+            pcall(BBB.MailGoldLeft, BBB, carried.stage.content.money, at, true)
+        end
+    end
     -- A dropped rise takes the takes it answered with it.
     while #rises > MAX_STAGES * 2 do
-        local first, last = broughtBy(visit.answered, table.remove(rises, 1).gold)
+        local first, last = broughtBy(visit.answered, table.remove(rises, 1))
         for _ = first or 1, last or 0 do table.remove(visit.answered, first) end
     end
 end
@@ -1081,13 +1437,18 @@ end
 -- The takes that a rise may still answer, each letter's gold once.
 local function waitingTakes()
     local out = {}
+    local pending = pendingSale()
     for _, stage in ipairs(visit.stages) do
         if stage.after ~= nil and not stage.confirmed and not stage.walkSeen
             and stage.content.money > stage.content.cod and not stage.held
             and (not mayBeRefused(stage) or vouched(stage)) then
-            local again = false
-            for _, other in ipairs(out) do again = again or waitingRepeat(other, stage) end
-            if not again then out[#out + 1] = stage end
+            if pending then
+                visit.paymentPending = pending
+            else
+                local again = false
+                for _, other in ipairs(out) do again = again or waitingRepeat(other, stage) end
+                if not again then out[#out + 1] = stage end
+            end
         end
     end
     return out
@@ -1101,23 +1462,54 @@ local function settleLate(self)
         -- One rise may also hold the gold of a take that a walk has answered already.
         local _, golds = unclaimedRises()
         local shown, waiting = #golds, waitingTakes()
-        for _, stage in ipairs(waiting) do golds[#golds + 1] = stage.content.money - stage.content.cod end
-        local first, last = broughtBy(golds, rise.gold)
+        for _, stage in ipairs(waiting) do
+            golds[#golds + 1] = { gold = stage.content.money - stage.content.cod, before = stage.beforeGold }
+        end
+        local first, last = broughtBy(golds, rise)
         local brought = 0
-        for i = math.max(first or 1, shown + 1), last or 0 do brought = brought + golds[i] end
+        for i = math.max(first or 1, shown + 1), last or 0 do brought = brought + golds[i].gold end
         if brought > 0 and visit.claimedGold + brought <= visit.gained then
             for i = math.max(first, shown + 1), last do
                 local stage = waiting[i - shown]
-                confirm(self, stage, stage.content, nil)
-                coverRepeats(stage)
-                -- A letter the last walk no longer showed is in no reading of the mailbox's gold,
-                -- and after a list cut short a later reading may be without it too.
-                if callable(self.MailGoldLeft) then
-                    pcall(self.MailGoldLeft, self, golds[i], rise.at, stage.letter ~= nil and not visit.cut)
+                -- A prior part of this same payment may have settled a retry too.
+                if not stage.confirmed then
+                    confirm(self, stage, stage.content, nil)
+                    coverRepeats(stage)
+                    if callable(self.MailGoldLeft) then
+                        pcall(self.MailGoldLeft, self, golds[i].gold, rise.at, stage.letter ~= nil and not visit.cut)
+                    end
                 end
             end
         end
     end
+end
+
+-- The closing walk may be unreadable even though an answer showed the letter empty. With no walk since the click that
+-- alone proves the sale. Otherwise the last walk must still have shown it in this slot with its gold, or that walk
+-- has settled it already.
+local function settleObserved(self, now)
+    for _, stage in ipairs(visit.stages) do
+        if not stage.confirmed and not stage.walkSeen then
+            local last = visit.snapshot and visit.snapshot[stage.index]
+            local stood = last and last.identity == stage.identity and sameExpiry(stage, last)
+            local proven = stage.recent and stage.answered and stage.emptiedAt
+            if proven or stood and stage.granted and (stage.stood or stage.departed)
+                and stage.failures == visit.failures then
+                for _, other in ipairs(visit.stages) do
+                    if not proven and other ~= stage and not other.confirmed and not other.answered
+                        and other.results <= stage.results and not sameClick(stage, other) then return end
+                end
+                confirm(self, stage, stage.content, nil)
+                coverRepeats(stage)
+                if callable(self.MailGoldLeft) then
+                    pcall(self.MailGoldLeft, self, stage.content.money, now, stood == true)
+                end
+            elseif not stage.answered then
+                break
+            end
+        end
+    end
+    visit.paymentPending = pendingSale()
 end
 
 --- Called when the mailbox closes, after the last walk.
@@ -1125,6 +1517,7 @@ function BBB:MailHistoryClosed()
     local now = frameNow()
     if visit.purse == nil or now == nil then return end
     noteRise()
+    settleObserved(self, now)
     visit.lateUntil = visit.lateUntil or now + LATE_SECONDS
     settleLate(self)
 end
@@ -1280,31 +1673,65 @@ local function doubtUnsent()
     if not BBB:MailTakeLately() then dropUnsent() end
 end
 
--- A failure naming an item is a refused take of it: it handed nothing over, so the take is dropped.
--- One naming no item answers a click on an emptied letter first, which the server always refuses. It may
--- also be a waiting send's, and is counted for `mayBeRefused`.
--- Whether an earlier click emptied the letter of this one. Only then is its refusal sure to come.
-local function emptiedBefore(at)
-    for i = 1, at - 1 do
-        if visit.stages[i].after == visit.stages[at].identity then return true end
+-- Whether the server had to refuse this click: another one had emptied its letter or was paid for it. Second,
+-- whether that payment was seen and not only told by the order of the answers.
+local function hadToFail(stage)
+    if stage.confirmed or stage.walkSeen then return true, true end
+    local told = emptyContent(stage.content)
+    for _, other in ipairs(visit.stages) do
+        if other ~= stage and other.identity == stage.identity
+            and other.slot == stage.slot and not other.unsure and not stage.unsure
+            and (not other.dated or not stage.dated or math.abs(other.dated - stage.dated) <= 1) then
+            if seenPaid(other) then return true, true end
+            told = told or other.answered
+        end
+    end
+    return told, false
+end
+
+-- A refusal is that of the oldest click that had to be refused, else of the oldest without an answer. Such a take
+-- cannot be proved by a later omission. Answers whether it had to come and no earlier one can have been that.
+local function refuseOldest(stages)
+    visit.refused = nil
+    if outgoing and outgoing.written == nil then return false end
+    if visit.unanswered > 0 then
+        visit.unanswered = visit.unanswered - 1
+        return false
+    end
+    for turn = 1, 2 do
+        for i, stage in ipairs(stages) do
+            local open = stage.after ~= nil and not stage.answered and not seenPaid(stage)
+            local due, seen
+            if open then due, seen = hadToFail(stage) end
+            if due or open and turn == 2 then
+                stage.answered, visit.refused = true, seen and not stage.passed and stage or nil
+                if not (stage.confirmed or stage.walkSeen) then table.remove(stages, i) end
+                -- It speaks against no other click on the same letter, but may have been that of one on another.
+                for _, other in ipairs(due and {} or stages) do
+                    if other.failures and other.identity == stage.identity and other.slot == stage.slot then
+                        other.failures = other.failures + 1
+                    else
+                        other.passed = true
+                    end
+                end
+                return due and not stage.passed
+            end
+        end
     end
     return false
 end
 
+-- A failure naming an item is a refused take of it: it handed nothing over, so the take is dropped. One naming no
+-- item may also be a waiting send's.
 local function onMailFailed(itemID)
     local id = whole(itemID, 1, MAX_COUNT)
     local stages = visit.stages
     if id == nil then
-        for i, stage in ipairs(stages) do
-            if stage.after ~= nil and not stage.walkSeen and not stage.confirmed and emptyContent(stage.content)
-                and emptiedBefore(i) then
-                table.remove(stages, i)
-                return doubtUnsent()
-            end
-        end
-        visit.failures = visit.failures + 1
+        -- Only a refusal that had to come leaves the others beyond doubt when the purse alone speaks.
+        if not refuseOldest(stages) then visit.failures = visit.failures + 1 end
         return doubtUnsent()
     end
+    visit.refused = nil
     for i = #stages, 1, -1 do
         local stage = stages[i]
         local items = stage.content.items
@@ -1315,6 +1742,15 @@ local function onMailFailed(itemID)
         end
     end
 end
+
+--- For Mail.lua, which hears of a click and of a refusal after this file: the click just made, and the one that the
+--- last refusal was for, nil where the Ledger should doubt every open take.
+function BBB:MailHistoryClick(index)
+    local stage = visit.stages[#visit.stages]
+    return stage and stage.index == index and stage.recent and stage or nil
+end
+
+function BBB:MailHistoryRefused() return visit.refused end
 
 --- Records a mail the addon sent and saw confirmed. The hook on `SendMail` sees the same mail, so
 --- both make one row; `list` marks it as made by the addon. Answers whether it is on record.
@@ -1747,15 +2183,23 @@ local HANDLERS = {
         dropUnsent()
         R.atLogin()
     end,
-    MAIL_SEND_SUCCESS = function() onSendSuccess(BBB) end,
+    MAIL_SEND_SUCCESS = function()
+        -- `MAIL_SUCCESS` follows, and answers no take.
+        settleSuccess()
+        visit.deletes = visit.deletes + 1
+        onSendSuccess(BBB)
+    end,
     MAIL_SUCCESS = function()
+        settleSuccess()
         visit.results = visit.results + 1
+        if visit.carried then visit.carried.answered = true end
         -- It vouches for no more takes than the last walk still showed letters alike: a later one may
         -- have asked for the same letter again.
         local shown = {}
         for _, letter in ipairs(visit.snapshot or {}) do
             shown[letter.identity] = (shown[letter.identity] or 0) + 1
         end
+        visit.succeededAt, visit.successes = visit.results, visit.successes + 1
         for _, stage in ipairs(visit.stages) do
             local left = shown[stage.identity] or 0
             if left > 0 and not (stage.confirmed or stage.walkSeen)
@@ -1763,8 +2207,14 @@ local HANDLERS = {
                 stage.granted, shown[stage.identity] = true, left - 1
             end
         end
+        if visit.paymentPending then
+            visit.paymentPending = nil
+            settleLate(BBB)
+        end
     end,
     MAIL_FAILED = function(itemID)
+        visit.carried = nil
+        settleSuccess()
         visit.results = visit.results + 1
         onMailFailed(itemID)
     end,

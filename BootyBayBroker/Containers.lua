@@ -551,10 +551,11 @@ function Containers.playerHeld(bag, slot)
     return not ok or held == true
 end
 
--- For another addon's question (API.lua): the lock writes nothing while it answers.
+-- For another addon's question (API.lua): the lock writes nothing while it answers. The lock ships with
+-- that table, so where it is missing its file failed, nothing can be told, and the answer is held.
 function Containers.playerHeldAsked(bag, slot)
     local lock = rawget(BBB, "ItemLock")
-    if type(lock) ~= "table" or type(lock.heldAsked) ~= "function" then return false end
+    if type(lock) ~= "table" or type(lock.heldAsked) ~= "function" then return true end
     local ok, held = pcall(lock.heldAsked, bag, slot)
     return not ok or held == true
 end
