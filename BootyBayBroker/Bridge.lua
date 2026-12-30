@@ -3249,6 +3249,33 @@ function BBB:PriceChangesHeld()
     return type(col) == "table" and (col.trend1d or col.trend3d or col.trend7d) ~= nil
 end
 
+-- The delivery held, the item's row in it and, on WoW Forever, that row's `valueFlags`: nil where it has no such
+-- column, 0 where the cell says nothing.
+local function flagsHeld(self, itemId)
+    local ok, bucket = pcall(currentBucket, self)
+    if not ok or type(bucket) ~= "table" then return nil end
+    local row, column = bucket.rows[itemId], bucket.fieldCol.valueFlags
+    if column == nil or not continuousDelivery(self, bucket) then return bucket, row, nil end
+    local flags = row and row[column]
+    if type(flags) ~= "number" or flags < 0 or flags >= 2 ^ 31 or flags ~= math.floor(flags) then flags = 0 end
+    return bucket, row, flags
+end
+
+--- Whether the delivery held knows no earlier price of the item, so that listings alone, which one seller can make,
+--- say what it is worth. False where nothing in the delivery would say so.
+function BBB:ItemWithoutHistory(itemId)
+    local _, row, flags = flagsHeld(self, itemId)
+    -- Bit 2: this house priced it on no other day.
+    return flags ~= nil and (row == nil or math.floor(flags / 2) % 2 == 1)
+end
+
+--- Whether the item's delivered price is far from its house's own level or from the other houses' (bits 8 and 16;
+--- WoW Forever).
+function BBB:PriceDisputed(itemId)
+    local _, _, flags = flagsHeld(self, itemId)
+    return flags ~= nil and math.floor(flags / 8) % 4 ~= 0
+end
+
 function BBB:PriceVariantsHeld()
     local ok, bucket = pcall(currentBucket, self)
     local held = ok and type(bucket) == "table" and bucket.variants

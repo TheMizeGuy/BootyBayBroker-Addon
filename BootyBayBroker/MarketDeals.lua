@@ -9,11 +9,12 @@
 -- never higher than the player's own scan of today puts a good at, which stands for it where
 -- none is held; a piece to break down only where the results that are not rare pay as well; a
 -- min buyout older than the freshness floor is held back; one far under its own reading's level
--- is marked and ranked after every other row. A good that pays the minimum only by the stack is
--- one too, its figures still one unit's. An item whose versions differ is judged one version at a
--- time, on that version's own figures, since the item's are the cheapest of any version; without
--- them it is left out. The auction house's Deals tab (UI/HouseFeeds.lua) has a row judged again on
--- what the house just answered for it, by the same rule (`item.live`).
+-- is marked and ranked after every row that is not, and a flip that listings alone vouch for
+-- (`unbacked`) after those. A good that pays the minimum only by the stack is one too, its figures
+-- still one unit's. An item whose versions differ is judged one version at a time, on that version's
+-- own figures, since the item's are the cheapest of any version; without them it is left out. The
+-- auction house's Deals tab (UI/HouseFeeds.lua) has a row judged again on what the house just
+-- answered for it, by the same rule (`item.live`).
 local _, BBB = ...
 
 -- The oldest a deal's min buyout may be, and the market value beside it, in seconds (both read
@@ -223,6 +224,13 @@ function R.usual(q, ctx, kind)
     end
     if market == nil then return nil end
     return market, at, limit, false
+end
+
+--- Whether listings alone say what a flip at `paid` would bring, which one seller can make up: the good has no
+--- history, or the own scan's level (`fromScan`) stands over a value held at which it would pay nothing.
+function R.unbacked(q, itemId, paid, fromScan)
+    local held = fromScan and positive(q.market) or nil
+    return held ~= nil and paid > R.mostFor(held) or ask(BBB, "ItemWithoutHistory", itemId) == true
 end
 
 --- Whether that is known now, the own scan's no included: where it is not, no flip is no word that one is over.
@@ -476,6 +484,9 @@ function R.judge(q, ctx, item)
             item.proven == true or ctx.refusalsListed == true)
         less = less or why == "less"
     end
+    local unbacked = flip ~= nil and item.kind ~= "retail"
+        and R.unbacked(q, item.itemId, item.live ~= nil and item.live.dearest or buyout, fromScan)
+    if unbacked and (broken or vendor) ~= nil then flip = nil end
     local pick = flip
     if broken ~= nil and (pick == nil or broken.profit > pick.profit) then pick = broken end
     if vendor ~= nil and (pick == nil or (vendor.proven and vendor.profit >= pick.profit)) then
@@ -502,6 +513,7 @@ function R.judge(q, ctx, item)
         rowFromScan = q.rowFromScan == true,
     }
     if pick == flip then
+        row.unbacked = unbacked or nil
         row.endsAt = math.min(row.endsAt, marketAt + limit)
         row.market, row.marketFromScan = market, fromScan
         row.marketSource = fromScan and q.ownSource or q.marketSource
@@ -523,15 +535,19 @@ end
 
 -- The figure a row is ordered by under a column: profit, its min buyout or the return on it.
 local SORT_FIELDS = { profit = "profit", buyout = "buyout", percent = "ratio" }
+local DOUBTS = { "unbacked", "unconfirmed" }
 
 function R.sortable(key)
     return SORT_FIELDS[key] ~= nil
 end
 
---- A min buyout far under the item's usual level sorts after every other row, whatever the column.
+--- Whatever the column, a min buyout far under the item's usual level sorts after the rows that are not, and a
+--- flip that listings alone vouch for after every other row.
 function R.before(a, b, key, dir)
-    local au, bu = a.unconfirmed == true, b.unconfirmed == true
-    if au ~= bu then return not au end
+    for _, doubt in ipairs(DOUBTS) do
+        local ad, bd = a[doubt] == true, b[doubt] == true
+        if ad ~= bd then return not ad end
+    end
     local field = SORT_FIELDS[key] or "profit"
     local desc = dir ~= "asc"
     if key == nil then desc = true end

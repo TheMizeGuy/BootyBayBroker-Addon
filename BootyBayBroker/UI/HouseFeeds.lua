@@ -848,9 +848,10 @@ function deals:terms(row)
     return line.qty, line.capCopper, line.suffix, line.retailKey
 end
 
--- Exact Retail searches and unconfirmed vendor prices need the player's own pick.
+-- Exact Retail searches, unconfirmed vendor prices and flips that listings alone vouch for (`unbacked`) need the
+-- player's own pick.
 function deals:leads(offer)
-    return not offer.retailKey and (offer.row.kind ~= "vendor" or offer.row.proven == true)
+    return not offer.retailKey and not offer.row.unbacked and (offer.row.kind ~= "vendor" or offer.row.proven == true)
 end
 
 -- What is left of a deal on what the press would buy (`buys`) of the house's answer, read `at` a second of
@@ -872,7 +873,8 @@ function deals:judge(task, result, buys, at, click)
         if click then break end
         buys = own.pressBuys(task, result)
     end
-    if row == nil then return self:lose(offer, "less") end
+    -- What was brought up as a sound deal is not bought as another kind.
+    if row == nil or row.unbacked and not offer.row.unbacked then return self:lose(offer, "less") end
     offer.live, offer.total, offer.gone = row, buys.total, nil
     self.readGone[offer.id] = nil
     return nil

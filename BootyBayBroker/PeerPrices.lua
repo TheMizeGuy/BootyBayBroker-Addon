@@ -34,6 +34,8 @@ local PEER_GETTING_MIN_SECONDS = 10
 -- About 184 KB, more than the largest WoW Forever scan, and four and a half minutes at the pace
 -- above.
 local PEER_MAX_PARTS = 800
+-- Twice the largest house there is.
+local PEER_MAX_ITEMS = 40000
 local PEER_KEEP_MARKETS = 2
 local PEER_MAX_OFFERS = 16
 local PEER_MAX_PENDING_WANTS = 16
@@ -1155,7 +1157,7 @@ takeFrom = function(self, round, offers, from, quiet)
         then
             lane.takes = lane.takes + 1
             lane.takenFrom[offer.sender] = now
-            local job = { sender = offer.sender, spelled = offer.spelled,
+            local job = { sender = offer.sender, spelled = offer.spelled, count = offer.count,
                 from = displayName(offer.sender), forever = onForever(self),
                 key = round.key, stamp = offer.stamp, parts = {}, got = 0, asks = 0,
                 lastAt = frameNow(), round = round, offers = offers, nextOffer = i + 1 }
@@ -1201,7 +1203,7 @@ local function onOffer(self, text, channel, sender, spelled)
     if channel ~= "WHISPER" or lane.receiving then return end
     local key, stamp, count = text:match("^O|([^|]+)|(%d+)|(%d+)$")
     stamp, count = tonumber(stamp), tonumber(count)
-    if not key or not validStamp(stamp) or not count or count < 1 or count > 200000 then return end
+    if not key or not validStamp(stamp) or not count or count < 1 or count > PEER_MAX_ITEMS then return end
     if key ~= marketKey(self) then return end
     local now = serverNow(self)
     if not now or stamp > now or now - stamp >= peerWindow() then return end
@@ -1221,8 +1223,21 @@ local function onOffer(self, text, channel, sender, spelled)
         spelled = spelled }
 end
 
+-- Takes out what the client says is no item, by a read that asks the server nothing. Without that read, or an answer
+-- to it, an id stays.
+local function dropUnknown(prices)
+    local items = rawget(_G, "C_Item")
+    local exists = type(items) == "table" and items.DoesItemExistByID or nil
+    if type(exists) ~= "function" then return end
+    for id in pairs(prices) do
+        local read, answer = pcall(exists, id)
+        if read and BBB.PlainValue(answer) == false then prices[id] = nil end
+    end
+end
+
 local function store(self, job, record)
     local now = serverNow(self)
+    dropUnknown(record.prices)
     local chunks, count = packPairs(record.prices)
     if not now or count == 0 then return nil end
     local target = storeTable(self, true)
@@ -1242,6 +1257,7 @@ local function finish(self, job)
     if bytes then ok, record = pcall(BBB.Pack.decode, bytes) end
     local now = serverNow(self)
     local fits = ok and type(record) == "table" and record.kind == BBB.Pack.KIND_SCAN
+        and record.count == job.count
         and record.key == job.key and record.key == marketKey(self)
         and record.gameVersion == liveVersion(self)
         and record.scannedAt == job.stamp and validStamp(record.scannedAt)

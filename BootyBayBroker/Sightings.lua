@@ -32,6 +32,12 @@ local S = {
     -- is the same source only this close to where it opened and only this soon after.
     REPEAT_SECONDS = 120,
     REPEAT_YARDS = 15,
+    -- Solo dungeon logout-reset and quick /reload continuity bounds.
+    RESUME_OFFLINE_SECONDS = 900,
+    RESUME_LOOT_GAP_SECONDS = 1200,
+    RESUME_MAX_LIFETIME_SECONDS = 14400,
+    RESUME_MEM_MAX = 64,
+    RESUME_SEQ_HEADROOM = 100000,
     MAX_SPELL_MEMO = 256,
     -- The bounds the helper's reader enforces: it refuses a row whole over one value past them.
     U32 = 4294967295,
@@ -46,7 +52,7 @@ local S = {
     SLOT_ITEM = 1, SLOT_MONEY = 2, SLOT_CURRENCY = 3,
     UNITS = { "target", "mouseover" },
     EVENTS = { "LOOT_READY", "LOOT_OPENED", "LOOT_SLOT_CLEARED", "LOOT_CLOSED",
-        "UNIT_SPELLCAST_SUCCEEDED" },
+        "UNIT_SPELLCAST_SUCCEEDED", "PLAYER_ENTERING_WORLD", "PLAYER_LOGOUT" },
 
     -- Codes stored on disk and repeated in the helper's reader: never renumber one.
     KIND = { creature = 1, object = 2, item = 3, fishing = 4 },
@@ -87,13 +93,21 @@ local S = {
         fishing = { default = "fishing" },
     },
 
-    -- Session state, never saved.
+    -- Session state; only the compact solo resume record is saved.
     seq = 0,
     session = nil,
+    sessionStartedAt = nil,
+    lastAt = nil,
+    lastInstanceId = nil,
+    grouped = false,
+    reloaded = false,
+    resumed = false,
     window = nil,
     familyCast = nil,
     otherCast = nil,
     memNow = {}, memPrev = {}, memCount = 0,
+    memRestored = nil,
+    recentMem = {}, recentMemCount = 0,
     familyMemo = {}, familyMemoCount = 0,
     baseNames = {},
     refusals = {},
@@ -391,6 +405,231 @@ function S.mintSession()
     return id
 end
 
+function S.assignSeq(w, source)
+    if S.session ~= nil then
+        local seq = S.nextSeq()
+        if source then source.seq = seq end
+        return
+    end
+    w.seqPending[#w.seqPending + 1] = source or false
+end
+
+function S.resetSession()
+    S.session, S.seq, S.sessionStartedAt, S.lastAt = nil, 0, nil, nil
+    S.lastInstanceId, S.grouped, S.resumed = nil, false, false
+    S.memRestored, S.recentMem, S.recentMemCount = nil, {}, 0
+end
+
+-- Pure-arithmetic 62-bit fingerprint so saved resume state never stores raw GUID strings.
+function S.memTag(key)
+    local h1, h2 = 5381, 2166136261 % 2147483629
+    for i = 1, #key do
+        local byte = string.byte(key, i)
+        h1 = (h1 * 33 + byte) % 2147483647
+        h2 = (h2 * 131 + byte) % 2147483629
+    end
+    return ("%d:%d"):format(h1, h2)
+end
+
+function S.pruneRecentMem(now)
+    local kept, list = {}, {}
+    for tag, entry in pairs(S.recentMem) do
+        if type(entry.at) == "number" and now >= entry.at
+            and now - entry.at <= S.REPEAT_SECONDS then
+            list[#list + 1] = entry
+            kept[tag] = entry
+        end
+    end
+    if #list > S.RESUME_MEM_MAX then
+        table.sort(list, function(a, b)
+            if a.at ~= b.at then return a.at > b.at end
+            return a.tag < b.tag
+        end)
+        kept = {}
+        for i = 1, S.RESUME_MEM_MAX do kept[list[i].tag] = list[i] end
+        S.recentMem, S.recentMemCount = kept, S.RESUME_MEM_MAX
+        return
+    end
+    S.recentMem, S.recentMemCount = kept, #list
+end
+
+function S.packMem(now)
+    S.pruneRecentMem(now)
+    local list = {}
+    for _, entry in pairs(S.recentMem) do list[#list + 1] = entry end
+    if #list == 0 then return "" end
+    table.sort(list, function(a, b)
+        if a.at ~= b.at then return a.at > b.at end
+        return a.tag < b.tag
+    end)
+    local out = {}
+    for i = 1, math.min(#list, S.RESUME_MEM_MAX) do
+        local entry = list[i]
+        local place = type(entry.place) == "table" and entry.place or nil
+        local inst = place and S.whole(place.instanceId, 0, S.I32_MAX) and S.token(place.instanceId) or ""
+        local posY = place and S.whole(place.posY, S.I32_MIN, S.I32_MAX) and S.token(place.posY) or ""
+        local posX = place and S.whole(place.posX, S.I32_MIN, S.I32_MAX) and S.token(place.posX) or ""
+        out[i] = ("%s:%s:%d:%s:%s:%s"):format(entry.tag, S.token(entry.at), entry.left and 1 or 0,
+            inst, posY, posX)
+    end
+    return table.concat(out, ",")
+end
+
+function S.unpackMem(text, now)
+    local restored, count = {}, 0
+    if type(text) ~= "string" or text == "" then return restored, 0 end
+    for raw in (text .. ","):gmatch("([^,]+),") do
+        if count >= S.RESUME_MEM_MAX then break end
+        local h1, h2, atStr, leftStr, instStr, yStr, xStr =
+            raw:match("^(%d+):(%d+):(%d+):([01]):(%d*):(%-?%d*):(%-?%d*)$")
+        local at = atStr and tonumber(atStr) or nil
+        if h1 and at and S.whole(at, 1, S.U32) and now >= at and now - at <= S.REPEAT_SECONDS then
+            local place = nil
+            local inst = instStr ~= "" and tonumber(instStr) or nil
+            if inst ~= nil and S.whole(inst, 0, S.I32_MAX) then
+                place = { instanceId = inst }
+            end
+            local posY = yStr ~= "" and tonumber(yStr) or nil
+            local posX = xStr ~= "" and tonumber(xStr) or nil
+            if posY ~= nil and posX ~= nil and S.whole(posY, S.I32_MIN, S.I32_MAX)
+                and S.whole(posX, S.I32_MIN, S.I32_MAX) then
+                place = place or {}
+                place.posY, place.posX = posY, posX
+            end
+            local tag = h1 .. ":" .. h2
+            if restored[tag] == nil then count = count + 1 end
+            restored[tag] = { tag = tag, left = leftStr == "1", at = at, place = place }
+        end
+    end
+    return restored, count
+end
+
+-- Fail-closed solo check: secret or unread group count never resumes a solo session.
+function S.isSoloNow()
+    local members = S.int(S.first(rawget(_G, "GetNumGroupMembers")), 0, S.U32)
+    return members == 0 or members == 1
+end
+
+function S.placeInstanceId(place)
+    if type(place) ~= "table" then return nil end
+    if math.floor((place.flags or 0) / S.FLAG.inInstance) % 2 ~= 1 then return nil end
+    return S.whole(place.instanceId, 1, S.I32_MAX) and place.instanceId or nil
+end
+
+function S.parseResume(text)
+    if type(text) ~= "string" then return nil end
+    local sessionStr, seqStr, startStr, lastStr, leftStr, instStr, hcStr, memStr =
+        text:match("^v1;(%d+);(%d+);(%d+);(%d+);(%d*);(%d*);([01]);([%d:,%-]*)$")
+    if not sessionStr then return nil end
+    local session, seq = tonumber(sessionStr), tonumber(seqStr)
+    local startedAt, lastAt = tonumber(startStr), tonumber(lastStr)
+    local leftAt = leftStr ~= "" and tonumber(leftStr) or nil
+    local instanceId = instStr ~= "" and tonumber(instStr) or nil
+    if not S.whole(session, 1, S.U32)
+        or not S.whole(seq, 1, S.U32 - S.RESUME_SEQ_HEADROOM)
+        or not S.whole(startedAt, 1, S.U32)
+        or not S.whole(lastAt, 1, S.U32)
+        or startedAt > lastAt then
+        return nil
+    end
+    if leftStr ~= "" and (not S.whole(leftAt, 1, S.U32) or leftAt < lastAt) then return nil end
+    if instStr ~= "" and not S.whole(instanceId, 1, S.I32_MAX) then return nil end
+    return {
+        session = session, seq = seq, startedAt = startedAt, lastAt = lastAt,
+        leftAt = leftAt, instanceId = instanceId, hardcore = hcStr == "1", mem = memStr,
+    }
+end
+
+function S.tryResume(w)
+    local store = S.peek()
+    local generation = S.guarded(BBB, "CollectionGeneration")
+    if store == nil or generation == nil or store.generation ~= generation then return false end
+    local res = S.parseResume(store.resume)
+    if res == nil then return false end
+    local now = w.at or S.serverNow()
+    if not S.whole(now, 1, S.U32) then return false end
+    local floor = S.floor(BBB)
+    if res.startedAt <= floor or res.lastAt <= floor then return false end
+    local hardcore = S.guarded(BBB, "ForeverRulesetHardcore") == true
+    if res.hardcore ~= hardcore then return false end
+    if now < res.lastAt or now - res.lastAt > S.RESUME_LOOT_GAP_SECONDS then return false end
+    if now < res.startedAt or now - res.startedAt > S.RESUME_MAX_LIFETIME_SECONDS then
+        return false
+    end
+    if math.floor(now / 86400) ~= math.floor(res.startedAt / 86400) then return false end
+    if res.leftAt ~= nil then
+        if now < res.leftAt or now - res.leftAt > S.RESUME_OFFLINE_SECONDS then return false end
+    elseif now - res.lastAt > S.RESUME_OFFLINE_SECONDS then
+        return false
+    end
+    if (w.group ~= nil and w.group.size ~= 0) or not S.isSoloNow() then return false end
+    local place = w.place or S.readPlace()
+    local resInst, curInst = res.instanceId, S.placeInstanceId(place)
+    local isReload = S.reloaded == true
+    if curInst ~= resInst then return false end
+    if not isReload and resInst == nil then return false end
+    S.session = res.session
+    S.seq = res.seq
+    S.sessionStartedAt = res.startedAt
+    S.lastAt = res.lastAt
+    S.lastInstanceId = curInst
+    S.grouped = false
+    S.resumed = true
+    local restored, count = S.unpackMem(res.mem, now)
+    S.memRestored = restored
+    S.recentMem, S.recentMemCount = {}, count
+    for tag, entry in pairs(restored) do S.recentMem[tag] = entry end
+    return true
+end
+
+-- Resolves or mints `S.session` after place and group are read, then drains pending seqs.
+function S.resolveSession(w)
+    if S.session ~= nil then return end
+    if not S.tryResume(w) then
+        S.session = S.mintSession()
+        S.seq = 0
+        S.sessionStartedAt = w.at or S.serverNow()
+        S.lastAt = nil
+        S.lastInstanceId = nil
+        S.grouped = false
+        S.resumed = false
+        S.memRestored, S.recentMem, S.recentMemCount = nil, {}, 0
+        local store = S.peek()
+        if store ~= nil and store.resume ~= nil then store.resume = nil end
+    end
+    S.reloaded = false
+    for i = 1, #w.seqPending do
+        local source = w.seqPending[i]
+        local seq = S.nextSeq()
+        if source then source.seq = seq end
+    end
+    w.seqPending = {}
+end
+
+-- Packs solo resume state into one string so SavedVars pays a single field.
+function S.writeResume(store, leftAt)
+    local now = leftAt or S.lastAt or S.serverNow()
+    local floor = S.floor(BBB)
+    if S.grouped or not S.whole(S.session, 1, S.U32)
+        or not S.whole(S.seq, 1, S.U32 - S.RESUME_SEQ_HEADROOM)
+        or not S.whole(S.sessionStartedAt, 1, S.U32)
+        or not S.whole(S.lastAt, 1, S.U32)
+        or not S.whole(now, 1, S.U32)
+        or S.sessionStartedAt <= floor or S.lastAt <= floor or now <= floor
+        or now < S.sessionStartedAt or now < S.lastAt
+        or now - S.sessionStartedAt > S.RESUME_MAX_LIFETIME_SECONDS
+        or math.floor(now / 86400) ~= math.floor(S.sessionStartedAt / 86400) then
+        store.resume = nil
+        return
+    end
+    local leftStr = S.whole(leftAt, 1, S.U32) and S.token(leftAt) or ""
+    local instStr = S.whole(S.lastInstanceId, 1, S.I32_MAX) and S.token(S.lastInstanceId) or ""
+    local hc = S.guarded(BBB, "ForeverRulesetHardcore") == true and 1 or 0
+    store.resume = ("v1;%s;%s;%s;%s;%s;%s;%d;%s"):format(
+        S.token(S.session), S.token(S.seq), S.token(S.sessionStartedAt),
+        S.token(S.lastAt), leftStr, instStr, hc, S.packMem(now))
+end
+
 -- Nil for a GUID that names no source.
 function S.sourceFor(w, guid)
     if w.fishing then
@@ -409,7 +648,7 @@ function S.sourceFor(w, guid)
     local source = { guid = guid, kind = kind, id = id or 0, level = 0, rank = 0 }
     if kind == "item" then source.id = S.itemSourceId(guid) end
     if kind == "creature" then source.level, source.rank = S.creatureDetail(guid) end
-    source.seq = S.nextSeq()
+    S.assignSeq(w, source)
     w.byGuid[guid] = source
     w.sources[#w.sources + 1] = source
     return source
@@ -543,6 +782,7 @@ function S.captureSlot(slot, slotType)
     local read = S.call(rawget(_G, "GetLootSourceInfo"), slot)
     rec.pairsRead = read ~= nil
     if read then
+        if read.n > 2 * S.MAX_PAIRS then rec.pairsTruncated = true end
         for i = 1, math.min(read.n, 2 * S.MAX_PAIRS), 2 do
             local raw = read[i]
             local pair = { qty = S.int(read[i + 1], 1, S.MAX_COIN) }
@@ -567,8 +807,8 @@ end
 
 function S.lootCount()
     local n = S.int(S.first(rawget(_G, "GetNumLootItems")), 0, S.U32) or 0
-    if n > S.MAX_LOOT_SLOTS then n = S.MAX_LOOT_SLOTS end
-    return n
+    if n > S.MAX_LOOT_SLOTS then return S.MAX_LOOT_SLOTS, true end
+    return n, false
 end
 
 -- Whether a captured slot now shows another window's loot, which means a `LOOT_CLOSED` was missed.
@@ -598,14 +838,15 @@ function S.otherWindow(w, n)
 end
 
 function S.open(holes)
-    if S.session == nil then S.session = S.mintSession() end
-    local w = { slots = {}, sources = {}, byGuid = {}, captured = 0, holes = holes }
+    local w = { slots = {}, sources = {}, byGuid = {}, seqPending = {}, captured = 0,
+        holes = holes }
     w.at = S.serverNow()
     w.t = S.frameNow()
     w.fishing = S.plain(S.first(rawget(_G, "IsFishingLoot"))) == true
     S.claim(w)
     if w.fishing then
-        w.sources[1] = { kind = "fishing", id = 0, level = 0, rank = 0, seq = S.nextSeq() }
+        w.sources[1] = { kind = "fishing", id = 0, level = 0, rank = 0 }
+        S.assignSeq(w, w.sources[1])
     end
     S.window = w
     return w
@@ -620,7 +861,7 @@ function S.attach(w, slot, rec)
             -- already and loses only its object id.
             if not w.secret then
                 w.secret = true
-                if not w.fishing then S.nextSeq() end
+                if not w.fishing then S.assignSeq(w, nil) end
             end
         elseif pair.guid then
             pair.source = S.sourceFor(w, pair.guid)
@@ -642,7 +883,7 @@ end
 -- Both loot events come here: each call captures only the slots not captured yet, and the first
 -- call that finds one makes the window.
 function S.onLoot(ready)
-    local n = S.lootCount()
+    local n, slotsOverflow = S.lootCount()
     local w = S.window
     if ready and w and w.captured > 0 and S.otherWindow(w, n) then
         S.finalise(w)
@@ -663,10 +904,13 @@ function S.onLoot(ready)
             S.readItem(held, slot)
         end
     end
+    if slotsOverflow and w ~= nil then w.slotsOverflow = true end
     if #fresh == 0 then return end
     if w == nil then w = S.open(empties > 0) end
+    if slotsOverflow then w.slotsOverflow = true end
     for _, entry in ipairs(fresh) do S.attach(w, entry.slot, entry.rec) end
     if w.place == nil then S.settleFacts(w) end
+    if S.session == nil and (#w.sources > 0 or w.secret) then S.resolveSession(w) end
 end
 
 function S.onCleared(slot)
@@ -805,6 +1049,9 @@ function S.settleSlot(w, rec, acc, memo)
         end
         S.markUnshared(w, rec, acc, missed)
     end
+    if rec.pairsTruncated then
+        S.markUnshared(w, rec, acc, everyone)
+    end
 end
 
 -- Per source GUID and method: whether its last window closed with something left, and when and
@@ -812,6 +1059,7 @@ end
 function S.recall(key)
     local held = S.memNow[key]
     if held == nil then held = S.memPrev[key] end
+    if held == nil and S.memRestored ~= nil then held = S.memRestored[S.memTag(key)] end
     return held
 end
 
@@ -823,6 +1071,13 @@ function S.remember(key, leftover, w)
         S.memCount = S.memCount + 1
     end
     S.memNow[key] = { left = leftover, at = w.at, place = w.place }
+    if type(w.at) == "number" then
+        local tag = S.memTag(key)
+        if S.memRestored ~= nil then S.memRestored[tag] = nil end
+        if S.recentMem[tag] == nil then S.recentMemCount = S.recentMemCount + 1 end
+        S.recentMem[tag] = { tag = tag, left = leftover, at = w.at, place = w.place }
+        if S.recentMemCount > S.RESUME_MEM_MAX then S.pruneRecentMem(w.at) end
+    end
 end
 
 -- A reading that either window lacks proves nothing, so the answer stays true.
@@ -871,13 +1126,24 @@ end
 -- A window that yields no source still spends a number, so a gap in `seq` is a lost sighting.
 function S.finalise(w)
     if S.window == w then S.window = nil end
+    if S.session == nil then S.resolveSession(w) end
     if #w.sources == 0 then
         if not w.secret then S.nextSeq() end
+        local store = S.peek()
+        if store ~= nil and store.resume ~= nil
+            and store.generation == S.guarded(BBB, "CollectionGeneration") then
+            if S.grouped or S.lastInstanceId == nil then
+                store.resume = nil
+            else
+                S.writeResume(store, nil)
+            end
+        end
         return
     end
     local acc = {}
     for _, source in ipairs(w.sources) do
-        acc[source] = { coin = 0, omittedQuest = 0, omittedBound = 0, items = {} }
+        acc[source] = { coin = 0, omittedQuest = 0, omittedBound = 0, items = {},
+            incomplete = w.slotsOverflow == true }
     end
     local memo = {}
     for slot = 1, S.MAX_LOOT_SLOTS do
@@ -885,14 +1151,34 @@ function S.finalise(w)
         if rec then S.settleSlot(w, rec, acc, memo) end
     end
     S.finalising = {}
+    local recordedAny = false
     for _, source in ipairs(w.sources) do
         local a = acc[source]
         local details, key = S.details(w, source, a)
         local ok, stored = pcall(BBB.RecordSighting, BBB, details)
-        if ok and stored == true then S.recorded = S.recorded + 1 end
+        if ok and stored == true then
+            S.recorded = S.recorded + 1
+            recordedAny = true
+        end
         if key then S.remember(key, a.leftover == true, w) end
     end
     S.finalising = nil
+    if recordedAny then
+        if S.whole(w.at, 1, S.U32) then
+            S.lastAt = w.at
+            if S.sessionStartedAt == nil then S.sessionStartedAt = w.at end
+        end
+        if w.group ~= nil and w.group.size > 0 then S.grouped = true end
+        if w.place ~= nil then S.lastInstanceId = S.placeInstanceId(w.place) end
+        local store = S.peek()
+        if store ~= nil and store.generation == S.guarded(BBB, "CollectionGeneration") then
+            if S.grouped or S.lastInstanceId == nil then
+                store.resume = nil
+            else
+                S.writeResume(store, nil)
+            end
+        end
+    end
 end
 
 -- ── The store ───────────────────────────────────────────────────────────────
@@ -946,6 +1232,7 @@ function S.store(self)
         store.uploadedThru = 0
         store.overflowLost = 0
         store.rows = {}
+        store.resume = nil
         S.written = nil
     end
     if not S.validSafeInteger(store.nextOrdinal) or type(store.rows) ~= "table" then
@@ -1000,6 +1287,12 @@ function S.maintain(self, store)
     if not S.validRef(store.storeRef) then store.storeRef = S.mintRef(self) end
     S.applyStamp(self, store, S.guarded(self, "SightingStoreUploadedThrough", store.storeRef))
     local floor = S.floor(self)
+    if floor > 0 and store.resume ~= nil then
+        local res = S.parseResume(store.resume)
+        if res == nil or res.startedAt <= floor or res.lastAt <= floor then
+            store.resume = nil
+        end
+    end
     if #store.rows == 0 or not S.spent(store, store.rows[1], floor) then return end
     local kept = {}
     for i = 1, #store.rows do
@@ -1301,7 +1594,27 @@ function S.sync()
     for _, event in ipairs(S.EVENTS) do
         if armed then S.register(event) else pcall(frame.UnregisterEvent, frame, event) end
     end
-    if not armed then S.window, S.familyCast, S.otherCast = nil, nil, nil end
+    if not armed then S.window, S.familyCast, S.otherCast, S.reloaded = nil, nil, nil, false end
+end
+
+function S.onEnterWorld(isInitialLogin, isReloadingUi)
+    S.reloaded = S.plain(isReloadingUi) == true and S.plain(isInitialLogin) == false
+end
+
+function S.onLogout()
+    if S.session == nil then return end
+    local store = S.peek()
+    if store == nil or store.generation ~= S.guarded(BBB, "CollectionGeneration") then return end
+    if S.grouped or not S.isSoloNow() then
+        store.resume = nil
+        return
+    end
+    local now = S.serverNow()
+    if not S.whole(now, 1, S.U32) then
+        store.resume = nil
+        return
+    end
+    S.writeResume(store, now)
 end
 
 S.HANDLERS = {
@@ -1310,6 +1623,8 @@ S.HANDLERS = {
     LOOT_SLOT_CLEARED = function(slot) S.onCleared(slot) end,
     LOOT_CLOSED = function() S.onClosed() end,
     UNIT_SPELLCAST_SUCCEEDED = function(unit, _, spellId) S.onCast(unit, spellId) end,
+    PLAYER_ENTERING_WORLD = function(login, reload) S.onEnterWorld(login, reload) end,
+    PLAYER_LOGOUT = function() S.onLogout() end,
 }
 
 function S.dispatch(_, event, ...)
@@ -1347,6 +1662,11 @@ function BBB:RetractRulesetSightings()
     if written ~= nil and written.hardcore then return end
     S.written = nil
     local store = S.peek()
+    if store ~= nil and store.resume ~= nil then
+        local res = S.parseResume(store.resume)
+        if res == nil or res.hardcore ~= true then store.resume = nil end
+    end
+    S.resetSession()
     if written == nil or store == nil or store.generation ~= written.generation then return end
     local kept = {}
     for i = 1, #store.rows do
@@ -1401,7 +1721,7 @@ BBB._seams.SightingState = function()
         overflowLost = store and tonumber(store.overflowLost) or 0,
         storeRef = store and store.storeRef or nil,
         generation = store and store.generation or nil,
-        session = S.session, seq = S.seq, window = window,
+        session = S.session, seq = S.seq, resumed = S.resumed, window = window,
         memory = S.memCount, refusals = refusals, recorded = S.recorded,
     }
 end

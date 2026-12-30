@@ -319,8 +319,9 @@ end
 
 -- The unit price the post will carry, or nil and why. The ceiling clamps, or asks the player
 -- (`maxAsks`) where it came from a single listing or the last post, which would otherwise set the
--- price of every later post. The grain rounds down, since rounding up could pass the ceiling or
--- undo the undercut. The floor refuses, and is checked after the grain.
+-- price of every later post, or where the row's reading speaks against it. The grain rounds down,
+-- since rounding up could pass the ceiling or undo the undercut. The floor refuses, and is checked
+-- after the grain.
 function BBB:AHPostUnitPrice(action, unitCopper)
     if type(action) ~= "table" then return nil, "validation_failed" end
     local price = positiveInt(unitCopper)
@@ -2368,9 +2369,12 @@ end
 -- one is the player's to look at, as where nothing prices the version. None either for a bag row
 -- its reading of a goblin house, or of one that may be (steps.unsoldAway), found nobody else selling:
 -- the held figures are the player's own house's, and with no listing there to undercut they would be
--- the price.
+-- the price. Nor, for the same reason, at any house where the delivery itself doubts them.
 function steps.rowQuote(self, row)
-    if steps.unsold(row) and steps.goblinHouse(self) or steps.unsoldAway(self, row) then return nil end
+    if steps.unsold(row) and (steps.goblinHouse(self) or steps.disputed(self, row))
+        or steps.unsoldAway(self, row) then
+        return nil
+    end
     if not steps.versioned(row) then
         if steps.retailNeedsKey(row.itemId) then return nil end
         return steps.quoteFor(self, row.itemId)
@@ -2423,6 +2427,11 @@ function BBB:AHPostAwayHouse() return steps.awayHouse(self) end
 -- price there.
 function steps.unsoldAway(self, row)
     return steps.unsold(row) and steps.unknownHouse(self)
+end
+
+-- Whether the delivery itself doubts the price of a plain good. It says nothing of one version of an item.
+function steps.disputed(self, row)
+    return not steps.versioned(row) and callable(self.PriceDisputed) and self:PriceDisputed(row.itemId) == true
 end
 
 function steps.foreverClient(self)
@@ -4421,9 +4430,13 @@ local function deliveryEnabled(self)
 end
 
 -- The price the player last posted at. It may have come from a price source, so the switch that
--- turns those off hides it too. The remembered stack and duration are not prices and stay.
+-- turns those off hides it too. The remembered stack and duration are not prices and stay. Where the
+-- delivery doubts the good's price and nobody else sells, nothing says that the last one still holds.
 local function rememberedPrice(self, row)
-    if not deliveryEnabled(self) or steps.unsoldAway(self, row) then return nil end
+    if not deliveryEnabled(self) or steps.unsoldAway(self, row)
+        or steps.unsold(row) and steps.disputed(self, row) then
+        return nil
+    end
     return steps.rememberedFor(self, row)
 end
 
@@ -4548,6 +4561,20 @@ function steps.ruleMax(reference, defaults)
     return math.min(math.floor(reference * defaults.ceilingPercent / 100), moneyCeiling())
 end
 
+-- Whether a bag row's reading speaks against the held market value whose max price is `maximum`: its lowest listing
+-- stands over that and over the shipped max price, so that one the player lowered goes on cutting, and a second
+-- seller stands behind it or the delivery doubts the value itself. One seller's listing alone may be a joke.
+function steps.readingDisputes(self, row, quote, maximum)
+    local snap = row.snap
+    local lowest = type(snap) == "table" and snap.scope == "market" and positiveInt(snap.lowest)
+    if not lowest or lowest <= maximum
+        or lowest <= steps.ruleMax(quote.market, BBB.AUCTIONING_DEFAULTS) then
+        return false
+    end
+    return not snap.own and callable(BBB.SellersFrom) and BBB.SellersFrom(snap.ladder, lowest) >= 2
+        or steps.disputed(self, row)
+end
+
 -- The rules' min price before the vendor floor and the grain, with the figure that set it and when
 -- it was read. It is never over what the house takes at or under `maximum`. The fourth answer is
 -- the share's percent where the price is exactly that share; the fifth is the held min buyout where
@@ -4616,6 +4643,7 @@ referenceKeyOf = function(self, row)
     if not reference then return "none" .. steps.unpricedKey(self, row) .. bait end
     local key = kind .. ":" .. tostring(reference)
     if steps.awayHouse(self) then key = key .. ":away" end
+    if row.snap ~= nil and steps.disputed(self, row) then key = key .. ":disputed" end
     if steps.vendorsOwn(self, row) then key = key .. ":vendor" end
     local buyout = quote and not quote.buyoutFarUnder and quote.buyout
     if buyout and steps.buyoutFloor(self) then
@@ -4932,9 +4960,11 @@ local function localAction(self, row, quote)
     if worth then action.normalUnitCopper = worth end
     -- A max price measured off a single listing or the last post never cuts a live price without
     -- asking. Nor does a version's market value, which rests on the few listings of one snapshot, the
-    -- most a post may ask (steps.ruleMax), or the own house's market value at another house.
+    -- most a post may ask (steps.ruleMax), the own house's market value at another house, or one that the live
+    -- listings speak against.
     action.maxAsks = basis ~= "fixed" and (basis ~= "market" or ruleMax >= moneyCeiling()
-        or (steps.versioned(row) and steps.modernRules(self)) or steps.awayHouse(self))
+        or (steps.versioned(row) and steps.modernRules(self)) or steps.awayHouse(self)
+        or steps.readingDisputes(self, row, quote, ruleMax))
     return action, basis, block
 end
 

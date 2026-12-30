@@ -98,6 +98,10 @@ local function nextSeq()
     return sequence
 end
 
+local function resetSession()
+    if not window then session, sequence = nil, nil end
+end
+
 -- Apply only the receipt for this store and generation. A restored file must not reuse the
 -- reference of a later copy whose ordinals have already been uploaded.
 local function maintain(db, at)
@@ -498,7 +502,7 @@ local function sourceFor(w, guid)
         end
         if not w.place then w.place = location() end
     end
-    d.seq, d.guid, d.items = nextSeq(), guid, {}
+    d.guid, d.items = guid, {}
     w.byGuid[guid], w.sources[#w.sources + 1] = d, d
     return d
 end
@@ -543,7 +547,7 @@ local function attach(w, slot, rec)
     if w.fishing then
         if not w.sources[1] then
             w.place = location()
-            local fish = { kind = "fishing", sourceId = 0, method = "fishing", items = {}, seq = nextSeq() }
+            local fish = { kind = "fishing", sourceId = 0, method = "fishing", items = {} }
             if w.family == "fishing" then fish.spell, fish.castAge = w.spell, w.age end
             w.sources[1] = fish
         end
@@ -598,17 +602,23 @@ local function settle(w, rec)
     end
 end
 
-local function finish(w, d)
+local function repeatOf(w, d)
     -- A stack may produce several distinct salvage casts. The salvage reader pairs their signals.
     local key = d.guid and not SALVAGE[d.method] and d.guid .. "#" .. d.method
     local held = key and (recent[key] or previous[key])
-    if held and w.at - held.at <= 120 then d.repeatFlag = held.left and 256 or 512 end
+    if held and w.at - held.at <= 120 then return key, held.left and 256 or 512 end
+    return key, nil
+end
+
+local function finish(w, d, allowClaim)
+    local key, repeatFlag = repeatOf(w, d)
+    if repeatFlag then d.repeatFlag = repeatFlag end
     if not SALVAGE[d.method] and d.method == w.family then
         d.skillLineId, d.skill, d.toolId = w.line, w.skill, w.tool
     end
-    if w.solo and d.method == "kill" and w.place.instance and w.place.difficulty
-        and not d.repeatFlag and not w.holes and not d.itemsIncomplete and not d.coinUnread
-        and w.creatures[d.sourceId] == 1 then
+    if allowClaim ~= false and w.solo and d.method == "kill" and w.place.instance
+        and w.place.difficulty and not d.repeatFlag and not w.holes
+        and not d.itemsIncomplete and not d.coinUnread and w.creatures[d.sourceId] == 1 then
         d.clearSeconds = integer(call(BBB.RetailCompletion.claim, d.sourceId, w.place.instance,
             w.place.difficulty, w.at), 1, 86400)
     end
@@ -619,6 +629,46 @@ local function finish(w, d)
     end
 end
 
+local function itemOnlyWindow(w)
+    local sawItem = false
+    for i = 1, MAX_SLOTS do
+        local rec = w.slots[i]
+        if rec then
+            if rec.unread or #rec.pairs == 0 then return false end
+            for _, pair in ipairs(rec.pairs) do
+                if parseSource(pair.guid) ~= "item" then return false end
+                sawItem = true
+            end
+        end
+    end
+    return sawItem
+end
+
+local function reorderForClear(w)
+    if #w.sources < 2 or not w.solo or not w.place or not w.place.instance
+        or not w.place.difficulty or w.holes then return false end
+    local matcher = BBB.RetailCompletion and BBB.RetailCompletion.matches
+    if type(matcher) ~= "function" then return false end
+    local other, terminal = {}, {}
+    for _, d in ipairs(w.sources) do
+        local _, repeatFlag = repeatOf(w, d)
+        if not d.ambiguous and d.method == "kill" and not repeatFlag
+            and not d.itemsIncomplete and not d.coinUnread
+            and w.creatures[d.sourceId] == 1
+            and call(matcher, d.sourceId, w.place.instance, w.place.difficulty) == true then
+            terminal[#terminal + 1] = d
+        else
+            other[#other + 1] = d
+        end
+    end
+    if #terminal == 0 then return false end
+    local ordered = {}
+    for _, d in ipairs(other) do ordered[#ordered + 1] = d end
+    for _, d in ipairs(terminal) do ordered[#ordered + 1] = d end
+    w.sources = ordered
+    return true
+end
+
 local function close()
     local w = window
     window = nil
@@ -626,9 +676,14 @@ local function close()
     for i = 1, MAX_SLOTS do
         if w.slots[i] then settle(w, w.slots[i]) end
     end
-    if #w.sources == 0 then nextSeq() end
-    for _, d in ipairs(w.sources) do
-        if not d.ambiguous then finish(w, d) end
+    if #w.sources == 0 then
+        if not itemOnlyWindow(w) then nextSeq() end
+        return
+    end
+    local deferred = reorderForClear(w)
+    for i, d in ipairs(w.sources) do
+        d.seq = nextSeq()
+        if not d.ambiguous then finish(w, d, not deferred or i == #w.sources) end
     end
 end
 
@@ -703,12 +758,12 @@ function BBB:RetailSightingsPolicyChanged()
     if not armed or nextGeneration ~= generation or nextFloor ~= floor then
         -- Never date an already-open window by a later LOOT_READY under the new policy.
         skipUntilClose = armed and (window ~= nil or (integer(read("GetNumLootItems"), 0, U32) or 0) > 0)
-        window, cast, session, saved = nil, nil, nil, nil
+        window, cast, session, sequence, saved = nil, nil, nil, nil, nil
         recent, previous, remembered = {}, {}, 0
     end
     generation, floor = nextGeneration, nextFloor
     call(BBB.RetailSalvage.sync, armed, generation, floor)
-    call(BBB.RetailCompletion.sync, armed, generation, floor)
+    call(BBB.RetailCompletion.sync, armed, generation, floor, resetSession)
     if frame then
         for _, event in ipairs(EVENTS) do
             if not armed then call(frame.UnregisterEvent, frame, event)
