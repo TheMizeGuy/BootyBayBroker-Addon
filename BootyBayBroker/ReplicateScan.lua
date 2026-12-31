@@ -30,8 +30,7 @@ local LIST_BATCH = 1024
 local LIST_SETTLE_CHECKS = 60
 
 -- How long to wait for the server's answer, which may never come. The large houses of Retail and
--- WoW Forever answer more slowly, and an answer after the visit gave up is lost with the allowance
--- it spent.
+-- WoW Forever answer more slowly. `late.readable` says which later answer is still read.
 local ANSWER_DEADLINE_SECONDS = 120
 local MODERN_ANSWER_DEADLINE_SECONDS = 300
 
@@ -523,6 +522,16 @@ end
 
 -- ── The extract ─────────────────────────────────────────────────────────────
 
+-- What is left for later: items read by their figures alone, and our own answer after its visit
+-- gave up.
+local late = { TICK_SECONDS = 0.2, FIGHT_SECONDS = 5, READS_PER_TICK = 400, gen = 0 }
+
+function late.note(itemID)
+    if visit.metUnloaded[itemID] then return end
+    visit.metUnloaded[itemID] = true
+    visit.loadLater[#visit.loadLater + 1] = itemID
+end
+
 -- Only an export carries the time left.
 local function rowReaders()
     return houseCall("GetReplicateItemInfo"),
@@ -540,8 +549,9 @@ end
 -- `GetReplicateItemInfo` answers 18 values: 3 is the count, 8 the opening bid and 10 the buyout of
 -- the whole stack, 17 the item id, 18 whether the item is loaded. Answers the row, whether it
 -- resolved, the item id, `unnamed` (the client gave no id, so the listing could be any item's) and
--- `loading` (it waits on the client, rather than holding impossible values). An export waits for
--- the item to load; a scan kept here takes the figures without it.
+-- `loading` (it waits on the client, rather than holding impossible values). On WoW Forever the
+-- figures are taken before the item loads, since a client can stop loading items in a large house.
+-- Only an export's row that needs its link for a version waits.
 local function extractRow(index, info, timeLeftAt, linkAt)
     if not info then return nil, false, nil, true, true end
     local ok, _, _, count, _, _, _, _, minBid, _, buyoutPrice, _, _, _, _, _, _,
@@ -550,7 +560,11 @@ local function extractRow(index, info, timeLeftAt, linkAt)
     local unnamed = type(itemID) ~= "number" or itemID ~= itemID or itemID <= 0
     itemID = boundedInteger(itemID, 1, INT4_MAX)
     local unloaded = hasAllInfo == false
-    if unloaded and not (visit.keptHere and itemID and figured(count, buyoutPrice, minBid)) then
+    local early = visit.keptHere
+        or (visit.wholeItems and not (visit.variants and visit.variants[itemID]))
+    -- An upload trusts an early buyout alone: a bid may only be the part that came first.
+    if unloaded and not (early and itemID
+        and figured(count, buyoutPrice, visit.keptHere and minBid or 0)) then
         return nil, false, itemID, unnamed, true
     end
     count = boundedInteger(count, 1, INT4_MAX)
@@ -566,6 +580,7 @@ local function extractRow(index, info, timeLeftAt, linkAt)
     if timeLeftAt then
         local read, band = pcall(timeLeftAt, index)
         timeLeft = read and band or nil
+        if unloaded and timeLeft == nil then return nil, false, itemID, nil, true end
     end
     -- Held to 1..4: a 0 would fail the upload.
     local band = records.timeLeftBand
@@ -585,10 +600,13 @@ local function extractRow(index, info, timeLeftAt, linkAt)
             else
                 variantRead.wait(index, itemID, unitBuyout)
             end
-        elseif unloaded and not visit.metUnloaded[itemID] then
-            visit.metUnloaded[itemID] = true
-            visit.loadLater[#visit.loadLater + 1] = itemID
+        elseif unloaded then
+            late.note(itemID)
         end
+        return row, true, itemID
+    end
+    if unloaded then
+        late.note(itemID)
         return row, true, itemID
     end
     -- Set only when there is one: even a nil at a sixth key would grow the row's table, and every
@@ -721,7 +739,6 @@ end
 -- the scan is over, or while the next one waits for the player to rest, a few at a time and never
 -- in a fight.
 BBB.SCAN_LOADS_PER_TICK = BBB.SCAN_LOADS_PER_TICK or 40
-local late = { TICK_SECONDS = 0.2, FIGHT_SECONDS = 5, READS_PER_TICK = 400, gen = 0 }
 
 function late.call(name)
     local ok, fn = pcall(function() return _G.C_Item[name] end)
@@ -2568,7 +2585,9 @@ requestMarket = function(announce)
     end
     local ownKind
     if onForever() then ownKind = visit.houseKind or false end
-    setOwnAsked(noteAsked(visit.region, visit.house, ownKind))
+    local asked = noteAsked(visit.region, visit.house, ownKind)
+    asked.before, asked.dest, asked.manual = visit.before, visit.dest, visit.manual
+    setOwnAsked(asked)
     -- The server owes the answer from here, so the deadline starts afresh.
     armAnswerDeadline()
     if announce then
@@ -2898,6 +2917,7 @@ function BBB:OnReplicateAuctionHouseClosed()
     if not replicateLaneSupported() then return end
     houseOpen = false
     if foreignAsked and foreignAsked.unread then foreignAsked.closed = true end
+    if ownAsked then ownAsked.closed = true end
     -- First, while the answer can still be read.
     completeReadNow(true)
     local scanner = scannerSection()
@@ -2955,6 +2975,33 @@ local function readForeign(asked)
     if not pcall(readMarket) then settleRaisedRead(forGeneration) end
 end
 
+-- Our own answer that came after its visit gave up is read where it can be no other list: the same
+-- opening, market and destination, no other request, and a count that differs from the list before.
+function late.readable(own)
+    if visit or foreignAsked or own.restored or own.closed or not houseOpen
+        or not retailOrForever() or own.before == nil or listCountNow() == own.before then
+        return false
+    end
+    local region = BBB.ClientCall(BBB.GetUploadRegionKey, BBB)
+    if type(region) ~= "string" or region ~= own.region or sweepDestination(region) ~= own.dest
+        or houseTag(own.dest) ~= own.house then
+        return false
+    end
+    return not onForever() or (houseKind() or false) == own.kind
+end
+
+-- The scan keeps the request's time, by which the desktop app judges the consent.
+function late.read(own)
+    -- An empty answer to this same request may have stamped the allowance already.
+    local scanner = scannerSection()
+    if scanner and scanner.lastReplicateAt == own.at then scanner.lastReplicateAt = nil end
+    if not beginVisit(false) then return end
+    visit.manual, visit.startedAt = own.manual, own.at
+    visit.requested, visit.sent, visit.read, visit.readAt = true, true, true, BBB:ServerNow()
+    local forGeneration = visit.generation
+    if not pcall(readMarket) then settleRaisedRead(forGeneration) end
+end
+
 -- During a read the client can fire this thousands of times a frame, so that case returns before
 -- any client call. On Retail and WoW Forever an event with no listings is no answer: a slow house
 -- fires dozens before its list comes. An answer to another addon's request, or to ours after its
@@ -2980,7 +3027,12 @@ function BBB:OnReplicateListUpdate()
             if readable then readForeign(asked) end
             notifyScanState()
         elseif ownAge and ownAge < REPLICATE_ALLOWANCE_SECONDS then
-            setOwnAsked(nil)
+            local readable = late.readable(own)
+            -- The old list's event does not end the wait for the new one.
+            if readable or own.restored or own.closed or listCountNow() ~= own.before then
+                setOwnAsked(nil)
+            end
+            if readable then pcall(late.read, own) end
             stampAllowance(nil, own.at)
             notifyScanState()
         end
