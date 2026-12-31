@@ -2833,7 +2833,7 @@ end
 -- which the line after an update says at once. `settings` = { tab, group } makes the line a button
 -- that opens that group. An entry past the ten lines the page draws can go.
 BBB.WHATS_NEW = {
-    { version = "0.106.0", lines = {} },
+    { version = "0.107.0", lines = {} },
     { version = "0.104.0", lines = {
         { forever = true, text = function()
             return BBB.LocaleLabel("WHATS_NEW_SHARED_SERVICES",

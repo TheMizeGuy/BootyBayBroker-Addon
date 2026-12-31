@@ -3261,12 +3261,39 @@ local function flagsHeld(self, itemId)
     return bucket, row, flags
 end
 
---- Whether the delivery held knows no earlier price of the item, so that listings alone, which one seller can make,
---- say what it is worth. False where nothing in the delivery would say so.
+-- Whether a row states a sale or an earlier price. The high end of an estimate may stand with no sale behind it.
+local function hasPast(row, trend)
+    for name, column in pairs(trend) do
+        local cell = row[column]
+        if name ~= "soldPerDayHigh" and name ~= "soldPerDayTier" and type(cell) == "number" and cell > 0 then
+            return true
+        end
+    end
+    return false
+end
+
+-- Whether any row does. Sales the website could not read come as empty columns, which say nothing of any one item.
+local function anyPast(bucket, columns)
+    if columns.past == nil then
+        columns.past = false
+        for _, row in pairs(columns.trend and bucket.rows or {}) do
+            columns.past = hasPast(row, columns.trend)
+            if columns.past then break end
+        end
+    end
+    return columns.past
+end
+
+--- Whether the delivery held knows no sale and no earlier price of the item, so that listings alone, which one
+--- seller can make, say what it is worth. False where nothing in the delivery would say so.
 function BBB:ItemWithoutHistory(itemId)
-    local _, row, flags = flagsHeld(self, itemId)
-    -- Bit 2: this house priced it on no other day.
-    return flags ~= nil and (row == nil or math.floor(flags / 2) % 2 == 1)
+    local bucket, row, flags = flagsHeld(self, itemId)
+    if bucket == nil then return false end
+    -- Bit 2: this house priced it on no other day. Where the delivery has the flag, nothing else is asked.
+    if flags ~= nil then return row == nil or math.floor(flags / 2) % 2 == 1 end
+    local columns = columnsOf[bucket.fields] or quoteColumns(bucket.fields)
+    if not anyPast(bucket, columns) then return false end
+    return row == nil or not hasPast(row, columns.trend)
 end
 
 --- Whether the item's delivered price is far from its house's own level or from the other houses' (bits 8 and 16;
