@@ -8713,9 +8713,16 @@ end
 
 function own.unasked(ctx) return own.playerPicked ~= ctx.taskUid end
 
+-- The player's own pick of line `uid`, before it is selected. A feed's offer keeps the row it was then (`picked`).
+function own.handPick(uid)
+    own.playerPicked = uid
+    local task = taskByUid(uid)
+    if task ~= nil and task.offer ~= nil then task.offer.picked = task.offer.row end
+end
+
 -- The picked row clicked again: what its reading left is judged for the player's own pick.
 function own.feedAgain(task)
-    own.playerPicked = task.taskUid
+    own.handPick(task.taskUid)
     if searched() and snapshot.result.offerGone ~= nil then snapshot = own.feedRead(task, snapshot) end
     scheduleRefresh()
 end

@@ -4364,17 +4364,17 @@ function DL.judge(rule, ctx, id, into, item, variant)
         item.vendor, item.proven = DL.vendorOf(id)
         if item.kind == "plain" then item.broken = DL.broken(rule, ctx, item, 0) end
     end
-    local row, why
+    local row, why, most
     if item.kind == "versions" then
         row, why = DL.judgeVersions(rule, ctx, item, q, variant)
     else
-        row, why = rule.judge(q, ctx, item)
+        row, why, most = rule.judge(q, ctx, item)
     end
     if item.vendor == nil and item.kind ~= "gear" and item.kind ~= "pet" and M.names[id] == nil
         and not W.failed[id] and W.cachedName(id) == nil then
         item.unread = true
     end
-    return row, why
+    return row, why, most
 end
 
 -- What a pass, or a press, judges under: the rule's own readings and what it read once. `lifted` where what
@@ -4437,7 +4437,7 @@ function DL.judgeOld(lines)
 end
 
 -- One listed deal judged again on what the house just answered for it (`live`, MarketDeals.lua's
--- `item.live`), under the player's minimum: the row at those figures, or nil and why not.
+-- `item.live`), under the player's minimum: the row at those figures, or nil, why not and where a press stops.
 function DL.judgeLive(was, live)
     local rule = DL.rule()
     if rule == nil or M.switchedOff() then return nil, "unpriced" end

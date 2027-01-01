@@ -1946,7 +1946,7 @@ local function buildView(container, host, kind)
             if watching then
                 BBB:ShoppingSelect(uid)
             else
-                own.playerPicked = uid
+                own.handPick(uid)
                 own.pick(uid)
             end
         end,

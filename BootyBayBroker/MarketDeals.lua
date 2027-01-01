@@ -226,11 +226,17 @@ function R.usual(q, ctx, kind)
     return market, at, limit, false
 end
 
---- Whether listings alone say what a flip at `paid` would bring, which one seller can make up: the good has no
---- history, or the own scan's level (`fromScan`) stands over a value held at which it would pay nothing.
-function R.unbacked(q, itemId, paid, fromScan)
+-- The most a flip by the own scan's level (`fromScan`) pays by the value held beside it, nil where none is.
+local function heldMost(q, fromScan)
     local held = fromScan and positive(q.market) or nil
-    return held ~= nil and paid > R.mostFor(held) or ask(BBB, "ItemWithoutHistory", itemId) == true
+    return held and R.mostFor(held)
+end
+
+--- Whether listings alone say what a flip at `buyout` would bring, which one seller can make up: the good has no
+--- history, or the own scan's level stands over a value held at which it would pay nothing.
+function R.unbacked(q, itemId, buyout, fromScan)
+    local most = heldMost(q, fromScan)
+    return most ~= nil and buyout > most or ask(BBB, "ItemWithoutHistory", itemId) == true
 end
 
 --- Whether that is known now, the own scan's no included: where it is not, no flip is no word that one is over.
@@ -463,10 +469,14 @@ function R.judge(q, ctx, item)
     local market, marketAt, limit, fromScan = R.usual(q, ctx, item.kind)
     local bound = item.live ~= nil and item.live.next or nil
     local net = market ~= nil and R.afterCut(math.min(market, bound or market), ctx.cut) or nil
-    local flip, broken, vendor, why
+    local flip, broken, vendor, why, most
     local less = false
     if net ~= nil then
-        flip, why = way("flip", ctx, q, item, buyout, net, R.mostFor(market), true)
+        -- While its first unit pays by a lower value held too, no unit is paid past that one.
+        local held = heldMost(q, fromScan)
+        most = R.mostFor(market)
+        if held ~= nil and buyout <= held then most = math.min(most, held) end
+        flip, why = way("flip", ctx, q, item, buyout, net, most, true)
         less = less or why == "less"
     end
     local average = type(item.broken) == "table" and positive(item.broken.net) or nil
@@ -484,8 +494,8 @@ function R.judge(q, ctx, item)
             item.proven == true or ctx.refusalsListed == true)
         less = less or why == "less"
     end
-    local unbacked = flip ~= nil and item.kind ~= "retail"
-        and R.unbacked(q, item.itemId, item.live ~= nil and item.live.dearest or buyout, fromScan)
+    -- A Retail version's usual buyout takes three days of lows, which no listing of today makes up.
+    local unbacked = flip ~= nil and item.kind ~= "retail" and R.unbacked(q, item.itemId, buyout, fromScan)
     if unbacked and (broken or vendor) ~= nil then flip = nil end
     local pick = flip
     if broken ~= nil and (pick == nil or broken.profit > pick.profit) then pick = broken end
@@ -497,7 +507,11 @@ function R.judge(q, ctx, item)
         and whole(item.merchant(item.itemId), 1, 2 ^ 53) or nil
     if his ~= nil and (item.live ~= nil and item.live.dearest or buyout) >= his then return nil, "short" end
     local fresh = R.isFresh(q, ctx)
-    if pick == nil then return nil, less and fresh and "less" or "short" end
+    if pick == nil then
+        -- Where only the dearer units of the house's answer cost too much, the last answer is where a press stops.
+        local stops = item.live ~= nil and most ~= nil and buyout <= most and item.live.dearest > most
+        return nil, less and fresh and "less" or "short", stops and most or nil
+    end
     if not fresh then return nil, R.renewable(q, ctx) and "stale" or "short" end
     local row = {
         itemId = item.itemId, kind = pick.kind, profit = pick.profit, buyout = buyout,

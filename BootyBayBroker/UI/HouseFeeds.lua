@@ -855,26 +855,33 @@ function deals:leads(offer)
 end
 
 -- What is left of a deal on what the press would buy (`buys`) of the house's answer, read `at` a second of
--- the server's: the same rule that listed it, over the listing just read. A stack stops under the unit that
--- costs what one brings (`offer.most`, own.dearLimit's); inside the `click` its press is what it showed.
+-- the server's: the same rule that listed it, over the listing just read. A stack stops where the rule pays no
+-- more and under the unit that costs what one brings (`offer.most`, own.dearLimit's); inside the `click` its press
+-- is what it showed.
 function deals:judge(task, result, buys, at, click)
     if task.offer.retailKey ~= nil and result.retailKey ~= task.offer.retailKey then
         return self:lose(task.offer, "less")
     end
     local offer, steps, row = task.offer, own.priceSteps(result), nil
     offer.readAt = at
-    for _ = 1, 3 do
+    for _ = 1, 4 do
         if buys == nil or buys.total == nil then return self:emptied(offer, result) end
-        row = market.dealsLive(offer.row, { unit = buys.unit, dearest = buys.dearest,
+        local deal, _, most = market.dealsLive(offer.row, { unit = buys.unit, dearest = buys.dearest,
             quantity = buys.quantity, total = buys.total, retailKey = result.retailKey,
             next = H.rule().nextUp(steps, buys.dearest, buys.good, buys.quantity) })
-        if row == nil or not buys.good or buys.dearest < row.sells then break end
-        offer.most, row = row.sells - 1, nil
+        if deal ~= nil and buys.dearest >= deal.sells then most = deal.sells - 1 end
+        if most == nil or not buys.good then
+            row = deal
+            break
+        end
+        offer.most = most
         if click then break end
         buys = own.pressBuys(task, result)
     end
-    -- What was brought up as a sound deal is not bought as another kind.
-    if row == nil or row.unbacked and not offer.row.unbacked then return self:lose(offer, "less") end
+    -- What listings alone vouch for is bought only where the player picked the row as that: newer prices can have made
+    -- it one of a row brought up as a sound deal.
+    local picked = own.playerPicked == task.taskUid and offer.picked or nil
+    if row == nil or row.unbacked and not (picked and picked.unbacked) then return self:lose(offer, "less") end
     offer.live, offer.total, offer.gone = row, buys.total, nil
     self.readGone[offer.id] = nil
     return nil

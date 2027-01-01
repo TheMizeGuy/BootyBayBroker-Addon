@@ -178,7 +178,7 @@ local function freshState(owner)
         empty = {},
         emptyUnsettled = nil,
         visit = 0,
-        left = {}, -- identities of sales that a complete list of this visit left out
+        left = {}, -- identities of letters that a complete list of this visit left out
         missing = {}, -- expiry dates of sales whose disappearance is still unexplained
     }
 end
@@ -1053,6 +1053,7 @@ local function considerInvoice(self, pass, invoice, serverNow)
         prefix = pass.prefix,
         suffix = cells.tuple,
         emptied = invoice.emptied,
+        goods = invoice.goods,
         paid = invoice.invoiceType == "seller"
             and HELD.paidHeader(invoice.sender, invoice.subject, invoice.money, epoch) or nil,
         bucket = bucket,
@@ -1120,6 +1121,8 @@ local function observeInvoice(self, pass, index, sender, subject, attachedMoney,
     invoice.daysLeft, invoice.walk = rawDaysLeft, index
     invoice.emptied = pass.serverNow ~= nil
         and emptiedLetter(pass.serverNow, sender, subject, attachedMoney, rawDaysLeft, rawItemCount) ~= nil
+    -- A purchase brings no gold. Goods still in its letter are the sign that nobody collected it.
+    invoice.goods = invoice.invoiceType == "buyer" and (readCount(rawItemCount) or 0) > 0
     considerInvoice(self, pass, invoice, pass.serverNow)
 end
 
@@ -1275,10 +1278,10 @@ function HELD.matchDated(self, journal, candidates, held, seen, retired, previou
             end
         end
         if waiting > 0 then
-            -- A letter that still holds its money was never collected, whatever list left it out.
+            -- A letter that still holds its money or its goods was never collected, whatever list left it out.
             local back = { letters = {}, rows = group.gone }
             for _, c in ipairs(group.letters) do
-                if (c.paid or c.clicked) and not c.holds then back.letters[#back.letters + 1] = c end
+                if (c.paid or c.clicked or c.goods) and not c.holds then back.letters[#back.letters + 1] = c end
             end
             matched = matched + HELD.matchGroup(back, held, seen, INVOICE_EXPIRY_SLACK_SECONDS)
             for _, c in ipairs(back.letters) do
@@ -1549,7 +1552,7 @@ local function resolveInvoiceIdentities(self, pass)
             visible[candidate.holds] = { tuple = candidate.tuple, bucket = candidate.holdsBucket,
                 epoch = candidate.epoch, sale = candidate.sale, claimed = candidate.claimed,
                 slot = candidate.slot, remaining = candidate.remaining,
-                emptied = candidate.emptied, paid = candidate.paid, visit = state.visit,
+                emptied = candidate.emptied, paid = candidate.paid, goods = candidate.goods, visit = state.visit,
                 refill = refill or old and old.refill }
         end
     end
@@ -1734,9 +1737,10 @@ local function settleInvoicePresence(self, held, visible, complete, hold, at)
                 local mail = not taken[preImage] and shown and shown[preImage]
                 local ask = mail and (spendAsked(state.invoiceAsked, mail)
                     or mail.sale and spendAsked(state.invoiceLate, mail))
-                -- Where nobody asked for the money it held, or the server may have refused it, this list only left it out.
-                local kept = mail and mail.paid and not (ask and not ask.doubted)
-                if kept or mail and mail.paid and commandPending() then
+                -- Where nobody asked for the money or the goods it held, or the server may have refused it, this list
+                -- only left it out.
+                local kept = mail and (mail.paid or mail.goods) and not (ask and not ask.doubted)
+                if mail and mail.paid and (kept or commandPending()) then
                     state.missing[mail.tuple] = state.missing[mail.tuple] or {}
                     state.missing[mail.tuple][mail.epoch] = true
                 end
@@ -1749,7 +1753,7 @@ local function settleInvoicePresence(self, held, visible, complete, hold, at)
                     lost, state.left[preImage] = mail.visit == state.visit, true
                 end
                 retireInvoice(self, preImage, lost)
-                if lost and kept and not ask and #gone == 1 and state.unhooked and state.unhooked.single then
+                if lost and mail.paid and not ask and #gone == 1 and state.unhooked and state.unhooked.single then
                     unhookedTake(self, "left", { key = preImage, money = mail.paid.money })
                 end
             else
